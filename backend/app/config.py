@@ -86,6 +86,9 @@ class Settings:
     export_ttl_hours: float = 6.0
     export_reserve_bytes: int = 536870912
     history_retention_days: int = 0
+    anu_api_key: str = ""
+    anu_api_url: str = "https://api.quantumnumbers.anu.edu.au"
+    lfdr_api_url: str = "https://lfdr.de/qrng_api/qrng"
 
     def __post_init__(self) -> None:
         if self.playlist_cover_dir is None:
@@ -148,6 +151,11 @@ class Settings:
             export_ttl_hours=_env_float("VD_EXPORT_TTL_HOURS", 6.0),
             export_reserve_bytes=_env_int("VD_EXPORT_RESERVE_BYTES", 536870912),
             history_retention_days=_env_int("VD_HISTORY_RETENTION_DAYS", 0),
+            anu_api_key=_env("VD_ANU_API_KEY", "") or "",
+            anu_api_url=_env("VD_ANU_API_URL", "https://api.quantumnumbers.anu.edu.au")
+            or "https://api.quantumnumbers.anu.edu.au",
+            lfdr_api_url=_env("VD_LFDR_API_URL", "https://lfdr.de/qrng_api/qrng")
+            or "https://lfdr.de/qrng_api/qrng",
         )
 
     def ensure_directories(self) -> None:

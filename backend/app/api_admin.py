@@ -903,6 +903,8 @@ def patch_playlist(
                 repeat_changed=repeat_changed,
                 now=now,
                 cycle_key=source.key,
+                settings=settings,
+                allow_qrng=not bool(source.rotation_item_id),
             )
             queue_engine.rebuild_active_future(conn, settings, now, source.key)
             conn.commit()
@@ -1626,7 +1628,7 @@ def post_queue_shuffle(
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
-    count = queue_engine.shuffle_pending(conn)
+    count = queue_engine.shuffle_pending(conn, _settings(request))
     synced = _queue_sync(request, conn)
     payload = queue_engine.queue_snapshot(conn, _settings(request), _now(request))
     payload["shuffled"] = count

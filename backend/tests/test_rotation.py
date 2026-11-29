@@ -121,6 +121,32 @@ def test_random_rotation_avoids_immediate_repeat(env, admin):
     assert all(first != second for first, second in zip(sequence, sequence[1:]))
 
 
+def test_random_rotation_does_not_use_qrng(env, admin, monkeypatch):
+    playlist_a = make_playlist(
+        env.client, "QRNG A", [_upload(env, "qrnga")["id"]], shuffle=True
+    )
+    playlist_b = make_playlist(
+        env.client, "QRNG B", [_upload(env, "qrngb")["id"]], shuffle=True
+    )
+    _put_rotation(
+        env,
+        "random",
+        [
+            {"playlist_id": playlist_a["id"], "position": 0},
+            {"playlist_id": playlist_b["id"], "position": 1},
+        ],
+    )
+    monkeypatch.setattr(
+        queue_engine.randomness,
+        "shuffle_many_nonblocking",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("rotation must not use QRNG")
+        ),
+    )
+    env.app.state.scheduler.tick()
+    assert env.client.get("/api/admin/queue").status_code == 200
+
+
 def test_rotation_editor_validation_and_preview(env, admin):
     playlist = make_playlist(env.client, "Editor", [_upload(env, "editor")["id"]])
     rotation = _put_rotation(

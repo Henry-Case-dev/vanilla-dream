@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import db, media, scheduler
+from . import db, media, randomness, scheduler
 from .config import SYSTEM_PLAYLIST_ID, SYSTEM_PLAYLIST_NAME, Settings
 from .models import (
     playlist_available_ids,
@@ -336,7 +336,7 @@ def prepare_pending_source(
             and selected_playlist_id(conn) == playlist_id
         ),
     )
-    choice = next_track(conn, source, now, set())
+    choice = next_track(conn, source, now, set(), settings)
     if not choice.track_id:
         if should_reset:
             raise ApiError(
@@ -345,7 +345,7 @@ def prepare_pending_source(
                 "В плейлисте нет доступных треков для переключения.",
             )
         reset_source_cycle(conn, playlist_id)
-        choice = next_track(conn, source, now, set())
+        choice = next_track(conn, source, now, set(), settings)
     if not choice.track_id:
         raise ApiError(
             409,
@@ -1335,6 +1335,8 @@ def reconcile_playlist_settings(
     repeat_changed: bool,
     now: datetime,
     cycle_key: str | None = None,
+    settings: Settings | None = None,
+    allow_qrng: bool = True,
 ) -> bool:
     """Reorder the remaining pass without resetting it; never starts a new pass."""
 
@@ -1370,7 +1372,12 @@ def reconcile_playlist_settings(
             ordinary = _ordinary_unplayed(conn, key, state, ids)
     if shuffle_changed:
         if shuffle:
-            random.SystemRandom().shuffle(ordinary)
+            if allow_qrng:
+                randomness.shuffle_many_nonblocking(
+                    [ordinary], settings, local_factory=random.SystemRandom
+                )
+            else:
+                random.SystemRandom().shuffle(ordinary)
         else:
             remaining_set = set(ordinary)
             ordinary = [track_id for track_id in order if track_id in remaining_set]
@@ -1546,7 +1553,11 @@ def _remove_cycle_tracks(
 
 
 def replenish_cycle(
-    conn: sqlite3.Connection, source: Source, added_ids: list[str]
+    conn: sqlite3.Connection,
+    source: Source,
+    added_ids: list[str],
+    settings: Settings | None = None,
+    allow_qrng: bool = True,
 ) -> None:
     """Add new playlist members to the unplayed part of the current cycle."""
 
@@ -1565,14 +1576,16 @@ def replenish_cycle(
             remaining.append(track_id)
         if state.get("repeat_one") and track_id not in saved:
             saved.append(track_id)
-    if source.shuffle and remaining:
-        tail = state.get("tail")
-        random.SystemRandom().shuffle(remaining)
-        if len(remaining) > 1 and tail and remaining[0] == tail:
-            index = random.SystemRandom().randrange(1, len(remaining))
-            remaining[0], remaining[index] = remaining[index], remaining[0]
-    if source.shuffle and saved:
-        random.SystemRandom().shuffle(saved)
+    if source.shuffle:
+        if allow_qrng:
+            randomness.shuffle_many_nonblocking(
+                [remaining, saved],
+                settings,
+                local_factory=random.SystemRandom,
+            )
+        else:
+            random.SystemRandom().shuffle(remaining)
+            random.SystemRandom().shuffle(saved)
     state["order"] = order
     state["remaining"] = remaining
     if state.get("repeat_one"):
@@ -1582,7 +1595,12 @@ def replenish_cycle(
     db.set_json_setting(conn, _cycle_setting_key(source.key), state)
 
 
-def _apply_source_signature(conn: sqlite3.Connection, source: Source) -> None:
+def _apply_source_signature(
+    conn: sqlite3.Connection,
+    source: Source,
+    settings: Settings | None = None,
+    allow_qrng: bool = True,
+) -> None:
     signature = _source_signature(conn, source)
     stored = db.get_json_setting(conn, _source_setting_key(source.key), None)
     if stored is not None:
@@ -1594,7 +1612,7 @@ def _apply_source_signature(conn: sqlite3.Connection, source: Source) -> None:
         if removed:
             _remove_cycle_tracks(conn, source, removed)
         if added:
-            replenish_cycle(conn, source, added)
+            replenish_cycle(conn, source, added, settings, allow_qrng)
     if stored != signature:
         db.set_json_setting(conn, _source_setting_key(source.key), signature)
 
@@ -1649,6 +1667,8 @@ def _cycle_next(
     repeat: str,
     exclude_ids: set[str],
     allow_duplicates: bool,
+    settings: Settings | None = None,
+    allow_qrng: bool = True,
 ) -> Choice:
     state = db.get_json_setting(conn, _cycle_setting_key(key), None)
     valid = set(ids)
@@ -1678,15 +1698,13 @@ def _cycle_next(
                 return Choice(None, cycle, "blocked")
             pass_order = list(ids)
             pass_remaining = list(pass_order)
-            previous_tail = state.get("tail")
             if shuffle and len(pass_remaining) > 1:
-                random.SystemRandom().shuffle(pass_remaining)
-                if previous_tail and pass_remaining[0] == previous_tail:
-                    index = random.SystemRandom().randrange(1, len(pass_remaining))
-                    pass_remaining[0], pass_remaining[index] = (
-                        pass_remaining[index],
-                        pass_remaining[0],
+                if allow_qrng:
+                    randomness.shuffle_many_nonblocking(
+                        [pass_remaining], settings, local_factory=random.SystemRandom
                     )
+                else:
+                    random.SystemRandom().shuffle(pass_remaining)
             cycle += 1
             clear_source_exclusions(conn, key)
             state = {
@@ -1694,7 +1712,7 @@ def _cycle_next(
                 "order": pass_order,
                 "remaining": pass_remaining,
                 "started": True,
-                "tail": previous_tail,
+                "tail": state.get("tail"),
                 "repeat_target_id": state.get("repeat_target_id"),
             }
             remaining = pass_remaining
@@ -1737,6 +1755,7 @@ def next_track(
     source: Source,
     now: datetime,
     exclude_ids: set[str],
+    settings: Settings | None = None,
 ) -> Choice:
     if not source.playlist_id:
         return Choice(None, reason="exhausted")
@@ -1775,6 +1794,8 @@ def next_track(
             repeat="all" if source.by_count else "none",
             exclude_ids=exclude_ids,
             allow_duplicates=source.by_count,
+            settings=settings,
+            allow_qrng=not bool(source.rotation_item_id),
         )
 
     repeat = source.repeat_mode
@@ -1786,6 +1807,8 @@ def next_track(
         repeat=repeat,
         exclude_ids=exclude_ids,
         allow_duplicates=False,
+        settings=settings,
+        allow_qrng=True,
     )
 
 
@@ -1897,7 +1920,12 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
         _renumber(conn)
         conn.commit()
         return []
-    _apply_source_signature(conn, source)
+    _apply_source_signature(
+        conn,
+        source,
+        settings,
+        allow_qrng=not bool(source.rotation_item_id),
+    )
     future = future_positions(conn)
     planned_keys = {key_of(row["source_ref"]) for row in future if not row["manual"]}
     head = next(
@@ -1952,7 +1980,7 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
         exclude_tracks = set()
         if source.repeat_mode != "one" and not source.by_count:
             exclude_tracks = {str(row["track_id"]) for row in future if not row["manual"]}
-        choice = next_track(conn, source, now, exclude_tracks)
+        choice = next_track(conn, source, now, exclude_tracks, settings)
         if choice.reason == "advanced":
             continue
         if choice.reason == "blocked":
@@ -2084,11 +2112,13 @@ def delete_position(conn: sqlite3.Connection, settings: Settings, position_id: s
 
 
 @_locked
-def shuffle_pending(conn: sqlite3.Connection) -> int:
+def shuffle_pending(conn: sqlite3.Connection, settings: Settings | None = None) -> int:
     future = future_positions(conn)
     manual_ids = [str(row["id"]) for row in future if row["manual"]]
     automatic_ids = [str(row["id"]) for row in future if not row["manual"]]
-    random.SystemRandom().shuffle(automatic_ids)
+    randomness.shuffle_many_nonblocking(
+        [automatic_ids], settings, local_factory=random.SystemRandom
+    )
     ordered = manual_ids + automatic_ids
     for index, identifier in enumerate(ordered):
         conn.execute("UPDATE queue_positions SET seq = ? WHERE id = ?", (index, identifier))

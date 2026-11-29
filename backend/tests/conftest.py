@@ -159,6 +159,7 @@ def settings(tmp_path: Path) -> Settings:
         log_dir=tmp_path / "logs",
         min_free_bytes=0,
         scheduler_enabled=False,
+        lfdr_api_url="",
     )
 
 

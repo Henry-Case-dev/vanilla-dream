@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import db, queue_engine
+from app import db, queue_engine, randomness
 from app.main import create_app
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 
@@ -130,7 +131,9 @@ def test_shuffle_cycle_plays_every_track_once(env, admin):
 
     ninth = play_next(env)
     assert ninth is not None
-    assert ninth["track"]["id"] != played[-1]
+    # VD-RADIO-STABILITY-05 permits a random boundary coincidence; the next
+    # cycle still comes from the same playlist and has a fresh cycle reference.
+    assert ninth["track"]["id"] in {track["id"] for track in tracks}
     assert ":cycle:2" in _history(env)[-1]["source_ref"]
 
 
@@ -262,22 +265,29 @@ def test_shuffle_future_includes_prepared(env, admin, monkeypatch):
     _use_playlist(env, playlist["id"], start=True)
     items = env.client.get("/api/admin/queue").json()["items"]
     assert len(items) >= 3
+    lfdr_url = "https://lfdr.test/qrng_api/qrng"
+    env.app.state.settings = replace(
+        env.app.state.settings, anu_api_key="", lfdr_api_url=lfdr_url
+    )
+    monkeypatch.setattr(
+        randomness,
+        "_SNAPSHOT",
+        randomness._Snapshot("lfdr", bytes(1024), lfdr_url, b""),
+    )
+    monkeypatch.setattr(randomness, "_schedule_refresh", lambda _settings: None)
 
-    class ReversingRandom:
-        def shuffle(self, values):
-            values.reverse()
+    def forbidden_local_fallback():
+        raise AssertionError("queue Shuffle bypassed the completed QRNG snapshot")
 
-        def choice(self, values):
-            return values[0]
+    monkeypatch.setattr(queue_engine.random, "SystemRandom", forbidden_local_fallback)
 
-        def randrange(self, start, stop=None):
-            return start
-
-    monkeypatch.setattr(queue_engine.random, "SystemRandom", ReversingRandom)
-    shuffled = env.client.post("/api/admin/queue/shuffle").json()
+    before_ids = [item["id"] for item in items]
+    shuffled_response = env.client.post("/api/admin/queue/shuffle")
+    assert shuffled_response.status_code == 200, shuffled_response.text
+    shuffled = shuffled_response.json()
     assert shuffled["shuffled"] == len(items)
     new_ids = [item["id"] for item in shuffled["items"]]
-    assert new_ids == list(reversed([item["id"] for item in items]))
+    assert new_ids == before_ids[1:] + before_ids[:1]
 
 
 def test_source_change_keeps_manual_items(env, admin):

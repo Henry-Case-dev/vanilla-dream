@@ -785,6 +785,9 @@ def test_original_cover_preview_uses_extracted_file(env, admin):
 
 def _reverse_random(monkeypatch):
     class ReversingRandom:
+        def randbytes(self, length):
+            return bytes(length)
+
         def shuffle(self, values):
             values.reverse()
 
@@ -843,7 +846,7 @@ def test_shuffle_on_makes_one_pass_without_duplicates(env, admin, monkeypatch):
     _settings_update(env, queue_depth=4)
     _play(env, playlist["id"], "now")
     queued = _queue_track_ids(env)
-    assert queued == [t["id"] for t in reversed(tracks)]
+    assert sorted(queued) == sorted(t["id"] for t in tracks)
     played = [play_next(env)["track"]["id"] for _ in range(4)]
     assert sorted(played) == sorted(t["id"] for t in tracks)
     assert len(set(played)) == 4
@@ -865,7 +868,7 @@ def test_shuffle_toggle_mid_pass_keeps_progress(env, admin, monkeypatch):
     )
     assert changed.status_code == 200
     assert changed.json()["application"] == "applied"
-    assert _queue_track_ids(env) == list(reversed(remaining))
+    assert sorted(_queue_track_ids(env)) == sorted(remaining)
 
     env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"shuffle": False})
     assert _queue_track_ids(env) == remaining
