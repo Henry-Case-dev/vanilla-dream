@@ -41,12 +41,13 @@ after the checks.
 | Backup | daily timer, restorable SQLite snapshot, retention 7 |
 | Adminbot | `admin_bot.service` active, `healthz` ok, before and after every deploy |
 
-## 1.4.0 candidate evidence (2026-11-30)
+## 1.4.0 release evidence (2026-12-01)
 
-Candidate: working tree on top of commit `43e161c`, `VERSION` 1.4.0. It is **not
-yet committed or deployed**; production remains on the previously deployed 1.3.0
-release line. The real isolated stand run and the production deploy are pending
-DevOps and are not claimed here.
+Released and deployed: commit `1ec03cb87f9d14a22d048c7da88fa03be52e07cb`,
+`VERSION` 1.4.0, on top of `0765f9a`/`a460432`/`f96a35b`. Production runs this
+commit with its own staged virtualenv; rollback builds and the exact smoke values
+are in [`release-1.4.0.md`](release-1.4.0.md). The table below is the local
+candidate verification that preceded the release.
 
 | Check | Command | Local result |
 | --- | --- | --- |
@@ -55,17 +56,13 @@ DevOps and are not claimed here.
 | Frontend browser | `cd frontend && npx playwright test` | **70 passed** (11 files, real Chromium against the mock server) |
 | Frontend types/build | `cd frontend && npx tsc --noEmit && npm run build` | clean |
 
-The isolated Liquidsoap + Icecast harness is updated for 1.4.0
-(`tests/e2e/stability05_cycles_flow.py` plus the shared `rng_runtime_flow.py`
-helpers). The real stand has not been run for this candidate yet, so no e2e pass
-count is recorded.
+The isolated Liquidsoap + Icecast stand was run against the deployed tree on the
+real engine: cycles **74/74** and QRNG **80/80** (154 PASS / 0 FAIL), including the
+real `on_track`/history for the QRNG pass and the play-now cold-start path.
 
 QRNG coverage: `backend/tests/test_randomness.py` covers RNG01–RNG14 (ANU → LfDR
 → local fallback, unbiased rejection sampling, one source per operation,
 quota/backoff and secret non-exposure). The ANU key is never returned by the API;
 the settings card shows only status and the last completed source.
-
-No production deployment identity exists for 1.4.0. Deployment evidence will be
-added only after the authorized release.
 
 Screenshots of the real product are in `docs/screenshots/`.
