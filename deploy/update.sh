@@ -52,10 +52,10 @@ rollback_engine_needed() {
 }
 
 frontend_artifact_ok() {
-  local artifact="$1"
+  local artifact="$1" listing
   [[ -n "$artifact" && -f "$artifact" && -s "$artifact" ]] || return 1
-  tar -tzf "$artifact" >/dev/null 2>&1 || return 1
-  tar -tzf "$artifact" 2>/dev/null | grep -qE '(^|/)index\.html$'
+  listing="$(tar -tzf "$artifact" 2>/dev/null)" || return 1
+  grep -qE '(^|/)index\.html$' <<<"$listing"
 }
 
 # The release being deployed must be executed with its own update script. The
@@ -266,7 +266,7 @@ backup_timer_ok() {
 }
 
 caddy_public_asset_ok() {
-  local base="${1:-}" authority sni index asset
+  local base="${1:-}" authority sni index asset matches
   [[ -n "$base" ]] || return 1
   authority="${base#*://}"
   authority="${authority%%/*}"
@@ -274,7 +274,10 @@ caddy_public_asset_ok() {
   sni="${authority%%:*}"
   index="$(curl -kfsSL --max-time 8 --resolve "${sni}:443:127.0.0.1" \
     "https://${authority}/" 2>/dev/null)" || return 1
-  asset="$(printf '%s' "$index" | grep -oE '/assets/[^"[:space:]]+\.(js|css)' | head -n1)"
+  # Capture the complete match list first; piping grep into head would make
+  # grep receive SIGPIPE when an index has many asset references (pipefail).
+  matches="$(printf '%s' "$index" | grep -oE '/assets/[^"[:space:]]+\.(js|css)' || true)"
+  asset="$(head -n1 <<<"$matches")"
   [[ -n "$asset" ]] || return 1
   curl -kfsSL --max-time 8 --resolve "${sni}:443:127.0.0.1" \
     "https://${authority}${asset}" >/dev/null 2>&1
@@ -421,8 +424,11 @@ stream_audio_state() {
   local output
   output="$(ffmpeg -hide_banner -v info -t 1 -i http://127.0.0.1:8101/radio.mp3 \
     -af volumedetect -f null - 2>&1)" || { echo unknown; return 0; }
-  local max
-  max="$(printf '%s\n' "$output" | sed -n 's/.*max_volume: \(-\{0,1\}[0-9.]*\) dB.*/\1/p' | head -n1)"
+  local max matches
+  # Capture all matching lines before selecting the first; piping sed into head
+  # would make sed receive SIGPIPE under pipefail if ffmpeg reports several.
+  matches="$(printf '%s\n' "$output" | sed -n 's/.*max_volume: \(-\{0,1\}[0-9.]*\) dB.*/\1/p')"
+  max="$(head -n1 <<<"$matches")"
   if [[ -z "$max" ]]; then
     echo unknown
   elif awk -v value="$max" 'BEGIN { exit !(value > -90.0) }'; then

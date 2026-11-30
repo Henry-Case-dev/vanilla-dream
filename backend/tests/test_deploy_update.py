@@ -66,6 +66,50 @@ def _staged_reexec_block() -> str:
     )
 
 
+def _function(name: str) -> str:
+    text = SCRIPT.read_text(encoding="utf-8")
+    match = re.search(
+        rf"^{re.escape(name)}\(\) \{{\n.*?\n\}}\n",
+        text,
+        flags=re.S | re.M,
+    )
+    assert match is not None, f"{name} not found"
+    return match.group(0)
+
+
+def _frontend_artifact_ok_function() -> str:
+    return _function("frontend_artifact_ok")
+
+
+def _unsafe_pipefail_consumers(text: str) -> list[str]:
+    """Return lines whose pipeline ends in an early-exit consumer.
+
+    ``head`` and ``grep -q`` close the pipe after the first match. If the
+    producer is unbounded (tar/grep/sed output), it can receive SIGPIPE and
+    ``pipefail`` turns the pipeline into a failure. Safe here-string uses such
+    as ``head -n1 <<<"$value"`` are not pipelines and are not reported.
+    """
+
+    hits: list[str] = []
+    logical = text.replace("\\\n", " ")
+    for number, line in enumerate(logical.splitlines(), 1):
+        code = line.split("#", 1)[0]
+        for segment in code.split("|")[1:]:
+            words = segment.strip().split()
+            if not words:
+                continue
+            if words[0] == "head":
+                hits.append(f"{number}: {line.strip()}")
+                break
+            if words[0] == "grep" and any(
+                word.startswith("-") and not word.startswith("--") and "q" in word
+                for word in words[1:]
+            ):
+                hits.append(f"{number}: {line.strip()}")
+                break
+    return hits
+
+
 def test_update_script_has_valid_bash_syntax():
     bash = _bash()
     if bash is None:
@@ -175,6 +219,182 @@ frontend_artifact_ok {_posix(bash, tmp_path / 'missing.tar.gz')!r} && exit 13 ||
 exit 0
 """
     result = subprocess.run([bash, "-s"], input=program, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_frontend_artifact_ok_under_pipefail(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    function = _frontend_artifact_ok_function()
+
+    def make_tar(name: str, member: str, extra: int = 0) -> Path:
+        path = tmp_path / name
+        with tarfile.open(path, "w:gz") as archive:
+            data = b"<html></html>"
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+            for index in range(extra):
+                filler = tarfile.TarInfo(f"assets/file-{index:05d}.js")
+                filler.size = 0
+                archive.addfile(filler, io.BytesIO(b""))
+        return path
+
+    # The top-level artifact deliberately has thousands of entries after
+    # index.html: the old `tar -tzf | grep -q` pipeline exits grep on the first
+    # match and tar receives SIGPIPE under pipefail.
+    top = make_tar("top.tar.gz", "index.html", extra=5000)
+    nested = make_tar("nested.tar.gz", "dist/index.html", extra=5000)
+    noindex = make_tar("noindex.tar.gz", "dist/app.js")
+    missing = tmp_path / "missing.tar.gz"
+    bad = tmp_path / "bad.tar.gz"
+    bad.write_bytes(b"not a tar")
+
+    program = "set -euo pipefail\n" + function + f"""
+frontend_artifact_ok {_posix(bash, top)!r} || {{ echo top-failed; exit 11; }}
+frontend_artifact_ok {_posix(bash, nested)!r} || {{ echo nested-failed; exit 12; }}
+frontend_artifact_ok {_posix(bash, noindex)!r} && {{ echo noindex-accepted; exit 13; }} || true
+frontend_artifact_ok {_posix(bash, missing)!r} && {{ echo missing-accepted; exit 14; }} || true
+frontend_artifact_ok {_posix(bash, bad)!r} && {{ echo bad-accepted; exit 15; }} || true
+exit 0
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_frontend_artifact_ok_has_no_early_exit_pipeline():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert not re.search(r"tar -tzf[^\n]*\|\s*grep -q", text)
+    assert not re.search(r"tar -tzf[^\n]*\|\s*head", text)
+    assert 'listing="$(tar -tzf "$artifact" 2>/dev/null)" || return 1' in text
+    assert "grep -qE '(^|/)index\\.html$' <<<\"$listing\"" in text
+
+
+def test_update_script_has_no_unbounded_pipefail_consumers():
+    hits = _unsafe_pipefail_consumers(SCRIPT.read_text(encoding="utf-8"))
+    assert not hits, "unsafe pipefail consumer(s): " + "; ".join(hits)
+
+
+def test_pipefail_guard_detects_old_forms():
+    sample = "\n".join(
+        [
+            "a | head -n1",
+            "b | grep -qE 'x'",
+            "c | grep -Eq 'x'",
+            'd | grep -v q',
+            'grep -qE "x" <<<"$value"',
+            "e | tail -n +2",
+        ]
+    )
+    hits = _unsafe_pipefail_consumers(sample)
+    assert len(hits) == 3, hits
+    assert not _unsafe_pipefail_consumers('grep -qE "x" <<<"$value"\n')
+
+
+def test_caddy_public_asset_ok_under_pipefail_many_matches(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    function = _function("caddy_public_asset_ok")
+    log = tmp_path / "curl.log"
+    program = "set -euo pipefail\n" + function + f"""
+curl() {{
+  local last
+  for last in "$@"; do :; done
+  if [[ "$last" == "https://example.com/" ]]; then
+    local i
+    for i in $(seq 1 20000); do
+      printf '<script src="/assets/app-%05d.js"></script>\\n' "$i"
+    done
+    return 0
+  fi
+  printf '%s\\n' "$*" >> {_posix(bash, log)!r}
+  return 0
+}}
+caddy_public_asset_ok "https://example.com"
+printf 'caddy-ok\\n'
+grep -F '/assets/app-00001.js' {_posix(bash, log)!r} >/dev/null
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "caddy-ok" in result.stdout
+
+
+def test_caddy_public_asset_ok_single_asset(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    function = _function("caddy_public_asset_ok")
+    log = tmp_path / "curl.log"
+    program = "set -euo pipefail\n" + function + f"""
+curl() {{
+  local last
+  for last in "$@"; do :; done
+  if [[ "$last" == "https://example.com/" ]]; then
+    printf '<script src="/assets/app.js"></script>\\n'
+    return 0
+  fi
+  printf '%s\\n' "$*" >> {_posix(bash, log)!r}
+  return 0
+}}
+caddy_public_asset_ok "https://example.com"
+grep -F '/assets/app.js' {_posix(bash, log)!r} >/dev/null
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_stream_audio_state_under_pipefail_many_volume_lines():
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    function = _function("stream_audio_state")
+    program = "set -euo pipefail\n" + function + """
+ffmpeg() {
+  printf 'max_volume: -1.0 dB\\n' >&2
+  local i
+  for i in $(seq 1 20000); do
+    printf 'max_volume: -2.0 dB\\n' >&2
+  done
+  return 0
+}
+result="$(stream_audio_state)"
+[[ "$result" == "yes" ]] || { echo "expected yes, got $result" >&2; exit 11; }
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_stream_audio_state_single_line_semantics():
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    function = _function("stream_audio_state")
+    program = "set -euo pipefail\n" + function + """
+ffmpeg() {
+  case "${FFMPEG_MODE:-yes}" in
+    yes) printf 'max_volume: -1.0 dB\\n' >&2 ;;
+    no) printf 'max_volume: -120.0 dB\\n' >&2 ;;
+    none) : ;;
+  esac
+  return 0
+}
+FFMPEG_MODE=yes; [[ "$(stream_audio_state)" == "yes" ]] || exit 11
+FFMPEG_MODE=no; [[ "$(stream_audio_state)" == "no" ]] || exit 12
+FFMPEG_MODE=none; [[ "$(stream_audio_state)" == "unknown" ]] || exit 13
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
