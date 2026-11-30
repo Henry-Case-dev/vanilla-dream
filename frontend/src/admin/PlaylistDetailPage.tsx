@@ -4,11 +4,13 @@ import {
   ChevronLeft,
   Download,
   GripVertical,
+  Hourglass,
   ImageOff,
   MoreHorizontal,
   Pencil,
   Play,
   Plus,
+  Radio,
   Repeat,
   Repeat1,
   RotateCw,
@@ -39,6 +41,7 @@ import { InlineError } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useResource } from '../lib/hooks';
 import { useLive, effectiveControl } from '../lib/live';
+import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { api, errorMessage } from '../lib/api';
@@ -72,6 +75,7 @@ export function PlaylistDetailPage() {
   const state = effectiveControl(control, now);
   const [ordered, setOrdered] = useState<Track[]>([]);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const actionBusyRef = useRef<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -123,10 +127,21 @@ export function PlaylistDetailPage() {
     }
     const startedAt = now?.track?.startedAt ?? null;
     if (
-      startedAt &&
-      startedAt !== switching.startedAt &&
       state?.effectiveSource?.playlistId === switching.playlistId &&
-      now?.station.status === 'on_air'
+      now?.station.status === 'on_air' &&
+      startedAt &&
+      startedAt !== switching.startedAt
+    ) {
+      setSwitching(null);
+      return;
+    }
+    // Источник уже применён, а ждать смену композиции нечего: техническая
+    // тишина или запуск без текущего трека. «Ожидает эфира» не должно
+    // залипать до первого старта трека.
+    if (
+      state?.effectiveSource?.playlistId === switching.playlistId &&
+      now?.station.status !== 'off' &&
+      (!now?.track || now?.station.status === 'no_music')
     ) {
       setSwitching(null);
     }
@@ -136,6 +151,7 @@ export function PlaylistDetailPage() {
     state?.effectiveSource?.playlistId,
     now?.station.status,
     now?.track?.startedAt,
+    now?.track?.id,
   ]);
 
   useEffect(() => {
@@ -170,7 +186,10 @@ export function PlaylistDetailPage() {
 
   const switchPlaylist = async (mode: 'now' | 'next', restart = false) => {
     if (!playlist || playlist.trackCount === 0) return;
-    setActionBusy(mode === 'now' ? 'play' : 'next');
+    // Повторное нажатие до перерисовки не должно отправить вторую команду.
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = mode === 'now' ? 'play' : 'next';
+    setActionBusy(actionBusyRef.current);
     try {
       const result = await api.admin.playlists.play(playlist.id, mode, restart);
       reloadLive();
@@ -192,7 +211,11 @@ export function PlaylistDetailPage() {
       refresh();
     } catch (caught) {
       toast.notify('error', errorMessage(caught));
+      // Команда могла быть применена частично: возвращаем подтверждённое
+      // состояние сервера, а не остаёмся на локальном предположении.
+      reloadLive();
     } finally {
+      actionBusyRef.current = null;
       setActionBusy(null);
     }
   };
@@ -430,24 +453,72 @@ export function PlaylistDetailPage() {
 
   const isSystem = playlist.system;
   const isEmpty = playlist.trackCount === 0;
-  const playDisabled = isEmpty;
   const tracksTotal = detail.data?.tracksTotal ?? ordered.length;
   const limited = tracksTotal > ordered.length;
   const canReorder = !isSystem && !savingOrder && !limited;
-  const isActive =
-    state?.effectiveSource?.playlistId === playlist.id &&
-    state?.desired === 'playing' &&
-    state?.status !== 'off' &&
-    switching?.playlistId !== playlist.id;
-  const isSelected =
-    state?.mode === 'playlist' &&
-    (state.selectedPlaylistId === playlist.id || state.programPlaylistId === playlist.id);
-  const isPending = state?.pendingSource?.playlistId === playlist.id;
+  const pendingSourceSelected = state?.pendingSource?.playlistId === playlist.id;
   const pendingName =
     (state?.pendingSource
       ? settingsStore.playlists?.find((item) => item.id === state.pendingSource?.playlistId)?.name
       : null) ?? playlist.name;
   const switchBusy = switching?.playlistId === playlist.id;
+  // Одно состояние для маркера и основной кнопки: эффективный программный
+  // источник, ожидающий источник и подтверждённое желаемое состояние станции.
+  const air = playlistAirState({
+    playlistId: playlist.id,
+    state,
+    now,
+    awaiting: switchBusy,
+  });
+  const marker = playlistAirMarker(air);
+  const isLive = air === 'live';
+  const isPending = air === 'pending';
+  const isStarting = air === 'starting' || air === 'reconnecting';
+  const isAwaiting = isPending || isStarting;
+  const isError = air === 'error';
+  const isResume = air === 'resume';
+  const playDisabled = isEmpty || isLive || isAwaiting || !state;
+  const playIcon = isLive ? Radio : isAwaiting ? Hourglass : Play;
+  const playLabel = isLive
+    ? 'В эфире'
+    : isAwaiting
+      ? 'Ожидает эфира'
+      : isResume
+        ? 'Запустить эфир'
+        : 'В эфир';
+  const playVariant = isLive ? 'success' : isAwaiting ? 'secondary' : 'primary';
+  const playClass = [
+    'playlist-air-btn',
+    isLive ? 'is-live' : '',
+    isAwaiting ? 'is-awaiting' : '',
+    isError ? 'is-error' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const markerClass = isLive
+    ? 'playlist-live-marker'
+    : isPending || isStarting
+      ? 'playlist-awaiting-marker'
+      : isError
+        ? 'playlist-error-marker'
+        : 'playlist-selected-marker';
+  const playTitle = isEmpty
+    ? 'В плейлисте нет доступных треков'
+    : isLive
+      ? 'Плейлист уже в эфире'
+      : isPending
+        ? 'Переключение уже запрошено — дождитесь подтверждения эфира'
+        : air === 'starting'
+          ? 'Эфир запускается — дождитесь подтверждения'
+          : air === 'reconnecting'
+            ? 'Поток переподключается — дождитесь подтверждения'
+            : isError
+              ? 'Восстановить эфир на этом плейлисте'
+              : isResume
+                ? 'Запустить эфир с выбранного плейлиста'
+                : !state
+                  ? 'Состояние эфира ещё не получено'
+                  : 'Запустить плейлист в эфир';
 
   const openPlaylistExport = () => {
     const sizeKnown = ordered.every((track) => track.size !== null);
@@ -491,13 +562,7 @@ export function PlaylistDetailPage() {
           <div className="playlist-head__eyebrow">
             <span className="eyebrow">Плейлист</span>
             {isSystem && <span className="playlist-system-label">Системный плейлист</span>}
-            {isActive && <span className="playlist-live-marker">Сейчас в эфире</span>}
-            {!isActive && isPending && (
-              <span className="playlist-awaiting-marker">Ожидает переключения</span>
-            )}
-            {!isActive && !isPending && isSelected && (
-              <span className="playlist-selected-marker">Выбран</span>
-            )}
+            {marker && <span className={markerClass}>{marker}</span>}
           </div>
           <h1 className="playlist-head__name">{playlist.name}</h1>
           <p className="playlist-head__desc">{playlist.description || 'Без описания'}</p>
@@ -518,14 +583,15 @@ export function PlaylistDetailPage() {
 
           <div className="playlist-head__actions">
             <Button
-              variant="primary"
-              icon={Play}
+              variant={playVariant}
+              icon={playIcon}
+              className={playClass}
               onClick={() => void playInAir()}
               loading={actionBusy === 'play'}
               disabled={playDisabled}
-              title={isEmpty ? 'В плейлисте нет доступных треков' : 'Запустить плейлист в эфир'}
+              title={playTitle}
             >
-              В эфир
+              {playLabel}
             </Button>
             <MenuButton
               label="Варианты запуска плейлиста"
@@ -533,6 +599,7 @@ export function PlaylistDetailPage() {
                 {
                   label: 'После текущего трека',
                   onSelect: () => void switchPlaylist('next'),
+                  disabled: isAwaiting,
                 },
                 {
                   label: 'Начать сначала',
@@ -621,7 +688,7 @@ export function PlaylistDetailPage() {
               После текущего трека: {switching.name}
             </p>
           )}
-          {!switchBusy && isPending && (
+          {!switchBusy && pendingSourceSelected && (
             <p className="playlist-switch-note" role="status">
               После текущего трека: {pendingName}
             </p>

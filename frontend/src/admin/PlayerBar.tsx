@@ -164,6 +164,14 @@ export function PlayerBar() {
 
   const airDisabled = busy !== null;
   const playTargetName = program?.name ?? null;
+  // Пропуск реально возможен только для подтверждённого текущего трека:
+  // желаемое состояние «playing» само по себе ещё не доказывает вещание.
+  const canSkip = desired === 'playing' && station?.status === 'on_air';
+  const skipLabel = !canSkip
+    ? desired === 'playing'
+      ? 'Эфир ещё не подтверждён'
+      : 'Сначала запустите эфир'
+    : 'Пропустить трек для всех слушателей';
 
   return (
     <footer className="player-bar" aria-label="Панель прослушивания и управления эфиром">
@@ -218,9 +226,9 @@ export function PlayerBar() {
           />
           <IconButton
             icon={SkipForward}
-            label={desired === 'playing' ? 'Пропустить трек для всех слушателей' : 'Сначала запустите эфир'}
-            title={desired === 'playing' ? 'Пропустить текущий трек для всех слушателей' : 'Сначала запустите эфир'}
-            disabled={desired !== 'playing' || airDisabled}
+            label={skipLabel}
+            title={skipLabel}
+            disabled={!canSkip || airDisabled}
             onClick={() => void run('skip', api.admin.station.skip, 'Пропуск передан движку')}
           />
         </div>
@@ -285,6 +293,7 @@ export function PlayerBar() {
                 ? 'Сначала запустите эфир'
                 : 'Перезапустить движок для всех слушателей. Эфир прервётся на несколько секунд.'
             }
+            loading={busy === 'restart'}
             disabled={desired === 'stopped' || airDisabled}
             onClick={() => setRestartOpen(true)}
           />
