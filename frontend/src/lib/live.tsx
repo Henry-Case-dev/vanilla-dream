@@ -29,6 +29,38 @@ export function isStaleHttp(currentRevision: number, incomingRevision: number): 
   return incomingRevision < currentRevision;
 }
 
+export interface SnapshotStamp {
+  revision: number;
+  serverTime: string | null;
+}
+
+function serverTimeMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Отбрасывает снимок старого поколения данных.
+ *
+ * Одной ревизии недостаточно: после восстановления резервной копии сервер
+ * продолжает с меньшим номером ревизии, и все новые снимки навсегда выглядели
+ * бы устаревшими. Время сервера упорядочивает поколения: более новое время
+ * принимается и сбрасывает базовую ревизию, а более старое — это действительно
+ * устаревший ответ (например, HTTP, пришедший после свежего SSE).
+ */
+export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp): boolean {
+  const currentTime = serverTimeMs(current.serverTime);
+  const incomingTime = serverTimeMs(incoming.serverTime);
+  if (currentTime !== null && incomingTime !== null) {
+    if (incomingTime < currentTime) return true;
+    if (incomingTime > currentTime) return false;
+    return incoming.revision < current.revision;
+  }
+  // Старый backend без server_time: прежняя защита по ревизии.
+  return incoming.revision < current.revision;
+}
+
 /** Единый источник текущего эфира и состояния управления. */
 export function LiveProvider({ children }: { children: ReactNode }) {
   const { state: authState } = useAuth();
@@ -40,43 +72,71 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const [feed, setFeed] = useState<FeedState>('connecting');
   const disposed = useRef(false);
   const revisionRef = useRef(0);
+  const serverTimeRef = useRef<string | null>(null);
+  const generationRef = useRef(0);
   const controlRef = useRef<StationState | null>(null);
   const mountedControlRequest = useRef(0);
 
-  const applyNow = useCallback((raw: unknown, source: 'sse' | 'http') => {
-    const parsed = normalizeNowPlaying(raw);
-    if (source === 'http' && isStaleHttp(revisionRef.current, parsed.station.revision)) {
-      return;
+  const applySnapshot = useCallback((parsed: NowPlaying): boolean => {
+    if (
+      isStaleSnapshot(
+        { revision: revisionRef.current, serverTime: serverTimeRef.current },
+        { revision: parsed.station.revision, serverTime: parsed.serverTime },
+      )
+    ) {
+      return false;
     }
-    revisionRef.current = Math.max(revisionRef.current, parsed.station.revision);
+    const currentTime = serverTimeMs(serverTimeRef.current);
+    const incomingTime = serverTimeMs(parsed.serverTime);
+    if (
+      currentTime !== null &&
+      incomingTime !== null &&
+      incomingTime > currentTime &&
+      parsed.station.revision < revisionRef.current
+    ) {
+      // Новое поколение данных (восстановление БД с меньшей ревизией):
+      // сбрасываем базовую ревизию и отбрасываем незавершённые admin-запросы
+      // прошлого поколения. Намерение слушать живёт отдельно и не сбрасывается.
+      generationRef.current += 1;
+      controlRef.current = null;
+    }
+    revisionRef.current = parsed.station.revision;
+    serverTimeRef.current = parsed.serverTime;
     setNow(parsed);
     setError(null);
     setLoading(false);
+    return true;
   }, []);
+
+  const applyNow = useCallback(
+    (raw: unknown) => {
+      applySnapshot(normalizeNowPlaying(raw));
+    },
+    [applySnapshot],
+  );
 
   const loadOnce = useCallback(async () => {
     try {
       const data = await api.public.nowPlaying();
       if (disposed.current) return;
       // api returns already-normalized data; the raw route is only used by SSE.
-      if (isStaleHttp(revisionRef.current, data.station.revision)) return;
-      revisionRef.current = Math.max(revisionRef.current, data.station.revision);
-      setNow(data);
-      setError(null);
-      setLoading(false);
+      applySnapshot(data);
     } catch (caught) {
       if (disposed.current) return;
       setError((previous) => previous ?? errorMessage(caught));
       setLoading(false);
     }
-  }, []);
+  }, [applySnapshot]);
 
   const reloadControl = useCallback(async () => {
     if (authState !== 'authenticated') return;
     const requestId = ++mountedControlRequest.current;
+    const requestGeneration = generationRef.current;
     try {
       const next = await api.admin.station.state();
       if (disposed.current || requestId !== mountedControlRequest.current) return;
+      // Ответ, начатый до смены поколения, относится к устаревшему снимку.
+      if (requestGeneration !== generationRef.current) return;
       if (isStaleHttp(revisionRef.current, next.revision)) return;
       revisionRef.current = Math.max(revisionRef.current, next.revision);
       controlRef.current = next;
@@ -84,6 +144,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       setControlError(null);
     } catch (caught) {
       if (disposed.current || requestId !== mountedControlRequest.current) return;
+      if (requestGeneration !== generationRef.current) return;
       if (caught instanceof ApiError && caught.status === 404) {
         // Старый backend без state endpoint: работаем по публичному station.
         setControl(null);
@@ -137,7 +198,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       next.onmessage = (event) => {
         if (!event.data || disposed.current) return;
         try {
-          applyNow(JSON.parse(event.data) as unknown, 'sse');
+          applyNow(JSON.parse(event.data) as unknown);
           setFeed('live');
           stopPolling();
         } catch {

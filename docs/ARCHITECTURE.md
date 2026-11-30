@@ -24,11 +24,14 @@ decides *how* it is decoded and encoded. Every listener receives the same stream
 
 | Component | Responsibility |
 | --- | --- |
-| `backend/app/queue_engine.py` | source resolution (override → schedule → rotation → default playlist → all library), shuffle cycles, repeat modes, manual positions, generation of the next positions, playlist rotation (sequential / by-count / random) with persisted counters, engine queue file and per-position symlinks |
+| `backend/app/queue_engine.py` | source resolution (override → schedule → rotation → default playlist → all library), actual/planned pass model, repeat modes, manual positions, generation and confirmation of the prepared window, playlist rotation (sequential / by-count / random) with persisted counters, pass remainder, engine queue file and per-position symlinks |
+| `backend/app/randomness.py` | one-shot ANU/LfDR buffers and the ANU → LfDR → local shuffle chain, quota/backoff, safe ANU status |
 | `backend/app/scheduler.py` | weekly rules in the station timezone, overnight windows, priorities, overrides with expiry |
-| `backend/app/station.py` | desired state vs unit state vs stream availability, allow-listed systemctl calls |
-| `backend/app/media.py` | streaming upload, SHA-256 dedupe, Mutagen tags, cover extraction, safe delete |
-| `backend/app/liquidsoap.py` | engine queue file + `vd_sync` command, skip, honest error reporting |
+| `backend/app/station.py` | desired state vs unit state vs stream availability, duration snapshot of the running instance, allow-listed systemctl calls and bounded recovery |
+| `backend/app/media.py` | streaming upload, SHA-256 dedupe, Mutagen tags, cover extraction, concrete file-version holds, safe delete |
+| `backend/app/uploads.py` | two-phase import, duplicate decisions, replace and batch membership changes |
+| `backend/app/exports.py` | per-job archives, independent download leases, versioned snapshots, honest missing-item reporting |
+| `backend/app/liquidsoap.py` | engine queue file + `vd_sync` command, full/partial ACK parsing, skip, honest error reporting |
 | `backend/app/icecast.py` | listener/bitrate statistics, `stats_unavailable` when Icecast cannot answer |
 | `radio/liquidsoap.liq` | playback, MP3 encoding, track-start reporting, silence fallback |
 
@@ -48,6 +51,28 @@ computed on every read:
 
 A rule can never start a station the owner stopped.
 
+## Queue contract (1.4.0)
+
+Three facts stay separate and are never substituted for each other:
+
+1. **Intention** — `desired_state`, the permanent source and the logically
+   calculated queue live in SQLite.
+2. **Applied** — the ordered prepared window the engine has confirmed, with each
+   position id, track id, audio version and engine instance. `applied` is only
+   reported after a full ACK for exactly that window.
+3. **Actual** — the instance that really started, identified by the position id
+   and file version reported through `on_track`.
+
+`sync_engine` takes the snapshot and writes the engine file under the queue lock,
+performs the socket call outside every lock and transaction, then re-acquires the
+lock and rejects the result if the revision, engine instance or prepared signature
+changed meanwhile. A full ACK applies the window; a partial ACK keeps the user's
+intention, never clears a working queue, and is retried. An unchanged confirmed
+signature is not sent to `set_queue` again regardless of elapsed time. Callback
+correlation records which position/version was handed to the engine, so a late
+event from another instance, order or file version cannot rewrite the current
+track or duplicate history.
+
 ## Queue positions
 
 Each generated position is a row in `queue_positions` with a stable UUID. Before a
@@ -57,8 +82,10 @@ path into `engine-queue.txt`; Liquidsoap plays the symlink and reports the exact
 `filename` back through `on_track`. "Current track" is therefore an observed fact,
 not an estimate, and it survives renames inside the music directory. (The
 `annotate:` request protocol cannot be used: Liquidsoap 2.2.4 rejects it for a
-non-root user.) Positions the engine has already received (`prepared`) cannot be
-reordered in the UI; only `pending` positions can.
+non-root user.) Future positions, including ones already prepared by the engine,
+are editable; only the running instance is not. A position removed from the
+desired queue is released separately from the actual engine instance, so an
+already started track is not reported as nonexistent.
 
 ## Station modes (1.2.0)
 
@@ -83,20 +110,61 @@ reports an unplayable request as prepared.
 ## Cycles, shuffle and repeat
 
 Each source keeps its cycle in `settings` (`_cycle:<source key>`): the ordered
-track ids of the pass, the not-yet-played remainder, the cycle number, the last
-track of the previous pass and the Repeat One target. A pass is never restarted
-by a settings change: enabling shuffle reorders the remainder, disabling restores
-the saved order of the remainder, `all → none` only drops positions of a future
-pass, and Repeat One keeps the ordinary progress. `shuffle` and `repeat_mode` are
-plain playlist columns and the only source of truth for the playlist page, the
-player bar and the playlist cards.
+track ids of the actual pass, the not-yet-started remainder, the cycle number,
+started ids, explicit exclusions and the Repeat One target. The actual pass and
+the planned next pass are distinct: planning the next pass does not close the
+current one, and a prepared next pass is never presented as already playing.
+Already started tracks never return to the same pass. A repeated file version
+under the same track id is the same composition; a confirmed independent copy is
+a different one.
 
-Membership changes use the same cycle: new tracks join the remaining part of the
-current pass (appended in saved order, or mixed into the unplanned remainder when
-shuffle is on); already played tracks never return, and a request that adds no new
+Membership changes join the unstarted part of the actual pass (appended in saved
+order, or mixed into the unplanned remainder when shuffle is on). A batch upload
+accumulates completed additions and reconciles them in one queue application, so
+the number of syncs and QRNG operations does not grow with the file count; each
+file is still visible as soon as it is committed. A request that adds no new
 track does not rebuild or sync anything. An empty active source resumes with the
 first available track; an exhausted `repeat=none` source plays only newly added
 tracks and then goes silent again.
+
+Rotation counts planned positions against its quota but advances the cursor only
+on a confirmed start, so prefetch cannot exceed the quota and a cancelled future
+position does not consume it. `shuffle` and `repeat_mode` are plain playlist
+columns and the only source of truth for the playlist page, the player bar and
+the playlist cards. Enabling shuffle reorders the unplanned remainder, disabling
+restores the saved order, `all → none` only drops positions of a future pass, and
+Repeat One keeps the ordinary progress. There is no anti-repeat swap between
+passes: a uniform permutation may legitimately repeat the previous last track.
+
+The pass remainder (`GET /api/admin/queue/remainder`, also embedded in the queue
+snapshot) is a read-only projection of unstarted automatic positions. It excludes
+visible queue rows, manual inserts and the planned next pass, and never shuffles
+or consumes entropy.
+
+## Quantum randomness (1.4.0)
+
+The existing shuffle uses one chain: ANU (valid key and reachable) → LfDR → local
+OS PRNG. It is not a new mode; a saved Shuffle Off stays off. Each source owns a
+small independent one-shot buffer; bytes are removed atomically by exactly one
+operation and are never reused, logged, stored in SQLite or mixed with another
+source. One shuffle operation is pinned to one source: if that source fails
+mid-operation, the partial result is discarded and the permutation restarts from
+the original list on the next source. ANU has a persisted monthly request quota;
+401/403, 429 and timeouts use bounded backoff and a circuit breaker without
+permanently pinning a fallback.
+
+`randomness.shuffle_many` implements Fisher–Yates with unbiased rejection
+sampling directly over the bytes; the data is never used as a seed. It is called
+for every real track permutation (new pass, repeat, replenishment, enabling
+shuffle, one-off «Перемешать», initial Repeat One with shuffle, rotation and
+schedule sources). Shuffle Off and read-only API calls consume no entropy.
+
+The ANU key is stored server-side and is never returned by
+`GET /api/admin/settings/qrng` or any public response. The settings card only
+exposes configured/state, quota, last completed source and a bounded error
+category. `PUT/DELETE /api/admin/settings/anu` and
+`POST /api/admin/settings/anu/check` require admin auth and CSRF; an empty field
+keeps the saved key, an explicit disable clears it and its buffer.
 
 ## Sources and the system playlist
 
@@ -124,8 +192,13 @@ removing music is done in the library, which immediately updates the playlist.
 ## Media pipeline (1.1.0)
 
 Upload is two-phase. A received file is streamed to `music/.pending/`, probed with
-Mutagen and hashed; if it matches nothing it is stored as `music/<track_id><ext>`
-and inserted. If it matches an existing record by content (same SHA-256) or by
+Mutagen, decoded end-to-end with `ffmpeg` and hashed; if it matches nothing it is
+stored as `music/<track_id><ext>` and inserted. Validation is real decoding, not
+only headers: a file whose tags parse but whose audio stream does not decode is
+rejected (422 `corrupt_audio`), a missing decoder fails closed (503) instead of
+accepting the file, and a replacement validates the exact staged bytes before the
+old file can be displaced. Decodes run outside SQLite write transactions, at most
+two at a time. If it matches an existing record by content (same SHA-256) or by
 normalised tags (title+artist, album equal or differing), the file stays pending
 with its own id until the owner decides «Сохранить копию» or «Пропустить». A
 pending file is invisible to the library, the system playlist, the queue and the
@@ -144,14 +217,61 @@ selection or the whole library becomes a `ZIP_STORED` archive under
 `playlist.m3u8`. One archive runs at a time, memory stays bounded, free space is
 checked before starting, and archives expire automatically.
 
+A concrete file version is protected by a `file_holds` row (or a per-download
+lease) from selection until the response ends, cancellation or failure. Cleanup
+of retained files, replacements and deletes checks those holds and the engine's
+confirmed release, not the current symlink. Each export job counts active
+transfers independently (`active_downloads`); finishing one does not free
+another, and the TTL applies to an idle finished archive. A snapshot fixes the
+composition, audio versions, metadata and covers at creation time, so a later
+replace or delete does not change an existing job. Missing items are reported as
+a count plus a list instead of a silently incomplete archive.
+
+The running instance keeps the duration captured in `playback_state.duration`
+when it started. Replacing a 5-minute file with a 2-minute file does not make the
+current instance look finished; catalog duration, future positions and downloads
+use the new version.
+
 ## Failure behaviour
 
 - Backend down: Liquidsoap keeps playing the prepared requests. On the next start
-  the backend resets prepared positions to `pending`, re-reads the playback state
-  and history, and warns when the stored track disagrees with the Icecast title.
-- Engine down: the mount disappears, the API still works and reports
-  `reconnecting`/`error`; the owner can restart from the panel.
+  the backend re-reads the engine instance and playback state, reconciles the
+  prepared window and history, and warns when the stored track disagrees with the
+  Icecast title. A healthy engine is not restarted for a backend-only restart.
+- Engine down or hung: the mount disappears or goes stale, the API still works and
+  reports `reconnecting`/`error`. Queue reconciliation runs first; a controlled
+  restart is bounded, requires a real engine change/suspicion and never loops. A
+  station the owner stopped, or an empty source, is not restarted.
 - Empty library or queue: the mount stays alive with technical silence and the
   station reports `no_music`.
 - Icecast statistics unavailable: the API reports `stats_available: false`
   instead of fake zeros.
+- A present mount and fresh metadata are not proof of sound; the backend checks
+  actual audio and reports technical silence honestly.
+
+## Deployment (1.4.0)
+
+`deploy/update.sh` stages and verifies the release before switching. Each release
+gets its own virtualenv under `venvs/<sha>` and its own `releases/<sha>` tree; the
+previous frontend build is backed up and restored on rollback instead of being
+overwritten without recovery.
+The API is stopped only for the coherent switch, then health-checked. Liquidsoap
+is restarted only when the station was active and the engine script or unit
+actually changed; frontend-only and backend-only releases leave it alone, and a
+stopped station stays stopped. On a failed health check the script restores the
+previous release, venv, frontend build and configuration, then verifies the API
+and (only if it was touched) the engine. The database is never restored
+automatically; migrations are additive and idempotent, so new uploads and edits
+are not lost by a rollback.
+
+`deploy/deploy.ps1` does not run the installed `current/deploy/update.sh`: it
+fetches the selected commit into `releases/<sha>`, verifies that `HEAD` and
+`deploy/update.sh` belong to that commit, and executes that release's own script.
+`update.sh` re-execs into the staged script before doing any work and
+`install.sh` checks the staged identity before installing; both refuse a staged
+SHA mismatch, so an old installed copy cannot silently run old logic.
+
+State is private by default: the state directory is `0750`, the SQLite database
+and its `-wal`/`-shm` files are `0600 vdradio:vdradio` (enforced idempotently at
+open and by install/update), and the API and backup units run with `UMask=0077`
+because the settings table holds the provider key.

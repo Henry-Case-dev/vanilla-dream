@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""VD-RADIO-STABILITY-05: deterministic provider snapshot to real playback.
+"""VD-RADIO-STABILITY-05: per-source QRNG buffers to real playback.
 
-This flow is intended for the isolated stand created by ``harness_setup.sh``.
-The stand's loopback-only provider returns an all-zero completed snapshot.  A
-warm-up operation causes the backend refresh worker to consume that snapshot;
-the target operation then uses the existing admin queue-shuffle endpoint.  With
-six future positions, all-zero Fisher-Yates bytes produce
-``[2, 3, 4, 5, 6, 1]``. The flow verifies that exact order in real Liquidsoap
-``on_track`` history, not only in the queue response.
+Intended for the isolated stand created by ``harness_setup.sh``.  The loopback
+provider serves two independent deterministic streams:
+
+* LfDR via ``VD_LFDR_API_URL`` (``/qrng_api/qrng``)
+* ANU via ``VD_ANU_API_URL`` (``/anu``, key checked by the provider)
+
+The backend now issues bytes from one consume-once buffer per source.  This flow
+reads ``served`` (provider) and ``buffered_bytes`` (backend status) to reconstruct
+the exact stream offset of every shuffle, then verifies the resulting queue order
+against a mirrored Fisher-Yates.  Reusing already consumed bytes would produce a
+different order and fail.
 
     python tests/e2e/rng_runtime_flow.py --base http://127.0.0.1:18080 \
         --password e2e-owner-password --fixtures /srv/vdr-e2e/fixtures
 
-The flow always removes only its own playlist and tracks reconciled from its
-unique upload batch. It does not reset the isolated stand or touch production.
+The flow always removes only its own playlists and the tracks it created in this
+run.  It never resets the stand and never touches production.
 """
 
 from __future__ import annotations
@@ -35,8 +39,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+try:  # The provider module lives next to this flow.
+    from rng_provider import stream_bytes
+except ImportError:  # pragma: no cover - only when run from another directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from rng_provider import stream_bytes  # type: ignore[no-redef]
+
 
 RESULTS: list[tuple[str, bool, str]] = []
+ANU_GOOD_KEY = "e2e-anu-good"
+ANU_REPLACEMENT_KEY = "e2e-anu-good-2"
+ANU_BAD_KEY = "e2e-anu-bad"
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -146,8 +159,6 @@ class Client:
         worker.join(max(0.0, deadline - time.monotonic()))
         if worker.is_alive():
             # Shutting down the socket interrupts stalled writes and reads.
-            # The daemon worker also keeps the caller bounded if name resolution
-            # or connect itself has not returned yet.
             if response_socket is not None:
                 try:
                     response_socket.shutdown(socket.SHUT_RDWR)
@@ -268,6 +279,11 @@ class Client:
             time.sleep(min(interval, remaining))
 
 
+# ---------------------------------------------------------------------------
+# Provider / backend status helpers
+# ---------------------------------------------------------------------------
+
+
 def provider_status(api: Client, path: str, deadline: float | None = None) -> dict:
     status, payload = api.json("GET", path, timeout=2.0, deadline=deadline)
     if status != 200 or not isinstance(payload, dict):
@@ -275,9 +291,68 @@ def provider_status(api: Client, path: str, deadline: float | None = None) -> di
     return payload
 
 
+def provider_source(
+    api: Client, path: str, source: str, deadline: float | None = None
+) -> dict:
+    payload = provider_status(api, path, deadline)
+    entry = (payload.get("sources") or {}).get(source)
+    if not isinstance(entry, dict):
+        raise RuntimeError(f"provider exposed no {source} counters: {payload}")
+    return entry
+
+
+def qrng_status(api: Client, deadline: float | None = None) -> dict:
+    status, payload = api.json(
+        "GET", "/api/admin/settings/qrng", timeout=5.0, deadline=deadline
+    )
+    if status != 200 or not isinstance(payload, dict):
+        raise RuntimeError(f"qrng status failed: {status} {payload}")
+    return payload
+
+
+def source_consumed(
+    api: Client, provider_path: str, source: str, deadline: float | None = None
+) -> int:
+    """Bytes already issued to the backend for ``source`` (served - buffered).
+
+    The provider halves are read around the backend read; a background refill can
+    append bytes but never changes the consumed prefix, so requiring equal
+    ``served`` on both sides makes the subtraction race-free.
+    """
+
+    last = None
+    for _ in range(60):
+        first = provider_source(api, provider_path, source, deadline)
+        qrng_first = qrng_status(api, deadline)
+        second = provider_source(api, provider_path, source, deadline)
+        qrng_second = qrng_status(api, deadline)
+        served = int(second.get("served") or 0)
+        buffered = int(
+            ((qrng_second.get("sources") or {}).get(source) or {}).get(
+                "buffered_bytes"
+            )
+            or 0
+        )
+        buffered_first = int(
+            ((qrng_first.get("sources") or {}).get(source) or {}).get(
+                "buffered_bytes"
+            )
+            or 0
+        )
+        if (
+            int(first.get("served") or 0) == served
+            and buffered_first == buffered
+            and served >= buffered
+        ):
+            return served - buffered
+        last = (int(first.get("served") or 0), served, buffered_first, buffered)
+        time.sleep(0.1)
+    raise RuntimeError(f"provider/buffer counters never stabilised for {source}: {last}")
+
+
 def set_local_fallback_probe(api: Client, path: str, enabled: bool) -> dict:
     value = "1" if enabled else "0"
-    status, payload = api.json("GET", f"{path}?enabled={value}", timeout=2.0)
+    status, payload = api.json("GET", f"{path}?enabled={value}", timeout=3.0)
     if status != 200 or not isinstance(payload, dict):
         raise RuntimeError(f"local fallback probe toggle failed: {status} {payload}")
     if payload.get("fallback_probe_active") is not enabled:
@@ -290,6 +365,22 @@ def now_playing(api: Client, deadline: float | None = None) -> dict | None:
         "GET", "/api/public/now-playing", timeout=5.0, deadline=deadline
     )
     return payload if status == 200 and isinstance(payload, dict) else None
+
+
+def fetch_queue(api: Client, deadline: float | None = None) -> dict:
+    status, payload = api.json(
+        "GET", "/api/admin/queue", timeout=10.0, deadline=deadline
+    )
+    if status != 200 or not isinstance(payload, dict):
+        raise RuntimeError(f"queue unavailable: {status} {payload}")
+    return payload
+
+
+def queue_item_ids(queue: dict) -> list[str]:
+    return [
+        str((item.get("track") or {}).get("id"))
+        for item in (queue.get("items") or [])
+    ]
 
 
 def target_source_ready(
@@ -321,6 +412,11 @@ def station_state_ready(
     ):
         return snapshot
     return None
+
+
+# ---------------------------------------------------------------------------
+# Local deadline / proxy probes (kept from the original runtime flow)
+# ---------------------------------------------------------------------------
 
 
 class SlowHeadersHandler(BaseHTTPRequestHandler):
@@ -469,8 +565,6 @@ def check_proxy_http10_login() -> None:
             response = connection.getresponse()
             response_headers = dict(response.getheaders())
             close_delimited = response.will_close and response.length is None
-            # Match runtimes where HTTPConnection.getresponse() has detached
-            # its socket while HTTPResponse still owns the readable stream.
             connection.sock = None
             response_body = Client._read_response(
                 response, time.monotonic() + 2.0
@@ -577,6 +671,11 @@ def check_http_deadline_probe() -> None:
         server_thread.join(1.0)
 
 
+# ---------------------------------------------------------------------------
+# Stream / permutation oracle
+# ---------------------------------------------------------------------------
+
+
 def track_id_from_upload(status: int, payload: Any) -> tuple[str | None, bool]:
     if not isinstance(payload, dict):
         return None, False
@@ -586,6 +685,38 @@ def track_id_from_upload(status: int, payload: Any) -> tuple[str | None, bool]:
         detail = payload.get("detail") or {}
         return str(detail.get("existing_track_id") or ""), False
     return None, False
+
+
+def resolve_upload(
+    api: Client, status: int, payload: Any
+) -> tuple[str | None, bool, bool]:
+    """Resolve an upload to a track id, created flag and uncertainty flag.
+
+    The current backend answers a duplicate with 202 and a pending decision, so
+    an idempotent rerun must decide ``save`` (which creates a new owned copy
+    that this flow deletes) instead of failing.  A lost decision response is
+    reported as uncertain for batch reconciliation.
+    """
+
+    track_id, created = track_id_from_upload(status, payload)
+    if track_id:
+        return track_id, created, False
+    if status == 202 and isinstance(payload, dict):
+        pending = payload.get("pending") or {}
+        pending_id = str(pending.get("id") or "")
+        if not pending_id:
+            return None, False, True
+        decide_status, decided = api.json(
+            "POST",
+            f"/api/admin/uploads/{pending_id}/decide",
+            {"action": "save"},
+            timeout=120.0,
+        )
+        decided_track = str(((decided or {}).get("track") or {}).get("id") or "")
+        if decide_status == 200 and decided_track:
+            return decided_track, True, False
+        return None, False, True
+    return None, False, status >= 500
 
 
 def history_for(
@@ -607,19 +738,32 @@ def history_for(
     return result
 
 
+def randbelow_byte_count(modulus: int) -> int:
+    """Exact mirror of backend ``_randbelow`` byte width.
+
+    ``((m - 1).bit_length() + 7) // 8`` — not ``m.bit_length()``: an exact
+    multiple of 256 (m=256) still fits in one byte, m=257 needs two.
+    """
+
+    if modulus < 2:
+        raise ValueError("modulus must be at least two for a random draw")
+    return ((modulus - 1).bit_length() + 7) // 8
+
+
 def fisher_yates(values: list[Any], random_bytes: bytes) -> list[Any]:
     """Mirror backend.app.randomness._fisher_yates without importing backend."""
+
     result = list(values)
     offset = 0
     for index in range(len(result) - 1, 0, -1):
         upper = index + 1
-        byte_count = max(1, (upper.bit_length() + 7) // 8)
+        byte_count = randbelow_byte_count(upper)
         space = 1 << (byte_count * 8)
         limit = space - (space % upper)
         while True:
             end = offset + byte_count
             if end > len(random_bytes):
-                raise ValueError("deterministic provider snapshot is too short")
+                raise ValueError("deterministic provider stream slice is too short")
             value = int.from_bytes(random_bytes[offset:end], "big")
             offset = end
             if value < limit:
@@ -629,36 +773,65 @@ def fisher_yates(values: list[Any], random_bytes: bytes) -> list[Any]:
     return result
 
 
-def check_permutation_oracle() -> None:
-    zero_bytes = bytes(1024)
-    original = [1, 2, 3, 4, 5, 6]
-    expected_first = [2, 3, 4, 5, 6, 1]
-    expected_second = [3, 4, 5, 6, 1, 2]
-    first = fisher_yates(original, zero_bytes)
-    second = fisher_yates(first, zero_bytes)
-    check("provider permutation oracle matches backend Fisher-Yates", first == expected_first)
+def check_stream_oracle() -> None:
     check(
-        "second permutation reuses snapshot from offset zero on shuffled input",
-        second == expected_second,
+        "oracle byte width for modulus 256 is one byte",
+        randbelow_byte_count(256) == 1,
     )
+    check(
+        "oracle byte width for modulus 257 is two bytes",
+        randbelow_byte_count(257) == 2,
+    )
+    for source in ("lfdr", "anu"):
+        whole = stream_bytes(source, 0, 3000)
+        recombined = stream_bytes(source, 0, 1024) + stream_bytes(source, 1024, 1976)
+        check(
+            f"{source}: stream is independent of provider block boundaries",
+            whole == recombined,
+        )
+        check(
+            f"{source}: every stream byte is below the rejection limit",
+            max(whole) < 252,
+            f"max={max(whole)}",
+        )
+        head = stream_bytes(source, 0, 64)
+        tail = stream_bytes(source, 64, 64)
+        check(f"{source}: the stream advances instead of repeating", head != tail)
+        original = [1, 2, 3, 4, 5, 6]
+        first = fisher_yates(original, head)
+        second = fisher_yates(first, tail)
+        reused = fisher_yates(first, head)
+        check(
+            f"{source}: next-offset order differs from a reused snapshot",
+            second != reused,
+            f"next={second} reused={reused}",
+        )
 
-
-def provider_snapshot_ready(
-    api: Client, path: str, started: int, completed: int, deadline: float
-) -> dict | None:
+    check(
+        "LfDR and ANU deterministic streams differ",
+        stream_bytes("lfdr", 0, 64) != stream_bytes("anu", 0, 64),
+    )
+    # 256 ids: every draw is one byte, so exactly 255 bytes are consumed. A
+    # mirror using m.bit_length() would demand two bytes and exhaust this slice.
+    values_256 = list(range(256))
+    result_256 = fisher_yates(values_256, bytes(255))
+    check(
+        "256-item pass consumes exactly one byte per draw",
+        sorted(result_256) == values_256,
+    )
+    short_256 = False
     try:
-        status = provider_status(api, path, deadline)
-    except RuntimeError:
-        return None
-    if (
-        int(status.get("started") or 0) > started
-        and int(status.get("completed") or 0) > completed
-        and int(status.get("in_flight") or 0) == 0
-        and status.get("last_completed_at")
-        and status.get("last_completed_path") == "/qrng_api/qrng"
-    ):
-        return status
-    return None
+        fisher_yates(values_256, bytes(254))
+    except ValueError:
+        short_256 = True
+    check("256-item pass requires exactly 255 bytes", short_256)
+    # 257 ids: 255 one-byte draws plus one two-byte draw = 257 bytes.
+    values_257 = list(range(257))
+    result_257 = fisher_yates(values_257, bytes(257))
+    check(
+        "257-item pass uses one two-byte draw and consumes 257 bytes",
+        sorted(result_257) == values_257,
+    )
 
 
 def reconcile_created_tracks(
@@ -678,19 +851,196 @@ def reconcile_created_tracks(
         batch_payload = payload.get("batch") if isinstance(payload, dict) else None
         if status == 200 and isinstance(batch_payload, dict):
             for item in batch_payload.get("items", []):
-                if (
-                    isinstance(item, dict)
-                    and item.get("filename") in filenames
-                    and item.get("state") == "added"
-                    and item.get("id")
-                ):
-                    found[str(item["filename"])] = str(item["id"])
+                if not isinstance(item, dict):
+                    continue
+                if item.get("filename") not in filenames:
+                    continue
+                state = str(item.get("state") or "")
+                possible = (item.get("metadata") or {}).get("saved_track_id")
+                if not possible and state in ("added", "replaced"):
+                    possible = item.get("id")
+                if state in ("added", "saved", "replaced") and possible:
+                    found[str(item["filename"])] = str(possible)
             if filenames.issubset(found):
                 return list(found.values())
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return list(found.values())
         time.sleep(min(0.2, remaining))
+
+
+# ---------------------------------------------------------------------------
+# Shuffle oracle against the live queue
+# ---------------------------------------------------------------------------
+
+
+def perform_expected_shuffle(
+    api: Client,
+    source: str,
+    provider_path: str,
+    probe_path: str,
+    deadline: float | None = None,
+    attempts: int = 4,
+) -> tuple[dict | None, str]:
+    """Shuffle the real queue and require the exact per-source buffer result."""
+
+    last_detail = ""
+    for _ in range(attempts):
+        queue = fetch_queue(api, deadline)
+        before = queue_item_ids(queue)
+        if len(before) < 2:
+            return None, f"fewer than two future positions: {before}"
+        consumed = source_consumed(api, provider_path, source, deadline)
+        expected = fisher_yates(before, stream_bytes(source, consumed, 128))
+        try:
+            set_local_fallback_probe(api, probe_path, True)
+            status, payload = api.json(
+                "POST", "/api/admin/queue/shuffle", timeout=20.0, deadline=deadline
+            )
+        finally:
+            set_local_fallback_probe(api, probe_path, False)
+        if status != 200:
+            return None, f"shuffle status {status}: {payload}"
+        after = queue_item_ids(payload or {})
+        if after == expected:
+            return {
+                "before": before,
+                "after": after,
+                "consumed": consumed,
+                "expected": expected,
+            }, ""
+        # A real track may have started while the request was in flight; the
+        # future set (and therefore the expected permutation) legitimately moved.
+        fresh = queue_item_ids(fetch_queue(api, deadline))
+        if fresh != before and len(fresh) >= 2:
+            last_detail = f"playback advanced during shuffle: {before} -> {fresh}"
+            continue
+        return None, (
+            f"queue order mismatch for {source}: expected={expected} "
+            f"actual={after} consumed={consumed}"
+        )
+    return None, last_detail or "shuffle did not stabilise"
+
+
+def wait_lfdr_warm(
+    api: Client,
+    provider_path: str,
+    initial_completed: int,
+    initial_buffered: int,
+    deadline: float,
+) -> dict | None:
+    try:
+        payload = qrng_status(api, deadline)
+        buffered = int((payload.get("sources") or {}).get("lfdr", {}).get("buffered_bytes") or 0)
+        completed = int(
+            provider_source(api, provider_path, "lfdr", deadline).get("completed") or 0
+        )
+    except Exception:
+        return None
+    if buffered >= 64 and (
+        completed > initial_completed or initial_buffered >= 64
+    ):
+        return payload
+    return None
+
+
+def wait_lfdr_ready(
+    api: Client,
+    provider_path: str,
+    needed: int,
+    deadline: float,
+) -> dict | None:
+    """Wait for an idle, stable, sufficiently full LfDR buffer.
+
+    ``wait_lfdr_warm`` only proves that some bytes arrived; a refill can still
+    be appending.  Requiring two equal ``served``/``buffered`` reads with
+    ``in_flight == 0`` makes ``consumed == 0`` deterministic on a cold start.
+    """
+
+    for _ in range(100):
+        if deadline - time.monotonic() <= 0:
+            return None
+        try:
+            first_served = int(
+                provider_source(api, provider_path, "lfdr", deadline).get("served") or 0
+            )
+            first = qrng_status(api, deadline)
+            first_buffered = int(
+                ((first.get("sources") or {}).get("lfdr", {}) or {}).get(
+                    "buffered_bytes"
+                )
+                or 0
+            )
+            time.sleep(0.1)
+            second_served = int(
+                provider_source(api, provider_path, "lfdr", deadline).get("served") or 0
+            )
+            second = qrng_status(api, deadline)
+            second_buffered = int(
+                ((second.get("sources") or {}).get("lfdr", {}) or {}).get(
+                    "buffered_bytes"
+                )
+                or 0
+            )
+            idle = int(
+                provider_source(api, provider_path, "lfdr", deadline).get("in_flight")
+                or 0
+            )
+        except Exception:
+            time.sleep(0.1)
+            continue
+        if (
+            first_served == second_served
+            and first_buffered == second_buffered
+            and second_buffered >= needed
+            and idle == 0
+        ):
+            return second
+        time.sleep(0.1)
+    return None
+
+
+def upload_fixtures(
+    api: Client, fixtures: Path, batch: str, count: int = 7
+) -> tuple[list[str], list[str], set[str]]:
+    track_ids: list[str] = []
+    created: list[str] = []
+    uncertain: set[str] = set()
+    for index in range(1, count + 1):
+        fixture = fixtures / f"tone-{index}.mp3"
+        if not fixture.exists():
+            raise RuntimeError(f"missing fixture: {fixture}")
+        status, payload = api.upload(fixture, batch)
+        track_id, was_created, uncertain_flag = resolve_upload(api, status, payload)
+        if uncertain_flag:
+            uncertain.add(fixture.name)
+        if not track_id:
+            raise RuntimeError(f"upload {fixture.name} failed: {status} {payload}")
+        track_ids.append(track_id)
+        if was_created:
+            created.append(track_id)
+    return track_ids, created, uncertain
+
+
+def create_playlist(
+    api: Client, name: str, track_ids: list[str], *, shuffle: bool, repeat: str
+) -> str:
+    status, payload = api.json(
+        "POST",
+        "/api/admin/playlists",
+        {"name": name, "shuffle": shuffle, "repeat_mode": repeat},
+    )
+    playlist_id = ((payload or {}).get("playlist") or {}).get("id")
+    if status not in (200, 201) or not playlist_id:
+        raise RuntimeError(f"playlist create failed: {status} {payload}")
+    status, payload = api.json(
+        "POST",
+        f"/api/admin/playlists/{playlist_id}/tracks",
+        {"track_ids": track_ids},
+    )
+    if status >= 400:
+        raise RuntimeError(f"playlist membership failed: {status} {payload}")
+    return str(playlist_id)
 
 
 def main() -> int:
@@ -705,17 +1055,16 @@ def main() -> int:
     api = Client(args.base)
     target_id: str | None = None
     warmup_id: str | None = None
+    anu_id: str | None = None
     created_track_ids: list[str] = []
     uncertain_upload_names: set[str] = set()
     initial_desired: str | None = None
     initial_station_status: str | None = None
     batch = f"stability05-{uuid.uuid4().hex}"
     names = f"VD-RNG05-{uuid.uuid4().hex[:8]}"
-    target_name = names + " target"
-    warmup_name = names + " warmup"
 
     try:
-        check_permutation_oracle()
+        check_stream_oracle()
         check_http_deadline_probe()
         check_proxy_http10_login()
         api.login(args.password)
@@ -735,89 +1084,103 @@ def main() -> int:
             },
             f"desired={initial_desired} status={initial_station_status}",
         )
-        if (
-            initial_desired not in ("playing", "stopped")
-            or initial_station_status not in {
-                "off", "starting", "reconnecting", "error", "no_music", "on_air"
-            }
-        ):
+        if initial_desired not in ("playing", "stopped"):
             raise RuntimeError("initial station state is incomplete")
 
-        status, provider = api.json("GET", args.provider_status, timeout=2)
+        # Establish a known state: no ANU key until the settings scenario saves
+        # one.  This also makes the flow idempotent against a previous run.
+        status, _ = api.json("DELETE", "/api/admin/settings/anu")
+        check("ANU key cleared before LfDR scenarios", status == 200, str(status))
+        status, _ = api.json("PUT", "/api/admin/settings", {"queue_depth": 6})
+        check("queue depth prepared for the pass oracle", status == 200, str(status))
+        provider = provider_status(api, args.provider_status)
         check(
-            "deterministic provider is reachable",
-            status == 200
-            and isinstance(provider, dict)
-            and provider.get("bytes", 0) >= 5
-            and provider.get("pattern") == "zero",
-            str(provider),
+            "deterministic two-source provider is reachable",
+            provider.get("pattern") == "deterministic-stream"
+            and set((provider.get("sources") or {})) == {"lfdr", "anu"},
+            str(provider.get("pattern")),
         )
-        if status != 200 or not isinstance(provider, dict):
-            raise RuntimeError(f"deterministic provider unavailable: {status} {provider}")
-        if provider.get("bytes", 0) < 5 or provider.get("pattern") != "zero":
-            raise RuntimeError(f"provider is not configured for the zero-byte oracle: {provider}")
-        initial_provider_started = int(provider.get("started") or 0)
-        initial_provider_completed = int(provider.get("completed") or 0)
+        if provider.get("pattern") != "deterministic-stream":
+            raise RuntimeError(f"unexpected provider status: {provider}")
+        initial_lfdr_completed = int(
+            (provider["sources"]["lfdr"]).get("completed") or 0
+        )
+        lfdr_only_anu_started = int((provider["sources"]["anu"]).get("started") or 0)
+        initial_lfdr_buffered = int(
+            ((qrng_status(api).get("sources") or {}).get("lfdr", {}) or {}).get(
+                "buffered_bytes"
+            )
+            or 0
+        )
 
-        track_ids: list[str] = []
-        for index in range(1, 8):
-            fixture = Path(args.fixtures) / f"tone-{index}.mp3"
-            if not fixture.exists():
-                raise RuntimeError(f"missing fixture: {fixture}")
-            upload_status, payload = api.upload(fixture, batch)
-            if upload_status >= 500:
-                uncertain_upload_names.add(fixture.name)
-            track_id, created = track_id_from_upload(upload_status, payload)
-            if upload_status == 201 and not track_id:
-                uncertain_upload_names.add(fixture.name)
-            if not track_id:
-                raise RuntimeError(f"upload {fixture.name} failed: {upload_status} {payload}")
-            track_ids.append(track_id)
-            if created:
-                created_track_ids.append(track_id)
+        track_ids, created_track_ids, uncertain_upload_names = upload_fixtures(
+            api, Path(args.fixtures), batch
+        )
         check("seven controlled tracks available", len(track_ids) == 7, str(track_ids))
 
-        status, payload = api.json(
-            "POST", "/api/admin/playlists", {"name": target_name, "shuffle": False, "repeat_mode": "none"}
+        target_id = create_playlist(
+            api, names + " target", track_ids, shuffle=False, repeat="none"
         )
-        target_id = ((payload or {}).get("playlist") or {}).get("id")
-        check("target playlist created", status in (200, 201) and bool(target_id), str(status))
-        if not target_id:
-            raise RuntimeError(f"target playlist create failed: {status} {payload}")
-        status, payload = api.json(
-            "POST", f"/api/admin/playlists/{target_id}/tracks", {"track_ids": track_ids}
+        check("target playlist created", bool(target_id))
+        warmup_id = create_playlist(
+            api, names + " warmup", track_ids, shuffle=True, repeat="all"
         )
-        check("target playlist contains seven tracks", status < 400 and payload.get("added") == 7, str(payload))
+        check("warm-up playlist created", bool(warmup_id))
 
-        # Starting a shuffled warm-up source schedules the provider refresh.  Its
-        # local fallback result is deliberately irrelevant to the target source.
-        status, payload = api.json(
-            "POST", "/api/admin/playlists", {"name": warmup_name, "shuffle": True, "repeat_mode": "all"}
-        )
-        warmup_id = ((payload or {}).get("playlist") or {}).get("id")
-        if not warmup_id:
-            raise RuntimeError(f"warm-up playlist create failed: {status} {payload}")
-        api.json("POST", f"/api/admin/playlists/{warmup_id}/tracks", {"track_ids": track_ids})
-        status, payload = api.json("POST", f"/api/admin/playlists/{warmup_id}/play", {"mode": "now"})
+        # Warm-up causes real prefetch/refill so the first target Shuffle has
+        # consumed-once LfDR bytes available without doing I/O in the queue lock.
+        status, _ = api.json("POST", f"/api/admin/playlists/{warmup_id}/play", {"mode": "now"})
         check("warm-up source accepted", status < 400, str(status))
-        requested = api.wait(
-            lambda deadline: provider_snapshot_ready(
+        pre_warm_completed = initial_lfdr_completed
+        warmed = api.wait(
+            lambda deadline: wait_lfdr_warm(
                 api,
                 args.provider_status,
-                initial_provider_started,
-                initial_provider_completed,
+                initial_lfdr_completed,
+                initial_lfdr_buffered,
                 deadline,
             ),
-            timeout=25,
+            timeout=45,
         )
         check(
-            "backend requested a completed provider snapshot",
-            bool(requested),
-            str(requested),
+            "LfDR buffer is usable after warm-up/refill",
+            bool(warmed),
+            f"buffered={((warmed or {}).get('sources') or {}).get('lfdr', {}).get('buffered_bytes')}",
         )
-        if not requested:
-            raise RuntimeError("backend never contacted deterministic provider")
-        snapshot_bytes = bytes(1024)
+        if not warmed:
+            raise RuntimeError("backend never made LfDR bytes available")
+
+        # On a truly cold process the first shuffle sees an unbound/empty LfDR
+        # buffer (prefetch is a no-op until the buffer owns the provider URL),
+        # falls back to local once and records ``buffer_empty``; the fallback
+        # then schedules the refill.  A pre-warmed stand (rerun in the same
+        # process) instead reports no fallback.  Make both states explicit
+        # instead of asserting a healthy fallback.
+        warm_status = qrng_status(api)
+        warm_lfdr = (warm_status.get("sources") or {}).get("lfdr", {}) or {}
+        warm_fallback = warm_lfdr.get("last_fallback")
+        warm_buffered = int(warm_lfdr.get("buffered_bytes") or 0)
+        warm_start = initial_lfdr_buffered >= 64
+        cold_start = warm_fallback == "buffer_empty" and not warm_start
+        current_completed = int(
+            provider_source(api, args.provider_status, "lfdr").get("completed") or 0
+        )
+        check(
+            "cold-start LfDR fallback is explicit (buffer_empty) or already warm",
+            warm_fallback in (None, "buffer_empty"),
+            f"last_fallback={warm_fallback!r}",
+        )
+        check(
+            "cold-start refill fetched fresh LfDR bytes",
+            (not cold_start) or current_completed > pre_warm_completed,
+            f"cold_start={cold_start} before={pre_warm_completed} after={current_completed}",
+        )
+        check(
+            "warm-up left at least one usable LfDR block",
+            warm_buffered >= 64,
+            f"warm_start={warm_start} buffered={warm_buffered}",
+        )
+        initial_lfdr_completed = current_completed
 
         status, _ = api.json("POST", f"/api/admin/playlists/{target_id}/play", {"mode": "now"})
         check("target source accepted", status < 400, str(status))
@@ -828,109 +1191,390 @@ def main() -> int:
         if not target_now:
             raise RuntimeError("target source did not reach a real current track")
 
-        before_queue_status, before_queue = api.json("GET", "/api/admin/queue")
+        before_queue = fetch_queue(api)
         current = before_queue.get("current") or {}
-        before_future = before_queue.get("items") or []
+        before_future = queue_item_ids(before_queue)
         current_track = (current.get("track") or {}).get("id")
-        future_ids = [(item.get("track") or {}).get("id") for item in before_future]
-        future_ids = [value for value in future_ids if value]
         check(
             "target queue has one current and six future tracks",
-            before_queue_status == 200 and len(future_ids) == 6,
-            str(future_ids),
+            len(before_future) == 6,
+            str(before_future),
         )
         check(
             "target queue starts in fixture order",
-            current_track == track_ids[0] and future_ids == track_ids[1:],
-            f"expected={track_ids} actual={[current_track, *future_ids]}",
+            current_track == track_ids[0] and before_future == track_ids[1:],
+            f"expected={track_ids} actual={[current_track, *before_future]}",
         )
-        if current_track not in track_ids or len(future_ids) != 6:
+        if current_track not in track_ids or len(before_future) != 6:
             raise RuntimeError(f"unexpected target queue: {before_queue}")
 
-        future_titles = [(item.get("track") or {}).get("title") or "" for item in before_future]
-        expected_future = fisher_yates(future_ids, snapshot_bytes)
-        titles_by_id = dict(zip(future_ids, future_titles))
-        expected_future_titles = [titles_by_id[track_id] for track_id in expected_future]
-        try:
-            set_local_fallback_probe(api, args.fallback_probe, True)
-            status, shuffled = api.json("POST", "/api/admin/queue/shuffle")
-        finally:
-            set_local_fallback_probe(api, args.fallback_probe, False)
-        after_items = (shuffled or {}).get("items") or []
-        after_ids = [(item.get("track") or {}).get("id") for item in after_items]
-        after_titles = [(item.get("track") or {}).get("title") for item in after_items]
-        check("admin queue shuffle accepted", status == 200, str(status))
-        check("provider permutation is non-identity", expected_future != future_ids, f"before={future_ids} expected={expected_future}")
-        check("queue IDs match the deterministic snapshot", after_ids == expected_future, f"expected={expected_future} actual={after_ids}")
-        check("queue titles match the deterministic snapshot", after_titles == expected_future_titles, f"expected={expected_future_titles} actual={after_titles}")
-        if after_ids != expected_future or after_titles != expected_future_titles:
-            raise RuntimeError("first shuffle did not use the deterministic provider snapshot")
-        check("first shuffle succeeded with local fallback disabled", status == 200)
-        if status != 200:
-            raise RuntimeError("first shuffle failed while deterministic snapshot was available")
-        provider_after_first = provider_status(api, args.provider_status)
-        if (
-            int(provider_after_first.get("started") or 0) != initial_provider_started + 1
-            or int(provider_after_first.get("completed") or 0) != initial_provider_completed + 1
-            or int(provider_after_first.get("in_flight") or 0) != 0
-        ):
-            raise RuntimeError(
-                f"provider request state changed during first shuffle: {provider_after_first}"
-            )
-
-        # Reusing the completed snapshot starts at offset zero for each
-        # operation and applies the zero-byte permutation to the current order.
-        expected_second = fisher_yates(expected_future, snapshot_bytes)
-        expected_second_titles = [titles_by_id[track_id] for track_id in expected_second]
-        try:
-            set_local_fallback_probe(api, args.fallback_probe, True)
-            status, shuffled_second = api.json("POST", "/api/admin/queue/shuffle")
-        finally:
-            set_local_fallback_probe(api, args.fallback_probe, False)
-        second_items = (shuffled_second or {}).get("items") or []
-        second_ids = [(item.get("track") or {}).get("id") for item in second_items]
-        check("second admin queue shuffle accepted", status == 200, str(status))
-        check("second snapshot permutation is non-identity", second_ids != future_ids, f"before={future_ids} second={second_ids}")
-        check("second queue IDs match the same cached snapshot", second_ids == expected_second, f"expected={expected_second} actual={second_ids}")
-        second_titles = [(item.get("track") or {}).get("title") for item in second_items]
-        check("second queue titles match the same cached snapshot", second_titles == expected_second_titles, f"expected={expected_second_titles} actual={second_titles}")
-        if second_ids != expected_second or second_titles != expected_second_titles:
-            raise RuntimeError("second shuffle did not reuse the deterministic provider snapshot")
-        check("second shuffle succeeded with local fallback disabled", status == 200)
-        if status != 200:
-            raise RuntimeError("second shuffle failed while deterministic snapshot was available")
-        provider_after = provider_status(api, args.provider_status)
+        # Do not race an in-flight refill when reading the consumed prefix: the
+        # provider/buffer counters must be idle and stable first.
+        lfdr_needed = max(64, len(before_future) * 2)
+        lfdr_ready = api.wait(
+            lambda deadline: wait_lfdr_ready(
+                api, args.provider_status, lfdr_needed, deadline
+            ),
+            timeout=30,
+        )
         check(
-            "both shuffles used the warmed provider snapshot",
-            provider_after == provider_after_first
-            and int(provider_after.get("started") or 0) == initial_provider_started + 1
-            and int(provider_after.get("completed") or 0) == initial_provider_completed + 1
-            and int(provider_after.get("in_flight") or 0) == 0,
-            str(provider_after),
+            "LfDR buffer is idle and stable before the target shuffle",
+            bool(lfdr_ready),
+            f"needed={lfdr_needed} "
+            f"buffered={((lfdr_ready or {}).get('sources') or {}).get('lfdr', {}).get('buffered_bytes')}",
+        )
+        if not lfdr_ready:
+            raise RuntimeError("LfDR buffer never became idle and stable")
+
+        first, detail = perform_expected_shuffle(
+            api, "lfdr", args.provider_status, args.fallback_probe
+        )
+        check("first LfDR shuffle used the deterministic stream", first is not None, detail)
+        if not first:
+            raise RuntimeError(detail)
+        check(
+            "first LfDR shuffle is a real permutation",
+            first["after"] != first["before"],
+            f"before={first['before']} after={first['after']}",
+        )
+        check(
+            "first LfDR shuffles exactly the consumed buffer prefix",
+            first["after"] == first["expected"],
+            f"expected={first['expected']} actual={first['after']}",
+        )
+        status_after_first = qrng_status(api)
+        check(
+            "first LfDR shuffle recorded last_used=lfdr",
+            (status_after_first.get("last_used") or {}).get("source") == "lfdr",
+            str(status_after_first.get("last_used")),
+        )
+        if cold_start:
+            check(
+                "cold-start local fallback consumed no LfDR provider bytes",
+                first["consumed"] == 0,
+                f"consumed={first['consumed']}",
+            )
+        post_first_fallback = (
+            (status_after_first.get("sources") or {}).get("lfdr", {}) or {}
+        ).get("last_fallback")
+        check(
+            "cold-start fallback stays explicit after the target shuffle",
+            (cold_start and post_first_fallback == "buffer_empty")
+            or (
+                not cold_start
+                and post_first_fallback in (None, "buffer_empty")
+            ),
+            f"cold_start={cold_start} fallback={post_first_fallback!r}",
         )
 
+        second, detail = perform_expected_shuffle(
+            api, "lfdr", args.provider_status, args.fallback_probe
+        )
+        check("second LfDR shuffle used the deterministic stream", second is not None, detail)
+        if not second:
+            raise RuntimeError(detail)
+        check(
+            "second LfDR shuffle consumed new bytes, not a reused snapshot",
+            second["consumed"] > first["consumed"],
+            f"first={first['consumed']} second={second['consumed']}",
+        )
+        reused_hypothesis = fisher_yates(
+            first["after"], stream_bytes("lfdr", first["consumed"], 128)
+        )
+        check(
+            "second LfDR order equals the next stream slice",
+            second["after"] == second["expected"],
+            f"expected={second['expected']} actual={second['after']}",
+        )
+        check(
+            "second LfDR order is not the first snapshot replayed",
+            second["after"] != reused_hypothesis,
+            f"reused={reused_hypothesis} actual={second['after']}",
+        )
+        status_after_second = qrng_status(api)
+        check(
+            "second LfDR shuffle recorded last_used=lfdr",
+            (status_after_second.get("last_used") or {}).get("source") == "lfdr",
+            str(status_after_second.get("last_used")),
+        )
+        anu_after_lfdr = provider_source(api, args.provider_status, "anu")
+        anu_status_after_lfdr = (
+            status_after_second.get("sources") or {}
+        ).get("anu", {})
+        check(
+            "missing ANU key never contacted the ANU provider",
+            int(anu_after_lfdr.get("started") or 0) == lfdr_only_anu_started
+            and anu_status_after_lfdr.get("last_fallback") is None,
+            f"started={anu_after_lfdr.get('started')} baseline={lfdr_only_anu_started} "
+            f"fallback={anu_status_after_lfdr.get('last_fallback')}",
+        )
+
+        # Real playback: the last synced order must reach Liquidsoap on_track.
+        expected_second = second["after"]
+        expected_pass = [current_track, *expected_second]
         observed = api.wait(
             lambda deadline: (
                 history
                 if len(history := history_for(api, target_id, set(track_ids), deadline)) >= 7
                 else None
             ),
-            timeout=110,
+            timeout=130,
             interval=1.0,
         )
         observed_ids = [row.get("track_id") for row in (observed or [])]
-        observed_titles = [row.get("title") for row in (observed or [])]
-        expected_ids = [current_track] + expected_second
-        expected_titles = [
-            (current.get("track") or {}).get("title") or "",
-            *expected_second_titles,
-        ]
-        check("real Liquidsoap history has the complete target pass", len(observed_ids) >= 7, str(observed_ids))
-        check("on_track/history begins in the snapshot order", observed_ids[:7] == expected_ids, f"expected={expected_ids} actual={observed_ids[:7]}")
-        check("history titles match the snapshot order", observed_titles[:7] == expected_titles, f"expected={expected_titles} actual={observed_titles[:7]}")
+        check(
+            "real Liquidsoap history has the complete target pass",
+            len(observed_ids) >= 7,
+            str(observed_ids),
+        )
+        check(
+            "on_track/history follows the second (last synced) buffer order",
+            observed_ids[:7] == expected_pass,
+            f"expected={expected_pass} actual={observed_ids[:7]}",
+        )
+        check(
+            "real history contains no duplicate track in the target pass",
+            len(observed_ids[:7]) == len(set(observed_ids[:7])),
+            str(observed_ids[:7]),
+        )
+
+        # ---- ANU settings E2E with the controlled provider -----------------
+        anu_id = create_playlist(
+            api, names + " anu", track_ids, shuffle=True, repeat="all"
+        )
+        status, _ = api.json("POST", f"/api/admin/playlists/{anu_id}/play", {"mode": "now"})
+        check("ANU scenario source accepted", status < 400, str(status))
+        anu_now = api.wait(
+            lambda deadline: target_source_ready(api, anu_id, set(track_ids), deadline),
+            timeout=45,
+        )
+        if not anu_now:
+            raise RuntimeError("ANU scenario source did not start")
+
+        status, body = api.json("GET", "/api/admin/settings/qrng")
+        check(
+            "qrng status reports ANU unconfigured before any key",
+            status == 200
+            and (body.get("sources") or {}).get("anu", {}).get("configured") is False,
+            str(status),
+        )
+        check(
+            "LfDR is configured and connected",
+            (body.get("sources") or {}).get("lfdr", {}).get("configured") is True,
+            str((body.get("sources") or {}).get("lfdr")),
+        )
+
+        status, body = api.json("POST", "/api/admin/settings/anu/check", {})
+        check(
+            "check without a key is rejected as anu_key_missing",
+            status == 422
+            and ((body or {}).get("detail") or {}).get("code") == "anu_key_missing",
+            f"{status} {body}",
+        )
+
+        bad_before = provider_source(api, args.provider_status, "anu")
+        status, body = api.json(
+            "POST", "/api/admin/settings/anu/check", {"api_key": ANU_BAD_KEY}
+        )
+        bad_after = provider_source(api, args.provider_status, "anu")
+        check(
+            "bad ANU candidate is refused without saving",
+            status == 200
+            and body.get("ok") is False
+            and body.get("category") == "auth"
+            and body.get("retryable") is False,
+            str(body),
+        )
+        check(
+            "provider counted the refused ANU check",
+            int(bad_after.get("rejected") or 0) > int(bad_before.get("rejected") or 0),
+            f"before={bad_before.get('rejected')} after={bad_after.get('rejected')}",
+        )
+        still = qrng_status(api)
+        check(
+            "bad ANU candidate left the saved source unconfigured",
+            (still.get("sources") or {}).get("anu", {}).get("configured") is False,
+            str((still.get("sources") or {}).get("anu")),
+        )
+
+        good_before = provider_source(api, args.provider_status, "anu")
+        status, body = api.json(
+            "POST", "/api/admin/settings/anu/check", {"api_key": ANU_GOOD_KEY}
+        )
+        good_after = provider_source(api, args.provider_status, "anu")
+        check(
+            "good ANU candidate checks successfully and is not saved by check",
+            status == 200
+            and body.get("ok") is True
+            and (body.get("status", {}).get("sources", {}).get("anu", {}) or {}).get(
+                "configured"
+            )
+            is False,
+            str(body),
+        )
+        check(
+            "provider served exactly one ANU block for the check",
+            int(good_after.get("served") or 0) - int(good_before.get("served") or 0)
+            == 1024,
+            f"before={good_before.get('served')} after={good_after.get('served')}",
+        )
+
+        status, raw, _headers = api.request(
+            "PUT", "/api/admin/settings/anu", {"api_key": ANU_GOOD_KEY}, timeout=15.0
+        )
+        saved_payload = json.loads(raw or b"{}")
+        saved_after = provider_source(api, args.provider_status, "anu")
+        check(
+            "saving the checked ANU key installs its pending block without refetching",
+            status == 200
+            and int(saved_after.get("served") or 0) == int(good_after.get("served") or 0)
+            and (saved_payload.get("status", {}).get("sources", {}).get("anu", {}) or {}).get(
+                "configured"
+            )
+            is True
+            and int(
+                (saved_payload.get("status", {}).get("sources", {}).get("anu", {}) or {}).get(
+                    "buffered_bytes"
+                )
+                or 0
+            )
+            >= 1024,
+            f"{status} {saved_payload.get('status', {}).get('sources', {}).get('anu')}",
+        )
+        check(
+            "saved key never appears in the settings response",
+            ANU_GOOD_KEY not in raw.decode("utf-8", "replace"),
+            "key leaked" if ANU_GOOD_KEY in raw.decode("utf-8", "replace") else "",
+        )
+
+        anu_shuffle, detail = perform_expected_shuffle(
+            api, "anu", args.provider_status, args.fallback_probe
+        )
+        check("ANU shuffle used the per-source buffer", anu_shuffle is not None, detail)
+        if anu_shuffle:
+            check(
+                "ANU shuffle matches the ANU stream prefix",
+                anu_shuffle["after"] == anu_shuffle["expected"],
+                f"expected={anu_shuffle['expected']} actual={anu_shuffle['after']}",
+            )
+            used = qrng_status(api)
+            check(
+                "ANU shuffle recorded last_used=anu",
+                (used.get("last_used") or {}).get("source") == "anu",
+                str(used.get("last_used")),
+            )
+
+        # A failed candidate must not poison the saved source or its live buffer.
+        before_poison = qrng_status(api)["sources"]["anu"]
+        status, body = api.json(
+            "POST", "/api/admin/settings/anu/check", {"api_key": ANU_BAD_KEY}
+        )
+        after_poison = qrng_status(api)["sources"]["anu"]
+        check(
+            "second bad candidate is refused",
+            status == 200 and body.get("ok") is False and body.get("category") == "auth",
+            str(body),
+        )
+        check(
+            "failed candidate preserved the saved ANU buffer and status",
+            after_poison.get("configured") is True
+            and after_poison.get("buffered_bytes") == before_poison.get("buffered_bytes")
+            and after_poison.get("last_error") == before_poison.get("last_error")
+            and after_poison.get("last_fallback") == before_poison.get("last_fallback")
+            and after_poison.get("state") == "connected",
+            f"before={before_poison} after={after_poison}",
+        )
+        anu_shuffle2, detail = perform_expected_shuffle(
+            api, "anu", args.provider_status, args.fallback_probe
+        )
+        check(
+            "saved ANU source still serves the live buffer after a failed candidate",
+            anu_shuffle2 is not None
+            and anu_shuffle2["after"] == anu_shuffle2["expected"],
+            detail,
+        )
+
+        replacement_before = provider_source(api, args.provider_status, "anu")
+        status, body = api.json(
+            "POST",
+            "/api/admin/settings/anu/check",
+            {"api_key": ANU_REPLACEMENT_KEY},
+        )
+        replacement_after = provider_source(api, args.provider_status, "anu")
+        check(
+            "replacement ANU candidate checks successfully",
+            status == 200 and body.get("ok") is True,
+            f"{status} {body.get('category')}",
+        )
+        check(
+            "provider served a fresh block for the replacement candidate",
+            int(replacement_after.get("served") or 0)
+            - int(replacement_before.get("served") or 0)
+            == 1024,
+            f"before={replacement_before.get('served')} after={replacement_after.get('served')}",
+        )
+        status, raw, _headers = api.request(
+            "PUT",
+            "/api/admin/settings/anu",
+            {"api_key": ANU_REPLACEMENT_KEY},
+            timeout=15.0,
+        )
+        replaced_payload = json.loads(raw or b"{}")
+        replaced_anu = (
+            replaced_payload.get("status", {}).get("sources", {}).get("anu", {}) or {}
+        )
+        check(
+            "replacement key is saved and its block replaces the buffer",
+            status == 200
+            and replaced_anu.get("configured") is True
+            and int(replaced_anu.get("buffered_bytes") or 0) == 1024
+            and ANU_REPLACEMENT_KEY not in raw.decode("utf-8", "replace"),
+            f"{status} {replaced_anu}",
+        )
+        anu_shuffle3, detail = perform_expected_shuffle(
+            api, "anu", args.provider_status, args.fallback_probe
+        )
+        check(
+            "replacement ANU buffer matches the second stream block",
+            anu_shuffle3 is not None
+            and anu_shuffle3["after"] == anu_shuffle3["expected"]
+            and anu_shuffle3["consumed"] >= 1024,
+            detail or f"consumed={((anu_shuffle3 or {}).get('consumed'))}",
+        )
+
+        status, raw, _headers = api.request(
+            "DELETE", "/api/admin/settings/anu", None, timeout=15.0
+        )
+        deleted_payload = json.loads(raw or b"{}")
+        deleted_anu = (
+            deleted_payload.get("status", {}).get("sources", {}).get("anu", {}) or {}
+        )
+        anu_after_delete = provider_source(api, args.provider_status, "anu")
+        check(
+            "deleting the ANU key clears its buffer and configuration",
+            status == 200
+            and deleted_anu.get("configured") is False
+            and int(deleted_anu.get("buffered_bytes") or 0) == 0,
+            f"{status} {deleted_anu}",
+        )
+        lfdr_shuffle, detail = perform_expected_shuffle(
+            api, "lfdr", args.provider_status, args.fallback_probe
+        )
+        check(
+            "after ANU deletion the operation falls back to LfDR",
+            lfdr_shuffle is not None
+            and lfdr_shuffle["after"] == lfdr_shuffle["expected"]
+            and int(anu_after_delete.get("served") or 0)
+            == int(provider_source(api, args.provider_status, "anu").get("served") or 0),
+            detail,
+        )
     except Exception as exc:  # noqa: BLE001 - report a failed E2E with cleanup
         check("runtime flow completed", False, repr(exc))
     finally:
+        try:
+            set_local_fallback_probe(api, args.fallback_probe, False)
+        except Exception:
+            pass
         try:
             for track_id in reconcile_created_tracks(
                 api, batch, uncertain_upload_names
@@ -946,7 +1590,7 @@ def main() -> int:
             status, current_now = api.json("GET", "/api/public/now-playing", timeout=5)
             current_desired = (current_now.get("station") or {}).get("desired") if status == 200 else None
             current_source = (current_now.get("source") or {}).get("playlist_id") if status == 200 else None
-            owned_playlist_active = current_source in {target_id, warmup_id}
+            owned_playlist_active = current_source in {target_id, warmup_id, anu_id}
             current_track_id = (current_now.get("track") or {}).get("id") if status == 200 else None
             need_stop = current_desired == "playing" and (
                 owned_playlist_active or current_track_id in created_track_ids
@@ -971,7 +1615,11 @@ def main() -> int:
                 )
         except Exception as exc:
             print(f"cleanup stop warning: {exc}", file=sys.stderr)
-        for playlist_id in (target_id, warmup_id):
+        try:
+            api.json("DELETE", "/api/admin/settings/anu", timeout=15)
+        except Exception:
+            pass
+        for playlist_id in (target_id, warmup_id, anu_id):
             if playlist_id:
                 try:
                     api.json("DELETE", f"/api/admin/playlists/{playlist_id}")

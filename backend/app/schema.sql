@@ -89,6 +89,16 @@ CREATE TABLE IF NOT EXISTS export_jobs (
     created_at TEXT,
     updated_at TEXT,
     finished_at TEXT,
+    expires_at TEXT,
+    active_downloads INTEGER NOT NULL DEFAULT 0,
+    missing TEXT
+);
+
+CREATE TABLE IF NOT EXISTS file_holds (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TEXT,
     expires_at TEXT
 );
 
@@ -235,3 +245,4 @@ CREATE INDEX IF NOT EXISTS idx_queue_positions_state_seq ON queue_positions(stat
 CREATE INDEX IF NOT EXISTS idx_history_started_at ON history(started_at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
 CREATE INDEX IF NOT EXISTS idx_retained_files_track ON retained_files(track_id);
+CREATE INDEX IF NOT EXISTS idx_file_holds_path ON file_holds(path);

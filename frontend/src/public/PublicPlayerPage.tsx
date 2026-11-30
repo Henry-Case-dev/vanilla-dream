@@ -27,7 +27,9 @@ export function PublicPlayerPage() {
   const track = now?.track ?? null;
   const historySignal = now?.historyRevision ?? track?.startedAt ?? null;
   const history = useResource(() => api.public.history(6), [historySignal]);
-  const sourceName = effectiveSourceName(station?.effectiveSource ?? now?.source);
+  // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
+  // только что выбранный/ожидающий источник, пока старый трек доигрывает.
+  const sourceName = effectiveSourceName(now?.source);
   const statusView = describeStationStatus(station?.status, station?.reason);
 
   const links = useMemo(() => {

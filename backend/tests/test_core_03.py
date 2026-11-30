@@ -235,15 +235,19 @@ def test_sync_v2_partial_and_missing_lines(env, admin):
     }
     conn = db.open_db(env.settings)
     try:
-        assert queue_engine.sync_engine(conn, env.settings, env.engine, force=True) is True
+        applied_before = db.get_setting(conn, "applied_revision")
+        assert queue_engine.sync_engine(conn, env.settings, env.engine, force=True) is False
         states = {
             row["id"]: row["state"]
             for row in conn.execute(
                 "SELECT id, state FROM queue_positions WHERE state IN ('pending','prepared')"
             ).fetchall()
         }
+        # Only the accepted position is prepared; the failed one keeps the user
+        # intent as pending for retry and never counts as applied.
         assert states[ids[0]] == "prepared"
         assert states[ids[1]] == "pending"
+        assert db.get_setting(conn, "applied_revision") == applied_before
         warnings = conn.execute(
             "SELECT COUNT(*) FROM events WHERE message LIKE '%не подготовил часть%'"
         ).fetchone()[0]
@@ -254,10 +258,15 @@ def test_sync_v2_partial_and_missing_lines(env, admin):
             "reply": "\n".join(["OK", f"ok {ids[0]}", "END"]),
         }
         assert queue_engine.sync_engine(conn, env.settings, env.engine, force=True) is False
-        prepared = conn.execute(
-            "SELECT COUNT(*) FROM queue_positions WHERE state = 'prepared'"
-        ).fetchone()[0]
-        assert prepared == 0
+        # Missing positions are only pending; the one accepted id stays an
+        # honestly confirmed prepared position for a later retry.
+        prepared_ids = {
+            row["id"]
+            for row in conn.execute(
+                "SELECT id FROM queue_positions WHERE state = 'prepared'"
+            ).fetchall()
+        }
+        assert prepared_ids == {ids[0]}
         assert db.get_setting(conn, "_engine_sync_error")
     finally:
         conn.close()
@@ -310,7 +319,8 @@ def test_track_start_statuses_and_no_started_at_rewrite(env, admin):
     assert first.json()["status"] == "ok"
     assert duplicate.json()["status"] == "duplicate"
     assert stale.json()["status"] == "stale"
-    assert unknown.json()["status"] == "unknown"
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"]["code"] == "unknown_engine_position"
     row = _conn_row(env, "SELECT started_at FROM history WHERE position_id = ?", (position["id"],))
     assert row["started_at"].startswith("2023-11-14T22:13:20")
 
@@ -1271,7 +1281,7 @@ def test_migration_110_converts_old_playlist_override(settings):
         assert db.get_setting(conn, "state_revision") == "0"
     finally:
         conn.close()
-    assert version == db.SCHEMA_VERSION == 5
+    assert version == db.SCHEMA_VERSION == 6
     assert mode == "playlist"
     assert selected == "old-program"
     assert launch["active"] == 0
@@ -1537,7 +1547,7 @@ def test_stale_sync_confirmation_is_ignored(env, admin, monkeypatch):
         conn.close()
 
 
-def test_unchanged_sync_records_applied_revision(env, admin):
+def test_unchanged_confirmed_queue_is_not_resynced(env, admin):
     _upload(env, "dedupe-sync", "Dedupe sync")
     _settings_update(env, default_playlist_id=SYSTEM_PLAYLIST_ID)
     env.client.post("/api/admin/station/start")
@@ -1550,9 +1560,11 @@ def test_unchanged_sync_records_applied_revision(env, admin):
             conn, env.settings, env.engine, now=now, force=True, sync_state=sync_state
         )
         calls = env.engine.sync_calls
+        applied = db.get_setting(conn, "applied_revision")
+        # An unrelated semantic bump with an identical confirmed prepared window
+        # must not create a new set_queue and must not fake a newer applied ACK.
         queue_engine.bump_state_revision(conn)
         conn.commit()
-        revision = queue_engine.state_revision(conn)
         assert queue_engine.sync_engine(
             conn,
             env.settings,
@@ -1562,8 +1574,8 @@ def test_unchanged_sync_records_applied_revision(env, admin):
             sync_state=sync_state,
         )
         assert env.engine.sync_calls == calls
-        assert sync_state["applied_revision"] == revision
-        assert db.get_setting(conn, "applied_revision") == str(revision)
+        assert sync_state["applied_revision"] == int(applied)
+        assert db.get_setting(conn, "applied_revision") == applied
     finally:
         conn.close()
 
@@ -1944,7 +1956,7 @@ def _on_air(env) -> None:
     }
 
 
-def test_delete_pending_head_cancels_switch(env, admin):
+def test_delete_pending_head_rearms_same_target(env, admin):
     playlist_a, playlist_b, head = _arm_pending_switch(env)
     before = _state(env)
     assert before["program_playlist_id"] == playlist_a["id"]
@@ -1955,21 +1967,26 @@ def test_delete_pending_head_cancels_switch(env, admin):
     snapshot = response.json()
     assert snapshot["items"]
     state = _state(env)
-    assert state["pending_source"] is None
+    # Deleting the prepared head is not deleting the target playlist: the
+    # user's A -> B intent is preserved with B's next track.
+    assert state["pending_source"]["playlist_id"] == playlist_b["id"]
+    assert state["pending_source"]["head_position_id"] != head["id"]
     assert state["program_playlist_id"] == playlist_a["id"]
+    new_head = state["pending_source"]["head_position_id"]
     items = env.client.get("/api/admin/queue").json()["items"]
-    assert items
-    assert all(item["source"]["playlist_id"] == playlist_a["id"] for item in items)
+    assert any(item["id"] == new_head for item in items)
     assert head["id"] not in _engine_queue_ids(env)
     assert _conn_row(env, "SELECT value FROM settings WHERE key = '_engine_sync_error'") is None
-    after = _state(env)
 
     _on_air(env)
     env.app.state.scheduler.tick()
     assert env.client.get("/api/admin/station/status").json()["state"] == "on_air"
 
 
-def test_delete_pending_head_track_cancels_switch(env, admin):
+def test_delete_pending_head_track_rearms_same_target(env, admin):
+    # Deleting the underlying track row of the prepared head is not a target
+    # cancellation: the armed A -> B switch is re-armed with B's next playable
+    # track. Only an empty/deleted target cancels it.
     playlist_a, playlist_b, head = _arm_pending_switch(env)
     head_track = head["track"]["id"]
     response = env.client.request(
@@ -1977,11 +1994,14 @@ def test_delete_pending_head_track_cancels_switch(env, admin):
     )
     assert response.status_code == 200, response.text
     state = _state(env)
-    assert state["pending_source"] is None
+    assert state["pending_source"]["playlist_id"] == playlist_b["id"]
+    assert state["pending_source"]["head_position_id"] != head["id"]
     assert state["program_playlist_id"] == playlist_a["id"]
     items = env.client.get("/api/admin/queue").json()["items"]
     assert items
     assert all(item["track"]["id"] != head_track for item in items)
+    new_head = state["pending_source"]["head_position_id"]
+    assert any(item["id"] == new_head for item in items)
     assert _conn_row(env, "SELECT value FROM settings WHERE key = '_engine_sync_error'") is None
 
     _on_air(env)
@@ -2056,7 +2076,7 @@ def test_station_mode_cancels_pending_and_restores_target_cycle(env, admin):
     assert restored == expected
 
 
-def test_missing_pending_head_is_recovered_by_tick(env, admin):
+def test_missing_pending_head_rearms_same_target(env, admin):
     playlist_a, playlist_b, head = _arm_pending_switch(env)
     conn = db.open_db(env.settings)
     try:
@@ -2068,7 +2088,10 @@ def test_missing_pending_head_is_recovered_by_tick(env, admin):
     _on_air(env)
     env.app.state.scheduler.tick()
     state = _state(env)
-    assert state["pending_source"] is None
+    # A vanished not-started head is replaced by B's next track; the target
+    # playlist still exists, so the switch is not silently cancelled.
+    assert state["pending_source"]["playlist_id"] == playlist_b["id"]
+    assert state["pending_source"]["head_position_id"] != head["id"]
     assert state["program_playlist_id"] == playlist_a["id"]
     assert env.client.get("/api/admin/queue").json()["items"]
     assert _conn_row(env, "SELECT value FROM settings WHERE key = '_engine_sync_error'") is None
@@ -2381,6 +2404,10 @@ def test_tick_caches_engine_instance_and_keeps_unchanged_state(env, admin):
     conn = db.open_db(env.settings)
     try:
         conn.execute("UPDATE tracks SET duration = 10000")
+        # The current instance keeps the duration captured at its real start;
+        # updating only the catalog row must not be used to hide a finished
+        # instance. Extend the snapshot explicitly for this stability probe.
+        conn.execute("UPDATE playback_state SET duration = 10000 WHERE singleton = 1")
         current = conn.execute(
             "SELECT position_id, track_id FROM playback_state WHERE singleton = 1"
         ).fetchone()

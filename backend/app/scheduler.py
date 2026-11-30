@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,6 +11,57 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import db
 
 DAY_NAMES = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+
+# Explicit identity of the database contents. A backup restore (even with lower
+# revision numbers) changes this value, while a normal process restart with the
+# same database keeps it. Stored as an internal setting: no schema change and
+# never exposed through the admin settings payload.
+DATA_GENERATION_SETTING = "_data_generation"
+
+# The armed immediate schedule transition. JSON payload with the rule, mode,
+# effective source key, rule revision and data generation it belongs to, so a
+# later tick can tell a fresh transition from an obsolete one.
+PENDING_IMMEDIATE_SETTING = "_pending_immediate_transition"
+
+
+def peek_data_generation(conn: sqlite3.Connection) -> str:
+    """Return the stored data generation without creating or committing one."""
+
+    return db.get_setting(conn, DATA_GENERATION_SETTING, "")
+
+
+def ensure_data_generation(conn: sqlite3.Connection) -> str:
+    """Return the database generation, creating a stable one on first use.
+
+    The caller owns the transaction. ``INSERT ... ON CONFLICT DO NOTHING`` plus
+    a second read keeps the value stable if two processes initialise it at the
+    same time.
+    """
+
+    value = peek_data_generation(conn)
+    if value:
+        return value
+    candidate = secrets.token_hex(16)
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
+        (DATA_GENERATION_SETTING, candidate),
+    )
+    return peek_data_generation(conn) or candidate
+
+
+def _parse_immediate_pending(raw: str | None) -> dict | None:
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for key in ("rule_id", "mode", "source_key", "rule_updated_at", "generation"):
+        if not isinstance(payload.get(key), str):
+            return None
+    return payload
 
 
 def station_zone(name: str):
@@ -268,6 +320,298 @@ class SchedulerLoop:
     def stop(self) -> None:
         self._stop.set()
 
+    # -- immediate schedule transition helpers -----------------------------
+
+    def _cancel_immediate(self, conn, reason: str, pending_id: str = "") -> None:
+        """Drop an armed transition that no longer describes the live program."""
+
+        from . import db
+        from .util import to_iso
+
+        if not db.get_setting(conn, PENDING_IMMEDIATE_SETTING):
+            return
+        db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
+        db.log_event(
+            conn,
+            "info",
+            "station",
+            "Устаревший немедленный переход расписания отменён",
+            {"reason": reason, "rule_id": pending_id},
+            at=to_iso(self.clock.now()),
+        )
+
+    def _valid_immediate(self, conn, now, mode: str, rule):
+        """Return the armed transition only while it still fits reality."""
+
+        from . import db, queue_engine
+
+        raw = db.get_setting(conn, PENDING_IMMEDIATE_SETTING)
+        pending = _parse_immediate_pending(raw)
+        if raw and pending is None:
+            self._cancel_immediate(conn, "malformed")
+            return None
+        if pending is None:
+            return None
+        rule_id = str(pending["rule_id"])
+        if mode != "auto" or pending["mode"] != "auto":
+            self._cancel_immediate(conn, "mode", rule_id)
+            return None
+        if pending["generation"] != peek_data_generation(conn):
+            self._cancel_immediate(conn, "generation", rule_id)
+            return None
+        try:
+            armed_revision = int(pending.get("state_revision"))
+        except (TypeError, ValueError):
+            armed_revision = -1
+        if armed_revision != queue_engine.state_revision(conn):
+            # Any newer semantic change (override lifecycle, source selection,
+            # explicit queue action) supersedes this armed transition.
+            self._cancel_immediate(conn, "revision", rule_id)
+            return None
+        if queue_engine.active_override(conn) is not None:
+            self._cancel_immediate(conn, "override", rule_id)
+            return None
+        if queue_engine.pending_source(conn) is not None:
+            self._cancel_immediate(conn, "pending_source", rule_id)
+            return None
+        current = conn.execute(
+            "SELECT source_ref FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+        if current is not None and queue_engine.parse_override_id(current["source_ref"]):
+            # A one-track override is deactivated when it starts, but it still
+            # owns the current instance until the engine actually moves on.
+            self._cancel_immediate(conn, "override_playing", rule_id)
+            return None
+        if rule is None or str(rule["id"]) != rule_id:
+            self._cancel_immediate(conn, "rule_inactive", rule_id)
+            return None
+        if str(rule["transition"] or "after_track") != "immediate":
+            self._cancel_immediate(conn, "transition", rule_id)
+            return None
+        if str(rule["updated_at"] or "") != pending["rule_updated_at"]:
+            self._cancel_immediate(conn, "rule_changed", rule_id)
+            return None
+        diagnostic = queue_engine.source_diagnostic(conn, now)
+        source = diagnostic.get("source")
+        if (
+            source is None
+            or str(source.rule_id or "") != rule_id
+            or source.key != pending["source_key"]
+            or diagnostic.get("reason") is not None
+        ):
+            self._cancel_immediate(conn, "effective_source", rule_id)
+            return None
+        return pending
+
+    def _confirmed_head(self, conn, source_key: str):
+        """First engine position, only when the queue contract confirmed it."""
+
+        from . import queue_engine
+
+        future = queue_engine.future_positions(conn)
+        if not future:
+            return None
+        head = future[0]
+        if str(head["state"]) != "prepared":
+            return None
+        if head["manual"]:
+            # An explicit queued manual action is still a confirmed replacement;
+            # the scheduled source follows it instead of being skipped twice.
+            return head
+        if queue_engine.key_of(head["source_ref"]) != source_key:
+            return None
+        return head
+
+    def _execute_immediate(self, conn, now, mode: str, rule) -> bool:
+        """Skip at most once, and only for a confirmed replacement head."""
+
+        from . import db, queue_engine
+        from .util import to_iso
+
+        pending = self._valid_immediate(conn, now, mode, rule)
+        if pending is None:
+            return False
+        rule_id = str(pending["rule_id"])
+        current = conn.execute(
+            "SELECT position_id, source_ref FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+        if current is not None and current["position_id"]:
+            if queue_engine.key_of(current["source_ref"]) == pending["source_key"]:
+                # The live instance already belongs to the target rule; the
+                # program moved on naturally. No skip is needed or allowed.
+                self._cancel_immediate(conn, "already_effective", rule_id)
+                return False
+        else:
+            # No healthy current instance: the confirmed head simply starts.
+            self._cancel_immediate(conn, "no_current", rule_id)
+            return False
+        head = self._confirmed_head(conn, pending["source_key"])
+        if head is None:
+            # The replacement was not confirmed by the queue contract yet.
+            # Keep the armed transition for a later tick, never skip blind.
+            return False
+        if self.engine is None or not self.engine.skip():
+            return False
+        db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
+        db.log_event(
+            conn,
+            "info",
+            "station",
+            "Немедленный переход выполнен после подтверждения очереди",
+            {
+                "rule_id": rule_id,
+                "head_position_id": str(head["id"]),
+                "source_key": pending["source_key"],
+            },
+            at=to_iso(now),
+        )
+        return True
+
+    # -- batch upload coalescing (§2.3 / Q09) ------------------------------
+
+    def _upload_membership_pending(self) -> bool:
+        """True while the admin upload path holds unapplied batch additions.
+
+        The admin upload path owns this registry and uses it only as a
+        coalescing hint; the stored source signature stays authoritative. Read
+        it under the same lock so the scheduler never sees a half-updated
+        batch.
+        """
+
+        registry = getattr(self.app_state, "upload_membership", None)
+        if not registry:
+            return False
+        from . import api_admin
+
+        with api_admin._UPLOAD_MEMBERSHIP_LOCK:
+            return any(bool(ids) for ids in registry.values())
+
+    @staticmethod
+    def _membership_delta_kind(
+        conn,
+        *,
+        key: str,
+        playlist_id: str | None,
+        shuffle: bool,
+        repeat: str,
+    ) -> str:
+        """Classify one playlist source's stored-vs-actual membership delta.
+
+        ``additions`` means the only difference is new playlist members;
+        ``none`` means the signature is current; ``other`` means a real
+        membership/settings change (removal, reorder, shuffle or repeat) that
+        must go through the normal queue pass.
+        """
+
+        from . import db, queue_engine
+
+        stored = db.get_json_setting(conn, f"_source_sig:{key}", None)
+        if not isinstance(stored, dict):
+            return "other"
+        if bool(stored.get("shuffle")) != bool(shuffle):
+            return "other"
+        if str(stored.get("repeat") or "") != str(repeat):
+            return "other"
+        current_ids = (
+            queue_engine.playlist_track_ids(conn, playlist_id)
+            if playlist_id
+            else []
+        )
+        old_ids = [str(item) for item in stored.get("ids") or []]
+        old_set, new_set = set(old_ids), set(current_ids)
+        if old_set - new_set:
+            return "other"
+        if not shuffle:
+            # Order is semantic only when Shuffle is off. A pure reorder must
+            # take the normal queue path even though the ID set is unchanged;
+            # this check has to run before the no-additions return.
+            kept_order = [track_id for track_id in current_ids if track_id in old_set]
+            if kept_order != old_ids:
+                return "other"
+        added = [track_id for track_id in current_ids if track_id not in old_set]
+        if not added:
+            return "none"
+        return "additions"
+
+    def _defer_upload_membership(self, conn, now) -> bool:
+        """Leave a still-accumulating upload batch out of this tick.
+
+        The upload dialog keeps one batch ID for the whole sequence. A tick that
+        lands between two files must not turn the accumulated additions into one
+        signature/replenish/QRNG pass per file. Deferral is safe only while the
+        automatic window is already full and the only pending delta is
+        additions; an empty/short window, a real source/schedule transition, a
+        playlist edit or a restart (empty registry) takes the normal
+        ``ensure_queue`` path.
+        """
+
+        from . import db, queue_engine
+        from .config import SYSTEM_PLAYLIST_ID
+
+        if not self._upload_membership_pending():
+            return False
+        pending = queue_engine.pending_source(conn)
+        if pending is not None and not pending.get("head_position_id"):
+            # A malformed/no-head transition must be rebuilt by the normal pass.
+            return False
+        depth = max(1, db.get_int_setting(conn, "queue_depth", 6))
+        automatic = [
+            row for row in queue_engine.future_positions(conn) if not row["manual"]
+        ]
+        if len(automatic) < depth:
+            return False
+        source = queue_engine.resolve_source(conn, now)
+        if source is None or not source.playlist_id:
+            return False
+        allowed_keys = {source.key}
+        target_key = ""
+        if pending is not None:
+            target_id = str(pending.get("playlist_id") or "")
+            if target_id == SYSTEM_PLAYLIST_ID:
+                row = queue_engine.system_playlist_row(conn)
+                target_key = SYSTEM_PLAYLIST_ID
+                target_shuffle = bool(row["shuffle"]) if row is not None else True
+                target_repeat = str(
+                    (row["repeat_mode"] if row is not None else "all") or "none"
+                )
+            else:
+                row = queue_engine.get_playlist(conn, target_id)
+                if row is None:
+                    return False
+                target_key = f"playlist:{target_id}"
+                target_shuffle = bool(row["shuffle"])
+                target_repeat = str(row["repeat_mode"] or "none")
+            allowed_keys.add(target_key)
+        if any(
+            queue_engine.key_of(row["source_ref"]) not in allowed_keys
+            for row in automatic
+        ):
+            # The window belongs to another/stale source: a real source
+            # transition is pending and must run now.
+            return False
+        current_delta = self._membership_delta_kind(
+            conn,
+            key=source.key,
+            playlist_id=source.playlist_id,
+            shuffle=source.shuffle,
+            repeat=source.repeat_mode,
+        )
+        if current_delta == "other":
+            return False
+        deferred = current_delta == "additions"
+        if pending is not None:
+            target_delta = self._membership_delta_kind(
+                conn,
+                key=target_key,
+                playlist_id=str(pending.get("playlist_id") or ""),
+                shuffle=target_shuffle,
+                repeat=target_repeat,
+            )
+            if target_delta == "other":
+                return False
+            deferred = deferred or target_delta == "additions"
+        return deferred
+
     def tick(self) -> dict:
         from datetime import timedelta
 
@@ -279,6 +623,7 @@ class SchedulerLoop:
         conn = db.open_db(self.settings)
         try:
             now = self.clock.now()
+            schedule_module.ensure_data_generation(conn)
             purge_expired_sessions(conn, now)
             uploads.cleanup_pending(conn, self.settings, now)
             exports.cleanup_exports(conn, self.settings, now)
@@ -307,7 +652,8 @@ class SchedulerLoop:
             mode = queue_engine.playback_mode(conn)
             rule = schedule_module.active_rule(conn, now) if mode == "auto" else None
             new_rule_id = str(rule["id"]) if rule is not None else ""
-            if mode == "auto" and new_rule_id != db.get_setting(conn, "_active_rule"):
+            active_marker = db.get_setting(conn, "_active_rule")
+            if mode == "auto" and new_rule_id != active_marker:
                 db.set_setting(conn, "_active_rule", new_rule_id)
                 db.set_setting(conn, "last_schedule_change", to_iso(now) or "")
                 queue_engine.bump_state_revision(conn)
@@ -326,14 +672,52 @@ class SchedulerLoop:
                     and str(rule["transition"] or "after_track") == "immediate"
                     and desired == "playing"
                 ):
-                    # Do not skip before the new queue is confirmed below.
-                    db.set_setting(conn, "_pending_immediate_transition", new_rule_id)
+                    # Arm the transition only against the source that is
+                    # actually effective right now (an override wins).
+                    diagnostic = queue_engine.source_diagnostic(conn, now)
+                    source = diagnostic.get("source")
+                    if (
+                        source is not None
+                        and str(source.rule_id or "") == new_rule_id
+                        and diagnostic.get("reason") is None
+                    ):
+                        db.set_setting(
+                            conn,
+                            PENDING_IMMEDIATE_SETTING,
+                            json.dumps(
+                                {
+                                    "rule_id": new_rule_id,
+                                    "mode": "auto",
+                                    "source_key": source.key,
+                                    "rule_updated_at": str(rule["updated_at"] or ""),
+                                    "state_revision": queue_engine.state_revision(conn),
+                                    "generation": schedule_module.peek_data_generation(conn),
+                                    "created_at": to_iso(now) or "",
+                                },
+                                ensure_ascii=False,
+                                sort_keys=True,
+                            ),
+                        )
+                    else:
+                        db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
                 else:
-                    db.delete_setting(conn, "_pending_immediate_transition")
+                    db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
+            elif mode != "auto":
+                # Leaving automatic mode invalidates both the remembered rule
+                # and any armed transition; returning to auto recalculates.
+                if active_marker:
+                    db.set_setting(conn, "_active_rule", "")
+                db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
+            if desired != "playing":
+                db.delete_setting(conn, PENDING_IMMEDIATE_SETTING)
 
             synced = False
             if desired == "playing":
-                queue_engine.ensure_queue(conn, self.settings, now)
+                # A batch upload in flight is applied once at its flush/boundary
+                # instead of once per file; health, engine sync and status below
+                # still run for every tick.
+                if not self._defer_upload_membership(conn, now):
+                    queue_engine.ensure_queue(conn, self.settings, now)
                 if self.engine is not None:
                     synced = queue_engine.sync_engine(
                         conn,
@@ -343,18 +727,10 @@ class SchedulerLoop:
                         force=engine_instance_changed,
                         sync_state=self._sync_state,
                     )
-                pending_immediate = db.get_setting(conn, "_pending_immediate_transition")
-                if synced and pending_immediate and self.engine is not None:
-                    if self.engine.skip():
-                        db.delete_setting(conn, "_pending_immediate_transition")
-                        db.log_event(
-                            conn,
-                            "info",
-                            "station",
-                            "Немедленный переход выполнен после подтверждения очереди",
-                            {"rule_id": pending_immediate},
-                            at=to_iso(now),
-                        )
+                if synced:
+                    # One confirmed skip per transition, only after the freshly
+                    # synced queue confirms the replacement head.
+                    self._execute_immediate(conn, now, mode, rule)
                 if self.station.auto_start_if_needed(conn, now, status):
                     status = self.station.status(conn, now, stats)
             else:

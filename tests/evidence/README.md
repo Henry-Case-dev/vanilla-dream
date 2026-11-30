@@ -30,7 +30,7 @@ python3 tests/e2e/api_flow.py --password-file /root/vdr-password \
 an embedded cover) used by the flow above; they must be deleted from the library
 after the checks.
 
-## Results recorded for the release
+## Baseline production results (1.0.x)
 
 | Check | Result |
 | --- | --- |
@@ -41,26 +41,31 @@ after the checks.
 | Backup | daily timer, restorable SQLite snapshot, retention 7 |
 | Adminbot | `admin_bot.service` active, `healthz` ok, before and after every deploy |
 
-## Stability-05 acceptance (2026-11-30)
+## 1.4.0 candidate evidence (2026-11-30)
 
-Production stays on commit `77b6c1b72a91415108ba70b2cfcc056ca8b6a4ee`
-(release 1.3.0 plus the queue/QRNG backend increment). The independent review
-approved the backend candidate with 316 backend tests passing; the isolated
-stand then verified the deployed behaviour.
+Candidate: working tree on top of commit `43e161c`, `VERSION` 1.4.0. It is **not
+yet committed or deployed**; production remains on the previously deployed 1.3.0
+release line. The real isolated stand run and the production deploy are pending
+DevOps and are not claimed here.
 
-| Check | Result |
-| --- | --- |
-| `core03_flow.py` (real Liquidsoap + Icecast) | 65/65: Q/R/D, modes, repeat, player recovery |
-| `media_flow.py` | 32/32: upload, duplicates, metadata, covers, export |
-| `media03_flow.py` | 20/20: replace, playing instance, export, identical no-op |
-| `rng_runtime_flow.py` (deterministic loopback LfDR provider) | 39/39: completed snapshot, two Fisher-Yates permutations, real `on_track`/history order, deadline and upload-reconciliation probes |
-| Production stream | 188416-byte capture decoded as MP3 128 kbps; skip changed the track and history recorded the real start |
-| Cleanup | `/srv/vdr-e2e`, candidate overlay and test units removed; test ports free; production radio API/Icecast and Adminbot healthy |
-| Test harness identity | Four files concatenated in order `harness_setup.sh`, `harness_proxy.py`, `rng_provider.py`, `rng_runtime_flow.py`: SHA-256 `09a675762f156af35f12fd2451235a9e49f3a23bdce29735dd5d3f5f27ff4540` |
+| Check | Command | Local result |
+| --- | --- | --- |
+| Backend | `cd backend && .venv/Scripts/python -m pytest -q` | **608 passed**, 2 skipped (POSIX-only permission tests) |
+| Frontend unit | `cd frontend && npx vitest run` | **70 passed** (7 files) |
+| Frontend browser | `cd frontend && npx playwright test` | **70 passed** (11 files, real Chromium against the mock server) |
+| Frontend types/build | `cd frontend && npx tsc --noEmit && npm run build` | clean |
 
-The deterministic provider exercises the LfDR snapshot path; the external ANU
-endpoint is not contacted by this stand. ANU/LfDR/local fallback semantics,
-unbiased rejection sampling and secret non-exposure are covered by
-`backend/tests/test_randomness.py` (RNG01-RNG14).
+The isolated Liquidsoap + Icecast harness is updated for 1.4.0
+(`tests/e2e/stability05_cycles_flow.py` plus the shared `rng_runtime_flow.py`
+helpers). The real stand has not been run for this candidate yet, so no e2e pass
+count is recorded.
+
+QRNG coverage: `backend/tests/test_randomness.py` covers RNG01–RNG14 (ANU → LfDR
+→ local fallback, unbiased rejection sampling, one source per operation,
+quota/backoff and secret non-exposure). The ANU key is never returned by the API;
+the settings card shows only status and the last completed source.
+
+No production deployment identity exists for 1.4.0. Deployment evidence will be
+added only after the authorized release.
 
 Screenshots of the real product are in `docs/screenshots/`.

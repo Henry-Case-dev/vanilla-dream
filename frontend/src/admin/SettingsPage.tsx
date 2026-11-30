@@ -35,6 +35,7 @@ import { useAuth } from '../lib/auth';
 import { api, errorMessage } from '../lib/api';
 import { StatusPill } from '../components/StatusPill';
 import { notifyDataChanged, useDataChanged } from '../lib/refresh';
+import { QuantumSettingsCard } from './QuantumSettingsCard';
 import {
   formatBytes,
   formatCount,
@@ -97,6 +98,7 @@ export function SettingsPage() {
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [quantumRefresh, setQuantumRefresh] = useState(0);
 
   useEffect(() => {
     if (settings.data && !broadcast) {
@@ -268,6 +270,7 @@ export function SettingsPage() {
               void storage.reload();
               void services.reload();
               void playlists.reload();
+              setQuantumRefresh((current) => current + 1);
             }}
           >
             Обновить
@@ -423,6 +426,8 @@ export function SettingsPage() {
             <EmptyState compact title="Настройки недоступны" description="Сервер не вернул параметры расписания." />
           )}
         </Panel>
+
+        <QuantumSettingsCard refreshToken={quantumRefresh} />
 
         <Panel className="settings-panel">
           <div className="panel-head">

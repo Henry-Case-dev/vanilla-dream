@@ -12,6 +12,9 @@ WorkingDirectory=/opt/vanilla-dream-radio/current/backend
 EnvironmentFile=/etc/vanilla-dream-radio/env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+# New SQLite files (database, WAL, SHM) and other API-created files are private
+# to the service user; the settings table contains the ANU API key.
+UMask=0077
 ExecStart=/opt/vanilla-dream-radio/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 2
 Restart=on-failure
 RestartSec=5

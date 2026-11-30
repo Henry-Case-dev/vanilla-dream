@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Reque
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from . import db, exports, media, playlists, queue_engine, scheduler, uploads
+from . import db, exports, media, playlists, queue_engine, randomness, scheduler, uploads
 from .auth import get_conn, require_csrf, require_session
 from .config import SUPPORTED_BITRATES, SYSTEM_PLAYLIST_ID, Settings
 from .models import (
@@ -84,18 +85,147 @@ def _applied_revision(request: Request) -> int | None:
     return int(value) if value is not None else None
 
 
-def _library_membership_changed(request: Request, conn, now) -> str:
-    """Return applied/pending/saved for a library membership change."""
+def _prefetch_shuffle_source(
+    request: Request, conn: sqlite3.Connection, playlist_id: str | None = None
+) -> None:
+    """Best-effort, non-blocking prefetch for a shuffle-enabled source."""
+
+    try:
+        settings = _settings(request)
+        if not (settings.anu_api_key or settings.lfdr_api_url):
+            return
+        if not playlist_id:
+            playlist_id = queue_engine.program_playlist_id(conn, _now(request))
+        if not playlist_id:
+            return
+        row = conn.execute(
+            "SELECT shuffle FROM playlists WHERE id = ?", (playlist_id,)
+        ).fetchone()
+        if row is None or not int(row["shuffle"] or 0):
+            return
+        if playlist_id == SYSTEM_PLAYLIST_ID:
+            counted = conn.execute(
+                "SELECT COUNT(*) FROM tracks WHERE pending_delete = 0"
+            ).fetchone()
+        else:
+            counted = conn.execute(
+                "SELECT COUNT(*) FROM playlist_tracks pt "
+                "JOIN tracks t ON t.id = pt.track_id "
+                "WHERE pt.playlist_id = ? AND t.pending_delete = 0",
+                (playlist_id,),
+            ).fetchone()
+        count = int(counted[0] or 0) if counted is not None else 0
+        if count < 2:
+            return
+        randomness.prefetch(settings, randomness.needed_bytes_for_tracks(count))
+    except Exception:  # noqa: BLE001 - prefetch must never affect the route
+        return
+
+
+# --- Batch upload membership coalescing (§2.3 / Q09) ------------------------
+#
+# The upload dialog sends one request per file and keeps the same batch_id for
+# the whole batch. Reconciling the queue after every file would mean N signature
+# updates, N pass replenishments and N QRNG operations for a single batch. Each
+# completed track row is committed by ``uploads.receive_upload`` and is visible
+# in the library / system playlist immediately; only the derived queue update is
+# accumulated per batch and applied once at the first point the queue actually
+# needs it. Pending decisions and cancellations flush the accumulated IDs so a
+# partial batch never loses the successful files.
+
+# Treat the queue window as short when fewer automatic positions are armed than
+# the configured depth: the next real start will need a membership update.
+_UPLOAD_MEMBERSHIP_LOCK = threading.Lock()
+# The registry is only a coalescing hint; the stored source signature remains
+# authoritative. Bound it so abandoned successful batches cannot grow memory.
+_UPLOAD_MEMBERSHIP_MAX_IDS = 10_000
+
+
+def _register_upload_additions(request: Request, batch_id: str, track_id: str) -> None:
+    with _UPLOAD_MEMBERSHIP_LOCK:
+        registry = getattr(request.app.state, "upload_membership", None)
+        if registry is None:
+            registry = {}
+            request.app.state.upload_membership = registry
+        bucket = registry.setdefault(str(batch_id), set())
+        bucket.add(str(track_id))
+        if sum(len(items) for items in registry.values()) > _UPLOAD_MEMBERSHIP_MAX_IDS:
+            # Dropping hints never drops a track: the next queue pass reads the
+            # full membership signature from the database.
+            registry.clear()
+            registry[str(batch_id)] = {str(track_id)}
+
+
+def _batch_has_upload_additions(request: Request, batch_id: str) -> bool:
+    with _UPLOAD_MEMBERSHIP_LOCK:
+        registry = getattr(request.app.state, "upload_membership", None) or {}
+        return bool(registry.get(str(batch_id)))
+
+
+def _clear_upload_membership(request: Request, batch_id: str | None = None) -> None:
+    with _UPLOAD_MEMBERSHIP_LOCK:
+        registry = getattr(request.app.state, "upload_membership", None)
+        if not registry:
+            return
+        if batch_id is None:
+            registry.clear()
+        else:
+            registry.pop(str(batch_id), None)
+
+
+def _library_membership_relevant(request: Request, conn, now) -> bool:
+    """True when a library change can touch the actual or armed source."""
 
     if request.app.state.station.desired(conn) != "playing":
+        return False
+    if queue_engine.program_playlist_id(conn, now) == SYSTEM_PLAYLIST_ID:
+        return True
+    pending = queue_engine.pending_source(conn)
+    return bool(
+        pending
+        and str(pending.get("playlist_id") or "") == SYSTEM_PLAYLIST_ID
+    )
+
+
+def _upload_membership_due(request: Request, conn, now) -> bool:
+    """Apply now when the queue is empty or its automatic window is short."""
+
+    if not _library_membership_relevant(request, conn, now):
+        return False
+    depth = max(1, db.get_int_setting(conn, "queue_depth", 6))
+    automatic = [
+        row for row in queue_engine.future_positions(conn) if not row["manual"]
+    ]
+    return len(automatic) < depth
+
+
+def _flush_upload_membership(request: Request, conn, now) -> str:
+    """One coalesced reconciliation for every accumulated upload addition."""
+
+    if not _library_membership_relevant(request, conn, now):
+        _clear_upload_membership(request)
         return "saved"
-    if queue_engine.program_playlist_id(conn, now) != SYSTEM_PLAYLIST_ID:
-        return "saved"
-    queue_engine.ensure_queue(conn, request.app.state.settings, now)
-    conn.commit()
+    queue_engine.apply_membership_changes(conn, request.app.state.settings, now)
+    # ``apply_membership_changes`` reconciles the full current signature, so
+    # every accumulated batch is covered by this single pass.
+    _clear_upload_membership(request)
     synced = _sync(request, conn)
     request.app.state.scheduler.wake()
     return "applied" if synced else "pending"
+
+
+def _track_in_cycle(conn, playlist_id: str, track_id: str) -> bool:
+    """Membership in the actual pass, not merely in the visible window."""
+
+    key = (
+        SYSTEM_PLAYLIST_ID
+        if playlist_id == SYSTEM_PLAYLIST_ID
+        else f"playlist:{playlist_id}"
+    )
+    state = db.get_json_setting(conn, f"_cycle:{key}", None)
+    if not isinstance(state, dict):
+        return False
+    return track_id in {str(item) for item in state.get("order") or []}
 
 
 def _replace_application(request: Request, conn, changed: bool) -> dict:
@@ -268,9 +398,20 @@ def upload_track(
     )
     if result["status"] == "added":
         now = _now(request)
+        track_id = str(result["track"]["id"])
         queue_engine.bump_state_revision(conn)
         conn.commit()
-        application = _library_membership_changed(request, conn, now)
+        _register_upload_additions(request, result["batch_id"], track_id)
+        if _upload_membership_due(request, conn, now):
+            application = _flush_upload_membership(request, conn, now)
+        elif _library_membership_relevant(request, conn, now):
+            # The row is already visible in the library/system playlist; the
+            # queue update rides with the rest of the batch and is applied by
+            # the next queue pass or as soon as a position is actually needed.
+            application = "pending"
+        else:
+            _clear_upload_membership(request, result["batch_id"])
+            application = "saved"
         synced = application == "applied"
         active_library = bool(
             request.app.state.station.desired(conn) == "playing"
@@ -281,7 +422,8 @@ def upload_track(
             "track": track_payload(result["track"], settings, include_source=True),
             "batch_id": result["batch_id"],
             "application": application,
-            "in_current_cycle": active_library,
+            "in_current_cycle": active_library
+            and _track_in_cycle(conn, SYSTEM_PLAYLIST_ID, track_id),
             "engine_synced": synced,
             "state_revision": queue_engine.state_revision(conn),
             "applied_revision": _applied_revision(request),
@@ -362,7 +504,7 @@ def decide_upload_batch(
     if action == "save" and result.get("processed"):
         queue_engine.bump_state_revision(conn)
         conn.commit()
-        application = _library_membership_changed(request, conn, _now(request))
+        application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
         result["in_current_cycle"] = bool(
@@ -383,7 +525,14 @@ def cancel_upload_batch(
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
-    return uploads.batch_cancel(conn, _settings(request), batch_id, _now(request))
+    result = uploads.batch_cancel(conn, _settings(request), batch_id, _now(request))
+    if _batch_has_upload_additions(request, batch_id):
+        # Cancelling the remaining files must not lose the IDs that already
+        # completed: fold them into the queue once, now that the batch is over.
+        _flush_upload_membership(request, conn, _now(request))
+    else:
+        _clear_upload_membership(request, batch_id)
+    return result
 
 
 @router.post("/uploads/{pending_id}/decide")
@@ -408,7 +557,7 @@ def decide_upload(
     if action == "save":
         queue_engine.bump_state_revision(conn)
         conn.commit()
-        application = _library_membership_changed(request, conn, _now(request))
+        application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
         result["in_current_cycle"] = bool(
@@ -578,13 +727,34 @@ def stream_track(
     row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
-    path = media.resolve_track_path(_settings(request), row)
+    settings = _settings(request)
+    path = media.resolve_track_path(settings, row)
     if not path.exists():
         raise ApiError(404, "file_not_found", "Файл трека не найден.")
-    return FileResponse(
+    # Pin Range continuations to the exact content version. A replace keeps the
+    # track ID but points at new bytes; an old If-Range validator must not be
+    # silently continued from the new file.
+    version = str(row["sha256"] or "")
+    if not version:
+        stat = path.stat()
+        version = f"{stat.st_size}-{stat.st_mtime_ns}"
+    etag = f'"{version}"'
+    if request.headers.get("range") is not None:
+        if_range = request.headers.get("if-range")
+        if if_range is not None and if_range != etag:
+            raise ApiError(
+                409,
+                "preview_version_changed",
+                "Файл трека изменился во время предпрослушивания. Начните воспроизведение заново.",
+            )
+    return media.leased_file_response(
+        conn,
+        settings,
         path,
+        "preview",
+        _now(request),
         media_type=AUDIO_TYPES.get(str(row["ext"] or ""), "application/octet-stream"),
-        headers={"Accept-Ranges": "bytes"},
+        headers={"Accept-Ranges": "bytes", "ETag": etag},
     )
 
 
@@ -747,13 +917,7 @@ def get_export_archive(
 ):
     settings = _settings(request)
     path, name = exports.archive_file(conn, settings, job_id)
-    exports.mark_downloading(conn, job_id, _now(request))
-    return FileResponse(
-        path,
-        media_type="application/zip",
-        headers={"Content-Disposition": exports.content_disposition(name)},
-        background=BackgroundTask(exports.finish_download, settings, job_id),
-    )
+    return exports.leased_archive_response(settings, job_id, _now(request), path, name)
 
 
 @router.post("/exports/{job_id}/cancel")
@@ -837,6 +1001,8 @@ def post_playlist(
         repeat_mode=body.get("repeat_mode") or "none",
         now=_now(request),
     )
+    if payload.get("shuffle"):
+        _prefetch_shuffle_source(request, conn, str(payload.get("id") or ""))
     return {"playlist": payload}
 
 @router.get("/playlists/{playlist_id}")
@@ -904,7 +1070,6 @@ def patch_playlist(
                 now=now,
                 cycle_key=source.key,
                 settings=settings,
-                allow_qrng=not bool(source.rotation_item_id),
             )
             queue_engine.rebuild_active_future(conn, settings, now, source.key)
             conn.commit()
@@ -913,6 +1078,8 @@ def patch_playlist(
             request.app.state.scheduler.wake()
     elif shuffle_changed or repeat_changed:
         application = "saved"
+    if payload.get("shuffle"):
+        _prefetch_shuffle_source(request, conn, playlist_id)
     return {
         "playlist": playlist_payload(
             conn, playlists.require_playlist(conn, playlist_id), settings, _now(request)
@@ -989,6 +1156,8 @@ def add_playlist_tracks(
                 request.app.state.scheduler.wake()
             else:
                 application = "saved"
+    if result.get("added"):
+        _prefetch_shuffle_source(request, conn, playlist_id)
     return {
         **result,
         "application": application,
@@ -1134,20 +1303,27 @@ def play_playlist(
     )
     started = False
     synced = False
+    sync_application = "pending"
+    start_sync: dict | None = None
     unit_active = bool(request.app.state.station.status(conn, now).get("unit_active"))
     start_needed = mode == "now" and (
         request.app.state.station.desired(conn) != "playing" or not unit_active
     )
     if start_needed:
-        request.app.state.station.start(conn, now)
+        start_status = request.app.state.station.start(conn, now)
         started = True
-        synced = True
+        start_sync = dict(start_status.get("engine_sync") or {})
+        # ``engine_synced`` means a full ACK of the prepared window, not merely
+        # that the unit was asked to start.
+        synced = bool(start_sync.get("acknowledged"))
+        sync_application = str(start_sync.get("application") or "pending")
     elif result["status"] != "already_active":
         if request.app.state.station.desired(conn) == "playing":
             if not result["pending"]:
                 queue_engine.ensure_queue(conn, settings, now)
                 conn.commit()
             synced = _sync(request, conn)
+            sync_application = "applied" if synced else "pending"
             if not synced:
                 if result["pending"]:
                     queue_engine.cancel_pending_source(conn)
@@ -1161,18 +1337,32 @@ def play_playlist(
                     "engine_sync_failed",
                     "Движок не подтвердил новую очередь. Переключение не выполнено.",
                 )
+    else:
+        sync_application = "already_active"
     if result.get("skip") and not started and request.app.state.station.desired(conn) == "playing":
         request.app.state.station.skip(conn)
     status = request.app.state.station.status(conn, now)
+    if started and start_sync is not None:
+        # Keep the ACK outcome attached to the station payload returned with the
+        # start operation; a later poll reports its own live state.
+        status["engine_sync"] = dict(start_sync)
+        status["engine_synced"] = bool(start_sync.get("acknowledged"))
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
     response_status = result["status"]
-    if started and response_status == "already_active":
-        response_status = "switching" if status.get("has_current") else "applied"
+    if started:
+        # A started station has no confirmed current instance until the engine
+        # callback arrives. Only a full ACK plus a real current track is
+        # "applied"; anything else is honestly still switching.
+        response_status = "applied" if synced and status.get("has_current") else "switching"
+    elif response_status == "applied" and not status.get("has_current"):
+        response_status = "switching"
+    _prefetch_shuffle_source(request, conn, playlist_id)
     return {
         "status": response_status,
         "started": started,
         "engine_synced": synced,
+        "engine_application": sync_application,
         "station": status,
         "playlist": playlist_payload(
             conn, playlists.require_playlist(conn, playlist_id), settings, _now(request)
@@ -1550,6 +1740,38 @@ def get_queue(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     return queue_engine.queue_snapshot(conn, _settings(request), _now(request))
 
 
+@router.get("/queue/remainder")
+def get_queue_remainder(
+    request: Request,
+    offset: int = 0,
+    limit: int = 50,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    """Read-only page of the actual pass remainder (§8.4).
+
+    Uses the same projection as ``queue_snapshot.remainder``; it never shuffles,
+    opens a pass or consumes QRNG entropy. Visible queue positions, manual
+    inserts and the planned next pass are excluded by the projection.
+    """
+
+    if offset < 0 or limit < 1 or limit > 200:
+        raise ApiError(
+            422,
+            "invalid_pagination",
+            "Некорректные параметры выборки остатка прохода.",
+        )
+    payload = queue_engine.pass_remainder(
+        conn,
+        _settings(request),
+        include_items=True,
+        offset=offset,
+        limit=limit,
+    )
+    payload["offset"] = offset
+    payload["limit"] = limit
+    return payload
+
+
 @router.patch("/queue/{position_id}")
 def patch_queue(
     position_id: str,
@@ -1703,6 +1925,9 @@ def station_mode(
         status=status,
         engine_instance=request.app.state.station.engine_instance(),
     )
+    _prefetch_shuffle_source(
+        request, conn, str(playlist_id) if playlist_id else None
+    )
     return {
         **state,
         "station": status,
@@ -1729,6 +1954,7 @@ def station_start(
     status = request.app.state.station.start(conn, _now(request))
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
+    _prefetch_shuffle_source(request, conn)
     return status
 
 
@@ -1753,6 +1979,7 @@ def station_restart(
     status = request.app.state.station.restart(conn, _now(request))
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
+    _prefetch_shuffle_source(request, conn)
     return status
 
 
@@ -2143,6 +2370,8 @@ def put_settings(
     queue_engine.ensure_queue(conn, request.app.state.settings, now)
     _sync(request, conn)
     request.app.state.scheduler.wake()
+    if desired_change == "playing":
+        _prefetch_shuffle_source(request, conn)
     status = request.app.state.station.status(conn, now)
     request.app.state.station_status = status
     settings_map = db.all_settings(conn)
@@ -2153,6 +2382,117 @@ def put_settings(
         "engine_restarted": engine_restarted,
         "engine_fields_changed": sorted(changed_engine_fields),
     }
+
+
+def _apply_anu_key(request: Request, key: str) -> None:
+    import dataclasses
+
+    settings = dataclasses.replace(request.app.state.settings, anu_api_key=str(key or ""))
+    request.app.state.settings = settings
+    request.app.state.station.settings = settings
+    request.app.state.scheduler.settings = settings
+    if key:
+        randomness.activate_anu_key(settings, key)
+    else:
+        randomness.deactivate_anu_key()
+
+
+@router.get("/settings/qrng")
+def get_qrng_status(request: Request):
+    return randomness.status(_settings(request))
+
+
+@router.post("/settings/anu/check")
+def check_anu_key(
+    request: Request,
+    body: dict = Body(...),
+    session: dict = Depends(require_csrf),
+):
+    settings = _settings(request)
+    candidate = str((body or {}).get("api_key") or "").strip()
+    if not candidate:
+        candidate = settings.anu_api_key
+    if not candidate:
+        raise ApiError(
+            422,
+            "anu_key_missing",
+            "Введите ключ ANU или сохраните его перед проверкой.",
+            {"api_key": "Ключ не задан."},
+        )
+    result = randomness.validate_anu_key(settings, candidate)
+    category = result.get("category")
+    return {
+        "ok": bool(result.get("ok")),
+        "category": category,
+        "cached": bool(result.get("cached")),
+        "retryable": category in (
+            "network",
+            "timeout",
+            "server",
+            "tls",
+            "rate_limited",
+            "quota",
+        ),
+        "status": randomness.status(settings),
+    }
+
+
+@router.put("/settings/anu")
+def put_anu_key(
+    request: Request,
+    body: dict = Body(...),
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_csrf),
+):
+    settings = _settings(request)
+    candidate = str((body or {}).get("api_key") or "").strip()
+    if not candidate:
+        raise ApiError(
+            422,
+            "anu_key_missing",
+            "Введите ключ ANU.",
+            {"api_key": "Ключ не задан."},
+        )
+    if len(candidate) > 512:
+        raise ApiError(
+            422,
+            "anu_key_invalid",
+            "Ключ ANU слишком длинный.",
+            {"api_key": "Проверьте ключ."},
+        )
+    result = randomness.validate_anu_key(settings, candidate)
+    if not result.get("ok"):
+        category = result.get("category")
+        if category in ("auth", "invalid_response", "invalid_request"):
+            raise ApiError(
+                422,
+                "anu_key_rejected",
+                "ANU не принял этот ключ.",
+                {"api_key": "Проверьте ключ ANU."},
+            )
+        raise ApiError(
+            503,
+            "anu_unavailable",
+            "Не удалось проверить ключ ANU. Повторите проверку позже.",
+        )
+    db.set_setting(conn, randomness.ANU_KEY_SETTING, candidate)
+    db.set_setting(conn, randomness.ANU_KEY_UI_SETTING, "1")
+    conn.commit()
+    _apply_anu_key(request, candidate)
+    return {"status": randomness.status(_settings(request))}
+
+
+@router.delete("/settings/anu")
+def delete_anu_key(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_csrf),
+):
+    db.set_setting(conn, randomness.ANU_KEY_SETTING, "")
+    db.set_setting(conn, randomness.ANU_KEY_UI_SETTING, "1")
+    conn.commit()
+    _apply_anu_key(request, "")
+    return {"status": randomness.status(_settings(request))}
 
 
 @router.get("/storage")

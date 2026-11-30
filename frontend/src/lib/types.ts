@@ -124,6 +124,8 @@ export interface NowPlaying {
   statsAvailable: boolean;
   queueRevision: number | null;
   historyRevision: number | null;
+  /** Время формирования снимка сервером; упорядочивает поколения данных. */
+  serverTime: string | null;
 }
 
 export type DuplicateKind = 'content' | 'tags' | 'possible';
@@ -272,6 +274,28 @@ export interface QueueItem {
   estimatedStart: string | null;
 }
 
+/** Позиция фактического остатка прохода (read-only, STABILITY-05 §8.4). */
+export interface PassRemainderItem {
+  trackId: string;
+  track: Track;
+}
+
+/**
+ * Остаток фактического прохода: только ещё не начавшиеся автоматические
+ * позиции, без уже видимой очереди, ручных вставок и следующего прохода.
+ * `repeatOne` означает, что обычный остаток зазвучит лишь после выхода из
+ * повтора трека.
+ */
+export interface PassRemainder {
+  sourceKey: string | null;
+  cycle: number;
+  repeatOne: boolean;
+  total: number;
+  offset: number;
+  limit: number | null;
+  items: PassRemainderItem[];
+}
+
 export interface QueueSnapshot {
   current: QueueItem | null;
   items: QueueItem[];
@@ -281,6 +305,36 @@ export interface QueueSnapshot {
   appliedRevision: number | null;
   shuffled: number | null;
   removed: number | null;
+  remainder: PassRemainder | null;
+}
+
+/**
+ * Фактическое состояние движка из admin station status. Нужно, чтобы обзор не
+ * выдавал техническую тишину за здоровый эфир.
+ */
+export interface StationRuntimeStatus {
+  state: StationStatus;
+  status: StationStatus;
+  label: string;
+  reason: string | null;
+  desired: DesiredState;
+  unitActive: boolean;
+  unitState: string | null;
+  mountPresent: boolean;
+  statsAvailable: boolean;
+  listeners: number | null;
+  bitrate: number | null;
+  hasCurrent: boolean;
+  currentDuration: number | null;
+  sourceHasTracks: boolean;
+  futureCount: number;
+  audioReality: boolean | null;
+  recoveryPending: boolean;
+  recoveryBlocked: boolean;
+  since: string | null;
+  lastStart: string | null;
+  lastError: string | null;
+  queue: QueueSnapshot | null;
 }
 
 export interface Settings {
@@ -300,6 +354,72 @@ export interface Settings {
   selectedPlaylistId: string | null;
   engineLastStart: string;
   engineLastError: string;
+}
+
+/** Состояние источника квантовой случайности для карточки настроек. */
+export type RandomnessState =
+  | 'not_configured'
+  | 'unknown'
+  | 'connected'
+  | 'auth_error'
+  | 'rate_limited'
+  | 'error'
+  | 'quota_exhausted';
+
+/** Фактический источник, обслуживший последнюю завершённую операцию. */
+export type RandomnessSource = 'anu' | 'lfdr' | 'local';
+
+export interface RandomnessSourceStatus {
+  configured: boolean;
+  state: RandomnessState;
+  bufferedBytes: number;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastFallback: string | null;
+  lastFallbackAt: string | null;
+  lastSuccessAt: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface RandomnessQuota {
+  provider: string | null;
+  limit: number;
+  used: number;
+  remaining: number;
+  month: string;
+  persisted: boolean;
+}
+
+export interface RandomnessLastUsed {
+  source: RandomnessSource | null;
+  at: string | null;
+}
+
+export interface RandomnessLastError {
+  source: string | null;
+  category: string | null;
+  at: string | null;
+}
+
+/** Ответ GET /api/admin/settings/qrng; сохранённый ключ никогда не приходит. */
+export interface RandomnessStatus {
+  sources: {
+    anu: RandomnessSourceStatus;
+    lfdr: RandomnessSourceStatus;
+  };
+  lastUsed: RandomnessLastUsed;
+  lastError: RandomnessLastError;
+  activeSource: 'anu' | 'lfdr' | null;
+  quota: RandomnessQuota | null;
+}
+
+/** Ответ POST /api/admin/settings/anu/check: проверка не меняет сохранённый ключ. */
+export interface AnuCheckResult {
+  ok: boolean;
+  category: string | null;
+  cached: boolean;
+  retryable: boolean;
+  status: RandomnessStatus;
 }
 
 export interface PlaylistPlayResult {

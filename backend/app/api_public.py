@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from datetime import datetime
@@ -26,6 +27,213 @@ SSE_INTERVAL = 5
 SSE_HEARTBEAT = 15
 SSE_TICK = 1.0
 COVER_CACHE = "public, max-age=300"
+
+
+def _snapshot_revisions(payload) -> tuple[str, int, int, int] | None:
+    """(data_generation, state, queue, history) carried by an SSE snapshot."""
+
+    if not isinstance(payload, dict):
+        return None
+    generation = payload.get("data_generation")
+    if not isinstance(generation, str) or not generation:
+        return None
+    station = payload.get("station") or {}
+    try:
+        return (
+            generation,
+            int(station.get("state_revision") or 0),
+            int(payload.get("queue_revision") or 0),
+            int(payload.get("history_revision") or 0),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _snapshot_server_time(payload):
+    """Parsed server timestamp; the primary ordering signal across restores."""
+
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("server_time")
+    if not isinstance(value, str) or not value:
+        return None
+    return parse_iso(value)
+
+
+def _is_stale_snapshot(
+    payload,
+    previous: tuple[str, int, int, int] | None,
+    previous_time: datetime | None = None,
+) -> bool:
+    """Reject an older snapshot unless a new data generation superseded it.
+
+    A restored backup can legitimately move every revision backwards while
+    keeping the same stored generation (a backup of the same database carries
+    the same token). Server time orders snapshots in that case: a newer
+    ``server_time`` is a new baseline, while an older one is genuinely stale.
+
+    Revision counters normally grow, so when the generation changes or the
+    server time is unavailable/equal the explicit generation and revisions
+    decide.
+    """
+
+    current = _snapshot_revisions(payload)
+    if current is None or previous is None:
+        return False
+    if current[0] != previous[0]:
+        # An explicit new generation is accepted even if its revisions (or a
+        # skewed clock) look older: a restore must be able to reset the stream.
+        return False
+    incoming_time = _snapshot_server_time(payload)
+    if previous_time is not None and incoming_time is not None:
+        if incoming_time < previous_time:
+            return True
+        if incoming_time > previous_time:
+            return False
+    return (
+        current[1] < previous[1]
+        or current[2] < previous[2]
+        or current[3] < previous[3]
+    )
+
+
+def _read_revisions(app):
+    """Cheap change signal for the SSE hub (one query set, no full snapshot)."""
+
+    settings = getattr(app.state, "settings", None)
+    if settings is None or not hasattr(settings, "db_path"):
+        return None
+    conn = None
+    try:
+        conn = db.open_db(settings)
+        return (
+            scheduler.peek_data_generation(conn),
+            queue_engine.state_revision(conn),
+            queue_engine.queue_revision(conn),
+            queue_engine.history_revision(conn),
+        )
+    except Exception:  # noqa: BLE001 - a transient DB issue must not kill SSE
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+class _SseHub:
+    """Per-app fan-out: one watcher, a shared version, per-subscriber positions.
+
+    Subscribers never clear a shared event. The watcher is the only consumer of
+    ``now_playing_changed`` and publishes a monotonically growing version; each
+    subscriber remembers the version it already sent, so one client cannot
+    swallow another client's notification.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self._condition = asyncio.Condition()
+        self._version = 0
+        self._subscribers = 0
+        self._task: asyncio.Task | None = None
+        self._revisions = None
+        self._running = False
+        self._cache_lock = asyncio.Lock()
+        self._cache_version = -1
+        self._cache_payload = None
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    async def subscribe(self) -> int:
+        async with self._condition:
+            self._subscribers += 1
+            if self._task is None or self._task.done():
+                self._running = True
+                self._task = asyncio.create_task(
+                    self._watch(), name="vd-sse-hub"
+                )
+            return self._version
+
+    async def unsubscribe(self) -> None:
+        task = None
+        async with self._condition:
+            self._subscribers = max(0, self._subscribers - 1)
+            if self._subscribers == 0 and self._task is not None:
+                self._running = False
+                task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def wait(self, seen: int, timeout: float) -> int:
+        async with self._condition:
+            if self._version <= seen:
+                try:
+                    await asyncio.wait_for(self._condition.wait(), timeout=timeout)
+                except (asyncio.TimeoutError, TimeoutError):
+                    pass
+            return self._version
+
+    async def _publish(self) -> None:
+        async with self._condition:
+            self._version += 1
+            self._condition.notify_all()
+
+    async def snapshot(self, version: int, builder):
+        """Build one heavy snapshot per published version, shared by clients."""
+
+        async with self._cache_lock:
+            if self._cache_version == version and self._cache_payload is not None:
+                return self._cache_payload
+            payload = await asyncio.to_thread(builder)
+            self._cache_version = version
+            self._cache_payload = payload
+            return payload
+
+    async def _watch(self) -> None:
+        try:
+            while self._running:
+                shutdown = getattr(self.app.state, "shutdown_event", None)
+                if shutdown is not None and shutdown.is_set():
+                    return
+                changed = False
+                event = getattr(self.app.state, "now_playing_changed", None)
+                if event is not None and event.is_set():
+                    # The watcher is the single clearer; subscribers only read
+                    # the resulting version, so no notification is lost.
+                    event.clear()
+                    changed = True
+                revisions = await asyncio.to_thread(_read_revisions, self.app)
+                if revisions is not None:
+                    # The first poll only establishes the baseline; the
+                    # subscriber already receives a fresh initial snapshot.
+                    if self._revisions is not None and revisions != self._revisions:
+                        changed = True
+                    self._revisions = revisions
+                if changed:
+                    await self._publish()
+                try:
+                    if event is not None:
+                        await asyncio.wait_for(event.wait(), timeout=SSE_TICK)
+                    else:
+                        await asyncio.sleep(SSE_TICK)
+                except (asyncio.TimeoutError, TimeoutError):
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - subscribers keep their 5s fallback
+            import logging
+
+            logging.getLogger("vdradio.sse").exception("SSE hub watcher failed")
+
+
+def _hub_for(app) -> _SseHub:
+    hub = getattr(app.state, "sse_hub", None)
+    if hub is None:
+        hub = _SseHub(app)
+        app.state.sse_hub = hub
+    return hub
 
 
 def public_base(conn: sqlite3.Connection, settings) -> str:
@@ -61,11 +269,19 @@ def _no_source() -> dict:
     }
 
 
-def build_now_playing(conn: sqlite3.Connection, app, now: datetime | None = None) -> dict:
+def build_now_playing(
+    conn: sqlite3.Connection,
+    app,
+    now: datetime | None = None,
+    *,
+    generation: str | None = None,
+) -> dict:
     settings = app.state.settings
     clock = app.state.clock
     now = now or clock.now()
     base = public_base(conn, settings)
+    if generation is None:
+        generation = scheduler.peek_data_generation(conn)
     status = getattr(app.state, "station_status", None)
     if status is None:
         status = app.state.station.status(conn, now)
@@ -127,6 +343,7 @@ def build_now_playing(conn: sqlite3.Connection, app, now: datetime | None = None
         conn, settings, now, status=status, public=True
     )
     return {
+        "data_generation": generation,
         "queue_revision": queue_engine.queue_revision(conn),
         "history_revision": queue_engine.history_revision(conn),
         "station": {
@@ -162,7 +379,9 @@ def build_now_playing(conn: sqlite3.Connection, app, now: datetime | None = None
 
 @router.get("/api/public/now-playing")
 def now_playing(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    return build_now_playing(conn, request.app)
+    generation = scheduler.ensure_data_generation(conn)
+    conn.commit()
+    return build_now_playing(conn, request.app, generation=generation)
 
 
 @router.get("/api/public/history")
@@ -173,6 +392,8 @@ def history(
 ):
     limit = max(1, min(int(limit or 20), 100))
     settings = request.app.state.settings
+    generation = scheduler.ensure_data_generation(conn)
+    conn.commit()
     base = public_base(conn, settings)
     rows = conn.execute(
         "SELECT h.*, COALESCE(t.custom_cover_path, t.cover_path) AS cover_path, "
@@ -211,15 +432,20 @@ def history(
                 ),
             }
         )
-    return {"items": items}
+    return {
+        "data_generation": generation,
+        "server_time": request.app.state.clock.now().isoformat(),
+        "items": items,
+    }
 
 
 async def _event_source(request: Request, *, shutdown_event=None, snapshot=None):
     """Yield SSE snapshots until shutdown or client disconnect.
 
-    The shutdown event is set from the SIGTERM/SIGINT handler installed in the
-    lifespan, so an open player tab stops the stream immediately instead of
-    waiting for the uvicorn graceful-shutdown timeout.
+    Each subscriber tracks its own hub version. A notification is never cleared
+    by a subscriber, so several open players all receive important changes
+    promptly while bursty writes are coalesced by the single hub watcher. The
+    five-second periodic snapshot remains as the polling fallback.
     """
 
     app = request.app
@@ -229,10 +455,15 @@ async def _event_source(request: Request, *, shutdown_event=None, snapshot=None)
         shutdown = getattr(app.state, "shutdown_event", None)
     if shutdown is None:
         shutdown = asyncio.Event()
-    changed = getattr(app.state, "now_playing_changed", None) or asyncio.Event()
+    if shutdown.is_set() or await request.is_disconnected():
+        return
+    hub = _hub_for(app)
     take_snapshot = snapshot or (lambda: _snapshot(app))
     heartbeat_at = loop.time()
     last_sent = 0.0
+    seen = await hub.subscribe()
+    previous_revisions: tuple[str, int, int, int] | None = None
+    previous_time: datetime | None = None
     try:
         while True:
             if shutdown.is_set():
@@ -240,29 +471,48 @@ async def _event_source(request: Request, *, shutdown_event=None, snapshot=None)
             if await request.is_disconnected():
                 return
             now = loop.time()
-            if last_sent == 0.0 or now - last_sent >= SSE_INTERVAL:
-                payload = await asyncio.to_thread(take_snapshot)
-                yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
-                last_sent = loop.time()
-                heartbeat_at = max(heartbeat_at, last_sent)
-            if changed.is_set():
-                changed.clear()
+            if (
+                last_sent == 0.0
+                or now - last_sent >= SSE_INTERVAL
+                or hub.version > seen
+            ):
+                target = hub.version
+                if target > seen:
+                    # A burst of writes produced at most one hub version; all
+                    # subscribers share the same heavy build for that version.
+                    payload = await hub.snapshot(target, take_snapshot)
+                else:
+                    payload = await asyncio.to_thread(take_snapshot)
+                if not _is_stale_snapshot(payload, previous_revisions, previous_time):
+                    yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+                    previous_revisions = (
+                        _snapshot_revisions(payload) or previous_revisions
+                    )
+                    previous_time = _snapshot_server_time(payload) or previous_time
+                    last_sent = loop.time()
+                    heartbeat_at = max(heartbeat_at, last_sent)
+                else:
+                    # Never regress an already delivered generation; skip this
+                    # stale build and wait for the next signal.
+                    last_sent = loop.time()
+                seen = max(seen, target)
             if loop.time() - heartbeat_at >= SSE_HEARTBEAT:
                 heartbeat_at = loop.time()
                 yield ": heartbeat\n\n"
-            try:
-                await asyncio.wait_for(changed.wait(), timeout=SSE_TICK)
-            except (asyncio.TimeoutError, TimeoutError):
-                pass
+            remaining = max(0.05, min(SSE_TICK, SSE_INTERVAL - (loop.time() - last_sent)))
+            await hub.wait(seen, remaining)
     finally:
-        # No external resources to close here; shutdown cleanup must not raise.
-        pass
+        # Cancels the shared watcher when the last client leaves or the app
+        # shuts down. Subscriber-local state dies with the generator.
+        await hub.unsubscribe()
 
 
 def _snapshot(app) -> dict:
     conn = db.open_db(app.state.settings)
     try:
-        return build_now_playing(conn, app)
+        generation = scheduler.ensure_data_generation(conn)
+        conn.commit()
+        return build_now_playing(conn, app, generation=generation)
     finally:
         conn.close()
 

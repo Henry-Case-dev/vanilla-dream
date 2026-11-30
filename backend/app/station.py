@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from . import db, media, queue_engine
 from .config import UNIT_API, UNIT_ICECAST, Settings
@@ -25,6 +28,29 @@ AUTO_START_COOLDOWN = 10.0
 PLAYBACK_STALL_SECONDS = 60
 CURRENT_TRACK_GRACE_SECONDS = 5
 ENGINE_INSTANCE_TTL_SECONDS = 5.0
+# An active but hung engine is not restarted on the first suspicious tick.
+# Queue/sync correction runs first; a controlled restart needs a bounded
+# persistence threshold, a cooldown and the existing failure cap.
+ENGINE_RECOVERY_GRACE_SECONDS = 45.0
+ENGINE_RECOVERY_COOLDOWN = 60.0
+ENGINE_AUDIO_PROBE_INTERVAL = 30.0
+AUDIO_SILENCE_MAX_DB = -90.0
+AUDIO_PROBE_TIMEOUT = 8.0
+# Reasons that describe an intentionally empty/exhausted source or a normal
+# rotation/schedule gap. Restarting the engine cannot create music there.
+INTENTIONAL_SILENCE_REASONS = frozenset(
+    {
+        "playlist_exhausted",
+        "repeat_off",
+        "repeat_off_exhausted",
+        "source_exhausted",
+        "playlist_empty",
+        "library_empty",
+        "no_source",
+        "schedule_gap",
+        "rotation_gap",
+    }
+)
 
 
 def compute_state(
@@ -58,6 +84,98 @@ def compute_state(
     return "on_air"
 
 
+def current_instance_duration(conn, state_row) -> float | None:
+    """Return the duration captured when the current instance started.
+
+    The live ``tracks`` row may already describe a replacement file. The
+    playback snapshot is the fact for the running instance; the catalog value
+    is only a compatibility fallback for legacy rows without a snapshot.
+    """
+
+    if state_row is None:
+        return None
+    snapshot = state_row["duration"] if "duration" in state_row.keys() else None
+    if snapshot is not None:
+        try:
+            return float(snapshot)
+        except (TypeError, ValueError):
+            pass
+    if not state_row["track_id"]:
+        return None
+    track = conn.execute(
+        "SELECT duration FROM tracks WHERE id = ?", (state_row["track_id"],)
+    ).fetchone()
+    if track is not None and track["duration"]:
+        try:
+            return float(track["duration"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _stream_url(settings: Settings) -> str:
+    parts = urlsplit(settings.icecast_stats_url or "")
+    if not parts.scheme or not parts.netloc:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc, "/radio.mp3", "", ""))
+
+
+def _default_audio_probe(settings: Settings) -> bool | None:
+    """Sample the local stream and report whether it carries real audio.
+
+    Icecast's mount and metadata can exist during technical silence. A short
+    ffmpeg volume probe distinguishes digital silence from actual signal. Any
+    missing tool or probe error returns ``None`` (unknown), never "silent".
+    """
+
+    if os.name != "posix":
+        # The production engine is Linux-only; local Windows runs must not try
+        # to probe a non-existent local mount.
+        return None
+    ffmpeg = shutil.which("ffmpeg")
+    url = _stream_url(settings)
+    if not ffmpeg or not url:
+        return None
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-v",
+        "info",
+        "-t",
+        "1",
+        "-i",
+        url,
+        "-af",
+        "volumedetect",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=AUDIO_PROBE_TIMEOUT,
+            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "LC_ALL": "C", "LANG": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(
+        r"max_volume:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dB",
+        result.stderr or "",
+    )
+    if match is None:
+        return None
+    value = match.group(1)
+    if value == "-inf":
+        return False
+    try:
+        return float(value) > AUDIO_SILENCE_MAX_DB
+    except ValueError:
+        return None
+
+
 class StationController:
     def __init__(
         self,
@@ -66,14 +184,17 @@ class StationController:
         engine: LiquidsoapClient | None = None,
         icecast=None,
         runner=subprocess.run,
+        audio_probe=None,
     ) -> None:
         self.settings = settings
         self.clock = clock
         self.engine = engine
         self.icecast = icecast
         self.runner = runner
+        self.audio_probe = audio_probe or _default_audio_probe
         self._unit_cache: dict[str, tuple[str, datetime]] = {}
         self._instance_cache: tuple[str, datetime] | None = None
+        self._audio_cache: tuple[float, bool | None] | None = None
 
     # -- systemctl ---------------------------------------------------------
     def _systemctl(self, action: str, unit: str | None = None, sudo: bool = True):
@@ -269,6 +390,35 @@ class StationController:
         db.delete_setting(conn, "_engine_failures")
         db.set_setting(conn, "engine_last_error", "")
 
+    def _clear_recovery_state(self, conn) -> None:
+        db.delete_setting(conn, "_engine_suspect_since")
+        db.delete_setting(conn, "_engine_recovery_blocked")
+        db.delete_setting(conn, "_engine_recovery_attempts")
+        db.delete_setting(conn, "_engine_audio_state")
+        db.delete_setting(conn, "_engine_audio_checked_at")
+        self._audio_cache = None
+
+    def _audio_reality(self, now: datetime, *, force: bool = False) -> bool | None:
+        """Return a cached real-audio verdict for the current local stream."""
+
+        if not force and self._audio_cache is not None:
+            age = now.timestamp() - self._audio_cache[0]
+            if 0 <= age < ENGINE_AUDIO_PROBE_INTERVAL:
+                return self._audio_cache[1]
+        try:
+            verdict = self.audio_probe(self.settings)
+        except TypeError:
+            try:
+                verdict = self.audio_probe()
+            except Exception:  # noqa: BLE001 - probe failure is unknown, not silent
+                verdict = None
+        except Exception:  # noqa: BLE001 - probe failure is unknown, not silent
+            verdict = None
+        if verdict not in (True, False):
+            verdict = None
+        self._audio_cache = (now.timestamp(), verdict)
+        return verdict
+
     def active_since(self, conn, now: datetime, unit_active: bool) -> datetime | None:
         stored = parse_iso(db.get_setting(conn, "_engine_active_since"))
         if unit_active:
@@ -291,13 +441,7 @@ class StationController:
         state_row = conn.execute("SELECT * FROM playback_state WHERE singleton = 1").fetchone()
         reported_current = bool(state_row and state_row["track_id"])
         current_started = parse_iso(state_row["started_at"]) if state_row is not None else None
-        current_duration = None
-        if reported_current:
-            track_row = conn.execute(
-                "SELECT duration FROM tracks WHERE id = ?", (state_row["track_id"],)
-            ).fetchone()
-            if track_row is not None and track_row["duration"]:
-                current_duration = float(track_row["duration"])
+        current_duration = current_instance_duration(conn, state_row)
         current_stale = False
         if (
             reported_current
@@ -420,6 +564,12 @@ class StationController:
             "listeners": stats.get("listeners"),
             "bitrate": stats.get("bitrate"),
             "has_current": has_current,
+            "current_duration": current_duration,
+            "source_has_tracks": source_tracks,
+            "future_count": future_count,
+            "audio_reality": db.get_setting(conn, "_engine_audio_state") or None,
+            "recovery_pending": bool(db.get_setting(conn, "_engine_suspect_since")),
+            "recovery_blocked": db.get_setting(conn, "_engine_recovery_blocked") == "1",
             "since": to_iso(active_since),
             "last_start": db.get_setting(conn, "engine_last_start") or None,
             "last_error": db.get_setting(conn, "engine_last_error") or None,
@@ -464,6 +614,7 @@ class StationController:
         db.delete_setting(conn, "_stopping")
         was_playing = self.desired(conn) == "playing" and self.unit_info(now)[0]
         self._set_desired(conn, "playing")
+        self._clear_recovery_state(conn)
         conn.commit()
         if not was_playing:
             self._forget_current(conn, now)
@@ -478,9 +629,27 @@ class StationController:
                 None,
             )
         self._start_unit(conn, now, raise_on_error=True)
+        sync_result = {"acknowledged": False, "application": "unavailable"}
         if self.engine is not None:
-            queue_engine.sync_engine(conn, self.settings, self.engine)
-        return self.status(conn, now)
+            acknowledged = bool(
+                queue_engine.sync_engine(conn, self.settings, self.engine)
+            )
+            if acknowledged:
+                application = "applied"
+            elif db.get_setting(conn, "_engine_sync_error"):
+                application = "error"
+            else:
+                application = "pending"
+            sync_result = {
+                "acknowledged": acknowledged,
+                "application": application,
+            }
+        status = self.status(conn, now)
+        # The caller asked for a real start; expose the actual ACK outcome so it
+        # never has to infer a confirmed application from a bare 200.
+        status["engine_sync"] = dict(sync_result)
+        status["engine_synced"] = bool(sync_result["acknowledged"])
+        return status
 
     def stop(self, conn, now: datetime | None = None) -> dict:
         now = now or self.clock.now()
@@ -500,6 +669,7 @@ class StationController:
         self._set_desired(conn, "stopped")
         db.delete_setting(conn, "_engine_active_since")
         self._clear_engine_start(conn)
+        self._clear_recovery_state(conn)
         db.delete_setting(conn, "_engine_sync_error")
         state = conn.execute(
             "SELECT position_id FROM playback_state WHERE singleton = 1"
@@ -554,6 +724,7 @@ class StationController:
         self._reset_prepared(conn)
         self._forget_current(conn, now)
         self._mark_engine_start(conn, now)
+        self._clear_recovery_state(conn)
         queue_engine.ensure_queue(conn, self.settings, now)
         ok, output, _code = self._systemctl("restart")
         self.invalidate_unit_cache(self.settings.engine_unit)
@@ -587,6 +758,7 @@ class StationController:
         if ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
             self._clear_failures(conn)
+            self._clear_recovery_state(conn)
             db.log_event(conn, "info", "station", "Движок перезапущен после смены настроек", None)
         else:
             self._record_failure(conn, now, output or "Не удалось перезапустить движок")
@@ -603,23 +775,201 @@ class StationController:
     def auto_start_if_needed(self, conn, now: datetime, status: dict) -> bool:
         if db.get_setting(conn, "_stopping") == "1":
             return False
-        if status.get("desired") != "playing" or status.get("unit_active"):
+        if status.get("desired") != "playing":
+            self._clear_recovery_state(conn)
+            conn.commit()
             return False
-        if len(self._failures(conn, now)) >= FAILURE_LIMIT:
-            # Stop the restart loop: the owner sees `error` and must intervene.
+
+        unit_active = bool(status.get("unit_active"))
+        library_count = db.library_totals(conn)["count"]
+        source_has_tracks = bool(status.get("source_has_tracks"))
+        future_count = int(status.get("future_count") or 0)
+        stats_known = bool(status.get("stats_available"))
+
+        audio: bool | None = None
+        if (
+            unit_active
+            and status.get("mount_present")
+            and stats_known
+            and source_has_tracks
+            and library_count > 0
+        ):
+            audio = self._audio_reality(now)
+            db.set_setting(
+                conn,
+                "_engine_audio_state",
+                "" if audio is None else ("1" if audio else "0"),
+            )
+            db.set_setting(conn, "_engine_audio_checked_at", to_iso(now) or "")
+
+        healthy = status.get("state") == "on_air" and audio is not False
+        if healthy:
+            # A healthy engine is never restarted; clear any old suspicion or
+            # recovery lockout so a corrected cause recovers without a reload.
+            if (
+                db.get_setting(conn, "_engine_suspect_since")
+                or db.get_setting(conn, "_engine_recovery_blocked")
+                or self._failures(conn, now)
+            ):
+                self._clear_recovery_state(conn)
+                self._clear_failures(conn)
+            conn.commit()
             return False
-        last = parse_iso(db.get_setting(conn, "_last_auto_start"))
-        if last is not None and (now - last).total_seconds() < AUTO_START_COOLDOWN:
+
+        if not unit_active:
+            # An intentionally stopped/empty station is never started here;
+            # only a desired=playing station whose unit actually exited.
+            if len(self._failures(conn, now)) >= FAILURE_LIMIT:
+                db.set_setting(conn, "_engine_recovery_blocked", "1")
+                conn.commit()
+                return False
+            if db.get_setting(conn, "_engine_recovery_blocked") == "1":
+                return False
+            last = parse_iso(db.get_setting(conn, "_last_auto_start"))
+            if last is not None and (now - last).total_seconds() < AUTO_START_COOLDOWN:
+                return False
+            db.set_setting(conn, "_last_auto_start", to_iso(now) or "")
+            conn.commit()
+            self._reset_prepared(conn)
+            self._forget_current(conn, now)
+            queue_engine.ensure_queue(conn, self.settings, now)
+            started = self._start_unit(conn, now, raise_on_error=False)
+            if started and self.engine is not None:
+                queue_engine.sync_engine(conn, self.settings, self.engine)
+            return started
+
+        # --- active unit, but the visible state is not healthy ---------------
+        if not stats_known:
+            # Icecast itself is unavailable; restarting Liquidsoap would not
+            # prove or fix anything. Keep queue/sync reconciliation only.
+            queue_engine.ensure_queue(conn, self.settings, now)
+            conn.commit()
             return False
-        db.set_setting(conn, "_last_auto_start", to_iso(now) or "")
-        conn.commit()
+        has_current = bool(status.get("has_current"))
+        reason = str(status.get("reason") or "")
+        engine_fault = (
+            status.get("state") == "error"
+            or reason
+            in {
+                "engine_sync_failed",
+                "playback_stalled",
+                "engine_unavailable",
+                "mount_missing",
+            }
+        )
+        # An empty window is intentional only when it is explained by an
+        # exhausted/empty source boundary. A proven engine fault with the same
+        # empty window must still go through the bounded recovery path.
+        intentional_silence = (
+            library_count == 0
+            or not source_has_tracks
+            or (
+                not has_current
+                and future_count <= 0
+                and not engine_fault
+                and reason in INTENTIONAL_SILENCE_REASONS
+            )
+        )
+        if intentional_silence:
+            # Empty/technical-silence/exhausted source is intentional, not a
+            # hang. Do not restart the engine and keep the reason visible.
+            db.delete_setting(conn, "_engine_suspect_since")
+            conn.commit()
+            return False
+        if db.get_setting(conn, "_engine_recovery_blocked") == "1":
+            return False
+        attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0)
+        if attempts >= FAILURE_LIMIT or len(self._failures(conn, now)) >= FAILURE_LIMIT:
+            db.set_setting(conn, "_engine_recovery_blocked", "1")
+            conn.commit()
+            return False
+
+        last_recovery = parse_iso(db.get_setting(conn, "_last_engine_recovery"))
+        if (
+            last_recovery is not None
+            and (now - last_recovery).total_seconds() < ENGINE_RECOVERY_COOLDOWN
+        ):
+            return False
+
+        suspect_since = parse_iso(db.get_setting(conn, "_engine_suspect_since"))
+        if suspect_since is None:
+            db.set_setting(conn, "_engine_suspect_since", to_iso(now) or "")
+            # Soft measures first: the scheduler tick has already performed
+            # ensure_queue + conditional sync_engine for this state. Do not
+            # resend an unchanged prepared window; only record the suspicion
+            # and give the proven sync one bounded grace period.
+            queue_engine.ensure_queue(conn, self.settings, now)
+            db.log_event(
+                conn,
+                "warning",
+                "station",
+                "Эфир не подтверждает звучание: выполняется согласование",
+                {
+                    "state": status.get("state"),
+                    "reason": status.get("reason"),
+                    "audio": audio,
+                    "future": future_count,
+                },
+                at=to_iso(now),
+            )
+            conn.commit()
+            return False
+
+        elapsed = (now - suspect_since).total_seconds()
+        if elapsed < ENGINE_RECOVERY_GRACE_SECONDS:
+            queue_engine.ensure_queue(conn, self.settings, now)
+            conn.commit()
+            return False
+
+        # Bounded, one controlled restart after proven soft-measure failure.
+        attempts += 1
+        db.set_setting(conn, "_engine_recovery_attempts", str(attempts))
+        db.set_setting(conn, "_last_engine_recovery", to_iso(now) or "")
         self._reset_prepared(conn)
         self._forget_current(conn, now)
+        self._mark_engine_start(conn, now)
         queue_engine.ensure_queue(conn, self.settings, now)
-        started = self._start_unit(conn, now, raise_on_error=False)
-        if started and self.engine is not None:
-            queue_engine.sync_engine(conn, self.settings, self.engine)
-        return started
+        ok, output, _code = self._systemctl("restart")
+        self.invalidate_unit_cache(self.settings.engine_unit)
+        self._audio_cache = None
+        if ok:
+            db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+            db.delete_setting(conn, "_engine_suspect_since")
+            db.log_event(
+                conn,
+                "warning",
+                "station",
+                "Движок перезапущен после зависания",
+                {
+                    "reason": status.get("reason"),
+                    "suspect_seconds": round(elapsed, 1),
+                    "audio": audio,
+                },
+                at=to_iso(now),
+            )
+            if self.engine is not None:
+                try:
+                    queue_engine.sync_engine(
+                        conn, self.settings, self.engine, now=now, force=True
+                    )
+                except Exception:  # noqa: BLE001 - state reports the failure
+                    LOGGER.exception("post-recovery engine sync failed")
+        else:
+            count = self._record_failure(
+                conn, now, output or "Не удалось перезапустить зависший движок"
+            )
+            if count >= FAILURE_LIMIT:
+                db.set_setting(conn, "_engine_recovery_blocked", "1")
+            db.log_event(
+                conn,
+                "error",
+                "station",
+                "Не удалось перезапустить зависший движок",
+                {"output": output, "attempts": count},
+                at=to_iso(now),
+            )
+        conn.commit()
+        return ok
 
     def services(self, conn) -> list[dict]:
         units = [

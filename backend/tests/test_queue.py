@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app import db, queue_engine, randomness
 from app.main import create_app
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
+
+
+@pytest.fixture(autouse=True)
+def _clean_randomness():
+    randomness.reset_state()
+    yield
+    randomness.reset_state()
 
 
 def _upload(env, name: str, title: str | None = None) -> dict:
@@ -269,15 +277,16 @@ def test_shuffle_future_includes_prepared(env, admin, monkeypatch):
     env.app.state.settings = replace(
         env.app.state.settings, anu_api_key="", lfdr_api_url=lfdr_url
     )
-    monkeypatch.setattr(
-        randomness,
-        "_SNAPSHOT",
-        randomness._Snapshot("lfdr", bytes(1024), lfdr_url, b""),
-    )
-    monkeypatch.setattr(randomness, "_schedule_refresh", lambda _settings: None)
+    env.app.state.station.settings = env.app.state.settings
+    env.app.state.scheduler.settings = env.app.state.settings
+    with randomness._LOCK:
+        buffer = randomness._BUFFERS[randomness.SOURCE_LFDR]
+        randomness._reset_buffer_locked(buffer, b"", lfdr_url)
+        buffer.data.extend(bytes(1024))
+    monkeypatch.setattr(randomness, "_schedule_refill", lambda *_args, **_kwargs: None)
 
     def forbidden_local_fallback():
-        raise AssertionError("queue Shuffle bypassed the completed QRNG snapshot")
+        raise AssertionError("queue Shuffle bypassed the QRNG buffer")
 
     monkeypatch.setattr(queue_engine.random, "SystemRandom", forbidden_local_fallback)
 
@@ -327,8 +336,8 @@ def test_track_start_is_idempotent_and_unknown_is_safe(env, admin):
     assert history[0]["started_at"].startswith("2023-11-14T22:13:20")
 
     unknown = env.client.post(url, data={"vd": "nope", "ts": "1700000004"}, headers=headers)
-    assert unknown.status_code == 200
-    assert unknown.json()["status"] == "unknown"
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"]["code"] == "unknown_engine_position"
     conn = db.open_db(env.settings)
     try:
         warnings = conn.execute(
@@ -402,7 +411,8 @@ def test_engine_track_start_accepts_symlink_path(env, admin):
         data={"f": str(env.settings.queue_link_dir / "unknown.mp3"), "ts": "1"},
         headers={"X-Internal-Token": env.internal_token},
     )
-    assert unknown.status_code == 200
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"]["code"] == "unknown_engine_position"
 
 
 def test_missing_audio_is_dropped_from_engine_queue(env, admin):
@@ -459,17 +469,47 @@ def test_stale_links_are_removed_after_track_start(env, admin):
     assert not first_link.exists()
 
 
-def test_scheduler_sync_is_gated_by_window_and_five_seconds(env, admin):
+def test_scheduler_sync_only_on_real_prepared_change(env, admin):
     tracks = [_upload(env, f"gate{i}", f"Gate {i}") for i in range(5)]
     playlist = make_playlist(env.client, "Gate", [track["id"] for track in tracks])
     _use_playlist(env, playlist["id"], start=True)
     env.app.state.scheduler.tick()
     calls = env.engine.sync_calls
     env.app.state.scheduler.tick()
-    assert env.engine.sync_calls == calls  # unchanged prepared window within 5s
-    env.clock.advance(5.1)
-    env.app.state.scheduler.tick()
-    assert env.engine.sync_calls == calls + 1  # safety sync after 5s
+    assert env.engine.sync_calls == calls  # unchanged confirmed window
+    conn = db.open_db(env.settings)
+    try:
+        # Elapsed time alone is never a reason to recreate request.queue.
+        later = env.clock.now() + timedelta(hours=1)
+        assert queue_engine.sync_engine(
+            conn,
+            env.settings,
+            env.engine,
+            now=later,
+            sync_state=env.app.state.sync_state,
+        )
+        assert env.engine.sync_calls == calls
+
+        # A real audio-version change for the prepared head must resync.
+        head = conn.execute(
+            "SELECT track_id FROM queue_positions WHERE state IN ('pending','prepared') "
+            "ORDER BY seq ASC LIMIT 1"
+        ).fetchone()
+        conn.execute(
+            "UPDATE tracks SET replaced_at = ? WHERE id = ?",
+            ("2026-11-23T10:00:00+00:00", head["track_id"]),
+        )
+        conn.commit()
+        assert queue_engine.sync_engine(
+            conn,
+            env.settings,
+            env.engine,
+            now=later,
+            sync_state=env.app.state.sync_state,
+        )
+        assert env.engine.sync_calls == calls + 1
+    finally:
+        conn.close()
 
 
 def test_skip_endpoint_uses_engine(env, admin):

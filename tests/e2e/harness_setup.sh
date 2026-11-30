@@ -16,6 +16,7 @@ UNIT=vanilla-dream-radio-e2e-liquidsoap.service
 PROVIDER_PID=""
 PROVIDER_LAUNCH_PID=""
 PROVIDER_PID_FILE="$ROOT/run/rng-provider.pid"
+PROXY_PID_FILE="$ROOT/run/proxy.pid"
 
 log() { printf '\n== %s\n' "$*"; }
 
@@ -57,6 +58,35 @@ provider_for_launch() {
   return 1
 }
 
+proxy_matches() {
+  local pid="$1"
+  local state
+  local args
+  local cwd
+  local app_real
+  state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  args="$(ps -ww -o args= -p "$pid" 2>/dev/null || true)"
+  cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
+  app_real="$(readlink -f "$APP" 2>/dev/null || printf '%s' "$APP")"
+  [[ "$state" != *Z* ]] \
+    && [[ "$args" == *"tests/e2e/harness_proxy.py"* ]] \
+    && [[ "$cwd" == "$app_real" ]]
+}
+
+stop_owned_proxy() {
+  local pid="${1:-}"
+  [[ -n "$pid" ]] || return 0
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  proxy_matches "$pid" || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in {1..50}; do
+    proxy_matches "$pid" || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 stop_owned_provider() {
   local pid="${1:-$PROVIDER_PID}"
   local launch_pid="${2:-$PROVIDER_LAUNCH_PID}"
@@ -84,6 +114,14 @@ stop_owned_provider() {
 setup_failed() {
   local status="${1:-$?}"
   trap - EXIT ERR INT TERM
+  # Stop the test-only units and the dedicated-port API this script may have
+  # started.  Never touch production units or ports.  This is the same exact
+  # port/unit match used by the reset block, not a broad kill.
+  systemctl stop "$UNIT" vanilla-dream-radio-e2e-icecast.service 2>/dev/null || true
+  pkill -f "uvicorn app.main:app --host 127.0.0.1 --port $PORT_API" 2>/dev/null || true
+  if [[ -r "$PROXY_PID_FILE" ]]; then
+    stop_owned_proxy "$(cat "$PROXY_PID_FILE" 2>/dev/null || true)" || true
+  fi
   if [[ -n "$PROVIDER_PID" ]]; then
     stop_owned_provider "$PROVIDER_PID" "$PROVIDER_LAUNCH_PID" || true
   elif [[ -n "$PROVIDER_LAUNCH_PID" ]]; then
@@ -103,6 +141,9 @@ trap 'setup_failed 143' TERM
 log "Reset isolated state (test instance only)"
 pkill -f "uvicorn app.main:app --host 127.0.0.1 --port $PORT_API" 2>/dev/null || true
 systemctl stop "$UNIT" vanilla-dream-radio-e2e-icecast.service 2>/dev/null || true
+if [[ -r "$PROXY_PID_FILE" ]]; then
+  stop_owned_proxy "$(cat "$PROXY_PID_FILE" 2>/dev/null || true)" || true
+fi
 if [[ -r "$PROVIDER_PID_FILE" ]]; then
   stop_owned_provider "$(cat "$PROVIDER_PID_FILE" 2>/dev/null || true)"
 fi
@@ -270,7 +311,8 @@ VD_ICECAST_ADMIN_USER=admin
 VD_ICECAST_ADMIN_PASSWORD=e2eadmin
 VD_INTERNAL_TOKEN=e2e-token
 VD_ANU_API_KEY=
-VD_ANU_API_URL=
+VD_ANU_API_URL=http://127.0.0.1:$PORT_RNG/anu
+VD_ANU_MONTHLY_QUOTA=100
 VD_LFDR_API_URL=http://127.0.0.1:$PORT_RNG/qrng_api/qrng
 VD_BACKEND_URL=http://127.0.0.1:$PORT_API
 VD_PUBLIC_BASE_URL=http://127.0.0.1:18080
@@ -289,28 +331,31 @@ import app.queue_engine as queue_engine
 import app.randomness as randomness
 import time
 
+MARKER = Path("/srv/vdr-e2e/run/local-fallback-probe.enabled")
+
 
 class LocalFallbackProbe:
+    """Loudly fail if a scripted shuffle silently falls back to the local PRNG."""
+
     def randbytes(self, length):
-        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+        raise RuntimeError("isolated stability flow requires per-source QRNG bytes")
 
     def getrandbits(self, _bits):
-        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+        raise RuntimeError("isolated stability flow requires per-source QRNG bytes")
 
     def choice(self, values):
-        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+        raise RuntimeError("isolated stability flow requires per-source QRNG bytes")
 
     def shuffle(self, values):
-        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+        raise RuntimeError("isolated stability flow requires per-source QRNG bytes")
 
 
 real_randomness_system_random = randomness.random.SystemRandom
 
 
 def make_system_random():
-    marker = Path("/srv/vdr-e2e/run/local-fallback-probe.enabled")
     try:
-        active = time.time() - marker.stat().st_mtime < 30
+        active = time.time() - MARKER.stat().st_mtime < 30
     except FileNotFoundError:
         active = False
     if active:
@@ -318,24 +363,12 @@ def make_system_random():
     return real_randomness_system_random()
 
 
+# The queue engine passes queue_engine.random.SystemRandom into shuffle_many as
+# the local fallback factory.  Replacing it here makes an accidental local
+# fallback visible instead of passing the E2E by luck.  Background refill stays
+# enabled because it only appends to the consume-once source buffers.
 queue_engine.random = SimpleNamespace(SystemRandom=make_system_random)
 randomness.random = SimpleNamespace(SystemRandom=make_system_random)
-
-schedule_refresh = randomness._schedule_refresh
-
-
-def schedule_refresh_for_test(settings):
-    marker = Path("/srv/vdr-e2e/run/local-fallback-probe.enabled")
-    try:
-        active = time.time() - marker.stat().st_mtime < 30
-    except FileNotFoundError:
-        active = False
-    if active:
-        return
-    schedule_refresh(settings)
-
-
-randomness._schedule_refresh = schedule_refresh_for_test
 Path("/srv/vdr-e2e/run/local-rng-probe.ready").write_text("loaded", encoding="utf-8")
 PY
 chown -R vdradio:vdradio "$ROOT/run/e2e-python"
@@ -356,13 +389,16 @@ echo "e2e api up on $PORT_API"
 test -s "$ROOT/run/local-rng-probe.ready"
 
 log "Front door (static + proxy)"
-pkill -f harness_proxy.py 2>/dev/null || true
-sleep 1
 cd "$APP"
 nohup setsid env VDR_E2E_DIST="$DIST" \
   VDR_E2E_API_PORT=$PORT_API VDR_E2E_ICECAST_PORT=$PORT_ICE VDR_E2E_RNG_PORT=$PORT_RNG VDR_E2E_PROXY_PORT=$PORT_WEB \
+  VDR_E2E_PID_FILE="$PROXY_PID_FILE" \
   python3 tests/e2e/harness_proxy.py > "$ROOT/log/proxy.log" 2>&1 < /dev/null &
 sleep 2
+if [[ ! -r "$PROXY_PID_FILE" ]] || ! proxy_matches "$(cat "$PROXY_PID_FILE")"; then
+  echo "owned front door did not start" >&2
+  exit 1
+fi
 curl -fsS --max-time 5 -o /dev/null -w "e2e front door: %{http_code}\n" http://127.0.0.1:$PORT_WEB/
 
 trap - EXIT ERR INT TERM

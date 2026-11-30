@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -320,3 +320,245 @@ def test_cover_cache_headers(env, admin):
     cover = env.client.get(f"/api/public/cover/{first['id']}")
     assert cover.status_code == 200
     assert "max-age" in cover.headers.get("cache-control", "")
+
+
+def test_data_generation_survives_restart_and_resets_after_restore(env, admin):
+    from app import scheduler
+    from app.api_public import (
+        _is_stale_snapshot,
+        _snapshot_revisions,
+        _snapshot_server_time,
+    )
+
+    _setup_playing(env, admin)
+    before = env.client.get("/api/public/now-playing").json()
+    generation = before["data_generation"]
+    assert generation
+
+    # A normal process restart opens a fresh connection to the same database:
+    # the saved program and the data generation are unchanged.
+    conn = db.open_db(env.settings)
+    try:
+        saved_mode = db.get_setting(conn, "playback_mode")
+        saved_default = db.get_setting(conn, "default_playlist_id")
+        assert scheduler.peek_data_generation(conn) == generation
+    finally:
+        conn.close()
+    conn = db.open_db(env.settings)
+    try:
+        assert scheduler.peek_data_generation(conn) == generation
+        assert db.get_setting(conn, "playback_mode") == saved_mode
+        assert db.get_setting(conn, "default_playlist_id") == saved_default
+    finally:
+        conn.close()
+
+    # A backup restore can move every revision backwards while keeping the same
+    # stored generation token. The newer server time is the new baseline.
+    env.clock.advance(10)
+    conn = db.open_db(env.settings)
+    try:
+        for key in ("state_revision", "queue_revision", "history_revision"):
+            db.set_setting(conn, key, "0")
+        conn.commit()
+    finally:
+        conn.close()
+    same_generation = env.client.get("/api/public/now-playing").json()
+    assert same_generation["data_generation"] == generation
+    assert same_generation["queue_revision"] == 0
+    assert (
+        _is_stale_snapshot(
+            same_generation,
+            _snapshot_revisions(before),
+            _snapshot_server_time(before),
+        )
+        is False
+    )
+
+    # A backup from another database generation replaces the token as well.
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, scheduler.DATA_GENERATION_SETTING, "restored-generation")
+        for key in ("state_revision", "queue_revision", "history_revision"):
+            db.set_setting(conn, key, "0")
+        conn.commit()
+    finally:
+        conn.close()
+
+    after = env.client.get("/api/public/now-playing").json()
+    assert after["data_generation"] == "restored-generation" != generation
+    assert after["queue_revision"] == 0
+    assert after["history_revision"] == 0
+    assert after["station"]["state_revision"] == 0
+    assert (
+        _is_stale_snapshot(
+            after,
+            _snapshot_revisions(before),
+            _snapshot_server_time(before),
+        )
+        is False
+    )
+    history = env.client.get("/api/public/history").json()
+    assert history["data_generation"] == "restored-generation"
+
+
+def test_stale_snapshot_within_same_generation_is_rejected():
+    from app.api_public import _is_stale_snapshot
+
+    fresh = {
+        "data_generation": "gen-a",
+        "queue_revision": 5,
+        "history_revision": 7,
+        "station": {"state_revision": 9},
+    }
+    older = {
+        "data_generation": "gen-a",
+        "queue_revision": 4,
+        "history_revision": 7,
+        "station": {"state_revision": 9},
+    }
+    newer = {
+        "data_generation": "gen-a",
+        "queue_revision": 6,
+        "history_revision": 8,
+        "station": {"state_revision": 10},
+    }
+    assert _is_stale_snapshot(fresh, None) is False
+    assert _is_stale_snapshot(older, ("gen-a", 9, 5, 7)) is True
+    assert _is_stale_snapshot(newer, ("gen-a", 9, 5, 7)) is False
+    # A lower revision under a new generation is a restore, not staleness.
+    restored = {
+        "data_generation": "gen-b",
+        "queue_revision": 1,
+        "history_revision": 1,
+        "station": {"state_revision": 1},
+    }
+    assert _is_stale_snapshot(restored, ("gen-a", 9, 5, 7)) is False
+    # Even with the same stored generation, a newer server time is a restored
+    # database generation and must be accepted with lower revisions.
+    t0 = datetime(2026, 11, 23, 9, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 11, 23, 9, 5, tzinfo=timezone.utc)
+    same_generation_newer = {
+        "data_generation": "gen-a",
+        "queue_revision": 1,
+        "history_revision": 1,
+        "station": {"state_revision": 1},
+        "server_time": t1.isoformat(),
+    }
+    assert _is_stale_snapshot(same_generation_newer, ("gen-a", 9, 5, 7), t0) is False
+    same_generation_older = {**same_generation_newer, "server_time": t0.isoformat()}
+    assert _is_stale_snapshot(same_generation_older, ("gen-a", 9, 5, 7), t1) is True
+    # Legacy payloads without a generation cannot be ordered; keep them.
+    assert _is_stale_snapshot({"queue_revision": 1}, ("gen-a", 9, 5, 7)) is False
+
+
+def test_sse_event_source_drops_stale_generation_and_accepts_restore(monkeypatch):
+    import app.api_public as api_public
+
+    monkeypatch.setattr(api_public, "SSE_INTERVAL", 0.02)
+    monkeypatch.setattr(api_public, "SSE_TICK", 0.01)
+
+    app = _sse_app()
+    request = _FakeSseRequest(app)
+    shutdown = asyncio.Event()
+    sequence = [
+        {
+            "data_generation": "gen-a",
+            "queue_revision": 5,
+            "history_revision": 5,
+            "station": {"state_revision": 5, "status": "off"},
+        },
+        {
+            "data_generation": "gen-a",
+            "queue_revision": 3,
+            "history_revision": 3,
+            "station": {"state_revision": 3, "status": "off"},
+        },
+        {
+            "data_generation": "gen-b",
+            "queue_revision": 1,
+            "history_revision": 1,
+            "station": {"state_revision": 1, "status": "off"},
+        },
+        {
+            "data_generation": "gen-b",
+            "queue_revision": 2,
+            "history_revision": 2,
+            "station": {"state_revision": 2, "status": "off"},
+        },
+    ]
+    import threading
+
+    index = {"value": 0}
+    guard = threading.Lock()
+
+    def snapshot():
+        with guard:
+            position = index["value"]
+            if position < len(sequence) - 1:
+                index["value"] = position + 1
+        payload = sequence[position]
+        if position == len(sequence) - 1:
+            shutdown.set()
+        return payload
+
+    async def collect():
+        chunks = []
+        generator = _event_source(request, shutdown_event=shutdown, snapshot=snapshot)
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(generator.__anext__(), timeout=1.0)
+                except (asyncio.TimeoutError, StopAsyncIteration):
+                    break
+                chunks.append(json.loads(chunk[len("data: "):]))
+        finally:
+            await generator.aclose()
+        return chunks
+
+    payloads = asyncio.run(collect())
+    assert [item["data_generation"] for item in payloads] == ["gen-a", "gen-b", "gen-b"]
+    assert [item["queue_revision"] for item in payloads] == [5, 1, 2]
+
+
+def test_sse_multiple_subscribers_all_receive_shared_wakeup(monkeypatch):
+    import app.api_public as api_public
+
+    monkeypatch.setattr(api_public, "SSE_TICK", 0.01)
+
+    app = _sse_app()
+    request = _FakeSseRequest(app)
+    revision = {"value": 0}
+
+    def snapshot():
+        return {
+            "data_generation": "gen-live",
+            "queue_revision": revision["value"],
+            "history_revision": revision["value"],
+            "station": {"state_revision": revision["value"], "status": "off"},
+        }
+
+    async def run():
+        first = _event_source(
+            request, shutdown_event=app.state.shutdown_event, snapshot=snapshot
+        )
+        second = _event_source(
+            request, shutdown_event=app.state.shutdown_event, snapshot=snapshot
+        )
+        try:
+            initial_first = await asyncio.wait_for(first.__anext__(), timeout=1.0)
+            initial_second = await asyncio.wait_for(second.__anext__(), timeout=1.0)
+            revision["value"] = 1
+            app.state.now_playing_changed.set()
+            changed_first = await asyncio.wait_for(first.__anext__(), timeout=2.0)
+            changed_second = await asyncio.wait_for(second.__anext__(), timeout=2.0)
+            return [initial_first, initial_second, changed_first, changed_second]
+        finally:
+            await first.aclose()
+            await second.aclose()
+
+    chunks = asyncio.run(run())
+    payloads = [json.loads(chunk[len("data: "):]) for chunk in chunks]
+    # Both subscribers got the initial and the event-driven snapshot: no
+    # subscriber swallowed the shared notification.
+    assert [item["queue_revision"] for item in payloads[:2]] == [0, 0]
+    assert [item["queue_revision"] for item in payloads[2:]] == [1, 1]

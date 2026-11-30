@@ -45,6 +45,59 @@ the schedule/rotation/default source, use «Вернуться к автомат
 Playlist covers live in `/srv/vanilla-dream-radio/covers/playlists` and are
 removed together with their playlist; track covers are never touched.
 
+### Upload rejected: «Аудиофайл повреждён»
+
+Uploads and file replacements are decoded with `ffmpeg`, not just tag-checked.
+A file whose headers parse but whose audio does not decode is rejected with 422
+`corrupt_audio`; a broken replacement never displaces the working file, and the
+other files in a batch still import. If `ffmpeg` is missing the API answers 503
+`audio_probe_unavailable` instead of accepting the file silently:
+
+```bash
+command -v ffmpeg && ffmpeg -version | head -1
+ffmpeg -v error -xerror -i /srv/vanilla-dream-radio/music/<file> -f null -   # manual check
+```
+
+`VD_FFMPEG_PATH` overrides the binary path. Decodes are capped at two at a time so
+uploads cannot starve the engine.
+
+State permissions: `/var/lib/vanilla-dream-radio` is `0750` and `app.db`,
+`app.db-wal`, `app.db-shm` are `0600 vdradio:vdradio` (the API and backup run as
+`vdradio`, so the owner needs write access). The API and backup units use
+`UMask=0077`, because settings contain the provider key. Verify after a deploy:
+
+```bash
+stat -c '%a %U:%G %n' /var/lib/vanilla-dream-radio /var/lib/vanilla-dream-radio/app.db* \
+  /var/backups/vanilla-dream-radio/app-*.db | tail -5
+```
+
+### Quantum shuffle (ANU)
+
+Panel → Настройки → «Квантовое перемешивание». The existing Shuffle uses
+ANU → LfDR → local fallback automatically; there is no separate quantum mode.
+The ANU key is stored server-side and is never returned to the browser, logs or
+public API. An empty field on normal save keeps the saved key; «Отключить»
+removes the key and its buffer and the station continues via LfDR/local.
+
+Status (`GET /api/admin/settings/qrng`) exposes configured/state, monthly quota,
+last error category and the last completed source, never the key or raw bytes.
+`POST /api/admin/settings/anu/check` checks the saved or draft key without
+changing it; a temporary network/quota failure is not reported as an invalid key.
+A QRNG outage never changes the station state or interrupts playback.
+
+### Queue, pass remainder and recovery
+
+- `GET /api/admin/station/state` reports desired vs actual state, unit/mount,
+  engine instance, recovery pending/blocked and the queue snapshot.
+- `GET /api/admin/queue/remainder` is a read-only page of the unstarted actual
+  pass. It never shuffles or consumes QRNG; opening it does not change the queue.
+- A present Icecast mount is not proof of sound. Technical silence and missing
+  audio are reported as such.
+- For a hung but active engine, the backend reconciles the queue first. A
+  controlled restart is bounded and only happens when reconciliation is
+  ineffective; a station stopped by the owner or an empty source is not restarted.
+  After the cause is fixed, recovery proceeds without reloading the page.
+
 ### Switching sources (1.2.0)
 
 - «В эфир» on a playlist = immediate switch in `playlist` mode; the button menu
@@ -69,17 +122,56 @@ ls -la /var/backups/vanilla-dream-radio
 Restore: stop the API, copy the chosen `app-*.db` over
 `/var/lib/vanilla-dream-radio/app.db`, start the API.
 
+Backups contain the settings table including the provider key, so they are
+created with `UMask=0077` and stored as `0600` under
+`/var/backups/vanilla-dream-radio`. Keep that mode when copying a snapshot around
+and delete any temporary copy afterwards.
+
 ### Deploy / rollback
 
 ```bash
 # from the developer machine
 pwsh deploy/deploy.ps1
 
-# rollback to a previous release
+# directly on the host: always run the script of the release being deployed.
+# The installed current/deploy/update.sh can be an older copy, so stage the
+# commit first and use its own script; it re-execs the staged copy and refuses a
+# staged SHA mismatch (install.sh verifies the staged identity the same way).
+sudo git clone --no-checkout https://github.com/Henry-Case-dev/vanilla-dream.git \
+  /opt/vanilla-dream-radio/releases/<sha>
+sudo git -C /opt/vanilla-dream-radio/releases/<sha> checkout <sha>
+sudo bash /opt/vanilla-dream-radio/releases/<sha>/deploy/update.sh \
+  --sha <sha> --frontend /path/frontend.tar.gz
+```
+
+Each release is staged under `/opt/vanilla-dream-radio/releases/<sha>` with its
+own virtualenv in `/opt/vanilla-dream-radio/venvs/<sha>`. The API is stopped only
+for the switch and is health-checked before success. Liquidsoap is restarted only
+when it was active and the engine script/unit actually changed; frontend-only and
+backend-only releases do not touch it, and a stopped station stays stopped.
+
+On a failed health check `update.sh` restores the previous release, virtualenv,
+frontend build and configuration, then verifies the API (and the engine only if
+it was restarted). The database is **not** rolled back automatically; migrations
+are additive and idempotent, so new uploads and edits survive. If a rollback needs
+data recovery, use the backup procedure below and decide explicitly what to keep.
+
+Manual rollback to a previous release:
+
+```bash
 sudo ln -sfn /opt/vanilla-dream-radio/releases/<old-sha> /opt/vanilla-dream-radio/current.tmp
 sudo mv -Tf /opt/vanilla-dream-radio/current.tmp /opt/vanilla-dream-radio/current
+# only for a release that has its own venv directory:
+sudo ln -sfn /opt/vanilla-dream-radio/venvs/<old-sha> /opt/vanilla-dream-radio/venv
 sudo systemctl restart vanilla-dream-radio-api.service
 ```
+
+Releases before 1.4.0 may keep the virtualenv as a plain directory or at the path
+recorded by the previous deploy; check `readlink /opt/vanilla-dream-radio/venv`
+and restore the matching one instead of pointing at a missing directory.
+
+Verify the API, the public stream and ICY metadata afterwards; do not treat an
+HTTP 200 from an old API as proof that rollback succeeded.
 
 ### Disk space
 
@@ -87,10 +179,20 @@ Music lives in `/srv/vanilla-dream-radio/music`. The backend refuses uploads
 when free space is below 3 GiB or above `max_library_gb`. Check with
 `df -h /srv`.
 
+Exports live under `state/exports/<job>/`. An archive is kept while any download
+is active and expires after the configured TTL once idle; finishing one transfer
+does not free another. Replaced or deleted audio versions stay on disk until the
+engine, an export snapshot, an open download or a preview releases the concrete
+version hold, so short-term free space can be lower than the catalog size.
+
 ## Safety notes
 
 - Never disable `caddy`, `admin_bot.service`, fail2ban or the firewall.
 - Never publish ports 8100/8101 or the UNIX socket.
+- Never log or paste the ANU key or raw QRNG bytes. The settings API returns only
+  status; `/etc/vanilla-dream-radio/env` and the database are not public. The
+  database and its `-wal`/`-shm` files must stay `0600 vdradio:vdradio` in a `0750`
+  directory; do not relax this to “make a script work”.
 - The only sudo rights of `vdradio` are start/stop/restart/is-active of
   `vanilla-dream-radio-liquidsoap.service`.
 - `/etc/vanilla-dream-radio` is `0770 root:vdradio`: the backend must be able to
@@ -99,5 +201,7 @@ when free space is below 3 GiB or above `max_library_gb`. Check with
   directory, but it already reads all of them and no process gains privileges
   from it (all radio processes run as `vdradio`, sudo is limited to the engine
   unit). `deploy/update.sh` re-installs the supervisor-owned units, sudoers,
-  logrotate and Caddy site from the release on every deploy, so a stale or
-  tampered copy is corrected on the next update.
+  logrotate and tmpfiles from the release on every deploy, validates and reloads
+  Caddy, so a stale or tampered copy of those files is corrected on the next
+  update. The Caddy site file itself is installed by `deploy/install.sh`; a
+  release that changes `deploy/caddy/vanilla-dream.caddy` needs the install path.

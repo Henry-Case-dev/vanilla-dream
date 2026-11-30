@@ -91,6 +91,12 @@ const state = {
     reason: 'selected_playlist',
   },
   startedAt: '2026-11-26T04:00:00+00:00',
+  audioReality: true,
+  recoveryPending: false,
+  recoveryBlocked: false,
+  sourceHasTracks: true,
+  remainderIds: tracks.slice(20, 90).map((track) => track.id),
+  remainderFailAt: null,
   queue: [
     { id: 'pos-2', trackId: 't2', manual: false, prepared: true },
     { id: 'pos-3', trackId: 't3', manual: false, prepared: true },
@@ -100,6 +106,7 @@ const state = {
   delayMs: 0,
   audioDelayMs: 0,
   pendingSyncOnAdd: false,
+  queueRaceOnce: false,
   rotationRepeat: false,
   systemSettings: { shuffle: true, repeat_mode: 'all' },
   playlists: {
@@ -202,6 +209,12 @@ function resetMock() {
     reason: 'selected_playlist',
   };
   state.startedAt = '2026-11-26T04:00:00+00:00';
+  state.audioReality = true;
+  state.recoveryPending = false;
+  state.recoveryBlocked = false;
+  state.sourceHasTracks = true;
+  state.remainderIds = tracks.slice(20, 90).map((track) => track.id);
+  state.remainderFailAt = null;
   state.queue = [
     { id: 'pos-2', trackId: 't2', manual: false, prepared: true },
     { id: 'pos-3', trackId: 't3', manual: false, prepared: true },
@@ -211,6 +224,7 @@ function resetMock() {
   state.delayMs = 0;
   state.audioDelayMs = 0;
   state.pendingSyncOnAdd = false;
+  state.queueRaceOnce = false;
   state.rotationRepeat = false;
   state.systemSettings = { shuffle: true, repeat_mode: 'all' };
   stateMedia.batches.clear();
@@ -222,6 +236,87 @@ function resetMock() {
   stateMedia.replaceFailAttempt = 0;
   stateMedia.replaceAttempts = 0;
   stateMedia.noTargetOnce = false;
+  resetRandomness();
+}
+
+const stateRandomness = {
+  sources: {
+    anu: {
+      configured: false,
+      state: 'not_configured',
+      buffered_bytes: 0,
+      last_error: null,
+      last_error_at: null,
+      last_fallback: null,
+      last_fallback_at: null,
+      last_success_at: null,
+      last_used_at: null,
+    },
+    lfdr: {
+      configured: true,
+      state: 'connected',
+      buffered_bytes: 0,
+      last_error: null,
+      last_error_at: null,
+      last_fallback: null,
+      last_fallback_at: null,
+      last_success_at: '2026-11-30T09:30:00Z',
+      last_used_at: null,
+    },
+  },
+  last_used: { source: null, at: null },
+  last_error: { source: null, category: null, at: null },
+  active_source: null,
+  quota: {
+    provider: 'anu',
+    limit: 100,
+    used: 0,
+    remaining: 100,
+    month: '2026-11',
+    persisted: true,
+  },
+  secret: null,
+  delayMs: 0,
+  requests: [],
+};
+
+function resetRandomness() {
+  stateRandomness.sources.anu = {
+    configured: false,
+    state: 'not_configured',
+    buffered_bytes: 0,
+    last_error: null,
+    last_error_at: null,
+    last_fallback: null,
+    last_fallback_at: null,
+    last_success_at: null,
+    last_used_at: null,
+  };
+  stateRandomness.sources.lfdr = {
+    configured: true,
+    state: 'connected',
+    buffered_bytes: 0,
+    last_error: null,
+    last_error_at: null,
+    last_fallback: null,
+    last_fallback_at: null,
+    last_success_at: '2026-11-30T09:30:00Z',
+    last_used_at: null,
+  };
+  stateRandomness.last_used = { source: null, at: null };
+  stateRandomness.last_error = { source: null, category: null, at: null };
+  stateRandomness.active_source = null;
+  stateRandomness.quota = {
+    provider: 'anu',
+    limit: 100,
+    used: 0,
+    remaining: 100,
+    month: '2026-11',
+    persisted: true,
+  };
+  stateRandomness.secret = null;
+  stateRandomness.delayMs = 0;
+  stateRandomness.requests.length = 0;
 }
 
 const stateMedia = {
@@ -529,6 +624,38 @@ function overridePayload() {
   };
 }
 
+function stationRuntimePayload(req) {
+  const stoppedHeader = req.headers['x-mock-stopped'] === '1';
+  const desired = stoppedHeader ? 'stopped' : state.desired;
+  const playing = desired === 'playing';
+  const status = playing ? state.status : 'off';
+  const reason = playing ? state.reason : 'stopped_by_owner';
+  return {
+    state: status,
+    status,
+    label: status === 'on_air' ? 'В эфире' : status,
+    reason,
+    desired,
+    unit_active: playing,
+    unit_state: playing ? 'active' : 'inactive',
+    mount_present: playing,
+    stats_available: true,
+    listeners: 3,
+    bitrate: state.settings.bitrate,
+    has_current: playing && Boolean(state.currentTrackId),
+    current_duration: 240,
+    source_has_tracks: state.sourceHasTracks !== false,
+    future_count: state.queue.length,
+    audio_reality: state.audioReality === false ? '0' : '1',
+    recovery_pending: Boolean(state.recoveryPending),
+    recovery_blocked: Boolean(state.recoveryBlocked),
+    since: null,
+    last_start: state.settings.engine_last_start,
+    last_error: state.settings.engine_last_error || null,
+    queue: queueResult(),
+  };
+}
+
 function stationStatePayload() {
   const status = state.desired === 'playing' ? state.status : 'off';
   return {
@@ -702,6 +829,63 @@ function storagePayload() {
   };
 }
 
+function randomnessPayload() {
+  // Сохранённый ключ (stateRandomness.secret) намеренно отсутствует в ответе.
+  return {
+    sources: {
+      anu: { ...stateRandomness.sources.anu },
+      lfdr: { ...stateRandomness.sources.lfdr },
+    },
+    last_used: { ...stateRandomness.last_used },
+    last_error: { ...stateRandomness.last_error },
+    active_source: stateRandomness.active_source,
+    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
+  };
+}
+
+function randomnessKeyOutcome(key) {
+  if (key === 'bad-key') return { ok: false, category: 'auth', state: 'auth_error' };
+  if (key === 'quota-key') return { ok: false, category: 'quota', state: 'rate_limited' };
+  if (key === 'unavailable-key') {
+    return { ok: false, category: 'network', state: 'error' };
+  }
+  if (key === 'error-key') return { ok: false, category: 'server', state: 'error' };
+  return { ok: true, category: null, state: 'connected' };
+}
+
+function randomnessRetryable(category) {
+  return ['network', 'timeout', 'server', 'tls', 'rate_limited', 'quota'].includes(category);
+}
+
+function setRandomnessFailure(outcome) {
+  stateRandomness.sources.anu.last_error = outcome.category;
+  stateRandomness.sources.anu.last_error_at = nowIso();
+  stateRandomness.sources.anu.state = outcome.state;
+  stateRandomness.last_error = {
+    source: 'anu',
+    category: outcome.category,
+    at: stateRandomness.sources.anu.last_error_at,
+  };
+}
+
+function setRandomnessSuccess() {
+  stateRandomness.sources.anu.state = 'connected';
+  stateRandomness.sources.anu.last_error = null;
+  stateRandomness.sources.anu.last_error_at = null;
+  stateRandomness.sources.anu.last_success_at = nowIso();
+  stateRandomness.last_error = { source: null, category: null, at: null };
+}
+
+async function randomnessDelay() {
+  if (stateRandomness.delayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, stateRandomness.delayMs));
+  }
+}
+
+function randomnessRequest(method, route, hasKey) {
+  stateRandomness.requests.push({ method, path: route, has_key: hasKey });
+}
+
 function linksPayload() {
   return {
     links: [
@@ -722,6 +906,61 @@ function linksPayload() {
         description: 'JSON с текущим треком.',
       },
     ],
+  };
+}
+
+function currentRepeatMode() {
+  const playlist = programPlaylist();
+  return playlist?.repeat_mode ?? 'none';
+}
+
+function remainderPayload(offset = 0, limit = 50) {
+  const ids = state.remainderIds || [];
+  const start = Math.max(0, Number(offset) || 0);
+  const size = Math.max(0, Number(limit) || 0);
+  const page = ids.slice(start, start + size);
+  return {
+    source_key: state.programPlaylistId ? `playlist:${state.programPlaylistId}` : null,
+    cycle: 1,
+    repeat_one: currentRepeatMode() === 'one',
+    total: ids.length,
+    offset: start,
+    limit: size,
+    items: page
+      .map((trackId) => ({ track_id: trackId, track: remainderTrack(trackId) }))
+      .filter((entry) => entry.track)
+      .map((entry) => ({ track_id: entry.track_id, track: withVersionedCover(entry.track) })),
+  };
+}
+
+// Remainder-only synthetic tracks let tests exercise >200 rows without
+// inflating the mock library, which other specs assert on.
+function remainderTrack(trackId) {
+  const existing = byId.get(trackId);
+  if (existing) return existing;
+  return {
+    id: trackId,
+    title: `Остаток ${trackId}`,
+    artist: 'Тестовый проход',
+    album: 'Остаток',
+    genre: 'Ambient',
+    year: 2026,
+    duration: 180,
+    bitrate: 320,
+    size: 1000000,
+    ext: 'mp3',
+    cover_url: null,
+    cover_kind: 'none',
+    is_duplicate: false,
+    duplicate_kind: null,
+    duplicate_of: null,
+    can_revert_cover: false,
+    source_filename: `${trackId}.mp3`,
+    play_count: 0,
+    pending_delete: false,
+    created_at: nowIso(),
+    updated_at: nowIso(),
+    stream_url: `/api/admin/tracks/${trackId}/stream`,
   };
 }
 
@@ -750,6 +989,7 @@ function queuePayload() {
     })),
     depth: 6,
     state_revision: state.revision,
+    remainder: remainderPayload(0, 50),
   };
 }
 
@@ -801,6 +1041,85 @@ const server = http.createServer(async (req, res) => {
   }
   if (route === '/api/mock/requests') {
     return json(res, 200, { requests: stateMedia.requests });
+  }
+  if (route === '/api/mock/randomness-log') {
+    return json(res, 200, { requests: stateRandomness.requests });
+  }
+  if (route === '/api/mock/randomness') {
+    const params = url.searchParams;
+    if (params.get('reset') === '1') resetRandomness();
+    if (params.has('configured')) {
+      stateRandomness.sources.anu.configured = params.get('configured') === '1';
+    }
+    if (params.has('secret')) stateRandomness.secret = params.get('secret') || null;
+    if (params.has('state')) {
+      stateRandomness.sources.anu.state = params.get('state') || 'not_configured';
+    }
+    if (params.has('lfdr_state')) {
+      stateRandomness.sources.lfdr.state = params.get('lfdr_state') || 'connected';
+    }
+    if (params.has('last_source')) {
+      const source = params.get('last_source');
+      stateRandomness.last_used.source =
+        source === 'anu' || source === 'lfdr' || source === 'local' ? source : null;
+    }
+    if (params.has('last_used_at')) {
+      const value = params.get('last_used_at');
+      stateRandomness.last_used.at = value === 'null' || value === '' ? null : value;
+    }
+    if (params.has('last_error')) {
+      const category = params.get('last_error');
+      stateRandomness.last_error.category = category || null;
+      stateRandomness.last_error.source = category ? 'anu' : null;
+      stateRandomness.last_error.at = category ? nowIso() : null;
+      stateRandomness.sources.anu.last_error = category || null;
+      stateRandomness.sources.anu.last_error_at = category ? nowIso() : null;
+    }
+    if (params.has('checked_at')) {
+      const value = params.get('checked_at');
+      stateRandomness.sources.anu.last_success_at =
+        value === 'null' || value === '' ? null : value === 'now' ? nowIso() : value;
+    }
+    if (params.has('buffered_bytes')) {
+      stateRandomness.sources.anu.buffered_bytes = Math.max(
+        0,
+        Number(params.get('buffered_bytes') || 0),
+      );
+    }
+    if (params.has('active_source')) {
+      const source = params.get('active_source');
+      stateRandomness.active_source =
+        source === 'anu' || source === 'lfdr' ? source : null;
+    }
+    if (params.has('delay_ms')) {
+      stateRandomness.delayMs = Math.max(0, Number(params.get('delay_ms') || 0));
+    }
+    if (params.get('quota') === 'none') {
+      stateRandomness.quota = null;
+    } else if (
+      params.has('quota_limit') ||
+      params.has('quota_used') ||
+      params.has('quota_remaining') ||
+      params.has('quota_month')
+    ) {
+      const limit = params.has('quota_limit')
+        ? Number(params.get('quota_limit'))
+        : stateRandomness.quota?.limit ?? 100;
+      const used = params.has('quota_used')
+        ? Number(params.get('quota_used'))
+        : stateRandomness.quota?.used ?? 0;
+      stateRandomness.quota = {
+        provider: 'anu',
+        limit,
+        used,
+        remaining: params.has('quota_remaining')
+          ? Number(params.get('quota_remaining'))
+          : Math.max(0, limit - used),
+        month: params.get('quota_month') || '2026-11',
+        persisted: params.get('quota_persisted') !== '0',
+      };
+    }
+    return json(res, 200, randomnessPayload());
   }
   if (route === '/api/mock/replace-stale') {
     stateMedia.replaceStaleOnce = url.searchParams.get('on') === '1';
@@ -910,6 +1229,48 @@ const server = http.createServer(async (req, res) => {
       }));
     state.queueRevision += 1;
     return json(res, 200, { queue: queuePayload() });
+  }
+  if (route === '/api/mock/queue-race') {
+    state.queueRaceOnce = url.searchParams.get('on') === '1';
+    return json(res, 200, { race: state.queueRaceOnce });
+  }
+  if (route === '/api/mock/runtime') {
+    const params = url.searchParams;
+    if (params.has('audio')) state.audioReality = params.get('audio') !== '0';
+    if (params.has('recovery_pending')) {
+      state.recoveryPending = params.get('recovery_pending') === '1';
+    }
+    if (params.has('recovery_blocked')) {
+      state.recoveryBlocked = params.get('recovery_blocked') === '1';
+    }
+    if (params.has('source_has_tracks')) {
+      state.sourceHasTracks = params.get('source_has_tracks') !== '0';
+    }
+    state.queueRevision += 1;
+    return json(res, 200, { ok: true });
+  }
+  if (route === '/api/mock/remainder') {
+    const params = url.searchParams;
+    if (params.has('append')) {
+      for (const trackId of (params.get('append') || '').split(',').filter(Boolean)) {
+        if (byId.has(trackId) && !state.remainderIds.includes(trackId)) {
+          state.remainderIds.push(trackId);
+        }
+      }
+    }
+    if (params.has('count')) {
+      const count = Math.max(0, Number(params.get('count')) || 0);
+      state.remainderIds = Array.from({ length: count }, (_, index) => `r${index + 1}`);
+    }
+    if (params.get('reset') === '1') {
+      state.remainderIds = tracks.slice(20, 90).map((track) => track.id);
+    }
+    if (params.has('fail_at')) {
+      const value = params.get('fail_at');
+      state.remainderFailAt = value === '' || value === 'null' ? null : Number(value);
+    }
+    state.queueRevision += 1;
+    return json(res, 200, { remainder: remainderPayload(0, 50) });
   }
   if (route === '/mock-cover.svg') {
     res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
@@ -1899,10 +2260,32 @@ const server = http.createServer(async (req, res) => {
       state.appliedRevision = state.revision;
       return json(res, 200, queueResult({ removed }));
     }
+    if (route === '/api/admin/queue/remainder' && req.method === 'GET') {
+      const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
+      const requested = Math.max(0, Number(url.searchParams.get('limit') || 50));
+      // Mirror the backend cap: one page never exceeds 200 rows.
+      const limit = Math.min(requested, 200);
+      if (state.remainderFailAt !== null && offset === state.remainderFailAt) {
+        state.remainderFailAt = null;
+        return json(res, 500, {
+          detail: {
+            code: 'remainder_page_failed',
+            message: 'Не удалось загрузить часть остатка. Повторите попытку.',
+          },
+        });
+      }
+      return json(res, 200, remainderPayload(offset, limit));
+    }
     const queueMoveMatch = route.match(/^\/api\/admin\/queue\/([^/]+)$/);
     if (queueMoveMatch && req.method === 'PATCH') {
       const body = await readBody(req);
       const id = decodeURIComponent(queueMoveMatch[1]);
+      if (state.queueRaceOnce) {
+        state.queueRaceOnce = false;
+        return json(res, 409, {
+          detail: { code: 'position_started', message: 'Позиция уже началась в эфире.' },
+        });
+      }
       const from = state.queue.findIndex((item) => item.id === id);
       const target = Number(body.move_to);
       if (from >= 0 && Number.isInteger(target) && target >= 0) {
@@ -1916,6 +2299,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (queueMoveMatch && req.method === 'DELETE') {
       const id = decodeURIComponent(queueMoveMatch[1]);
+      if (state.queueRaceOnce) {
+        state.queueRaceOnce = false;
+        return json(res, 409, {
+          detail: { code: 'position_started', message: 'Позиция уже началась в эфире.' },
+        });
+      }
       state.queue = state.queue.filter((item) => item.id !== id);
       state.queueRevision += 1;
       state.revision += 1;
@@ -1925,6 +2314,12 @@ const server = http.createServer(async (req, res) => {
     const queueNextMatch = route.match(/^\/api\/admin\/queue\/([^/]+)\/move-next$/);
     if (queueNextMatch && req.method === 'POST') {
       const id = decodeURIComponent(queueNextMatch[1]);
+      if (state.queueRaceOnce) {
+        state.queueRaceOnce = false;
+        return json(res, 409, {
+          detail: { code: 'position_started', message: 'Позиция уже началась в эфире.' },
+        });
+      }
       const from = state.queue.findIndex((item) => item.id === id);
       if (from > 0) {
         const [item] = state.queue.splice(from, 1);
@@ -1936,6 +2331,106 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, queueResult());
     }
     if (route === '/api/admin/history') return json(res, 200, historyPayload());
+    if (route === '/api/admin/settings/qrng' && req.method === 'GET') {
+      return json(res, 200, randomnessPayload());
+    }
+    if (route === '/api/admin/settings/anu/check' && req.method === 'POST') {
+      const body = await readBody(req);
+      const draft = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+      randomnessRequest('POST', route, Boolean(draft));
+      await randomnessDelay();
+      if (!draft && !stateRandomness.sources.anu.configured) {
+        return json(res, 422, {
+          detail: {
+            code: 'anu_key_missing',
+            message: 'Введите ключ ANU или сохраните его перед проверкой.',
+          },
+        });
+      }
+      const key = draft || stateRandomness.secret || 'saved-key';
+      const outcome = randomnessKeyOutcome(key);
+      // Проверка не меняет сохранённое подключение и его статус. Даже
+      // неудачный candidate-check не должен «отравлять» рабочий ANU.
+      if (outcome.ok && (!draft || draft === stateRandomness.secret)) {
+        setRandomnessSuccess();
+      }
+      return json(res, 200, {
+        ok: outcome.ok,
+        category: outcome.category,
+        cached: false,
+        retryable: randomnessRetryable(outcome.category),
+        status: randomnessPayload(),
+      });
+    }
+    if (route === '/api/admin/settings/anu' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const key = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+      randomnessRequest('PUT', route, Boolean(key));
+      await randomnessDelay();
+      if (!key) {
+        return json(res, 422, {
+          detail: { code: 'anu_key_missing', message: 'Введите ключ ANU.' },
+        });
+      }
+      if (key.length > 512) {
+        return json(res, 422, {
+          detail: { code: 'anu_key_invalid', message: 'Ключ ANU слишком длинный.' },
+        });
+      }
+      if (key === 'save-fails-key') {
+        return json(res, 503, {
+          detail: {
+            code: 'anu_unavailable',
+            message: 'Не удалось проверить ключ ANU. Повторите проверку позже.',
+          },
+        });
+      }
+      if (key === 'save-rejects-key') {
+        return json(res, 422, {
+          detail: { code: 'anu_key_rejected', message: 'ANU не принял этот ключ.' },
+        });
+      }
+      const outcome = randomnessKeyOutcome(key);
+      if (!outcome.ok) {
+        setRandomnessFailure(outcome);
+        if (
+          outcome.category === 'auth' ||
+          outcome.category === 'invalid_response' ||
+          outcome.category === 'invalid_request'
+        ) {
+          return json(res, 422, {
+            detail: { code: 'anu_key_rejected', message: 'ANU не принял этот ключ.' },
+          });
+        }
+        return json(res, 503, {
+          detail: {
+            code: 'anu_unavailable',
+            message: 'Не удалось проверить ключ ANU. Повторите проверку позже.',
+          },
+        });
+      }
+      stateRandomness.sources.anu.configured = true;
+      stateRandomness.secret = key;
+      setRandomnessSuccess();
+      return json(res, 200, { status: randomnessPayload() });
+    }
+    if (route === '/api/admin/settings/anu' && req.method === 'DELETE') {
+      randomnessRequest('DELETE', route, false);
+      await randomnessDelay();
+      stateRandomness.sources.anu = {
+        configured: false,
+        state: 'not_configured',
+        buffered_bytes: 0,
+        last_error: null,
+        last_error_at: null,
+        last_fallback: null,
+        last_fallback_at: null,
+        last_success_at: null,
+        last_used_at: null,
+      };
+      stateRandomness.secret = null;
+      return json(res, 200, { status: randomnessPayload() });
+    }
     if (route === '/api/admin/settings' && req.method === 'GET') {
       return json(res, 200, { ...state.settings, settings: state.settings, supported: { bitrates: [96, 112, 128, 160, 192, 224, 256, 320] } });
     }
@@ -1949,7 +2444,9 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/admin/storage') return json(res, 200, storagePayload());
     if (route === '/api/admin/services') return json(res, 200, servicesPayload());
     if (route === '/api/admin/links') return json(res, 200, linksPayload());
-    if (route === '/api/admin/station/status') return json(res, 200, nowPlaying(req));
+    if (route === '/api/admin/station/status') {
+      return json(res, 200, stationRuntimePayload(req));
+    }
     if (route === '/api/admin/station/state' && req.method === 'GET') {
       return json(res, 200, stationStatePayload());
     }

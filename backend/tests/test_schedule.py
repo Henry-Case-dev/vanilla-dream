@@ -247,10 +247,21 @@ def test_override_one_track_returns_to_default(env, admin):
         active = conn.execute("SELECT COUNT(*) FROM overrides WHERE active = 1").fetchone()[0]
     finally:
         conn.close()
-    assert active == 0
+    # The one-track override still owns its factual instance while it plays.
+    assert active == 1
     env.app.state.scheduler.tick()
     items = env.client.get("/api/admin/queue").json()["items"]
     assert items[0]["track"]["id"] == a_track["id"]
+
+    following = play_next(env)
+    assert following["track"]["id"] == a_track["id"]
+    conn = db.open_db(env.settings)
+    try:
+        active = conn.execute("SELECT COUNT(*) FROM overrides WHERE active = 1").fetchone()[0]
+    finally:
+        conn.close()
+    # Only the factual end of the override instance releases the temporary mode.
+    assert active == 0
 
 
 def test_override_until_time_and_schedule_change(env, admin):
@@ -387,17 +398,35 @@ def test_override_validation(env, admin):
     assert past.status_code == 422
 
 
+def _pending_immediate(env) -> dict | None:
+    conn = db.open_db(env.settings)
+    try:
+        raw = db.get_setting(conn, scheduler.PENDING_IMMEDIATE_SETTING)
+    finally:
+        conn.close()
+    if not raw:
+        return None
+    import json
+
+    return json.loads(raw)
+
+
 def test_immediate_transition_skips_current_track(env, admin):
-    track = _upload(env, "immediate")
-    playlist = make_playlist(env.client, "Immediate", [track["id"]])
-    env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
+    old_track = _upload(env, "immediate-old")
+    new_track = _upload(env, "immediate-new")
+    old_playlist = make_playlist(env.client, "Old", [old_track["id"]])
+    new_playlist = make_playlist(env.client, "Immediate", [new_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
     env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    current = play_next(env)
+    assert current["track"]["id"] == old_track["id"]
 
     env.client.post(
         "/api/admin/schedule",
         json={
             "name": "Switch now",
-            "playlist_id": playlist["id"],
+            "playlist_id": new_playlist["id"],
             "days": [0, 1, 2, 3, 4, 5, 6],
             "start": "00:00",
             "end": "23:59",
@@ -407,6 +436,7 @@ def test_immediate_transition_skips_current_track(env, admin):
     )
     env.app.state.scheduler.tick()
     assert env.engine.skip_calls == 1
+    assert _pending_immediate(env) is None
     env.app.state.scheduler.tick()
     assert env.engine.skip_calls == 1
 
@@ -415,7 +445,7 @@ def test_immediate_transition_skips_current_track(env, admin):
         "/api/admin/schedule",
         json={
             "name": "Later",
-            "playlist_id": playlist["id"],
+            "playlist_id": new_playlist["id"],
             "days": [0, 1, 2, 3, 4, 5, 6],
             "start": "00:00",
             "end": "23:59",
@@ -425,6 +455,255 @@ def test_immediate_transition_skips_current_track(env, admin):
     )
     env.app.state.scheduler.tick()
     assert env.engine.skip_calls == 1
+
+
+def test_immediate_transition_waits_for_confirmed_replacement(env, admin):
+    old_track = _upload(env, "confirm-old")
+    new_track = _upload(env, "confirm-new")
+    old_playlist = make_playlist(env.client, "ConfirmOld", [old_track["id"]])
+    new_playlist = make_playlist(env.client, "ConfirmNew", [new_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
+    env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    play_next(env)
+
+    env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Confirm now",
+            "playlist_id": new_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 10,
+            "transition": "immediate",
+        },
+    )
+    # An unconfirmed sync must never skip the healthy current track.
+    env.engine.sync_ok = False
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 0
+    assert _pending_immediate(env) is not None
+
+    env.engine.sync_ok = True
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 1
+    assert _pending_immediate(env) is None
+
+
+def test_immediate_transition_requires_confirmed_head_not_any_ack(env, admin):
+    old_track = _upload(env, "head-old")
+    new_track = _upload(env, "head-new")
+    old_playlist = make_playlist(env.client, "HeadOld", [old_track["id"]])
+    new_playlist = make_playlist(env.client, "HeadNew", [new_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
+    env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    play_next(env)
+
+    def partial_head(expected_ids=None):
+        ids = list(expected_ids or [])
+        lines = ["OK"]
+        for index, identifier in enumerate(ids):
+            lines.append(("fail " if index == 0 else "ok ") + identifier)
+        lines.append("END")
+        return {
+            "ok": True,
+            "resolved": max(0, len(ids) - 1),
+            "failed": 1 if ids else 0,
+            "reply": "\n".join(lines),
+        }
+
+    env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Head confirm",
+            "playlist_id": new_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 10,
+            "transition": "immediate",
+        },
+    )
+    # The engine accepted the sync but failed the new head: a true boolean is
+    # not enough, so the healthy current track must not be skipped.
+    env.engine.sync_report = partial_head
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 0
+    assert _pending_immediate(env) is not None
+
+    del env.engine.sync_report
+    env.clock.advance(5.1)
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 1
+    assert _pending_immediate(env) is None
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 1
+
+
+def test_immediate_transition_does_nothing_during_override(env, admin):
+    old_track = _upload(env, "ovr-old")
+    override_track = _upload(env, "ovr-temp")
+    schedule_track = _upload(env, "ovr-day")
+    old_playlist = make_playlist(env.client, "OvrOld", [old_track["id"]])
+    override_playlist = make_playlist(env.client, "OvrTemp", [override_track["id"]])
+    schedule_playlist = make_playlist(env.client, "OvrDay", [schedule_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
+    env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    play_next(env)
+
+    created = env.client.post(
+        "/api/admin/station/override",
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": override_playlist["id"]},
+    )
+    assert created.status_code == 200, created.text
+    env.app.state.scheduler.tick()
+    started = play_next(env)
+    assert started["track"]["id"] == override_track["id"]
+
+    response = env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Override clash",
+            "playlist_id": schedule_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 10,
+            "transition": "immediate",
+        },
+    )
+    assert response.status_code == 201, response.text
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 0
+    assert _pending_immediate(env) is None
+    conn = db.open_db(env.settings)
+    try:
+        current = conn.execute(
+            "SELECT source_ref FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert ":playlist:" + override_playlist["id"] in current["source_ref"]
+
+
+def test_stale_immediate_pending_is_cancelled_by_mode_and_override(env, admin):
+    old_track = _upload(env, "stale-old")
+    new_track = _upload(env, "stale-new")
+    other_track = _upload(env, "stale-other")
+    old_playlist = make_playlist(env.client, "StaleOld", [old_track["id"]])
+    new_playlist = make_playlist(env.client, "StaleNew", [new_track["id"]])
+    other_playlist = make_playlist(env.client, "StaleOther", [other_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
+    env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    play_next(env)
+
+    env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Armed then changed",
+            "playlist_id": new_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 10,
+            "transition": "immediate",
+        },
+    )
+    env.engine.sync_ok = False
+    env.app.state.scheduler.tick()
+    assert _pending_immediate(env) is not None
+
+    # Leaving auto mode invalidates the armed transition.
+    env.client.put("/api/admin/station/mode", json={"mode": "playlist"})
+    env.engine.sync_ok = True
+    env.app.state.scheduler.tick()
+    assert _pending_immediate(env) is None
+    assert env.engine.skip_calls == 0
+
+    # Re-arm and supersede it with a higher-priority override.
+    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put(
+        "/api/admin/schedule",
+        json={
+            "name": "Armed then overridden",
+            "playlist_id": new_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 20,
+            "transition": "immediate",
+        },
+    )
+    env.engine.sync_ok = False
+    env.app.state.scheduler.tick()
+    assert _pending_immediate(env) is not None
+    created = env.client.post(
+        "/api/admin/station/override",
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": other_playlist["id"]},
+    )
+    assert created.status_code == 200, created.text
+    env.engine.sync_ok = True
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 0
+    assert _pending_immediate(env) is None
+
+
+def test_one_track_override_owns_current_instance_until_it_ends(env, admin):
+    old_track = _upload(env, "one-old")
+    temp_track = _upload(env, "one-temp")
+    day_track = _upload(env, "one-day")
+    old_playlist = make_playlist(env.client, "OneOld", [old_track["id"]])
+    temp_playlist = make_playlist(env.client, "OneTemp", [temp_track["id"]])
+    day_playlist = make_playlist(env.client, "OneDay", [day_track["id"]])
+    env.client.put("/api/admin/settings", json={"default_playlist_id": old_playlist["id"]})
+    env.client.post("/api/admin/station/start")
+    env.app.state.scheduler.tick()
+    play_next(env)
+
+    created = env.client.post(
+        "/api/admin/station/override",
+        json={"kind": "playlist", "scope": "one_track", "playlist_id": temp_playlist["id"]},
+    )
+    assert created.status_code == 200, created.text
+    started = play_next(env)
+    assert started["track"]["id"] == temp_track["id"]
+
+    env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Day program",
+            "playlist_id": day_playlist["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "00:00",
+            "end": "23:59",
+            "priority": 10,
+            "transition": "immediate",
+        },
+    )
+    env.app.state.scheduler.tick()
+    # The row is inactive because the override already started, but its
+    # instance still owns the station; the schedule must not cut it short.
+    assert env.engine.skip_calls == 0
+    assert _pending_immediate(env) is None
+    conn = db.open_db(env.settings)
+    try:
+        current = conn.execute(
+            "SELECT source_ref FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert ":playlist:" + temp_playlist["id"] in current["source_ref"]
+
+    # The temporary instance ends: the schedule becomes effective naturally,
+    # without executing the expired pending transition.
+    next_position = play_next(env)
+    assert next_position["track"]["id"] == day_track["id"]
+    env.app.state.scheduler.tick()
+    assert env.engine.skip_calls == 0
 
 
 def test_rule_without_source_is_rejected(env, admin):

@@ -1085,9 +1085,12 @@ def test_export_selection_and_missing_file_error(env, admin):
     assert archive.status_code == 202
     job_id = archive.json()["job"]["id"]
     status = env.client.get(f"/api/admin/exports/{job_id}").json()["job"]
-    assert status["state"] == "error"
-    assert "Файл трека не найден" in status["error"]
-    assert not (env.settings.export_dir / job_id).exists()
+    # A missing source no longer destroys the whole archive silently: the job
+    # produces the available files and reports the unavailable position.
+    assert status["state"] == "ready"
+    assert status["complete"] is False
+    assert [item["track_id"] for item in status["missing"]] == [second["id"]]
+    assert (env.settings.export_dir / job_id).exists()
 
 
 def test_export_disk_guard_cancel_and_expiry(env, admin, monkeypatch):
@@ -1307,7 +1310,7 @@ def test_migration_v2_preserves_rows_relations_and_drops_unique(settings):
     finally:
         conn.close()
 
-    assert version == db.SCHEMA_VERSION == 5
+    assert version == db.SCHEMA_VERSION == 6
     assert track["path"] == "legacy.mp3"
     assert track["title"] == "Legacy"
     assert track["cover_path"] == "old-1.jpg"

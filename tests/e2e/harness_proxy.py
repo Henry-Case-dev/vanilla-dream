@@ -122,10 +122,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def _write_pid() -> Path | None:
+    """Write our own pid so the harness can stop only the process it started."""
+
+    raw = os.environ.get("VDR_E2E_PID_FILE")
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
 if __name__ == "__main__":
+    pid_path = _write_pid()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"e2e proxy on 127.0.0.1:{PORT} dist={DIST} api={API} icecast={ICECAST}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         sys.exit(0)
+    finally:
+        if pid_path is not None:
+            try:
+                if pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    pid_path.unlink(missing_ok=True)
+            except OSError:
+                pass

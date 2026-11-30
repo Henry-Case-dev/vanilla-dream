@@ -60,7 +60,10 @@ if ! id "$RADIO_USER" >/dev/null 2>&1; then
 fi
 
 install -d -o root -g root -m 0755 "$APP_DIR" "$APP_DIR/releases" "$APP_DIR/frontend-dist"
-install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0755 "$MUSIC_DIR" "$COVER_DIR" "$COVER_DIR/playlists" "$STATE_DIR" "$STATE_DIR/exports" "$LOG_DIR" "$LOG_DIR/icecast" "$BACKUP_DIR"
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0755 "$MUSIC_DIR" "$COVER_DIR" "$COVER_DIR/playlists" "$LOG_DIR" "$LOG_DIR/icecast"
+# The state directory holds the SQLite database with the ANU API key. Keep it
+# traversable only by the service user/group; root always retains access.
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR" "$STATE_DIR/exports" "$BACKUP_DIR"
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$MUSIC_DIR/.pending"
 install -d -o root -g "$RADIO_GROUP" -m 0770 "$ETC_DIR"
 # The backend rewrites encoder.liq / station.liq atomically, which needs a
@@ -80,6 +83,10 @@ if [[ ! -d "$REL/.git" ]]; then
   mv "$tmp/repo" "$REL"
   rm -rf "$tmp"
 fi
+STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
+[[ "$STAGED_SHA" == "$SHA" ]] \
+  || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
+[[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 chown -R root:root "$REL"
 
 log "Activating release"
@@ -210,9 +217,25 @@ run_as_radio() {
   sudo -u "$RADIO_USER" bash -c "set -a; . '$ETC_DIR/env'; set +a; cd '$APP_DIR/current/backend' && exec \"\$@\"" -- "$@"
 }
 
+# The settings table stores the ANU API key. Apply the same idempotent policy
+# before init-db (so a root-owned legacy database becomes writable by vdradio)
+# and again afterwards (init-db may create the database or its WAL/SHM files).
+harden_database_permissions() {
+  chmod 0750 "$STATE_DIR"
+  local db_file
+  for db_file in "$STATE_DIR/app.db" "$STATE_DIR/app.db-wal" "$STATE_DIR/app.db-shm"; do
+    [[ -e "$db_file" ]] || continue
+    chown "$RADIO_USER:$RADIO_GROUP" "$db_file"
+    chmod 0600 "$db_file"
+  done
+}
+
 # ---------------------------------------------------------------- database
 log "Database"
+harden_database_permissions
 run_as_radio "$APP_DIR/venv/bin/python" -m app.cli init-db || die "database initialisation failed"
+harden_database_permissions
+find "$BACKUP_DIR" -maxdepth 1 -type f -name 'app-*.db' -exec chmod 0600 {} + 2>/dev/null || true
 
 # Icecast mount defaults are rendered from the station settings, never from a
 # literal brand in the template. The live icy-* values are sent by Liquidsoap
@@ -311,6 +334,10 @@ cat <<EOF
   Database:  $STATE_DIR/app.db
   Config:    $ETC_DIR
   Adminbot:  $(curl -s --max-time 5 http://127.0.0.1:8000/healthz)
+
+  Permission check (database holds the ANU key; expect 750 vdradio:vdradio for
+  the directory and 600 vdradio:vdradio for app.db, app.db-wal, app.db-shm):
+    stat -c '%a %U:%G %n' $STATE_DIR $STATE_DIR/app.db*
 
   The engine is deliberately not started: the station stays stopped until the
   owner starts it from the panel (desired_state=stopped).

@@ -440,7 +440,7 @@ def test_migration_is_idempotent_and_preserves_system_settings(settings):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == db.SCHEMA_VERSION == 5
+    assert version == db.SCHEMA_VERSION == 6
     assert row["shuffle"] == 0
     assert row["repeat_mode"] == "none"
     assert row["system"] == 1
@@ -550,7 +550,9 @@ def test_engine_sync_unresolved_requests_are_not_prepared(env, admin):
         ).fetchone()[0]
     finally:
         conn.close()
-    assert ok is True
+    # Partial acceptance is not full application: no applied revision, only the
+    # genuinely accepted position may look prepared.
+    assert ok is False
     assert sum(1 for row in items if row["state"] == "prepared") == 1
     assert sum(1 for row in items if row["state"] == "pending") >= 1
     assert warnings == 1
@@ -722,8 +724,10 @@ def test_failed_sync_is_retried_and_clears_last_error(env, admin):
         state: dict = {}
         now = env.clock.now()
         env.engine.sync_ok = False
+        # force=True: the question here is failure/retry, not the unchanged
+        # confirmed-window fast path (covered by the E04 tests).
         assert queue_engine.sync_engine(
-            conn, env.settings, env.engine, now=now, sync_state=state
+            conn, env.settings, env.engine, now=now, force=True, sync_state=state
         ) is False
         assert state.get("failed") is True
         assert "signature" not in state
@@ -910,7 +914,7 @@ def test_migration_v1_keeps_data_and_clears_library_cycle(settings):
         }
     finally:
         conn.close()
-    assert version == db.SCHEMA_VERSION == 5
+    assert version == db.SCHEMA_VERSION == 6
     assert "system" in system_column
     assert system is not None and system["system"] == 1
     assert system["shuffle"] == 1 and system["repeat_mode"] == "all"

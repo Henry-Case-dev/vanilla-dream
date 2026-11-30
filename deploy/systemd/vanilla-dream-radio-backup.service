@@ -5,6 +5,8 @@ Description=Vanilla Dream Radio compact backup (database and configuration)
 Type=oneshot
 User=vdradio
 Group=vdradio
+# Backups contain the settings table with the ANU API key.
+UMask=0077
 WorkingDirectory=/opt/vanilla-dream-radio/current/backend
 EnvironmentFile=/etc/vanilla-dream-radio/env
 ExecStart=/opt/vanilla-dream-radio/venv/bin/python -m app.cli backup --dest /var/backups/vanilla-dream-radio

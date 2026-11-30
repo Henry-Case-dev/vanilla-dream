@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from starlette.responses import FileResponse
+
 
 class ApiError(Exception):
     """HTTP error carrying a machine code and a Russian user-facing message."""
@@ -33,6 +35,40 @@ class ApiError(Exception):
             detail["fields"] = self.fields
         detail.update(self.extra)
         return {"detail": detail}
+
+
+class LeasedFileResponse(FileResponse):
+    """A file response that releases its consumer lease on every ASGI exit.
+
+    Starlette's ``FileResponse`` can return nested 400/416 responses before its
+    own background task runs. A background-only release therefore leaks the
+    lease. This wrapper owns the ``try/finally`` around the whole response call,
+    so success, early 400/416, disconnect and exceptions all release exactly
+    once. The lease object must expose ``release()`` and be idempotent.
+    """
+
+    def __init__(self, *args, lease, **kwargs) -> None:  # noqa: ANN002, ANN003
+        super().__init__(*args, **kwargs)
+        self.lease = lease
+        self._lease_released = False
+
+    def release_lease(self) -> None:
+        if self._lease_released:
+            return
+        self._lease_released = True
+        self.lease.release()
+
+    async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.release_lease()
+
+    def __del__(self) -> None:  # pragma: no cover - safety net for unserved objects
+        try:
+            self.release_lease()
+        except Exception:  # noqa: BLE001 - destructors must not raise
+            pass
 
 
 class Clock:

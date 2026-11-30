@@ -1490,6 +1490,172 @@
   margin-top: 1px;
 }
 
+/* Квантовое перемешивание: компактная карточка подключения ANU */
+.quantum-provider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.quantum-provider__name {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quantum-status {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 10px;
+  line-height: 1.3;
+  white-space: normal;
+  text-align: left;
+}
+
+.quantum-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.quantum-field {
+  min-width: 0;
+}
+
+.quantum-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quantum-key-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.quantum-key-row .icon-btn {
+  flex: none;
+}
+
+.quantum-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.quantum-link {
+  font-size: 12px;
+  color: var(--accent-hover);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.quantum-link:hover {
+  text-decoration: underline;
+}
+
+.quantum-link:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: 4px;
+}
+
+.quantum-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.quantum-disable {
+  color: var(--text-muted);
+}
+
+.quantum-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.quantum-note--error {
+  color: var(--danger);
+}
+
+.quantum-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.quantum-load-error .quantum-note {
+  flex: 1 1 180px;
+}
+
+.quantum-reason {
+  margin: -4px 0 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+
+.quantum-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.quantum-foot__source {
+  color: var(--text-secondary);
+}
+
+.quantum-foot__meta {
+  color: var(--text-muted);
+}
+
+@media (max-width: 560px) {
+  .quantum-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .quantum-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .quantum-disable {
+    flex: 0 1 auto;
+  }
+
+  .quantum-link {
+    white-space: normal;
+  }
+}
+
 .storage {
   display: grid;
   gap: 14px;
@@ -3534,5 +3700,194 @@
 
   .playlist-row__index {
     width: auto;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Остаток фактического прохода (STABILITY-05 §8.4)                    */
+/* ------------------------------------------------------------------ */
+
+.pass-remainder {
+  margin-top: 6px;
+  border-top: 1px solid rgba(48, 45, 58, 0.55);
+  padding-top: 4px;
+}
+
+.pass-remainder__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pass-remainder__toggle:hover {
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-primary);
+}
+
+.pass-remainder__toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pass-remainder__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pass-remainder__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 6px 4px;
+}
+
+.pass-remainder__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pass-remainder__count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pass-remainder__note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pass-remainder__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pass-remainder__action:hover {
+  background: rgba(188, 161, 244, 0.1);
+}
+
+.pass-remainder__action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pass-remainder__viewport {
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  border-radius: 6px;
+}
+
+.pass-remainder__viewport:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pass-remainder__error {
+  margin: 4px 6px 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--danger);
+}
+
+.pass-remainder__complete {
+  margin: 6px 6px 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.pass-remainder__empty {
+  margin: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.pass-remainder__row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  border-bottom: 1px solid rgba(48, 45, 58, 0.35);
+}
+
+.pass-remainder__row:last-child {
+  border-bottom: 0;
+}
+
+.pass-remainder__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pass-remainder__track-title {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pass-remainder__sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pass-remainder__time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pass-remainder__more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 2px;
+}
+
+@media (max-width: 560px) {
+  .pass-remainder__head {
+    gap: 6px;
+  }
+
+  .pass-remainder__note {
+    flex-basis: 100%;
+    order: 3;
+  }
+
+  .pass-remainder__viewport {
+    max-height: 240px;
   }
 }

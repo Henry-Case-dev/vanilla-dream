@@ -10,8 +10,10 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
-from datetime import datetime
+import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
@@ -21,7 +23,15 @@ from mutagen.id3 import APIC, ID3
 
 from . import db
 from .config import Settings
-from .util import ApiError, is_relative_to, remove_queue_link, to_iso
+from .util import (
+    ApiError,
+    LeasedFileResponse,
+    is_relative_to,
+    parse_iso,
+    remove_queue_link,
+    to_iso,
+    utcnow,
+)
 
 LOGGER = logging.getLogger("vdradio.media")
 
@@ -32,6 +42,38 @@ PLAYLIST_COVER_SIDE = 600
 PLAYLIST_COVER_MAX_BYTES = 8 * 1024 * 1024
 YEAR_MIN = 1900
 YEAR_MAX = 2100
+# A direct download/Range response must keep the exact file version readable
+# until it ends. The lease is normally released by the response background; the
+# expiry only prevents a crashed/failed response from holding disk space
+# forever. It is not the export TTL and never shortens a live transfer.
+FILE_HOLD_TTL_SECONDS = 24 * 60 * 60
+
+# A Mutagen header parse is not proof that the audio actually decodes. The
+# import and replacement paths therefore run one bounded ffmpeg decode (to the
+# null muxer, never transcoding or storing output). The timeout scales with the
+# file size and is only a runaway-process guard: it is not a duration cap, so
+# long valid files are not rejected by an arbitrary small limit.
+FFMPEG_ENV_VAR = "VD_FFMPEG_PATH"
+DECODE_TIMEOUT_BASE_SECONDS = 120.0
+DECODE_TIMEOUT_SECONDS_PER_MB = 2.0
+DECODE_TIMEOUT_MAX_SECONDS = 900.0
+# Decoding is CPU-bound; keep a few concurrent uploads from starving the
+# broadcast encoder or Adminbot. Extra requests wait instead of failing.
+DECODE_MAX_CONCURRENCY = 2
+_DECODE_SLOTS = threading.BoundedSemaphore(DECODE_MAX_CONCURRENCY)
+
+DECODE_UNAVAILABLE_MESSAGE = (
+    "Сервер не может проверить аудио: не найден ffmpeg. "
+    "Загрузка и замена временно недоступны."
+)
+DECODE_CORRUPT_MESSAGE = (
+    "Аудиофайл повреждён: звуковые данные не декодируются. "
+    "Загрузите исправный файл."
+)
+DECODE_TIMEOUT_MESSAGE = (
+    "Проверка аудиофайла заняла слишком много времени. "
+    "Попробуйте файл меньшего размера."
+)
 
 
 def _first(value):
@@ -114,6 +156,103 @@ def read_metadata(audio) -> dict:
     return result
 
 
+def ffmpeg_binary() -> str | None:
+    """Resolve the local ffmpeg executable without going through a shell."""
+
+    configured = os.environ.get(FFMPEG_ENV_VAR)
+    if configured:
+        candidate = Path(configured)
+        return str(candidate) if candidate.is_file() else None
+    return shutil.which("ffmpeg")
+
+
+def decode_timeout_seconds(path: Path) -> float:
+    """Generous, size-scaled bound for one full decode.
+
+    The value grows with the file size so a long valid recording is not rejected
+    by an arbitrary duration cap; the hard ceiling only stops a runaway process.
+    """
+
+    try:
+        size_mb = max(1.0, path.stat().st_size / (1024 * 1024))
+    except OSError:
+        size_mb = 1.0
+    scaled = size_mb * DECODE_TIMEOUT_SECONDS_PER_MB
+    return min(DECODE_TIMEOUT_MAX_SECONDS, max(DECODE_TIMEOUT_BASE_SECONDS, scaled))
+
+
+def validate_audio_decodes(
+    path: Path,
+    ext: str | None = None,  # noqa: ARG001 - kept for call-site symmetry/logging
+    *,
+    ffmpeg: str | None = None,
+    timeout: float | None = None,
+) -> None:
+    """Decode the whole file to ``null`` and fail closed when unreadable.
+
+    The stored original is never re-encoded or rewritten. A missing decoder is
+    an honest server error rather than a silent acceptance, corrupt payloads
+    raise ``corrupt_audio`` and a runaway decode raises ``audio_validation_timeout``.
+    """
+
+    binary = ffmpeg if ffmpeg is not None else ffmpeg_binary()
+    if not binary:
+        LOGGER.error("cannot validate %s: ffmpeg is not available", path)
+        raise ApiError(503, "audio_probe_unavailable", DECODE_UNAVAILABLE_MESSAGE)
+    effective_timeout = (
+        float(timeout) if timeout is not None else decode_timeout_seconds(path)
+    )
+    command = [
+        binary,
+        "-nostdin",
+        "-hide_banner",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        str(path),
+        # Only the first real audio stream is decoded; a mislabelled video,
+        # subtitle or data stream can never turn a valid audio file into a
+        # rejected one or make ffmpeg write output.
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-f",
+        "null",
+        "-",
+    ]
+    with _DECODE_SLOTS:
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=effective_timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            LOGGER.warning(
+                "audio decode timed out after %.0fs for %s", effective_timeout, path
+            )
+            raise ApiError(422, "audio_validation_timeout", DECODE_TIMEOUT_MESSAGE) from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOGGER.error("failed to run ffmpeg for %s: %s", path, exc)
+            raise ApiError(
+                503, "audio_probe_unavailable", DECODE_UNAVAILABLE_MESSAGE
+            ) from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip()
+        LOGGER.warning(
+            "audio decode failed rc=%s for %s: %s",
+            completed.returncode,
+            path,
+            detail[-500:],
+        )
+        raise ApiError(422, "corrupt_audio", DECODE_CORRUPT_MESSAGE)
+
+
 def probe_audio(path: Path, ext: str) -> dict:
     """Validate a readable audio file and return normalised technical metadata."""
 
@@ -143,6 +282,10 @@ def probe_audio(path: Path, ext: str) -> dict:
         size = path.stat().st_size
         bitrate_kbps = int(round(size * 8 / duration / 1000.0)) or None
     metadata = read_metadata(audio)
+    # Readable tags are not proof of decodability: a file can keep valid frame
+    # headers while its payload is corrupt. Validate the real audio stream
+    # before the upload can be committed.
+    validate_audio_decodes(path, ext)
     return {
         "duration": round(duration, 3),
         "bitrate": bitrate_kbps,
@@ -444,7 +587,8 @@ def _export_protects_track(conn: sqlite3.Connection, track_id: str) -> bool:
         return exports.track_is_exported(conn, track_id)
     except Exception:  # noqa: BLE001 - protection is best effort, never destructive
         LOGGER.warning("failed to check export protection for %s", track_id, exc_info=True)
-        return False
+        # Unknown state must block deletion, not allow it.
+        return True
 
 
 def _export_protects_path(conn: sqlite3.Connection, path: Path) -> bool:
@@ -464,6 +608,224 @@ def retained_path(settings: Settings, stored) -> Path | None:
     if not path.is_absolute():
         path = settings.music_dir / path
     return path
+
+
+def _path_key(path: Path) -> str:
+    try:
+        return str(path.resolve())
+    except OSError:
+        return str(path)
+
+
+def hold_file(
+    conn: sqlite3.Connection,
+    path: Path,
+    kind: str,
+    now: datetime,
+    ttl_seconds: float = FILE_HOLD_TTL_SECONDS,
+) -> str:
+    """Protect one concrete file version from retained-file cleanup.
+
+    The caller releases the hold with :func:`release_file_hold` after the last
+    consumer finished (or after a failed response). A hold always names the
+    absolute resolved path, never only a track ID.
+    """
+
+    hold_id = os.urandom(16).hex()
+    expires = now + timedelta(seconds=max(1.0, float(ttl_seconds)))
+    conn.execute(
+        "INSERT INTO file_holds(id, path, kind, created_at, expires_at) "
+        "VALUES(?, ?, ?, ?, ?)",
+        (hold_id, _path_key(Path(path)), kind, to_iso(now), to_iso(expires)),
+    )
+    conn.commit()
+    return hold_id
+
+
+class FileLease:
+    """Releasable hold for one concrete file version.
+
+    The object is safe to pass to ``util.LeasedFileResponse``: release is
+    idempotent and opens its own short-lived DB connection, so it works after
+    the request dependency closed its connection. ``unlink`` is kept as a
+    Path-compatible alias for older call sites/background tasks.
+    """
+
+    def __init__(self, settings: Settings, hold_id: str) -> None:
+        self.settings = settings
+        self.hold_id = hold_id
+        self._released = False
+        self._lock = threading.Lock()
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        conn = None
+        try:
+            conn = db.open_db(self.settings)
+            release_file_hold(conn, self.hold_id)
+        except sqlite3.Error:
+            LOGGER.warning("failed to release file hold %s", self.hold_id, exc_info=True)
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def unlink(self, *args, **kwargs) -> None:  # noqa: ARG002 - Path-compatible API
+        self.release()
+
+    def __enter__(self) -> "FileLease":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
+
+
+def hold_version(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    path: Path,
+    kind: str,
+    now: datetime,
+    ttl_seconds: float = FILE_HOLD_TTL_SECONDS,
+) -> FileLease:
+    """Acquire a concrete-version lease for a download/preview consumer.
+
+    Recommended api_admin preview wiring (follow-up lane, api_admin.py is
+    outside this write scope)::
+
+        return media.leased_file_response(
+            conn, settings, path, "preview", now,
+            media_type=AUDIO_TYPES.get(ext, "application/octet-stream"),
+            headers={"Accept-Ranges": "bytes"},
+        )
+
+    The lease names this exact resolved version. Cross-request Range retries
+    after a replacement should use a versioned URL/ETag contract; a fresh URL
+    resolves the new catalog version, which is intentional.
+    """
+
+    hold_id = hold_file(conn, path, kind, now, ttl_seconds=ttl_seconds)
+    return FileLease(settings, hold_id)
+
+
+def leased_file_response(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    path: Path,
+    kind: str,
+    now: datetime,
+    **response_kwargs,
+) -> LeasedFileResponse:
+    """Build a preview/download response with a guaranteed version lease.
+
+    Minimal api_admin preview call site::
+
+        return media.leased_file_response(
+            conn, settings, path, "preview", now,
+            media_type=AUDIO_TYPES.get(ext, "application/octet-stream"),
+            headers={"Accept-Ranges": "bytes"},
+        )
+    """
+
+    lease = hold_version(conn, settings, path, kind, now)
+    try:
+        return LeasedFileResponse(path, lease=lease, **response_kwargs)
+    except BaseException:
+        lease.release()
+        raise
+
+
+def release_file_hold(conn: sqlite3.Connection, hold_id: str | None) -> None:
+    if not hold_id:
+        return
+    conn.execute("DELETE FROM file_holds WHERE id = ?", (hold_id,))
+    conn.commit()
+
+
+def cleanup_file_holds(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+    now = now or utcnow()
+    removed = 0
+    for row in conn.execute("SELECT id, expires_at FROM file_holds").fetchall():
+        expires = parse_iso(row["expires_at"])
+        if expires is not None and expires <= now:
+            conn.execute("DELETE FROM file_holds WHERE id = ?", (row["id"],))
+            removed += 1
+    if removed:
+        conn.commit()
+    return removed
+
+
+def clear_file_holds(conn: sqlite3.Connection) -> int:
+    """Drop all leases after a process restart (no response can survive it)."""
+
+    count = conn.execute("SELECT COUNT(*) AS count FROM file_holds").fetchone()["count"]
+    conn.execute("DELETE FROM file_holds")
+    conn.commit()
+    return int(count or 0)
+
+
+def path_is_held(conn: sqlite3.Connection, path: Path) -> bool:
+    """True while an active direct download/preview owns this exact version.
+
+    A failure to read the lease table is treated as held: media must never be
+    deleted from an unknown state.
+    """
+
+    key = _path_key(Path(path))
+    try:
+        for row in conn.execute("SELECT path FROM file_holds").fetchall():
+            if _path_key(Path(str(row["path"]))) == key:
+                return True
+    except sqlite3.Error:
+        LOGGER.warning("failed to check file holds for %s", path, exc_info=True)
+        return True
+    return False
+
+
+def _retained_version_in_use(conn: sqlite3.Connection, row, path: Path) -> bool:
+    """Protect the concrete retained version referenced by a consumer.
+
+    The queue symlink may already point at a newer file after a replacement, so
+    the current symlink target alone is not proof that the old request was
+    released. The playback start snapshot carries the time boundary that
+    identifies whether the running instance still uses this concrete version.
+    """
+
+    if path_is_held(conn, path):
+        return True
+    if _export_protects_path(conn, path):
+        return True
+    try:
+        created = parse_iso(row["created_at"]) if row["created_at"] else None
+        playback = conn.execute(
+            "SELECT track_id, started_at FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+        started = parse_iso(playback["started_at"]) if playback is not None else None
+        if playback is not None and playback["track_id"] == row["track_id"]:
+            if started is None or created is None or created >= started:
+                # The replacement happened while this instance was already
+                # playing or the start time is unknown: keep the old bytes.
+                return True
+        if playback is None:
+            position = conn.execute(
+                "SELECT 1 FROM queue_positions WHERE track_id = ? "
+                "AND state = 'current' LIMIT 1",
+                (row["track_id"],),
+            ).fetchone()
+            if position is not None:
+                # Defensive: a current engine position without its playback
+                # row is still an active consumer of the concrete version.
+                return True
+    except sqlite3.Error:
+        LOGGER.warning("failed to resolve retained version state for %s", path, exc_info=True)
+        return True
+    # Prepared positions are intentionally not enough on their own: a
+    # successful sync re-creates their requests against the current symlink,
+    # which is the confirmed release of the old version. A failed sync blocks
+    # all retained-file cleanup before this function is reached.
+    return False
 
 
 def _queue_link_targets(settings: Settings) -> set[Path]:
@@ -523,7 +885,7 @@ def cleanup_retained_files(conn: sqlite3.Connection, settings: Settings) -> int:
             # Defensive: a retained path that some track still uses is never
             # deleted, even if the bookkeeping row is wrong.
             continue
-        if _export_protects_path(conn, path):
+        if _retained_version_in_use(conn, row, path):
             continue
         try:
             path.unlink(missing_ok=True)
@@ -566,6 +928,15 @@ def purge_track(conn: sqlite3.Connection, settings: Settings, track_id: str) -> 
             {"track_id": track_id, "path": str(row["path"] or "")},
         )
         return False
+    if path_is_held(conn, path) or _export_protects_path(conn, path):
+        db.log_event(
+            conn,
+            "info",
+            "media",
+            "Удаление файла отложено: активный потребитель",
+            {"track_id": track_id},
+        )
+        return False
     try:
         path.unlink(missing_ok=True)
     except OSError:
@@ -589,7 +960,7 @@ def purge_track(conn: sqlite3.Connection, settings: Settings, track_id: str) -> 
     if "custom_cover_path" in row.keys():
         remove_custom_cover(settings, row["custom_cover_path"])
     for retained in conn.execute(
-        "SELECT id, path FROM retained_files WHERE track_id = ?", (track_id,)
+        "SELECT * FROM retained_files WHERE track_id = ?", (track_id,)
     ).fetchall():
         retained_file = retained_path(settings, retained["path"])
         if retained_file is not None and is_relative_to(retained_file, settings.music_dir):
@@ -600,6 +971,12 @@ def purge_track(conn: sqlite3.Connection, settings: Settings, track_id: str) -> 
                 conn.execute(
                     "DELETE FROM retained_files WHERE id = ?", (retained["id"],)
                 )
+                continue
+            if retained_file is not None and _retained_version_in_use(
+                conn, retained, retained_file
+            ):
+                # A current instance, download or export may still use this
+                # concrete version.
                 continue
             try:
                 retained_file.unlink(missing_ok=True)
@@ -672,20 +1049,31 @@ def purge_confirmed(
     return purge_track(conn, settings, track_id)
 
 
-def _cancel_pending_for_tracks(conn: sqlite3.Connection, track_ids: set[str]) -> None:
+def _rearm_pending_after_track_delete(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime,
+    track_ids: set[str],
+) -> None:
+    """Let the queue replace a prepared transition head from a deleted row.
+
+    A track-row deletion is not an explicit cancellation of the A -> B switch.
+    Once the prepared head position is gone, ``ensure_queue`` selects the next
+    playable track of the same target and cancels the switch only when the
+    target playlist is deleted or has no track left.
+    """
+
     from . import queue_engine
 
-    pending = queue_engine.pending_source(conn)
-    if pending is None:
-        return
-    head_id = str(pending.get("head_position_id") or "")
+    head_id = queue_engine.pending_head_position_id(conn)
     if not head_id:
         return
     row = conn.execute(
         "SELECT track_id FROM queue_positions WHERE id = ?", (head_id,)
     ).fetchone()
-    if row is None or str(row["track_id"]) in track_ids:
-        queue_engine.cancel_pending_source(conn)
+    if row is not None and str(row["track_id"]) not in track_ids:
+        return
+    queue_engine.ensure_queue(conn, settings, now)
 
 
 def delete_track(
@@ -700,7 +1088,6 @@ def delete_track(
     row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
-    _cancel_pending_for_tracks(conn, {track_id})
     playlists_count = playlists_with_track(conn, track_id)
     was_current = is_track_current(conn, track_id)
     conn.execute(
@@ -714,6 +1101,8 @@ def delete_track(
         from . import queue_engine
 
         queue_engine.bump_queue_revision(conn)
+    # Only after the row is unavailable may the queue choose B's next track.
+    _rearm_pending_after_track_delete(conn, settings, now, {track_id})
     db.log_event(
         conn,
         "info",
@@ -743,7 +1132,6 @@ def bulk_delete(
     marked: list[str] = []
     not_found: list[str] = []
     current: list[str] = []
-    _cancel_pending_for_tracks(conn, {str(raw or "") for raw in track_ids})
     for raw in track_ids:
         track_id = str(raw or "")
         row = conn.execute("SELECT id FROM tracks WHERE id = ?", (track_id,)).fetchone()
@@ -766,6 +1154,7 @@ def bulk_delete(
         marked.append(track_id)
         if was_current:
             current.append(track_id)
+    _rearm_pending_after_track_delete(conn, settings, now, set(marked))
     db.log_event(
         conn,
         "info",

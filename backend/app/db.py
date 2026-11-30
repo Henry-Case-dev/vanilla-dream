@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -15,7 +17,7 @@ from .config import (
     Settings,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -49,6 +51,41 @@ DEFAULT_SETTINGS: dict[str, str] = {
 # through the admin settings API.
 INTERNAL_PREFIX = "_"
 
+# At-rest permissions for the settings store. The ANU API key lives in the
+# ``settings`` table, so the database, its WAL/SHM sidecars and the containing
+# state directory must not be readable by other local accounts.
+STATE_DIR_MODE = 0o750
+DB_FILE_MODE = 0o600
+
+
+def _restrict_mode(path: Path, mode: int) -> None:
+    """Best-effort chmod that never makes an existing database unusable."""
+
+    try:
+        if stat.S_IMODE(path.stat().st_mode) == mode:
+            return
+        path.chmod(mode)
+    except OSError:
+        # A pre-existing file may belong to another user (for example a
+        # manually initialised database). Hardening must not stop the service.
+        return
+
+
+def enforce_db_permissions(settings: Settings) -> None:
+    """Keep the settings database and its WAL/SHM sidecars private at rest.
+
+    The service normally runs as ``vdradio`` and owns these paths; ``root``
+    still has read access for backups. Called on every :func:`open_db`, the
+    function is idempotent and never raises for a permission the process is
+    not allowed to change.
+    """
+
+    if os.name != "posix":
+        return
+    _restrict_mode(settings.db_path.parent, STATE_DIR_MODE)
+    for suffix in ("", "-wal", "-shm"):
+        _restrict_mode(Path(f"{settings.db_path}{suffix}"), DB_FILE_MODE)
+
 
 def open_db(settings: Settings) -> sqlite3.Connection:
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +98,7 @@ def open_db(settings: Settings) -> sqlite3.Connection:
     conn.create_function(
         "py_lower", 1, lambda value: str(value).lower() if value is not None else ""
     )
+    enforce_db_permissions(settings)
     return conn
 
 
@@ -132,6 +170,7 @@ def _migrate_locked(conn: sqlite3.Connection, previous_version: int) -> None:
     _migrate_tracks_v3(conn)
     _migrate_core_v4(conn, previous_version)
     _migrate_media_v5(conn, previous_version)
+    _migrate_exports_v6(conn, previous_version)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -175,6 +214,36 @@ def _migrate_media_v5(conn: sqlite3.Connection, previous_version: int = 5) -> No
             ") WHERE state = 'pending' AND match_sha IS NULL "
             "AND match_track_id IS NOT NULL"
         )
+
+
+def _migrate_exports_v6(conn: sqlite3.Connection, previous_version: int = 6) -> None:
+    """Add per-job active transfer counts and concrete file holds.
+
+    The legacy single ``downloading`` state is preserved as a display state, but
+    the counter is the source of truth. Existing rows start with zero transfers
+    because no HTTP response can survive this migration.
+    """
+
+    export_columns = _table_columns(conn, "export_jobs")
+    if "active_downloads" not in export_columns:
+        conn.execute(
+            "ALTER TABLE export_jobs ADD COLUMN active_downloads INTEGER NOT NULL DEFAULT 0"
+        )
+    if "missing" not in export_columns:
+        conn.execute("ALTER TABLE export_jobs ADD COLUMN missing TEXT")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS file_holds ("
+        "id TEXT PRIMARY KEY, path TEXT NOT NULL, kind TEXT NOT NULL, "
+        "created_at TEXT, expires_at TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_file_holds_path ON file_holds(path)"
+    )
+    if previous_version < 6:
+        # No in-flight response exists while init_db runs. A previous process
+        # could not leave a live lease, so stale counters are cleared; the
+        # archive itself is reconciled by exports.startup_cleanup.
+        conn.execute("UPDATE export_jobs SET active_downloads = 0")
 
 
 def _convert_override_source_refs(

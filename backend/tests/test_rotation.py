@@ -18,6 +18,13 @@ def _auto_mode(env):
         conn.close()
 
 
+@pytest.fixture(autouse=True)
+def _clean_randomness():
+    queue_engine.randomness.reset_state()
+    yield
+    queue_engine.randomness.reset_state()
+
+
 def _upload(env, name: str) -> dict:
     return upload_and_get(env.client, write_mp3(env.settings.music_dir.parent / f"{name}.mp3", title=name))
 
@@ -121,7 +128,7 @@ def test_random_rotation_avoids_immediate_repeat(env, admin):
     assert all(first != second for first, second in zip(sequence, sequence[1:]))
 
 
-def test_random_rotation_does_not_use_qrng(env, admin, monkeypatch):
+def test_random_rotation_playlist_choice_stays_local(env, admin, monkeypatch):
     playlist_a = make_playlist(
         env.client, "QRNG A", [_upload(env, "qrnga")["id"]], shuffle=True
     )
@@ -136,13 +143,21 @@ def test_random_rotation_does_not_use_qrng(env, admin, monkeypatch):
             {"playlist_id": playlist_b["id"], "position": 1},
         ],
     )
+    # Choosing the rotation playlist is a separate local decision.  It must not
+    # consume QRNG bytes; track shuffling inside the selected playlist does.
     monkeypatch.setattr(
         queue_engine.randomness,
-        "shuffle_many_nonblocking",
+        "shuffle_many",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("rotation must not use QRNG")
+            AssertionError("rotation playlist choice must not use QRNG")
         ),
     )
+
+    class FixedRandom:
+        def choice(self, values):
+            return values[0]
+
+    monkeypatch.setattr(queue_engine.random, "SystemRandom", FixedRandom)
     env.app.state.scheduler.tick()
     assert env.client.get("/api/admin/queue").status_code == 200
 

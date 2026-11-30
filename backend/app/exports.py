@@ -24,7 +24,7 @@ from mutagen.mp4 import MP4Cover
 from . import db, media
 from .config import SYSTEM_PLAYLIST_ID, SYSTEM_PLAYLIST_NAME, Settings
 from .models import playlist_available_ids
-from .util import ApiError, is_relative_to, parse_iso, to_iso
+from .util import ApiError, LeasedFileResponse, is_relative_to, parse_iso, to_iso
 
 CONTENT_TYPES = {
     ".mp3": "audio/mpeg",
@@ -41,6 +41,97 @@ _ARCHIVE_LOCK = threading.Lock()
 
 class _Cancelled(Exception):
     pass
+
+
+class DownloadLease:
+    """Exactly-once per-job archive transfer lease.
+
+    Recommended api_admin wiring (follow-up lane, api_admin.py is outside this
+    write scope)::
+
+        return exports.leased_archive_response(
+            settings, job_id, _now(request), path, name
+        )
+
+    ``LeasedFileResponse`` releases in ``finally`` around the entire ASGI call,
+    so success, malformed/unsatisfiable Range (400/416), disconnect and any
+    early exception release the counter exactly once. Acquiring in the route
+    (before returning the response) also closes the cleanup window between
+    ``archive_file`` and the first byte.
+    """
+
+    def __init__(self, settings: Settings, job_id: str, now: datetime) -> None:
+        self.settings = settings
+        self.job_id = job_id
+        self.now = now
+        self._acquired = False
+        self._released = False
+        self._lock = threading.Lock()
+
+    def acquire(self) -> "DownloadLease":
+        with self._lock:
+            if self._acquired:
+                return self
+            self._acquired = True
+        conn = None
+        try:
+            conn = db.open_db(self.settings)
+            mark_downloading(conn, self.job_id, self.now)
+        except BaseException:
+            with self._lock:
+                self._acquired = False
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
+        return self
+
+    def release(self) -> None:
+        with self._lock:
+            if not self._acquired or self._released:
+                return
+            self._released = True
+        try:
+            finish_download(self.settings, self.job_id)
+        except BaseException:  # noqa: BLE001 - release must not break a response
+            LOGGER.exception("failed to release export lease %s", self.job_id)
+
+    def __enter__(self) -> "DownloadLease":
+        return self.acquire()
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
+
+
+def archive_lease(settings: Settings, job_id: str, now: datetime) -> DownloadLease:
+    """Acquire one independent transfer lease for an export archive."""
+
+    return DownloadLease(settings, job_id, now).acquire()
+
+
+def leased_archive_response(
+    settings: Settings, job_id: str, now: datetime, path: Path, name: str
+) -> LeasedFileResponse:
+    """Build the archive response and guarantee lease release on every exit.
+
+    Minimal api_admin call site::
+
+        return exports.leased_archive_response(
+            settings, job_id, _now(request), path, name
+        )
+    """
+
+    lease = archive_lease(settings, job_id, now)
+    try:
+        return LeasedFileResponse(
+            path,
+            media_type="application/zip",
+            headers={"Content-Disposition": content_disposition(name)},
+            lease=lease,
+        )
+    except BaseException:
+        lease.release()
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -115,10 +206,23 @@ def _archive_name(scope_name: str | None, now: datetime) -> str:
 
 
 def _cover_bytes(settings: Settings, row) -> bytes | None:
-    if isinstance(row, dict) and row.get("cover_data"):
-        try:
-            return base64.b64decode(row["cover_data"])
-        except (TypeError, ValueError):
+    if isinstance(row, dict):
+        # Legacy jobs stored the whole image as Base64 in SQLite. Read it only
+        # for compatibility; new snapshots reference a protected file instead.
+        if row.get("cover_data"):
+            try:
+                return base64.b64decode(row["cover_data"])
+            except (TypeError, ValueError):
+                return None
+        if "cover_snapshot" in row:
+            snapshot = row.get("cover_snapshot")
+            if snapshot:
+                path = Path(str(snapshot))
+                if is_relative_to(path, settings.export_dir):
+                    try:
+                        return path.read_bytes()
+                    except OSError:
+                        return None
             return None
     path = media.effective_cover_path(settings, row)
     if path is None:
@@ -230,7 +334,7 @@ def single_download(
     track_id: str,
     mode: str,
     now: datetime,
-) -> tuple[Path, str, str, Path | None]:
+) -> tuple[Path, str, str, object | None]:
     if mode not in ("tags", "original"):
         raise ApiError(422, "invalid_mode", "Режим скачивания должен быть tags или original.")
     row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
@@ -242,7 +346,16 @@ def single_download(
     name = download_name(row)
     content_type = CONTENT_TYPES.get(str(row["ext"] or ""), "application/octet-stream")
     if mode == "original":
-        return source, content_type, content_disposition(name), None
+        # Hold the exact resolved version before the response opens it. If a
+        # replace/delete lands during the transfer, retained-file cleanup still
+        # sees this lease and keeps the bytes until the response ends.
+        lease = media.hold_version(conn, settings, source, "download", now)
+        return (
+            source,
+            content_type,
+            content_disposition(name),
+            lease,
+        )
 
     settings.export_dir.mkdir(parents=True, exist_ok=True)
     temp_dir = settings.export_dir / "tmp"
@@ -263,11 +376,16 @@ def single_download(
     )
     os.close(fd)
     temp_path = Path(temp_name)
+    # Hold the concrete source version for the synchronous rewrite too; the
+    # response itself streams from the private temp copy.
+    source_lease = media.hold_version(conn, settings, source, "download-tags", now)
     try:
         _rewrite_tags(settings, row, source, temp_path)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
+    finally:
+        source_lease.release()
     return temp_path, content_type, content_disposition(name), temp_path
 
 
@@ -308,15 +426,47 @@ def _resolve_scope(
     return [str(row["id"]) for row in rows], None, "Вся медиатека"
 
 
-def _existing_rows(conn: sqlite3.Connection, ids: list[str]) -> list:
+def _existing_rows(
+    conn: sqlite3.Connection, ids: list[str]
+) -> tuple[list, list[dict]]:
     rows = []
+    missing: list[dict] = []
     for track_id in ids:
         row = conn.execute(
             "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
         ).fetchone()
-        if row is not None:
+        if row is None:
+            missing.append({"track_id": track_id, "reason": "track_not_found"})
+        else:
             rows.append(row)
-    return rows
+    return rows, missing
+
+
+def _missing_file(row, reason: str = "file_not_found") -> dict:
+    return {
+        "track_id": str(row["id"]),
+        "title": row["title"],
+        "artist": row["artist"],
+        "reason": reason,
+    }
+
+
+def _missing_snapshot(item: dict, reason: str = "file_not_found") -> dict:
+    return {
+        "track_id": str(item.get("track_id") or ""),
+        "title": item.get("title"),
+        "artist": item.get("artist"),
+        "reason": reason,
+    }
+
+
+def _append_missing(missing: list[dict], entry: dict) -> None:
+    key = (str(entry.get("track_id") or ""), str(entry.get("reason") or ""))
+    if key not in {
+        (str(item.get("track_id") or ""), str(item.get("reason") or ""))
+        for item in missing
+    }:
+        missing.append(entry)
 
 
 ACTIVE_EXPORT_STATES = ("queued", "preparing", "ready", "downloading")
@@ -325,7 +475,8 @@ ACTIVE_EXPORT_STATES = ("queued", "preparing", "ready", "downloading")
 def track_is_exported(conn: sqlite3.Connection, track_id: str) -> bool:
     placeholders = ",".join("?" for _ in ACTIVE_EXPORT_STATES)
     rows = conn.execute(
-        f"SELECT track_ids FROM export_jobs WHERE state IN ({placeholders})",
+        f"SELECT track_ids FROM export_jobs WHERE state IN ({placeholders}) "
+        "OR COALESCE(active_downloads, 0) > 0",
         ACTIVE_EXPORT_STATES,
     ).fetchall()
     for row in rows:
@@ -348,7 +499,8 @@ def path_is_exported(conn: sqlite3.Connection, path) -> bool:
         target_resolved = target
     placeholders = ",".join("?" for _ in ACTIVE_EXPORT_STATES)
     rows = conn.execute(
-        f"SELECT snapshot FROM export_jobs WHERE state IN ({placeholders})",
+        f"SELECT snapshot FROM export_jobs WHERE state IN ({placeholders}) "
+        "OR COALESCE(active_downloads, 0) > 0",
         ACTIVE_EXPORT_STATES,
     ).fetchall()
     for row in rows:
@@ -374,15 +526,28 @@ def path_is_exported(conn: sqlite3.Connection, path) -> bool:
     return False
 
 
-def _snapshot_track(settings: Settings, row) -> dict:
+def _snapshot_track(
+    settings: Settings, row, job_dir: Path, index: int
+) -> dict:
+    """Capture a compact, immutable metadata/cover/audio reference.
+
+    The cover is copied once into the job directory instead of being stored as
+    Base64 inside SQLite. The snapshot references a concrete file version, so a
+    later replace/delete/edit of the track cannot change the archive.
+    """
+
     source = media.resolve_track_path(settings, row)
     cover_path = media.effective_cover_path(settings, row)
-    cover_data = None
+    cover_snapshot = None
     if cover_path is not None:
+        suffix = cover_path.suffix or ".jpg"
+        destination = job_dir / f"cover-{index:05d}{suffix}"
         try:
-            cover_data = base64.b64encode(cover_path.read_bytes()).decode("ascii")
+            job_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cover_path, destination)
+            cover_snapshot = str(destination)
         except OSError:
-            cover_data = None
+            cover_snapshot = None
     return {
         "track_id": str(row["id"]),
         "title": row["title"],
@@ -393,7 +558,7 @@ def _snapshot_track(settings: Settings, row) -> dict:
         "bitrate": row["bitrate"],
         "size": row["size"],
         "cover_path": media.effective_cover_name(row),
-        "cover_data": cover_data,
+        "cover_snapshot": cover_snapshot,
         "path": str(source),
     }
 
@@ -429,15 +594,21 @@ def create_export(
         raise ApiError(422, "invalid_metadata", "Режим метаданных должен быть tags или original.")
 
     ids, scope_ref, scope_name = _resolve_scope(conn, scope, body)
-    rows = _existing_rows(conn, ids)
+    rows, missing = _existing_rows(conn, ids)
     if not rows:
-        raise ApiError(422, "export_empty", "Выбранные треки не найдены или пусты.")
+        raise ApiError(
+            422,
+            "export_empty",
+            "Выбранные треки не найдены или пусты.",
+            extra={"missing": missing},
+        )
 
     if export_format == "files":
         files = []
         for row in rows:
             source = media.resolve_track_path(settings, row)
             if not source.exists():
+                missing.append(_missing_file(row))
                 continue
             files.append(
                 {
@@ -448,8 +619,19 @@ def create_export(
                 }
             )
         if not files:
-            raise ApiError(422, "export_empty", "Файлы выбранных треков не найдены.")
-        return 200, {"files": files, "total": len(files)}
+            raise ApiError(
+                422,
+                "export_empty",
+                "Файлы выбранных треков не найдены.",
+                extra={"missing": missing},
+            )
+        return 200, {
+            "files": files,
+            "total": len(files),
+            "requested": len(ids),
+            "missing": missing,
+            "complete": not missing,
+        }
 
     total_bytes = 0
     for row in rows:
@@ -457,6 +639,7 @@ def create_export(
         try:
             total_bytes += source.stat().st_size
         except OSError:
+            missing.append(_missing_file(row))
             continue
     required = (
         int(settings.min_free_bytes or 0)
@@ -472,27 +655,36 @@ def create_export(
             "Освободите место и попробуйте снова.",
         )
 
-    snapshot = [_snapshot_track(settings, row) for row in rows]
     job_id = os.urandom(16).hex()
-    stamp = to_iso(now)
-    conn.execute(
-        "INSERT INTO export_jobs(id, scope, scope_ref, track_ids, metadata_mode, format, state, "
-        "processed, total, archive_path, archive_name, size, error, snapshot, created_at, "
-        "updated_at, expires_at) VALUES(?, ?, ?, ?, ?, 'zip', 'queued', 0, ?, NULL, NULL, NULL, "
-        "NULL, ?, ?, ?, NULL)",
-        (
-            job_id,
-            scope,
-            scope_ref,
-            json.dumps([str(row["id"]) for row in rows], ensure_ascii=False),
-            metadata_mode,
-            len(rows),
-            json.dumps(snapshot, ensure_ascii=False),
-            stamp,
-            stamp,
-        ),
-    )
-    conn.commit()
+    job_dir = _job_dir(settings, job_id)
+    try:
+        snapshot = [
+            _snapshot_track(settings, row, job_dir, index)
+            for index, row in enumerate(rows, start=1)
+        ]
+        stamp = to_iso(now)
+        conn.execute(
+            "INSERT INTO export_jobs(id, scope, scope_ref, track_ids, metadata_mode, format, state, "
+            "processed, total, archive_path, archive_name, size, error, snapshot, created_at, "
+            "updated_at, expires_at, missing) VALUES(?, ?, ?, ?, ?, 'zip', 'queued', 0, ?, NULL, "
+            "NULL, NULL, NULL, ?, ?, ?, NULL, ?)",
+            (
+                job_id,
+                scope,
+                scope_ref,
+                json.dumps([str(row["id"]) for row in rows], ensure_ascii=False),
+                metadata_mode,
+                len(rows),
+                json.dumps(snapshot, ensure_ascii=False),
+                stamp,
+                stamp,
+                json.dumps(missing, ensure_ascii=False) if missing else None,
+            ),
+        )
+        conn.commit()
+    except BaseException:
+        _cleanup_job_files(settings, job_id)
+        raise
     return 202, {
         "job": {
             "id": job_id,
@@ -500,6 +692,8 @@ def create_export(
             "processed": 0,
             "total": len(rows),
             "progress": 0.0,
+            "missing": missing,
+            "complete": not missing,
         }
     }
 
@@ -524,6 +718,12 @@ def job_payload(row) -> dict:
     archive = None
     if state in ("ready", "downloading") and row["archive_name"]:
         archive = {"name": row["archive_name"], "size": int(row["size"] or 0)}
+    try:
+        missing = json.loads(row["missing"] or "[]") if "missing" in row.keys() else []
+    except (TypeError, ValueError):
+        missing = []
+    if not isinstance(missing, list):
+        missing = []
     return {
         "id": row["id"],
         "state": state,
@@ -531,6 +731,11 @@ def job_payload(row) -> dict:
         "total": total,
         "progress": progress,
         "archive": archive,
+        "active_downloads": int(row["active_downloads"] or 0)
+        if "active_downloads" in row.keys()
+        else 0,
+        "missing": missing,
+        "complete": not missing,
         "error": row["error"],
         "expires_at": row["expires_at"],
         "scope": row["scope"],
@@ -553,6 +758,7 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
         conn = db.open_db(settings)
         job_dir = _job_dir(settings, job_id)
         tmp_dir = settings.export_dir / "tmp" / job_id
+        missing: list[dict] = []
         try:
             row = _job_row(conn, job_id)
             if row is None or row["state"] != "queued":
@@ -564,22 +770,32 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
             )
             conn.commit()
             ids = json.loads(row["track_ids"] or "[]")
+            try:
+                stored_missing = json.loads(row["missing"] or "[]") if row["missing"] else []
+            except (TypeError, ValueError):
+                stored_missing = []
+            if isinstance(stored_missing, list):
+                for entry in stored_missing:
+                    if isinstance(entry, dict):
+                        _append_missing(missing, entry)
             snapshot = json.loads(row["snapshot"] or "[]") if row["snapshot"] else []
             if not snapshot:
                 snapshot = []
-                for track_id in ids:
+                for index, track_id in enumerate(ids, start=1):
                     track = conn.execute(
                         "SELECT * FROM tracks WHERE id = ?", (track_id,)
                     ).fetchone()
                     if track is not None:
-                        snapshot.append(_snapshot_track(settings, track))
+                        snapshot.append(
+                            _snapshot_track(settings, track, job_dir, index)
+                        )
             metadata_mode = row["metadata_mode"] or "tags"
             total_bytes = 0
             for item in snapshot:
                 try:
                     total_bytes += _snapshot_source(settings, item).stat().st_size
                 except OSError:
-                    continue
+                    _append_missing(missing, _missing_snapshot(item))
             required = (
                 int(settings.min_free_bytes or 0)
                 + int(total_bytes * 1.05)
@@ -621,22 +837,46 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                         raise _Cancelled()
                     source = _snapshot_source(settings, item)
                     if not source.exists():
-                        raise ApiError(404, "file_not_found", "Файл трека не найден.")
+                        _append_missing(missing, _missing_snapshot(item))
+                        conn.execute(
+                            "UPDATE export_jobs SET processed = ?, updated_at = ? WHERE id = ?",
+                            (index, to_iso(now), job_id),
+                        )
+                        conn.commit()
+                        continue
                     ext = str(item.get("ext") or "")
                     arcname = _entry_name(index, item, ext, used)
-                    if metadata_mode == "tags":
+                    try:
+                        if metadata_mode == "tags":
+                            prepared = tmp_dir / f"{index}{ext}"
+                            _rewrite_tags(settings, item, source, prepared)
+                            archive.write(prepared, arcname)
+                            prepared.unlink(missing_ok=True)
+                        else:
+                            archive.write(source, arcname)
+                    except (ApiError, OSError) as exc:
+                        reason = (
+                            exc.code
+                            if isinstance(exc, ApiError)
+                            else "file_read_failed"
+                        )
+                        _append_missing(missing, _missing_snapshot(item, reason))
                         prepared = tmp_dir / f"{index}{ext}"
-                        _rewrite_tags(settings, item, source, prepared)
-                        archive.write(prepared, arcname)
                         prepared.unlink(missing_ok=True)
                     else:
-                        archive.write(source, arcname)
-                    entries.append(arcname)
+                        entries.append(arcname)
                     conn.execute(
                         "UPDATE export_jobs SET processed = ?, updated_at = ? WHERE id = ?",
                         (index, to_iso(now), job_id),
                     )
                     conn.commit()
+                if not entries:
+                    raise ApiError(
+                        404,
+                        "export_empty",
+                        "Ни один файл выбранных треков не найден.",
+                        extra={"missing": missing},
+                    )
                 archive.writestr(
                     "playlist.m3u8",
                     ("#EXTM3U\n" + "\n".join(entries) + "\n").encode("utf-8"),
@@ -651,13 +891,14 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
             )
             conn.execute(
                 "UPDATE export_jobs SET state = 'ready', processed = ?, archive_path = ?, "
-                "archive_name = ?, size = ?, error = NULL, updated_at = ?, finished_at = ?, "
-                "expires_at = ? WHERE id = ?",
+                "archive_name = ?, size = ?, error = NULL, missing = ?, updated_at = ?, "
+                "finished_at = ?, expires_at = ? WHERE id = ?",
                 (
                     len(snapshot),
                     str(archive_path),
                     archive_name,
                     size,
+                    json.dumps(missing, ensure_ascii=False) if missing else None,
                     to_iso(finished),
                     to_iso(finished),
                     to_iso(expires),
@@ -675,18 +916,25 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
         except ApiError as exc:
             _cleanup_job_files(settings, job_id)
             conn.execute(
-                "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? WHERE id = ?",
-                (exc.message, to_iso(now), job_id),
+                "UPDATE export_jobs SET state = 'error', error = ?, missing = ?, "
+                "updated_at = ? WHERE id = ?",
+                (
+                    exc.message,
+                    json.dumps(missing, ensure_ascii=False) if missing else None,
+                    to_iso(now),
+                    job_id,
+                ),
             )
             conn.commit()
         except Exception:  # noqa: BLE001 - a background job must not crash the app
             _cleanup_job_files(settings, job_id)
             try:
                 conn.execute(
-                    "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? "
-                    "WHERE id = ?",
+                    "UPDATE export_jobs SET state = 'error', error = ?, missing = ?, "
+                    "updated_at = ? WHERE id = ?",
                     (
                         "Не удалось подготовить архив.",
+                        json.dumps(missing, ensure_ascii=False) if missing else None,
                         to_iso(now),
                         job_id,
                     ),
@@ -713,28 +961,60 @@ def get_job(conn: sqlite3.Connection, job_id: str) -> dict:
 
 def mark_downloading(
     conn: sqlite3.Connection, job_id: str, now: datetime
-) -> None:
+) -> int:
+    """Register one independent active transfer for this job.
+
+    The counter, not a global state flag, decides when the archive may be
+    cleaned. Two simultaneous responses therefore produce two increments and
+    each ``finish_download`` releases exactly one of them.
+    """
+
     row = _job_row(conn, job_id)
     if row is None:
         raise ApiError(404, "export_not_found", "Экспорт не найден.")
-    if row["state"] == "ready":
-        conn.execute(
-            "UPDATE export_jobs SET state = 'downloading', updated_at = ? WHERE id = ?",
-            (to_iso(now), job_id),
-        )
-        conn.commit()
+    state = str(row["state"] or "")
+    archive = row["archive_path"]
+    if state not in ("ready", "downloading") or not archive:
+        raise ApiError(409, "export_not_ready", "Архив ещё не готов.")
+    if not Path(str(archive)).exists():
+        raise ApiError(404, "archive_not_found", "Файл архива не найден.")
+    conn.execute(
+        "UPDATE export_jobs SET active_downloads = COALESCE(active_downloads, 0) + 1, "
+        "state = 'downloading', updated_at = ? WHERE id = ?",
+        (to_iso(now), job_id),
+    )
+    conn.commit()
+    active = conn.execute(
+        "SELECT active_downloads FROM export_jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    return int(active["active_downloads"] or 0) if active is not None else 0
 
 
 def finish_download(settings: Settings, job_id: str) -> None:
+    """Release one transfer and return to ready only when all are finished."""
+
     conn = db.open_db(settings)
     try:
         row = _job_row(conn, job_id)
-        if row is not None and row["state"] == "downloading":
+        if row is None:
+            return
+        conn.execute(
+            "UPDATE export_jobs SET active_downloads = "
+            "MAX(0, COALESCE(active_downloads, 0) - 1), updated_at = ? WHERE id = ?",
+            (to_iso(datetime.now(tz=timezone.utc)), job_id),
+        )
+        current = _job_row(conn, job_id)
+        if (
+            current is not None
+            and int(current["active_downloads"] or 0) <= 0
+            and str(current["state"] or "") == "downloading"
+        ):
             conn.execute(
-                "UPDATE export_jobs SET state = 'ready', updated_at = ? WHERE id = ?",
+                "UPDATE export_jobs SET state = 'ready', active_downloads = 0, "
+                "updated_at = ? WHERE id = ?",
                 (to_iso(datetime.now(tz=timezone.utc)), job_id),
             )
-            conn.commit()
+        conn.commit()
     finally:
         conn.close()
 
@@ -746,7 +1026,8 @@ def cancel_job(
     if row is None:
         raise ApiError(404, "export_not_found", "Экспорт не найден.")
     state = str(row["state"] or "")
-    if state == "downloading":
+    active = int(row["active_downloads"] or 0) if "active_downloads" in row.keys() else 0
+    if state == "downloading" or active > 0:
         raise ApiError(409, "export_downloading", "Архив уже скачивается.")
     if state in ("cancelled", "error"):
         _cleanup_job_files(settings, job_id)
@@ -772,8 +1053,8 @@ def retry_job(
     _cleanup_job_files(settings, job_id)
     conn.execute(
         "UPDATE export_jobs SET state = 'queued', processed = 0, archive_path = NULL, "
-        "archive_name = NULL, size = NULL, error = NULL, finished_at = NULL, "
-        "expires_at = NULL, updated_at = ? WHERE id = ?",
+        "archive_name = NULL, size = NULL, error = NULL, missing = NULL, finished_at = NULL, "
+        "expires_at = NULL, active_downloads = 0, updated_at = ? WHERE id = ?",
         (to_iso(now), job_id),
     )
     conn.commit()
@@ -787,7 +1068,7 @@ def archive_file(
     row = _job_row(conn, job_id)
     if row is None:
         raise ApiError(404, "export_not_found", "Экспорт не найден.")
-    if row["state"] != "ready" or not row["archive_path"]:
+    if str(row["state"] or "") not in ("ready", "downloading") or not row["archive_path"]:
         raise ApiError(409, "export_not_ready", "Архив ещё не готов.")
     path = Path(str(row["archive_path"]))
     if not is_relative_to(path, settings.export_dir) or not path.exists():
@@ -798,11 +1079,13 @@ def archive_file(
 def cleanup_exports(
     conn: sqlite3.Connection, settings: Settings, now: datetime
 ) -> int:
+    media.cleanup_file_holds(conn, now)
     removed = 0
     rows = conn.execute("SELECT * FROM export_jobs").fetchall()
     for row in rows:
         job_id = str(row["id"])
         state = str(row["state"] or "")
+        active = int(row["active_downloads"] or 0) if "active_downloads" in row.keys() else 0
         expires = parse_iso(row["expires_at"])
         if expires is None:
             finished = parse_iso(row["finished_at"])
@@ -811,22 +1094,22 @@ def cleanup_exports(
                     hours=max(0.0, float(settings.export_ttl_hours or 6.0))
                 )
         expired = expires is not None and expires <= now
-        if state == "downloading":
-            # Never delete an archive while a response is streaming it.
+        if active > 0 or state == "downloading":
+            # TTL only applies to an unused ready archive. While any concrete
+            # transfer is registered (or a legacy global state has not been
+            # reconciled yet), the file stays. Independent jobs are unaffected.
             if not row["archive_path"] or not Path(str(row["archive_path"])).exists():
                 _cleanup_job_files(settings, job_id)
                 conn.execute(
-                    "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? "
-                    "WHERE id = ?",
+                    "UPDATE export_jobs SET state = 'error', active_downloads = 0, "
+                    "error = ?, updated_at = ? WHERE id = ?",
                     ("Файл архива не найден.", to_iso(now), job_id),
                 )
-            else:
-                updated = parse_iso(row["updated_at"])
-                if updated is not None and now - updated > timedelta(minutes=30):
-                    conn.execute(
-                        "UPDATE export_jobs SET state = 'ready', updated_at = ? WHERE id = ?",
-                        (to_iso(now), job_id),
-                    )
+            elif active == 0:
+                conn.execute(
+                    "UPDATE export_jobs SET state = 'ready', updated_at = ? WHERE id = ?",
+                    (to_iso(now), job_id),
+                )
             continue
         if expired or state in ("cancelled", "error"):
             _cleanup_job_files(settings, job_id)
@@ -873,6 +1156,10 @@ def cleanup_exports(
 
 def startup_cleanup(conn: sqlite3.Connection, settings: Settings, now: datetime) -> None:
     settings.export_dir.mkdir(parents=True, exist_ok=True)
+    # No HTTP response survives a process restart. Clear concrete file leases
+    # and per-job transfer counters conservatively before reconciling jobs.
+    media.clear_file_holds(conn)
+    conn.execute("UPDATE export_jobs SET active_downloads = 0")
     tmp_root = settings.export_dir / "tmp"
     if tmp_root.is_dir():
         for entry in list(tmp_root.iterdir()):
@@ -889,7 +1176,8 @@ def startup_cleanup(conn: sqlite3.Connection, settings: Settings, now: datetime)
         if state in ("queued", "preparing"):
             _cleanup_job_files(settings, job_id)
             conn.execute(
-                "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? WHERE id = ?",
+                "UPDATE export_jobs SET state = 'error', active_downloads = 0, "
+                "error = ?, updated_at = ? WHERE id = ?",
                 ("Экспорт прерван перезапуском сервиса.", to_iso(now), job_id),
             )
         elif state == "downloading":
@@ -897,13 +1185,14 @@ def startup_cleanup(conn: sqlite3.Connection, settings: Settings, now: datetime)
             if missing:
                 _cleanup_job_files(settings, job_id)
                 conn.execute(
-                    "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? "
-                    "WHERE id = ?",
+                    "UPDATE export_jobs SET state = 'error', active_downloads = 0, "
+                    "error = ?, updated_at = ? WHERE id = ?",
                     ("Файл архива не найден.", to_iso(now), job_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE export_jobs SET state = 'ready', updated_at = ? WHERE id = ?",
+                    "UPDATE export_jobs SET state = 'ready', active_downloads = 0, "
+                    "updated_at = ? WHERE id = ?",
                     (to_iso(now), job_id),
                 )
         elif state == "ready":
@@ -915,15 +1204,13 @@ def startup_cleanup(conn: sqlite3.Connection, settings: Settings, now: datetime)
                     conn.execute("DELETE FROM export_jobs WHERE id = ?", (job_id,))
                 else:
                     conn.execute(
-                        "UPDATE export_jobs SET state = 'error', error = ?, updated_at = ? "
-                        "WHERE id = ?",
+                        "UPDATE export_jobs SET state = 'error', active_downloads = 0, "
+                        "error = ?, updated_at = ? WHERE id = ?",
                         ("Файл архива не найден.", to_iso(now), job_id),
                     )
-            elif state == "downloading":
-                conn.execute(
-                    "UPDATE export_jobs SET state = 'ready', updated_at = ? WHERE id = ?",
-                    (to_iso(now), job_id),
-                )
         elif state in ("cancelled", "error"):
             _cleanup_job_files(settings, job_id)
+            conn.execute(
+                "UPDATE export_jobs SET active_downloads = 0 WHERE id = ?", (job_id,)
+            )
     conn.commit()

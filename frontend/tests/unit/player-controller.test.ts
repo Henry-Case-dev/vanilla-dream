@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BLOCKED_MESSAGE,
   BUFFER_GRACE_MS,
+  CONNECT_WATCHDOG_MS,
   PlaybackController,
   type PlaybackAdapter,
   type PlaybackSnapshot,
@@ -270,6 +271,47 @@ describe('local player intent', () => {
     expect(ctx.snapshot.state).toBe('playing');
   });
 
+  it('retries a stuck play() through the normal backoff instead of staying connecting', async () => {
+    const ctx = setup();
+    ctx.adapter.playImpl = () => new Promise<void>(() => undefined);
+    ctx.controller.play();
+    await flush();
+    expect(ctx.snapshot.state).toBe('connecting');
+    expect(ctx.adapter.sources).toHaveLength(1);
+
+    ctx.clock.advance(CONNECT_WATCHDOG_MS - 1);
+    expect(ctx.snapshot.state).toBe('connecting');
+    expect(ctx.adapter.sources).toHaveLength(1);
+
+    // Конкретная попытка не дала ни playing, ни ошибки — watchdog завершает её.
+    ctx.clock.advance(1);
+    expect(ctx.snapshot.state).toBe('reconnecting');
+    expect(ctx.adapter.sources).toHaveLength(1);
+
+    // Далее действует обычная возрастающая пауза 1/2/4/8/15/30 с.
+    ctx.clock.advance(1000);
+    expect(ctx.adapter.sources).toHaveLength(2);
+    expect(ctx.adapter.sources[1]).toMatch(/^\/radio\.mp3\?t=\d+$/);
+  });
+
+  it('cancels the connect watchdog as soon as the stream makes progress', async () => {
+    const ctx = setup();
+    ctx.adapter.playImpl = () => new Promise<void>(() => undefined);
+    ctx.controller.play();
+    await flush();
+    expect(ctx.snapshot.state).toBe('connecting');
+
+    ctx.adapter.time = 1;
+    ctx.controller.notify('timeupdate');
+    expect(ctx.snapshot.state).toBe('playing');
+
+    // Меньше 10-секундного buffer grace, но больше watchdog: таймаут снят,
+    // здоровый поток не пересоздаётся.
+    ctx.clock.advance(CONNECT_WATCHDOG_MS + 500);
+    expect(ctx.adapter.sources).toHaveLength(1);
+    expect(ctx.snapshot.state).toBe('playing');
+  });
+
   it('keeps one scheduled retry and one active attempt', async () => {
     const ctx = setup();
     ctx.adapter.playImpl = () => Promise.reject(new Error('down'));
@@ -320,7 +362,8 @@ describe('local player intent', () => {
     ctx.clock.advance(500);
     ctx.controller.accelerate();
     expect(ctx.adapter.sources).toHaveLength(2);
-    expect(ctx.clock.pendingTimeouts()).toBe(0);
+    // Остаётся только watchdog текущей попытки, без дублирующего retry-таймера.
+    expect(ctx.clock.pendingTimeouts()).toBe(1);
 
     ctx.controller.accelerate();
     expect(ctx.adapter.sources).toHaveLength(3);

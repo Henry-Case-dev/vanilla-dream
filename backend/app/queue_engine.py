@@ -9,6 +9,7 @@ with stable UUIDs that travel to Liquidsoap and come back through the
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import random
 import sqlite3
@@ -31,14 +32,26 @@ from .util import ApiError, parse_iso, to_iso, utcnow
 LOGGER = logging.getLogger("vdradio.queue")
 
 ENGINE_PREFETCH = 2
-ENGINE_SYNC_MIN_INTERVAL = 5.0
 ROTATION_ID = "default"
 LIVE_STATES = ("pending", "prepared")
 STATE_MODES = ("playlist", "auto")
 
+# Persisted facts about the last fully confirmed prepared window and the small
+# correlation window for callbacks. They are settings (not schema columns) so a
+# backend-only restart can reuse a confirmed window without a second set_queue.
+ENGINE_APPLIED_KEY = "_engine_applied"
+ENGINE_CORRELATION_KEY = "_engine_prepared"
+ENGINE_CORRELATION_LIMIT = 16
+ENGINE_CORRELATION_TTL_SECONDS = 6 * 3600.0
+
 # One backend process owns programming; this lock keeps the scheduler thread and
 # request threads from generating or syncing the same queue concurrently.
 QUEUE_LOCK = threading.RLock()
+# Serialises engine sync attempts so two snapshots cannot fight over the queue
+# file/socket. It is deliberately separate from QUEUE_LOCK: the socket call runs
+# outside QUEUE_LOCK, so callbacks, skips and queue edits are never blocked by a
+# slow engine.
+SYNC_LOCK = threading.RLock()
 
 
 def _locked(func):
@@ -239,23 +252,207 @@ def _save_pending_target_cycle(conn: sqlite3.Connection, source: Source) -> None
         _pending_target_cycle_setting(),
         {
             "key": source.key,
+            "playlist_id": source.playlist_id,
             "state": db.get_json_setting(conn, _cycle_setting_key(source.key), None),
         },
     )
 
 
 def _restore_pending_target_cycle(conn: sqlite3.Connection) -> None:
+    """Restore B's pre-switch pass while keeping membership changes made since.
+
+    The armed head was drawn from B before the switch was cancelled. Restoring
+    the raw snapshot would silently drop tracks added to B while pending (their
+    signature is already reconciled, so a later selection would not re-add
+    them). Merge the snapshot with the current B membership instead: keep the
+    old pass state, append genuinely new unplayed IDs and drop removed ones.
+    """
+
     data = db.get_json_setting(conn, _pending_target_cycle_setting(), None)
     if not isinstance(data, dict) or not data.get("key"):
         db.delete_setting(conn, _pending_target_cycle_setting())
         return
     key = str(data["key"])
     state = data.get("state")
+    playlist_id = data.get("playlist_id")
+    if playlist_id is None and key.startswith("playlist:"):
+        playlist_id = key.split(":", 1)[1]
+    current = db.get_json_setting(conn, _cycle_setting_key(key), None)
     if state is None:
         db.delete_setting(conn, _cycle_setting_key(key))
-    else:
+    elif not isinstance(state, dict):
         db.set_json_setting(conn, _cycle_setting_key(key), state)
+    else:
+        merged = dict(state)
+        order = [str(item) for item in merged.get("order") or []]
+        current_order = (
+            [str(item) for item in current.get("order") or []]
+            if isinstance(current, dict)
+            else []
+        )
+        started_now = (
+            {str(item) for item in current.get("started_ids") or []}
+            if isinstance(current, dict)
+            else set()
+        )
+        valid = (
+            set(playlist_track_ids(conn, str(playlist_id)))
+            if playlist_id
+            else None
+        )
+        added = [
+            track_id
+            for track_id in current_order
+            if track_id not in order and track_id not in started_now
+        ]
+        if valid is not None:
+            added = [track_id for track_id in added if track_id in valid]
+        removed = (
+            {track_id for track_id in order if track_id not in valid}
+            if valid is not None
+            else set()
+        )
+        if removed:
+            order = [track_id for track_id in order if track_id not in removed]
+            merged["remaining"] = [
+                track_id
+                for track_id in merged.get("remaining") or []
+                if track_id not in removed
+            ]
+            merged["started_ids"] = [
+                track_id
+                for track_id in merged.get("started_ids") or []
+                if track_id not in removed
+            ]
+        for track_id in added:
+            if track_id not in order:
+                order.append(track_id)
+            remaining = [str(item) for item in merged.get("remaining") or []]
+            if track_id not in remaining:
+                remaining.append(track_id)
+            merged["remaining"] = remaining
+            if merged.get("repeat_one"):
+                saved = [str(item) for item in merged.get("repeat_saved_remaining") or []]
+                if track_id not in saved:
+                    saved.append(track_id)
+                merged["repeat_saved_remaining"] = saved
+            for plan in _plan_list(merged):
+                plan_order = [str(item) for item in plan.get("order") or []]
+                if track_id not in plan_order:
+                    plan_order.append(track_id)
+                plan["order"] = plan_order
+                plan_remaining = [str(item) for item in plan.get("remaining") or []]
+                if track_id not in plan_remaining:
+                    plan_remaining.append(track_id)
+                plan["remaining"] = plan_remaining
+        if added:
+            _set_plan_list(merged, _plan_list(merged))
+        if added or removed:
+            merged["order"] = order
+        db.set_json_setting(conn, _cycle_setting_key(key), merged)
     db.delete_setting(conn, _pending_target_cycle_setting())
+
+
+def _ref_cycle(ref: str | None) -> int:
+    """Cycle number encoded in a source ref (0 when absent/malformed)."""
+
+    if not ref:
+        return 0
+    marker = ":cycle:"
+    if marker not in ref:
+        return 0
+    try:
+        return int(ref.rsplit(marker, 1)[1])
+    except (TypeError, ValueError):
+        return 0
+
+
+def _plan_list(state: dict) -> list[dict]:
+    """Ordered planned internal passes (next one first).
+
+    Quantitative rotation may queue several internal passes within one quota
+    block. A single ``plan`` slot would overwrite the next pass while it is
+    still queued; the list keeps every planned pass complete and distinct.
+    Legacy state with one ``plan`` dict is read transparently.
+    """
+
+    plans = state.get("plans")
+    if isinstance(plans, list):
+        return [plan for plan in plans if isinstance(plan, dict)]
+    plan = state.get("plan")
+    return [plan] if isinstance(plan, dict) else []
+
+
+def _set_plan_list(state: dict, plans: list[dict]) -> None:
+    state.pop("plan", None)
+    if plans:
+        state["plans"] = plans
+    else:
+        state.pop("plans", None)
+
+
+def _first_plan(state: dict) -> dict | None:
+    plans = _plan_list(state)
+    return plans[0] if plans else None
+
+
+def _restore_positions_to_cycles(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> None:
+    """Return not-yet-started automatic positions to their pass remainder.
+
+    A position was popped from the pass ``remaining`` when it was queued. If it
+    is removed before it actually starts (source change, queue trim), it must go
+    back to the same pass - the current actual pass or the planned next one - so
+    that the pass keeps every unplayed composition exactly once.
+    """
+
+    grouped: dict[str, dict[int, list[str]]] = {}
+    for row in rows:
+        if row["manual"]:
+            continue
+        key = key_of(row["source_ref"])
+        if not key:
+            continue
+        cycle = _ref_cycle(row["source_ref"])
+        grouped.setdefault(key, {}).setdefault(cycle, []).append(str(row["track_id"]))
+    for key, by_cycle in grouped.items():
+        state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+        if not isinstance(state, dict):
+            continue
+        plans = _plan_list(state)
+        changed = False
+        for cycle, track_ids in by_cycle.items():
+            target_plan = next(
+                (
+                    plan
+                    for plan in plans
+                    if cycle == int(plan.get("cycle") or 0)
+                ),
+                None,
+            )
+            if target_plan is not None:
+                values = [str(item) for item in target_plan.get("remaining") or []]
+                restored = [item for item in track_ids if item not in values]
+                if restored:
+                    target_plan["remaining"] = restored + values
+                    changed = True
+            elif cycle == int(state.get("cycle") or 0):
+                values = [str(item) for item in state.get("remaining") or []]
+                restored = [item for item in track_ids if item not in values]
+                if restored:
+                    state["remaining"] = restored + values
+                    changed = True
+            elif state.get("repeat_one"):
+                # Repeat One keeps the ordinary pass aside; an unplayed
+                # automatic position belongs to that saved remainder.
+                values = [str(item) for item in state.get("repeat_saved_remaining") or []]
+                restored = [item for item in track_ids if item not in values]
+                if restored:
+                    state["repeat_saved_remaining"] = restored + values
+                    changed = True
+        if changed:
+            db.set_json_setting(conn, _cycle_setting_key(key), state)
 
 
 def _unpop_future_automatic(
@@ -265,32 +462,18 @@ def _unpop_future_automatic(
 
     The old source's cycle had already consumed these tracks when the queue was
     filled. Keeping them unplayed preserves the pass if the pending switch is
-    cancelled or the same playlist is selected again later.
+    cancelled or the same playlist is selected again later. Planned next-pass
+    positions go back to that plan, never into the actual pass remainder.
     """
 
-    grouped: dict[str, list[str]] = {}
-    for row in future_positions(conn):
-        if row["manual"]:
-            continue
-        key = key_of(row["source_ref"])
-        if key:
-            grouped.setdefault(key, []).append(str(row["track_id"]))
+    rows = [row for row in future_positions(conn) if not row["manual"]]
+    if not rows:
+        return
+    if restore:
+        _restore_positions_to_cycles(conn, rows)
+    for row in rows:
         conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
-        bump_queue_revision(conn)
-    for key, track_ids in grouped.items():
-        if not restore:
-            continue
-        state = db.get_json_setting(conn, _cycle_setting_key(key), None)
-        if not state or not state.get("started") or state.get("repeat_one"):
-            continue
-        remaining = [str(item) for item in state.get("remaining") or []]
-        restored: list[str] = []
-        for track_id in track_ids:
-            if track_id not in remaining and track_id not in restored:
-                restored.append(track_id)
-        if restored:
-            state["remaining"] = restored + remaining
-            db.set_json_setting(conn, _cycle_setting_key(key), state)
+    bump_queue_revision(conn)
     _renumber(conn)
 
 
@@ -460,16 +643,36 @@ def override_payload(conn: sqlite3.Connection) -> dict | None:
 
 
 def _cycle_is_exhausted(conn: sqlite3.Connection, key: str) -> bool:
+    """True only when the actual pass has nothing left to play.
+
+    A planned-but-not-started next pass means the pass is not exhausted: its
+    tracks are still waiting their real start and new additions must join the
+    current pass before it. Merely planning the next cycle never closes the
+    current one.
+    """
+
     state = db.get_json_setting(conn, _cycle_setting_key(key), None)
-    if not (
-        state
-        and state.get("started")
-        and not state.get("remaining")
-        and state.get("cycle", 0)
+    if not isinstance(state, dict) or not state.get("cycle"):
+        return False
+    if [item for item in state.get("remaining") or [] if item]:
+        return False
+    for plan in _plan_list(state):
+        if [item for item in plan.get("remaining") or [] if item]:
+            return False
+        if _cycle_positions(
+            conn,
+            key,
+            int(plan.get("cycle") or 0),
+            ("pending", "prepared", "current"),
+        ):
+            return False
+    if _cycle_positions(
+        conn, key, int(state.get("cycle") or 0), ("pending", "prepared")
     ):
         return False
     return not any(
-        key_of(row["source_ref"]) == key for row in future_positions(conn)
+        key_of(row["source_ref"]) == key and not row["manual"]
+        for row in future_positions(conn)
     )
 
 
@@ -502,21 +705,23 @@ def rebuild_source_queue(
     *,
     reset_playlist_cycle: str | None = None,
 ) -> list[str]:
-    """Drop automatic future positions and build the newly resolved source."""
+    """Drop automatic future positions and build the newly resolved source.
 
-    dropped = {
-        key_of(row["source_ref"])
-        for row in future_positions(conn)
-        if not row["manual"]
-    }
+    Not-started positions are returned to their own pass first: an explicit
+    source change must not erase the previous pass, its exclusions or a planned
+    next pass. The old source can resume exactly where it stopped if selected
+    again.
+    """
+
+    dropped = [
+        row for row in future_positions(conn) if not row["manual"]
+    ]
+    _restore_positions_to_cycles(conn, dropped)
     dropped_positions = conn.execute(
         "DELETE FROM queue_positions WHERE state IN ('pending', 'prepared') AND manual = 0"
     ).rowcount
     if dropped_positions:
         bump_queue_revision(conn)
-    for key in dropped:
-        if key:
-            db.delete_setting(conn, _cycle_setting_key(key))
     if reset_playlist_cycle:
         reset_source_cycle(conn, reset_playlist_cycle)
     _renumber(conn)
@@ -559,8 +764,10 @@ def apply_pending_if_due(conn: sqlite3.Connection, settings: Settings, now: date
         return commit_pending_source_state(conn, settings, now, fill=False)
     if head_state not in ("pending", "prepared"):
         # The prepared head was deleted or invalidated. Do not wait for a
-        # callback that can no longer arrive; cancel and let the tick rebuild.
-        cancel_pending_source(conn)
+        # callback that can no longer arrive; re-arm the same target if it still
+        # has music, otherwise cancel and let the tick rebuild.
+        if not _rearm_pending_head(conn, settings, now):
+            cancel_pending_source(conn)
         return True
     return False
 
@@ -1090,6 +1297,19 @@ def _rotation_source(
     )
 
 
+def _one_track_override_consumed(
+    conn: sqlite3.Connection, override_id: str
+) -> bool:
+    """A one-track override owns exactly one position: its assigned instance."""
+
+    row = conn.execute(
+        "SELECT 1 FROM queue_positions WHERE source_ref LIKE ? "
+        "AND state IN ('pending', 'prepared', 'current') LIMIT 1",
+        (f"override:{override_id}:%",),
+    ).fetchone()
+    return row is not None
+
+
 def resolve_source(
     conn: sqlite3.Connection,
     now: datetime,
@@ -1100,6 +1320,18 @@ def resolve_source(
     override = conn.execute(
         "SELECT * FROM overrides WHERE active = 1 ORDER BY created_at DESC, id DESC LIMIT 1"
     ).fetchone()
+    if override is not None:
+        kind = str(override["kind"] or "playlist")
+        scope = str(override["scope"] or "")
+        consumed = scope == "one_track" and _one_track_override_consumed(
+            conn, str(override["id"])
+        )
+        if consumed:
+            # The one assigned instance is already queued/current. Its temporary
+            # source still owns that instance, but the next automatic track is
+            # prepared from the real program underneath, so the override never
+            # turns into a second track or blocks the schedule forever.
+            override = None
     if override is not None:
         kind = str(override["kind"] or "playlist")
         if kind == "playlist" and override["playlist_id"]:
@@ -1209,6 +1441,26 @@ def _cycle_setting_key(key: str) -> str:
     return f"_cycle:{key}"
 
 
+def _cycle_state_visible(state) -> bool:
+    """Whether deleting this pass state can change the visible remainder."""
+
+    if not isinstance(state, dict):
+        return False
+    if state.get("cycle"):
+        return True
+    if state.get("plan") or state.get("plans"):
+        return True
+    return any(
+        bool(state.get(field))
+        for field in (
+            "order",
+            "remaining",
+            "started_ids",
+            "repeat_saved_remaining",
+        )
+    )
+
+
 def _source_signature(conn: sqlite3.Connection, source: Source) -> dict:
     ids = playlist_track_ids(conn, source.playlist_id) if source.playlist_id else []
     return {
@@ -1230,6 +1482,11 @@ def _invalidate_source_key(conn: sqlite3.Connection, key: str) -> int:
     ).fetchall()
     for row in rows:
         conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
+    cycle_state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+    if rows or _cycle_state_visible(cycle_state):
+        # A queued deletion or a real pass/remainder deletion changes what the
+        # queue consumers see; an absent/empty setting is a no-op.
+        bump_queue_revision(conn)
     db.delete_setting(conn, _cycle_setting_key(key))
     return len(rows)
 
@@ -1251,6 +1508,8 @@ def invalidate_position_refs(conn: sqlite3.Connection, fragments: list[str]) -> 
             removed += 1
     for key in keys:
         db.delete_setting(conn, _cycle_setting_key(key))
+    if removed:
+        bump_queue_revision(conn)
     return removed
 
 
@@ -1302,27 +1561,65 @@ def rebuild_active_future(
     return created
 
 
-def _ordinary_unplayed(
+def _current_unplayed(
     conn: sqlite3.Connection, key: str, state: dict, ids: list[str]
 ) -> list[str]:
-    if state.get("repeat_one"):
-        values = list(
-            state.get("repeat_saved_remaining")
-            or state.get("remaining")
-            or []
-        )
-    else:
-        values = [
-            str(row["track_id"])
-            for row in future_positions(conn)
-            if not row["manual"] and key_of(row["source_ref"]) == key
-        ] + list(state.get("remaining") or [])
+    """Unplayed tracks of the *actual* pass: queued current-cycle positions plus
+    the unplanned remainder. Planned next-pass positions are deliberately not
+    included: they must never leak into the current pass."""
+
     valid = set(ids)
+    cycle = int(state.get("cycle") or 0)
+    values = [
+        str(row["track_id"])
+        for row in future_positions(conn)
+        if not row["manual"]
+        and key_of(row["source_ref"]) == key
+        and _ref_cycle(row["source_ref"]) == cycle
+    ]
+    values.extend(str(item) for item in state.get("remaining") or [])
     result: list[str] = []
     for track_id in values:
         if track_id in valid and track_id not in result:
             result.append(track_id)
     return result
+
+
+def _plan_unplayed(
+    conn: sqlite3.Connection, key: str, plan: dict, ids: list[str]
+) -> list[str]:
+    valid = set(ids)
+    cycle = int(plan.get("cycle") or 0)
+    values = [
+        str(row["track_id"])
+        for row in future_positions(conn)
+        if not row["manual"]
+        and key_of(row["source_ref"]) == key
+        and _ref_cycle(row["source_ref"]) == cycle
+    ]
+    values.extend(str(item) for item in plan.get("remaining") or [])
+    result: list[str] = []
+    for track_id in values:
+        if track_id in valid and track_id not in result:
+            result.append(track_id)
+    return result
+
+
+def _ordinary_unplayed(
+    conn: sqlite3.Connection, key: str, state: dict, ids: list[str]
+) -> list[str]:
+    if state.get("repeat_one"):
+        saved = state.get("repeat_saved_remaining")
+        if saved is None:
+            saved = state.get("remaining")
+        values = [str(item) for item in (saved if saved is not None else [])]
+        valid = set(ids)
+        result: list[str] = []
+        for track_id in values:
+            if track_id in valid and track_id not in result:
+                result.append(track_id)
+        return result
+    return _current_unplayed(conn, key, state, ids)
 
 
 def reconcile_playlist_settings(
@@ -1336,7 +1633,6 @@ def reconcile_playlist_settings(
     now: datetime,
     cycle_key: str | None = None,
     settings: Settings | None = None,
-    allow_qrng: bool = True,
 ) -> bool:
     """Reorder the remaining pass without resetting it; never starts a new pass."""
 
@@ -1346,7 +1642,7 @@ def reconcile_playlist_settings(
         else f"playlist:{playlist_id}"
     )
     state = db.get_json_setting(conn, _cycle_setting_key(key), None)
-    if not state or not state.get("started"):
+    if not isinstance(state, dict) or not state.get("cycle"):
         return False
     ids = playlist_track_ids(conn, playlist_id)
     order = [item for item in state.get("order") or [] if item in set(ids)]
@@ -1354,33 +1650,27 @@ def reconcile_playlist_settings(
         if track_id not in order:
             order.append(track_id)
     ordinary = _ordinary_unplayed(conn, key, state, ids)
+    plans = _plan_list(state)
+    plan_remaining = [
+        _plan_unplayed(conn, key, plan, ids) for plan in plans
+    ]
 
-    if repeat_changed:
-        if repeat == "none":
-            current_cycle = int(state.get("cycle") or 0)
-            for row in future_positions(conn):
-                if row["manual"] or key_of(row["source_ref"]) != key:
-                    continue
-                parts = str(row["source_ref"]).rsplit(":cycle:", 1)
-                try:
-                    cycle = int(parts[1]) if len(parts) == 2 else current_cycle
-                except (TypeError, ValueError):
-                    cycle = current_cycle
-                if cycle > current_cycle:
-                    conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
-            _renumber(conn)
-            ordinary = _ordinary_unplayed(conn, key, state, ids)
+    if repeat_changed and repeat == "none":
+        # Planned-but-not-started passes are cancelled; unplayed actual
+        # positions stay. The current pass is allowed to finish.
+        plans = []
+        plan_remaining = []
     if shuffle_changed:
+        groups = [ordinary] + plan_remaining
         if shuffle:
-            if allow_qrng:
-                randomness.shuffle_many_nonblocking(
-                    [ordinary], settings, local_factory=random.SystemRandom
-                )
-            else:
-                random.SystemRandom().shuffle(ordinary)
+            _shuffle_groups(groups, settings)
         else:
             remaining_set = set(ordinary)
             ordinary = [track_id for track_id in order if track_id in remaining_set]
+            plan_remaining = [
+                [track_id for track_id in order if track_id in set(values)]
+                for values in plan_remaining
+            ]
     if repeat_changed:
         if repeat == "one":
             state_row = conn.execute(
@@ -1395,10 +1685,19 @@ def reconcile_playlist_settings(
             ):
                 target = str(state_row["track_id"])
             if target is None and ids:
-                target = ids[0]
+                # Initial Repeat One must follow the same Shuffle/QRNG chain
+                # instead of always taking ids[0].
+                if shuffle:
+                    ordered = list(ids)
+                    _shuffle_groups([ordered], settings)
+                    target = ordered[0]
+                else:
+                    target = ids[0]
             state["repeat_one"] = True
             state["repeat_saved_remaining"] = ordinary
             state["repeat_target_id"] = target
+            plans = []
+            plan_remaining = []
         else:
             state.pop("repeat_one", None)
             state.pop("repeat_saved_remaining", None)
@@ -1407,6 +1706,10 @@ def reconcile_playlist_settings(
     state["remaining"] = ordinary
     if state.get("repeat_one"):
         state["repeat_saved_remaining"] = ordinary
+    for plan, values in zip(plans, plan_remaining):
+        plan["remaining"] = values
+        plan["order"] = order
+    _set_plan_list(state, plans)
     db.set_json_setting(conn, _cycle_setting_key(key), state)
     return True
 
@@ -1420,17 +1723,44 @@ def reorder_cycle_to_playlist(
         else f"playlist:{playlist_id}"
     )
     state = db.get_json_setting(conn, _cycle_setting_key(key), None)
-    if not state or not state.get("started"):
+    if not isinstance(state, dict) or not state.get("cycle"):
         return False
     ids = playlist_track_ids(conn, playlist_id)
-    remaining_set = {str(item) for item in state.get("remaining") or []}
+    row = conn.execute(
+        "SELECT shuffle FROM playlists WHERE id = ?", (playlist_id,)
+    ).fetchone()
+    shuffle = bool(row["shuffle"]) if row is not None else False
+    current_unplayed = _current_unplayed(conn, key, state, ids)
     state["order"] = list(ids)
-    state["remaining"] = [track_id for track_id in ids if track_id in remaining_set]
+    if shuffle:
+        # With Shuffle On the saved playlist order is not the pass order. A
+        # reorder updates membership only; the already random actual remainder
+        # (including prepared positions) keeps its order.
+        state["remaining"] = current_unplayed
+    else:
+        current_set = set(current_unplayed)
+        state["remaining"] = [track_id for track_id in ids if track_id in current_set]
+    plans = _plan_list(state)
+    for plan in plans:
+        plan_unplayed = _plan_unplayed(conn, key, plan, ids)
+        plan["order"] = list(ids)
+        if shuffle:
+            plan["remaining"] = plan_unplayed
+        else:
+            plan_set = set(plan_unplayed)
+            plan["remaining"] = [track_id for track_id in ids if track_id in plan_set]
+    _set_plan_list(state, plans)
     if state.get("repeat_one"):
-        saved_set = {str(item) for item in state.get("repeat_saved_remaining") or []}
-        state["repeat_saved_remaining"] = [
-            track_id for track_id in ids if track_id in saved_set
-        ]
+        if shuffle:
+            saved = state.get("repeat_saved_remaining")
+            state["repeat_saved_remaining"] = [
+                track_id for track_id in (saved if saved is not None else []) if track_id in set(ids)
+            ]
+        else:
+            saved_set = {str(item) for item in state.get("repeat_saved_remaining") or []}
+            state["repeat_saved_remaining"] = [
+                track_id for track_id in ids if track_id in saved_set
+            ]
     db.set_json_setting(conn, _cycle_setting_key(key), state)
     return True
 
@@ -1471,10 +1801,94 @@ def finish_silence(conn: sqlite3.Connection, now: datetime) -> bool:
             "DELETE FROM queue_positions WHERE id = ?", (state["position_id"],)
         ).rowcount:
             bump_queue_revision(conn)
+    ended_override = parse_override_id(state["source_ref"])
+    if ended_override:
+        conn.execute(
+            "UPDATE overrides SET active = 0 WHERE id = ? AND scope = 'one_track'",
+            (ended_override,),
+        )
     conn.execute("DELETE FROM playback_state WHERE singleton = 1")
     bump_state_revision(conn)
     conn.commit()
     return True
+
+
+def _current_playback_ref(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute(
+        "SELECT source_ref FROM playback_state WHERE singleton = 1 AND track_id IS NOT NULL"
+    ).fetchone()
+    if row is None or not row["source_ref"]:
+        return ""
+    ref = str(row["source_ref"])
+    return ref if key_of(ref) == key else ""
+
+
+def _finalize_plan_state(
+    conn: sqlite3.Connection,
+    state: dict,
+    cycle: int,
+    *,
+    started_track_id: str | None = None,
+) -> bool:
+    """Promote the planned pass to the actual pass on its confirmed start.
+
+    Unplayed tracks of the old actual pass (for example IDs added after the next
+    pass was planned) now belong to the started pass, exactly as if they had
+    arrived after the boundary.
+    """
+
+    plans = _plan_list(state)
+    index = next(
+        (
+            position
+            for position, plan in enumerate(plans)
+            if int(plan.get("cycle") or 0) == int(cycle)
+        ),
+        None,
+    )
+    if index is None:
+        return False
+    plan = plans[index]
+    leftover = [str(item) for item in state.get("remaining") or []]
+    # Earlier plans were superseded by the real start; keep their unplayed
+    # membership in the new actual pass rather than replaying/losing it.
+    for earlier in plans[:index]:
+        for track_id in earlier.get("remaining") or []:
+            value = str(track_id)
+            if value not in leftover:
+                leftover.append(value)
+    state["cycle"] = int(plan.get("cycle") or cycle)
+    state["order"] = [str(item) for item in plan.get("order") or []]
+    remaining = [str(item) for item in plan.get("remaining") or []]
+    for track_id in leftover:
+        if track_id not in remaining:
+            remaining.append(track_id)
+    state["remaining"] = remaining
+    _set_plan_list(state, plans[index + 1 :])
+    state["started"] = True
+    state["started_ids"] = (
+        [str(started_track_id)] if started_track_id is not None else []
+    )
+    return True
+
+
+def _take_queued_cycle(
+    conn: sqlite3.Connection, key: str, cycle: int
+) -> list[str]:
+    """Delete not-started positions of one cycle and return their track ids."""
+
+    rows = conn.execute(
+        "SELECT id, track_id FROM queue_positions WHERE source_ref = ? "
+        "AND state IN ('pending', 'prepared') ORDER BY seq ASC, created_at ASC, id ASC",
+        (f"{key}:cycle:{cycle}",),
+    ).fetchall()
+    if not rows:
+        return []
+    for row in rows:
+        conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
+    _renumber(conn)
+    bump_queue_revision(conn)
+    return [str(row["track_id"]) for row in rows]
 
 
 def advance_repeat_target(conn: sqlite3.Connection, now: datetime) -> bool:
@@ -1486,25 +1900,24 @@ def advance_repeat_target(conn: sqlite3.Connection, now: datetime) -> bool:
     if not ids:
         return False
     state = db.get_json_setting(conn, _cycle_setting_key(source.key), None) or {
-        "cycle": 0,
+        "cycle": 1,
         "order": list(ids),
         "remaining": list(ids),
-        "started": True,
+        "started": False,
+        "started_ids": [],
+        "plans": [],
         "tail": None,
     }
     order = [item for item in state.get("order") or [] if item in set(ids)] or list(ids)
-    saved = [
-        item
-        for item in (
-            state.get("repeat_saved_remaining")
-            or state.get("remaining")
-            or order
-        )
-        if item in set(ids)
-    ]
+    saved_raw = state.get("repeat_saved_remaining")
+    if saved_raw is None:
+        saved_raw = state.get("remaining")
+    if saved_raw is None:
+        saved_raw = order
+    saved = [item for item in saved_raw if item in set(ids)]
     old_target = state.get("repeat_target_id")
     target = old_target
-    alternatives = [item for item in saved if item != target]
+    alternatives = [item for item in saved if item != old_target]
     if alternatives:
         target = alternatives[0]
     elif target in order:
@@ -1526,15 +1939,31 @@ def _remove_cycle_tracks(
 ) -> None:
     if not removed_ids:
         return
+    deleted = 0
     for row in future_positions(conn):
         if row["manual"]:
             continue
         if key_of(row["source_ref"]) == source.key and str(row["track_id"]) in removed_ids:
-            conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
+            deleted += conn.execute(
+                "DELETE FROM queue_positions WHERE id = ?", (row["id"],)
+            ).rowcount
     state = db.get_json_setting(conn, _cycle_setting_key(source.key), None)
-    if state:
+    state_changed = False
+    if isinstance(state, dict):
+        state_before = json.dumps(state, sort_keys=True, default=str)
         order = [item for item in state.get("order") or [] if item not in removed_ids]
         remaining = [item for item in state.get("remaining") or [] if item not in removed_ids]
+        started_ids = [
+            item for item in state.get("started_ids") or [] if item not in removed_ids
+        ]
+        plans = _plan_list(state)
+        for plan in plans:
+            plan["order"] = [
+                item for item in plan.get("order") or [] if item not in removed_ids
+            ]
+            plan["remaining"] = [
+                item for item in plan.get("remaining") or [] if item not in removed_ids
+            ]
         if state.get("repeat_target_id") in removed_ids:
             # The repeat object is gone: the next unplayed composition becomes
             # the target, otherwise the first remaining one. Never replay a
@@ -1543,12 +1972,17 @@ def _remove_cycle_tracks(
             state["repeat_target_id"] = fallback[0] if fallback else None
         state["order"] = order
         state["remaining"] = remaining
+        state["started_ids"] = started_ids
+        _set_plan_list(state, plans)
         if state.get("repeat_one"):
             state["repeat_saved_remaining"] = [
                 item for item in state.get("repeat_saved_remaining") or []
                 if item not in removed_ids
             ]
         db.set_json_setting(conn, _cycle_setting_key(source.key), state)
+        state_changed = json.dumps(state, sort_keys=True, default=str) != state_before
+    if deleted or state_changed:
+        bump_queue_revision(conn)
     _renumber(conn)
 
 
@@ -1557,15 +1991,38 @@ def replenish_cycle(
     source: Source,
     added_ids: list[str],
     settings: Settings | None = None,
-    allow_qrng: bool = True,
 ) -> None:
-    """Add new playlist members to the unplayed part of the current cycle."""
+    """Add new playlist members to the unplayed part of the actual pass.
+
+    When the next pass is already planned but its first position has not really
+    started, the additions belong to the old actual pass: they are placed before
+    any replay of the planned pass. The planned pass keeps its membership and
+    gets the new IDs appended too, because it is still a full pass of the
+    playlist. The operation is one coalesced update (one random operation).
+    """
 
     if not added_ids:
         return
     state = db.get_json_setting(conn, _cycle_setting_key(source.key), None)
-    if not state or not state.get("started"):
+    if not isinstance(state, dict) or not state.get("cycle"):
         return
+    plans = _plan_list(state)
+    started_ref = _current_playback_ref(conn, source.key)
+    for plan in list(plans):
+        if _ref_cycle(started_ref) == int(plan.get("cycle") or 0):
+            # The plan's first track already started (callback may still be in
+            # flight): finalize it before routing additions.
+            current = conn.execute(
+                "SELECT track_id FROM playback_state WHERE singleton = 1"
+            ).fetchone()
+            _finalize_plan_state(
+                conn,
+                state,
+                int(plan.get("cycle") or 0),
+                started_track_id=str(current["track_id"]) if current is not None else None,
+            )
+            break
+    plans = _plan_list(state)
     order = list(state.get("order") or [])
     remaining = list(state.get("remaining") or [])
     saved = list(state.get("repeat_saved_remaining") or [])
@@ -1576,43 +2033,112 @@ def replenish_cycle(
             remaining.append(track_id)
         if state.get("repeat_one") and track_id not in saved:
             saved.append(track_id)
+        for plan in plans:
+            plan_order = [str(item) for item in plan.get("order") or []]
+            if track_id not in plan_order:
+                plan_order.append(track_id)
+                plan["order"] = plan_order
+            plan_remaining = [str(item) for item in plan.get("remaining") or []]
+            if track_id not in plan_remaining:
+                plan_remaining.append(track_id)
+                plan["remaining"] = plan_remaining
     if source.shuffle:
-        if allow_qrng:
-            randomness.shuffle_many_nonblocking(
-                [remaining, saved],
-                settings,
-                local_factory=random.SystemRandom,
-            )
-        else:
-            random.SystemRandom().shuffle(remaining)
-            random.SystemRandom().shuffle(saved)
+        plan_lists = [list(plan.get("remaining") or []) for plan in plans]
+        _shuffle_groups([remaining] + plan_lists, settings)
+        for plan, values in zip(plans, plan_lists):
+            plan["remaining"] = values
     state["order"] = order
     state["remaining"] = remaining
     if state.get("repeat_one"):
         state["repeat_saved_remaining"] = saved
+    for plan in plans:
+        plan_order = list(plan.get("order") or [])
+        plan_remaining = list(plan.get("remaining") or [])
+        # Queued not-started plan positions would otherwise keep the replay
+        # ahead of the new actual-pass members. Return them to the same plan and
+        # rebuild after the additions.
+        dropped = _take_queued_cycle(conn, source.key, int(plan.get("cycle") or 0))
+        for track_id in reversed(dropped):
+            if track_id not in plan_remaining:
+                plan_remaining.insert(0, track_id)
+        plan["order"] = plan_order
+        plan["remaining"] = plan_remaining
+    _set_plan_list(state, plans)
     if remaining:
         state["tail"] = remaining[-1]
     db.set_json_setting(conn, _cycle_setting_key(source.key), state)
+
+
+def apply_membership_changes(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime,
+    playlist_ids: list[str] | None = None,
+) -> list[str]:
+    """Coalesce close library/playlist changes into one queue reconciliation.
+
+    The upload API currently calls ``_library_membership_changed`` per file. A
+    batch should accumulate the completed additions and call this helper once at
+    the end instead: it reconciles the active source and the armed transition
+    target with a single signature/replenish/QRNG operation, then fills the
+    queue once. Each completed file is still available in the library/playlist
+    immediately; only the derived queue update is coalesced.
+    """
+
+    pending = pending_source(conn)
+    target_id = str((pending or {}).get("playlist_id") or "") if pending else ""
+    source = resolve_source(conn, now)
+    targets: list[Source] = []
+    if source is not None:
+        targets.append(source)
+    if target_id:
+        target = _program_source_for_playlist(conn, target_id)
+        if target is not None and all(item.key != target.key for item in targets):
+            targets.append(target)
+    if playlist_ids:
+        wanted = {str(item) for item in playlist_ids if item}
+        targets = [item for item in targets if item.playlist_id in wanted]
+    for target in targets:
+        _apply_source_signature(conn, target, settings)
+    created = ensure_queue(conn, settings, now)
+    conn.commit()
+    return created
 
 
 def _apply_source_signature(
     conn: sqlite3.Connection,
     source: Source,
     settings: Settings | None = None,
-    allow_qrng: bool = True,
 ) -> None:
     signature = _source_signature(conn, source)
     stored = db.get_json_setting(conn, _source_setting_key(source.key), None)
+    new_ids = [str(item) for item in signature.get("ids") or []]
     if stored is not None:
         old_ids = [str(item) for item in stored.get("ids") or []]
-        new_ids = [str(item) for item in signature.get("ids") or []]
         old_set, new_set = set(old_ids), set(new_ids)
         removed = old_set - new_set
         added = [track_id for track_id in new_ids if track_id not in old_set]
         if removed:
             _remove_cycle_tracks(conn, source, removed)
         if added:
-            replenish_cycle(conn, source, added, settings, allow_qrng)
+            replenish_cycle(conn, source, added, settings)
+    else:
+        # A prepared transition target may already own a pass state without a
+        # stored membership snapshot. Only IDs that never entered that pass are
+        # additions; already played/queued members must not be replayed.
+        state = db.get_json_setting(conn, _cycle_setting_key(source.key), None)
+        if isinstance(state, dict) and state.get("cycle"):
+            known = {
+                str(item)
+                for item in (
+                    list(state.get("order") or [])
+                    + list(state.get("started_ids") or [])
+                    + list(state.get("remaining") or [])
+                )
+            }
+            added = [track_id for track_id in new_ids if track_id not in known]
+            if added:
+                replenish_cycle(conn, source, added, settings)
     if stored != signature:
         db.set_json_setting(conn, _source_setting_key(source.key), signature)
 
@@ -1628,16 +2154,10 @@ def source_diagnostic(conn: sqlite3.Connection, now: datetime) -> dict:
     if not ids:
         reason = "library_empty" if source.is_system else "playlist_empty"
         return {"source": source, "reason": reason}
-    if source.repeat_mode not in ("all", "one"):
-        state = db.get_json_setting(conn, _cycle_setting_key(source.key), None)
-        if state is not None and state.get("started") and not state.get("remaining"):
-            queued = [
-                row
-                for row in future_positions(conn)
-                if key_of(row["source_ref"]) == source.key and not row["manual"]
-            ]
-            if not queued:
-                return {"source": source, "reason": "playlist_exhausted"}
+    if source.repeat_mode not in ("all", "one") and _cycle_is_exhausted(
+        conn, source.key
+    ):
+        return {"source": source, "reason": "playlist_exhausted"}
     return {"source": source, "reason": None}
 
 
@@ -1658,6 +2178,33 @@ def _cycle_positions(
     ).fetchall()
 
 
+def _draw_candidate(
+    values: list[str],
+    valid: set[str],
+    excluded: set[str],
+    exclude_ids: set[str] | None,
+) -> str | None:
+    while values:
+        candidate = str(values.pop(0))
+        if candidate not in valid:
+            continue
+        if candidate in excluded:
+            continue
+        if exclude_ids is not None and candidate in exclude_ids:
+            continue
+        return candidate
+    return None
+
+
+def _shuffle_groups(groups: list[list[str]], settings: Settings | None) -> None:
+    """One pinned-source random operation for all affected remainder lists."""
+
+    pending = [group for group in groups if len(group) > 1]
+    if not pending:
+        return
+    randomness.shuffle_many(pending, settings, local_factory=random.SystemRandom)
+
+
 def _cycle_next(
     conn: sqlite3.Connection,
     key: str,
@@ -1668,86 +2215,147 @@ def _cycle_next(
     exclude_ids: set[str],
     allow_duplicates: bool,
     settings: Settings | None = None,
-    allow_qrng: bool = True,
 ) -> Choice:
+    """Draw one automatic position from the actual pass, then its plan.
+
+    The actual pass and the planned next pass are distinct. A new pass is only
+    *planned* here; it becomes actual on its first confirmed engine start. New
+    playlist members join the actual pass remainder until that happens.
+    """
+
     state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+    if not isinstance(state, dict):
+        state = {}
     valid = set(ids)
-    for attempt in range(2):
-        if not state or not state.get("started"):
-            state = {
-                "cycle": 0,
-                "order": [],
-                "remaining": [],
-                "started": False,
-                "tail": None,
-            }
-        cycle = int(state.get("cycle") or 0)
-        order = [item for item in state.get("order") or [] if item in valid]
+    cycle = int(state.get("cycle") or 0)
+
+    if cycle <= 0:
+        order = list(ids)
+        remaining = list(ids)
+        if shuffle:
+            _shuffle_groups([remaining], settings)
+        state = {
+            "cycle": 1,
+            "order": order,
+            "remaining": remaining,
+            "started": False,
+            "started_ids": [],
+            "plans": [],
+            "tail": state.get("tail"),
+            "repeat_target_id": state.get("repeat_target_id"),
+        }
+        cycle = 1
+    else:
+        order = [str(item) for item in state.get("order") or [] if str(item) in valid]
         for track_id in ids:
             if track_id not in order:
                 order.append(track_id)
-        remaining = [item for item in state.get("remaining") or [] if item in valid]
-        finished = bool(state.get("started")) and not remaining
+        state["order"] = order
+        state["remaining"] = [
+            str(item) for item in state.get("remaining") or [] if str(item) in valid
+        ]
+        plans = []
+        for plan in _plan_list(state):
+            plan_cycle = int(plan.get("cycle") or 0)
+            if plan_cycle <= cycle:
+                continue
+            plan["order"] = [
+                str(item) for item in plan.get("order") or [] if str(item) in valid
+            ]
+            plan["remaining"] = [
+                str(item)
+                for item in plan.get("remaining") or []
+                if str(item) in valid
+            ]
+            plans.append(plan)
+        plans.sort(key=lambda plan: int(plan.get("cycle") or 0))
+        _set_plan_list(state, plans)
 
-        if not state.get("started") or finished:
-            if finished and repeat == "none":
-                return Choice(None, cycle, "exhausted")
-            if finished and not allow_duplicates and _cycle_positions(
-                conn, key, cycle, ("pending", "prepared")
-            ):
-                return Choice(None, cycle, "blocked")
-            pass_order = list(ids)
-            pass_remaining = list(pass_order)
-            if shuffle and len(pass_remaining) > 1:
-                if allow_qrng:
-                    randomness.shuffle_many_nonblocking(
-                        [pass_remaining], settings, local_factory=random.SystemRandom
-                    )
-                else:
-                    random.SystemRandom().shuffle(pass_remaining)
-            cycle += 1
-            clear_source_exclusions(conn, key)
-            state = {
-                "cycle": cycle,
-                "order": pass_order,
-                "remaining": pass_remaining,
-                "started": True,
-                "tail": state.get("tail"),
-                "repeat_target_id": state.get("repeat_target_id"),
-            }
-            remaining = pass_remaining
-
+    while True:
+        cycle = int(state.get("cycle") or 0)
+        remaining = [str(item) for item in state.get("remaining") or []]
         excluded_now = excluded_tracks_for_ref(conn, f"{key}:cycle:{cycle}")
-        while remaining:
-            candidate = remaining[0]
-            if candidate not in valid:
-                remaining.pop(0)
-                continue
-            if candidate in excluded_now:
-                remaining.pop(0)
-                continue
-            if not allow_duplicates and candidate in exclude_ids:
-                remaining.pop(0)
-                continue
-            remaining.pop(0)
-            state["order"] = order
+        candidate = _draw_candidate(
+            remaining, valid, excluded_now, None if allow_duplicates else exclude_ids
+        )
+        if candidate is not None:
             state["remaining"] = remaining
             state["tail"] = candidate
             db.set_json_setting(conn, _cycle_setting_key(key), state)
             return Choice(candidate, cycle, "ok")
 
-        state["order"] = order
-        state["remaining"] = []
-        state["started"] = True
-        db.set_json_setting(conn, _cycle_setting_key(key), state)
-        if repeat == "all" and attempt == 0:
-            continue
+        # The actual pass has no unplanned remainder left. If positions of this
+        # pass are still waiting to start, the next pass must not be opened yet.
         if not allow_duplicates and _cycle_positions(
             conn, key, cycle, ("pending", "prepared")
         ):
+            db.set_json_setting(conn, _cycle_setting_key(key), state)
             return Choice(None, cycle, "blocked")
+        if repeat == "none":
+            state["remaining"] = []
+            db.set_json_setting(conn, _cycle_setting_key(key), state)
+            return Choice(None, cycle, "exhausted")
+
+        plans = _plan_list(state)
+        if not plans:
+            plan_remaining = list(ids)
+            if shuffle:
+                _shuffle_groups([plan_remaining], settings)
+            plans = [
+                {
+                    "cycle": cycle + 1,
+                    "order": list(ids),
+                    "remaining": plan_remaining,
+                }
+            ]
+            _set_plan_list(state, plans)
+        for plan in (plans if allow_duplicates else plans[:1]):
+            plan_cycle = int(plan.get("cycle") or 0)
+            plan_remaining = [str(item) for item in plan.get("remaining") or []]
+            if not plan_remaining:
+                continue
+            plan_excluded = excluded_tracks_for_ref(conn, f"{key}:cycle:{plan_cycle}")
+            planned = _draw_candidate(plan_remaining, valid, plan_excluded, None)
+            if planned is not None:
+                plan["remaining"] = plan_remaining
+                state["tail"] = planned
+                _set_plan_list(state, plans)
+                db.set_json_setting(conn, _cycle_setting_key(key), state)
+                return Choice(planned, plan_cycle, "ok")
+            plan["remaining"] = plan_remaining
+        if allow_duplicates and ids:
+            # Quantitative rotation may need more than one internal pass over a
+            # playlist smaller than the block size. Each internal pass is a
+            # separate plan entry with its own cycle, so a queued earlier pass
+            # can never be overwritten by the next one.
+            next_cycle = (
+                max([int(plan.get("cycle") or 0) for plan in plans] + [cycle]) + 1
+            )
+            next_remaining = list(ids)
+            if shuffle:
+                _shuffle_groups([next_remaining], settings)
+            plan = {
+                "cycle": next_cycle,
+                "order": list(ids),
+                "remaining": next_remaining,
+            }
+            plans.append(plan)
+            next_excluded = excluded_tracks_for_ref(conn, f"{key}:cycle:{next_cycle}")
+            planned = _draw_candidate(next_remaining, valid, next_excluded, None)
+            if planned is not None:
+                plan["remaining"] = next_remaining
+                state["tail"] = planned
+                _set_plan_list(state, plans)
+                db.set_json_setting(conn, _cycle_setting_key(key), state)
+                return Choice(planned, next_cycle, "ok")
+            plans.pop()
+            _set_plan_list(state, plans)
+        # A planned pass is fully queued: for the non-quantitative case it
+        # starts as a whole, so the queue stops here until its first position
+        # really starts. Never plan the same next pass twice and never mix its
+        # replay into the actual remainder.
+        db.set_json_setting(conn, _cycle_setting_key(key), state)
         return Choice(None, cycle, "blocked")
-    return Choice(None, 0, "blocked")
 
 
 def next_track(
@@ -1766,26 +2374,53 @@ def next_track(
     state = db.get_json_setting(conn, _cycle_setting_key(source.key), None) or {}
 
     if source.repeat_mode == "one" and not source.rotation_item_id:
-        if not state.get("started"):
+        if not state.get("cycle"):
             state = {
                 "cycle": int(state.get("cycle") or 1),
                 "order": list(ids),
                 "remaining": list(ids),
-                "started": True,
+                "started": False,
+                "started_ids": [],
+                "plans": [],
                 "tail": state.get("tail"),
                 "repeat_one": True,
                 "repeat_saved_remaining": list(ids),
             }
         target = state.get("repeat_target_id")
         if target not in ids:
-            target = ids[0]
+            if ids and source.shuffle:
+                ordered = list(ids)
+                _shuffle_groups([ordered], settings)
+                target = ordered[0]
+            else:
+                target = ids[0]
         state["repeat_one"] = True
-        state.setdefault("repeat_saved_remaining", list(state.get("remaining") or ids))
+        saved = state.get("repeat_saved_remaining")
+        if saved is None:
+            saved = list(state.get("remaining") or ids)
+        state["repeat_saved_remaining"] = [str(item) for item in saved]
         state["repeat_target_id"] = target
+        state["started"] = bool(state.get("started"))
         db.set_json_setting(conn, _cycle_setting_key(source.key), state)
         return Choice(target, int(state.get("cycle") or 0), "ok")
 
     if source.rotation_item_id:
+        if source.by_count:
+            rotation = get_rotation(conn)
+            item = conn.execute(
+                "SELECT track_count FROM rotation_items WHERE id = ?",
+                (source.rotation_item_id,),
+            ).fetchone()
+            quota = max(1, int((item["track_count"] if item is not None else 1) or 1))
+            used = _played(conn, source.rotation_item_id) + _queued_for_item(
+                conn, source.rotation_item_id
+            )
+            if used >= quota:
+                # The quota boundary is counted by confirmed starts plus the
+                # already prepared positions of this block. Never prefetch a
+                # third/fourth track from a 1/2/N block; the cursor advances on
+                # the real start of the boundary track, not on planning.
+                return Choice(None, 0, "rotation_boundary")
         return _cycle_next(
             conn,
             source.key,
@@ -1795,7 +2430,6 @@ def next_track(
             exclude_ids=exclude_ids,
             allow_duplicates=source.by_count,
             settings=settings,
-            allow_qrng=not bool(source.rotation_item_id),
         )
 
     repeat = source.repeat_mode
@@ -1808,7 +2442,6 @@ def next_track(
         exclude_ids=exclude_ids,
         allow_duplicates=False,
         settings=settings,
-        allow_qrng=True,
     )
 
 
@@ -1895,11 +2528,56 @@ def _insert_position(
     return position_id
 
 
+def _finalize_plan_if_started(conn: sqlite3.Connection) -> bool:
+    """Promote a planned pass when the engine already started its first track.
+
+    The callback normally does this, but a queue read/refill between the real
+    start and the callback must still route new members to the started pass.
+    """
+
+    playback = conn.execute(
+        "SELECT track_id, source_ref FROM playback_state WHERE singleton = 1"
+    ).fetchone()
+    if playback is None or not playback["source_ref"]:
+        return False
+    key = key_of(playback["source_ref"])
+    cycle = _ref_cycle(playback["source_ref"])
+    state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+    if not isinstance(state, dict) or not cycle:
+        return False
+    if not any(
+        int(plan.get("cycle") or 0) == cycle for plan in _plan_list(state)
+    ):
+        return False
+    _finalize_plan_state(
+        conn, state, cycle, started_track_id=str(playback["track_id"])
+    )
+    db.set_json_setting(conn, _cycle_setting_key(key), state)
+    return True
+
+
+def _reconcile_pending_membership(
+    conn: sqlite3.Connection, settings: Settings, now: datetime
+) -> None:
+    """Apply membership changes to both sides of an armed A -> B switch."""
+
+    pending = pending_source(conn)
+    target_id = str((pending or {}).get("playlist_id") or "")
+    if target_id:
+        target = _program_source_for_playlist(conn, target_id)
+        if target is not None:
+            _apply_source_signature(conn, target, settings)
+    source = resolve_source(conn, now)
+    if source is not None and source.playlist_id and source.playlist_id != target_id:
+        _apply_source_signature(conn, source, settings)
+
+
 @_locked
 def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) -> list[str]:
     """Fill future positions to ``queue_depth`` and keep the current source stable."""
 
     depth = max(1, db.get_int_setting(conn, "queue_depth", 6))
+    _finalize_plan_if_started(conn)
     pending = pending_source(conn)
     if pending is not None and pending.get("head_position_id"):
         head_state = pending_head_state(conn)
@@ -1907,16 +2585,25 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
             # The transition queue is already prepared: its first automatic
             # position belongs to the new source. Keep it (and the manual order)
             # until the head actually starts; never refill from the old source.
+            # Both playlists still accept membership changes in the meantime.
+            _reconcile_pending_membership(conn, settings, now)
+            conn.commit()
             return []
         # The prepared head disappeared (queue deletion, track/playlist
-        # removal). Cancel the armed switch and rebuild the current source
-        # instead of leaving the station with an empty queue.
-        cancel_pending_source(conn)
+        # removal). If the target still has music, re-arm the same switch with
+        # its next track; only a deleted/empty target cancels the intent.
+        if not _rearm_pending_head(conn, settings, now):
+            cancel_pending_source(conn)
+        else:
+            _reconcile_pending_membership(conn, settings, now)
+            conn.commit()
+            return []
     source = resolve_source(conn, now)
     if source is None:
-        conn.execute(
+        if conn.execute(
             "DELETE FROM queue_positions WHERE state IN ('pending', 'prepared') AND manual = 0"
-        )
+        ).rowcount:
+            bump_queue_revision(conn)
         _renumber(conn)
         conn.commit()
         return []
@@ -1924,7 +2611,6 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
         conn,
         source,
         settings,
-        allow_qrng=not bool(source.rotation_item_id),
     )
     future = future_positions(conn)
     planned_keys = {key_of(row["source_ref"]) for row in future if not row["manual"]}
@@ -1939,19 +2625,27 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
     stale = head is not None and not _source_key_valid(
         conn, key_of(head["source_ref"]), now
     )
-    if planned_keys and (source.key not in planned_keys or stale):
-        dropped_keys = {
-            key_of(row["source_ref"])
+    override_head = parse_override_id(head["source_ref"]) if head is not None else None
+    keep_override_head = bool(
+        override_head
+        and (active := active_override(conn)) is not None
+        and str(active["id"]) == override_head
+        and str(active["scope"] or "") == "one_track"
+    )
+    if planned_keys and (source.key not in planned_keys or stale) and not keep_override_head:
+        dropped = [
+            row
             for row in future
             if row["state"] in ("pending", "prepared") and not row["manual"]
-        }
+        ]
+        # Return the not-started positions to their own pass instead of
+        # discarding the pass state. A source change (schedule/rotation/
+        # override) must not reset the actual pass or its exclusions.
+        _restore_positions_to_cycles(conn, dropped)
         if conn.execute(
             "DELETE FROM queue_positions WHERE state IN ('pending', 'prepared') AND manual = 0"
         ).rowcount:
             bump_queue_revision(conn)
-        for key in dropped_keys:
-            if key:
-                db.delete_setting(conn, f"_cycle:{key}")
         _renumber(conn)
         future = future_positions(conn)
 
@@ -1963,9 +2657,10 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
         generated = [row for row in future if not row["manual"]]
         if len(generated) > depth:
             extras = [row for row in generated[depth:] if row["state"] == "pending"]
-            for row in extras:
-                conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
             if extras:
+                _restore_positions_to_cycles(conn, extras)
+                for row in extras:
+                    conn.execute("DELETE FROM queue_positions WHERE id = ?", (row["id"],))
                 _renumber(conn)
                 bump_queue_revision(conn)
             break
@@ -1985,7 +2680,7 @@ def ensure_queue(conn: sqlite3.Connection, settings: Settings, now: datetime) ->
             continue
         if choice.reason == "blocked":
             break
-        if choice.reason in ("exhausted", "empty") or not choice.track_id:
+        if choice.reason in ("exhausted", "empty", "rotation_boundary") or not choice.track_id:
             if source.fallback_allowed:
                 excluded_sources.add(source.key)
                 continue
@@ -2081,15 +2776,64 @@ def move_position_next(conn: sqlite3.Connection, position_id: str) -> None:
     move_position(conn, position_id, 0)
 
 
+def _rearm_pending_head(
+    conn: sqlite3.Connection, settings: Settings, now: datetime
+) -> bool:
+    """Replace a deleted prepared head with the next track of the same target.
+
+    Deleting the target *playlist* is still an explicit cancel. Deleting only
+    the prepared head must not silently abandon the user's A -> B switch while B
+    has other playable tracks.
+    """
+
+    pending = pending_source(conn)
+    if pending is None:
+        return False
+    playlist_id = str(pending.get("playlist_id") or "")
+    if not playlist_id or get_playlist(conn, playlist_id) is None:
+        cancel_pending_source(conn)
+        return False
+    source = _program_source_for_playlist(conn, playlist_id)
+    if source is None:
+        cancel_pending_source(conn)
+        return False
+    choice = next_track(conn, source, now, set(), settings)
+    if not choice.track_id:
+        cancel_pending_source(conn)
+        return False
+    head_id = _insert_position(
+        conn,
+        choice.track_id,
+        source.kind,
+        source.ref(choice.cycle),
+        manual=False,
+        now=now,
+        at_head=True,
+    )
+    _place_first_automatic_before_manual(conn)
+    set_pending_source(conn, playlist_id, str(pending.get("mode") or "playlist"), now, head_id)
+    conn.commit()
+    return True
+
+
 @_locked
 def delete_position(conn: sqlite3.Connection, settings: Settings, position_id: str) -> None:
     row = conn.execute("SELECT * FROM queue_positions WHERE id = ?", (position_id,)).fetchone()
     if pending_head_position_id(conn) == position_id and (
         row is None or row["state"] in ("pending", "prepared")
     ):
-        # Removing the prepared head cancels the armed switch and restores the
-        # current source's queue; the caller rebuilds and syncs afterwards.
-        cancel_pending_source(conn)
+        # Removing the prepared head does not delete the target playlist. Re-arm
+        # the switch with the next track of the same target; only a deleted or
+        # exhausted target cancels it.
+        now = utcnow()
+        if row is not None and not row["manual"] and key_of(row["source_ref"]):
+            exclude_track_for_ref(conn, str(row["source_ref"]), str(row["track_id"]))
+        if row is not None:
+            conn.execute("DELETE FROM queue_positions WHERE id = ?", (position_id,))
+            _renumber(conn)
+            bump_queue_revision(conn)
+        if not _rearm_pending_head(conn, settings, now):
+            bump_state_revision(conn)
         return
     if row is None:
         raise ApiError(404, "position_not_found", "Позиция очереди не найдена.")
@@ -2113,19 +2857,55 @@ def delete_position(conn: sqlite3.Connection, settings: Settings, position_id: s
 
 @_locked
 def shuffle_pending(conn: sqlite3.Connection, settings: Settings | None = None) -> int:
+    """Shuffle only the current actual pass's automatic future positions.
+
+    Manual positions keep their order. Planned next-pass positions are not part
+    of the current pass and stay where they are, so a one-off shuffle cannot
+    move a replay ahead of the actual remainder. No pass boundary is changed.
+    """
+
     future = future_positions(conn)
-    manual_ids = [str(row["id"]) for row in future if row["manual"]]
-    automatic_ids = [str(row["id"]) for row in future if not row["manual"]]
-    randomness.shuffle_many_nonblocking(
-        [automatic_ids], settings, local_factory=random.SystemRandom
-    )
-    ordered = manual_ids + automatic_ids
+    if not future:
+        return 0
+    key = ""
+    cycle = 0
+    playback = conn.execute(
+        "SELECT source_ref FROM playback_state WHERE singleton = 1"
+    ).fetchone()
+    if playback is not None and playback["source_ref"]:
+        key = key_of(playback["source_ref"])
+        cycle = _ref_cycle(playback["source_ref"])
+    if not key:
+        first = next((row for row in future if not row["manual"]), None)
+        if first is not None:
+            key = key_of(first["source_ref"])
+            state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+            if isinstance(state, dict):
+                cycle = int(state.get("cycle") or 0)
+            else:
+                cycle = _ref_cycle(first["source_ref"])
+    if not key or not cycle:
+        return 0
+    indexes = [
+        index
+        for index, row in enumerate(future)
+        if not row["manual"]
+        and key_of(row["source_ref"]) == key
+        and _ref_cycle(row["source_ref"]) == cycle
+    ]
+    if len(indexes) < 2:
+        return 0
+    identifiers = [str(future[index]["id"]) for index in indexes]
+    randomness.shuffle_many([identifiers], settings, local_factory=random.SystemRandom)
+    ordered = [str(row["id"]) for row in future]
+    for index, identifier in zip(indexes, identifiers):
+        ordered[index] = identifier
     for index, identifier in enumerate(ordered):
         conn.execute("UPDATE queue_positions SET seq = ? WHERE id = ?", (index, identifier))
     bump_state_revision(conn)
     bump_queue_revision(conn)
     conn.commit()
-    return len(automatic_ids)
+    return len(identifiers)
 
 
 @_locked
@@ -2169,11 +2949,201 @@ def build_engine_lines(conn: sqlite3.Connection, settings: Settings) -> list[str
     return lines
 
 
-def prepared_signature(conn: sqlite3.Connection) -> tuple[tuple[str, str], ...]:
-    return tuple(
-        (str(row["id"]), str(row["track_id"]))
-        for row in future_positions(conn)[:ENGINE_PREFETCH]
+def _track_version(track: sqlite3.Row | None) -> tuple[str, str, str, str, str, str]:
+    """Stable identity of the concrete audio version, not just the track id."""
+
+    if track is None:
+        return ("", "", "", "", "", "")
+    # ``updated_at`` is deliberately excluded: editing tags or a cover updates
+    # it without changing the audio, and must not recreate request.queue.
+    return (
+        str(track["id"] or ""),
+        str(track["sha256"] or ""),
+        str(int(track["size"] or 0)),
+        str(track["replaced_at"] or ""),
+        str(track["path"] or ""),
+        str(int(track["pending_delete"] or 0)),
     )
+
+
+def prepared_signature(
+    conn: sqlite3.Connection, instance: str | None = None
+) -> tuple[tuple[str, ...], ...]:
+    """Ordered prepared window: position, audio version and engine instance.
+
+    The concrete version fields make a replacement, a changed file row or a new
+    engine process a real difference. An unchanged signature means the engine
+    already holds exactly this window and must not receive ``set_queue`` again.
+    """
+
+    if instance is None:
+        instance = db.get_setting(conn, "_engine_instance") or ""
+    entries: list[tuple[str, ...]] = []
+    for row in future_positions(conn)[:ENGINE_PREFETCH]:
+        track = conn.execute(
+            "SELECT * FROM tracks WHERE id = ?", (row["track_id"],)
+        ).fetchone()
+        entries.append(
+            (
+                str(row["id"]),
+                str(row["track_id"]),
+                *_track_version(track),
+                str(instance or ""),
+            )
+        )
+    return tuple(entries)
+
+
+def _normalized_signature(value) -> tuple[tuple[str, ...], ...]:
+    try:
+        return tuple(tuple(str(part) for part in entry) for entry in value or ())
+    except TypeError:
+        return ()
+
+
+def _load_correlations(conn: sqlite3.Connection) -> dict[str, dict]:
+    data = db.get_json_setting(conn, ENGINE_CORRELATION_KEY, {})
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): value for key, value in data.items() if isinstance(value, dict)}
+
+
+def _store_correlations(
+    conn: sqlite3.Connection, data: dict[str, dict], now: datetime
+) -> None:
+    kept: list[tuple[str, dict]] = []
+    for identifier, entry in data.items():
+        prepared = parse_iso(entry.get("prepared_at"))
+        if prepared is None:
+            continue
+        # The age bound is one-sided: a clock correction can make the stored
+        # preparation time look briefly "future", but that record is still
+        # bounded and must remain usable by the callback.
+        if (now - prepared).total_seconds() > ENGINE_CORRELATION_TTL_SECONDS:
+            continue
+        kept.append((str(identifier), entry))
+    kept.sort(key=lambda item: str(item[1].get("prepared_at") or ""))
+    db.set_json_setting(
+        conn, ENGINE_CORRELATION_KEY, dict(kept[-ENGINE_CORRELATION_LIMIT:])
+    )
+
+
+def _record_prepared_correlations(
+    conn: sqlite3.Connection,
+    instance: str,
+    now: datetime,
+    accepted_ids: list[str],
+) -> None:
+    """Persist the positions actually accepted by the engine for callbacks.
+
+    This is deliberately the engine's accepted set, not the desired queue: an
+    unaccepted request can never produce a real start and must not be recovered.
+    """
+
+    accepted = set(accepted_ids)
+    if not accepted:
+        return
+    data = _load_correlations(conn)
+    for row in future_positions(conn)[:ENGINE_PREFETCH]:
+        identifier = str(row["id"])
+        if identifier not in accepted:
+            continue
+        track = conn.execute(
+            "SELECT * FROM tracks WHERE id = ?", (row["track_id"],)
+        ).fetchone()
+        data[identifier] = {
+            "position_id": identifier,
+            "track_id": str(row["track_id"]),
+            "source_kind": str(row["source_kind"] or ""),
+            "source_ref": str(row["source_ref"] or ""),
+            "manual": bool(row["manual"]),
+            "seq": int(row["seq"] or 0),
+            "version": list(_track_version(track)),
+            "duration": (
+                float(track["duration"])
+                if track is not None and track["duration"] is not None
+                else None
+            ),
+            "title": track["title"] if track is not None else None,
+            "artist": track["artist"] if track is not None else None,
+            "album": track["album"] if track is not None else None,
+            "instance": str(instance or ""),
+            "prepared_at": to_iso(now) or "",
+        }
+    _store_correlations(conn, data, now)
+
+
+def _drop_correlation(conn: sqlite3.Connection, position_id: str, now: datetime) -> None:
+    data = _load_correlations(conn)
+    if data.pop(str(position_id), None) is None:
+        return
+    _store_correlations(conn, data, now)
+
+
+def _instance_mismatch(correlation: dict, current_instance: str) -> bool:
+    recorded = str(correlation.get("instance") or "")
+    current = str(current_instance or "")
+    return bool(recorded and current and recorded != current)
+
+
+def _correlation_is_bounded(correlation: dict, now: datetime) -> bool:
+    prepared = parse_iso(correlation.get("prepared_at"))
+    if prepared is None:
+        return False
+    # One-sided bound: a clock correction may place the stored preparation
+    # slightly in the future, but the record is still bounded and safe. Only an
+    # age beyond the callback lifetime is rejected.
+    return (now - prepared).total_seconds() <= ENGINE_CORRELATION_TTL_SECONDS
+
+
+def position_recoverable_by_correlation(
+    conn: sqlite3.Connection, position_id: str, now: datetime | None = None
+) -> bool:
+    """Whether a missing position has a bounded correlation record to handle.
+
+    This is the callback *gate*, not the recovery decision. A bounded record
+    from an older engine instance also passes: ``handle_track_start`` classifies
+    it as ``stale`` (and must not turn it into a retryable 503). Truly unknown,
+    expired or already-historical positions return False. The helper is
+    read-only; the real handler still revalidates instance/timestamp and commits
+    idempotently.
+    """
+
+    from .util import utcnow
+
+    now = now or utcnow()
+    identifier = str(position_id)
+    if not identifier:
+        return False
+    if conn.execute(
+        "SELECT 1 FROM queue_positions WHERE id = ?", (identifier,)
+    ).fetchone():
+        return False
+    correlation = _load_correlations(conn).get(identifier)
+    if correlation is None:
+        return False
+    if str(correlation.get("position_id") or "") != identifier:
+        return False
+    if not str(correlation.get("track_id") or ""):
+        return False
+    if not _correlation_is_bounded(correlation, now):
+        return False
+    if conn.execute(
+        "SELECT 1 FROM history WHERE position_id = ? LIMIT 1", (identifier,)
+    ).fetchone():
+        return False
+    return True
+
+
+def _prepared_links_present(
+    conn: sqlite3.Connection, settings: Settings
+) -> bool:
+    """A confirmed window is only reusable while its runtime links exist."""
+
+    for row in future_positions(conn)[:ENGINE_PREFETCH]:
+        if not (Path(settings.queue_link_dir) / f"{row['id']}.mp3").exists():
+            return False
+    return True
 
 
 def _cleanup_stale_links(settings: Settings, keep_ids: list[str]) -> None:
@@ -2214,11 +3184,265 @@ def _drop_unplayable_positions(conn: sqlite3.Connection, settings: Settings) -> 
             {"position_id": row["id"], "track_id": row["track_id"]},
         )
     if removed:
+        bump_queue_revision(conn)
         _renumber(conn)
     return removed
 
 
-@_locked
+def _parse_sync_reply(
+    reply: str, expected_ids: list[str]
+) -> tuple[dict[str, str] | None, list[str], str | None]:
+    """Parse the per-position ``OK / ok <id> / fail <id> [/ END]`` reply.
+
+    A reply is only trusted when it names exactly the ids from this snapshot,
+    each at most once. Duplicate, foreign or malformed lines reject the whole
+    reply: they could otherwise hide a missing/failed position behind a forged
+    extra line. The real engine script terminates with socket close, so END is
+    accepted but not required.
+    """
+
+    lines = [line.strip() for line in str(reply or "").splitlines() if line.strip()]
+    if not lines:
+        return None, list(expected_ids), "missing_reply"
+    # The current engine replies exactly ``OK`` followed by per-position status
+    # lines. A legacy ``OK <resolved> <failed>`` summary cannot prove which ids
+    # were accepted and is therefore not a confirmation.
+    if lines[0].upper() != "OK":
+        return None, list(expected_ids), "bad_header"
+    body = lines[1:]
+    if "END" in body:
+        index = body.index("END")
+        if any(body[index + 1 :]):
+            return None, list(expected_ids), "data_after_end"
+        body = body[:index]
+    expected = set(expected_ids)
+    statuses: dict[str, str] = {}
+    for line in body:
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2 or parts[0].lower() not in ("ok", "fail"):
+            return None, list(expected_ids), "malformed"
+        identifier = parts[1].strip()
+        if identifier not in expected:
+            return None, list(expected_ids), "foreign"
+        if identifier in statuses:
+            return None, list(expected_ids), "duplicate"
+        statuses[identifier] = parts[0].lower()
+    missing = [identifier for identifier in expected_ids if identifier not in statuses]
+    return statuses, missing, None
+
+
+def _classify_sync(report: dict, expected_ids: list[str]) -> dict:
+    statuses, missing, error = _parse_sync_reply(str(report.get("reply") or ""), expected_ids)
+    if error is not None or statuses is None:
+        return {
+            "kind": "unconfirmed",
+            "error": error or "malformed",
+            "statuses": {},
+            "accepted": [],
+            "rejected": [],
+            "missing": list(expected_ids),
+        }
+    accepted = [identifier for identifier in expected_ids if statuses.get(identifier) == "ok"]
+    rejected = [identifier for identifier in expected_ids if statuses.get(identifier) == "fail"]
+    full = not missing and len(accepted) == len(expected_ids)
+    if full and expected_ids and statuses.get(expected_ids[0]) != "ok":
+        # The required new head is never inferred from a neighbouring track.
+        full = False
+    return {
+        "kind": "full" if full else ("partial" if accepted else "failed"),
+        "error": None,
+        "statuses": statuses,
+        "accepted": accepted,
+        "rejected": rejected,
+        "missing": missing,
+    }
+
+
+def _persisted_applied(conn: sqlite3.Connection) -> dict | None:
+    raw = db.get_json_setting(conn, ENGINE_APPLIED_KEY, None)
+    return raw if isinstance(raw, dict) else None
+
+
+def _persisted_signature_matches(
+    conn: sqlite3.Connection, signature: tuple[tuple[str, ...], ...]
+) -> bool:
+    raw = _persisted_applied(conn)
+    if raw is None:
+        return False
+    return _normalized_signature(raw.get("signature")) == signature
+
+
+def _confirmed_signature(
+    conn: sqlite3.Connection, sync_state: dict | None
+) -> tuple[tuple[str, ...], ...] | None:
+    """Return the last confirmed window, or None when no confirmation exists.
+
+    ``sync_state`` is the in-process fast path. After a backend-only restart it
+    is empty, so the persisted ``_engine_applied`` record is used instead: the
+    same healthy engine already holds that exact window, and a second
+    ``set_queue`` is not needed. A failed/partial attempt invalidates both.
+    """
+
+    if sync_state is None or sync_state.get("failed"):
+        return None
+    if "signature" in sync_state:
+        return _normalized_signature(sync_state.get("signature"))
+    raw = _persisted_applied(conn)
+    if raw is None:
+        return None
+    return _normalized_signature(raw.get("signature"))
+
+
+def _mark_prepared(conn: sqlite3.Connection, identifiers: list[str]) -> None:
+    if not identifiers:
+        return
+    placeholders = ",".join("?" for _ in identifiers)
+    conn.execute(
+        f"UPDATE queue_positions SET state = 'prepared' WHERE id IN ({placeholders})",
+        list(identifiers),
+    )
+
+
+def _prepared_ids(conn: sqlite3.Connection) -> set[str]:
+    return {
+        str(row["id"])
+        for row in conn.execute(
+            "SELECT id FROM queue_positions WHERE state = 'prepared'"
+        ).fetchall()
+    }
+
+
+def _replace_prepared(
+    conn: sqlite3.Connection, identifiers: list[str]
+) -> bool:
+    """Apply the ACK's prepared set and bump the queue fact revision on change.
+
+    Prepared rows are the applied queue, not a programming-intent change:
+    ``queue_revision`` is the appropriate fact revision. ``state_revision`` is
+    left alone so an ACK cannot invalidate an armed immediate transition that
+    waits for a *program* change. A no-op ACK (the same prepared rows, e.g. a
+    forced resend of an unchanged confirmed window) inflates neither.
+    """
+
+    before = _prepared_ids(conn)
+    conn.execute("UPDATE queue_positions SET state = 'pending' WHERE state = 'prepared'")
+    _mark_prepared(conn, identifiers)
+    after = _prepared_ids(conn)
+    if before == after:
+        return False
+    bump_queue_revision(conn)
+    return True
+
+
+def _record_sync_failure(
+    conn: sqlite3.Connection,
+    now: datetime,
+    message: str,
+    detail: dict | None,
+) -> None:
+    db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
+    db.delete_setting(conn, ENGINE_APPLIED_KEY)
+    if db.get_setting(conn, "_sync_warned") != "1":
+        db.set_setting(conn, "_sync_warned", "1")
+        db.log_event(conn, "warning", "engine", message, detail, at=to_iso(now))
+
+
+def _apply_full_confirmation(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime,
+    instance: str,
+    signature: tuple[tuple[str, ...], ...],
+    expected_ids: list[str],
+    sync_state: dict | None,
+) -> None:
+    _replace_prepared(conn, expected_ids)
+    current = current_position(conn)
+    keep_ids = expected_ids + ([str(current["id"])] if current is not None else [])
+    _cleanup_stale_links(settings, keep_ids)
+    _record_prepared_correlations(conn, instance, now, expected_ids)
+    # The ACK may itself have changed the prepared set; applied_revision must
+    # name the revision that includes that confirmed transition.
+    applied_revision = state_revision(conn)
+    db.set_setting(conn, "applied_revision", str(applied_revision))
+    db.set_json_setting(
+        conn,
+        ENGINE_APPLIED_KEY,
+        {
+            "instance": instance,
+            "revision": applied_revision,
+            "ids": list(expected_ids),
+            "signature": [list(entry) for entry in signature],
+        },
+    )
+    db.delete_setting(conn, "_engine_sync_error")
+    db.set_setting(conn, "engine_last_error", "")
+    db.set_setting(conn, "_engine_start_synced", "1")
+    if sync_state is not None:
+        sync_state["signature"] = signature
+        sync_state["instance"] = instance
+        sync_state["failed"] = False
+        sync_state["applied_revision"] = applied_revision
+        sync_state.pop("at", None)
+        sync_state.pop("last_sync", None)
+    if db.get_setting(conn, "_sync_warned") == "1":
+        db.delete_setting(conn, "_sync_warned")
+        db.log_event(
+            conn, "info", "engine", "Синхронизация очереди с движком восстановлена", None
+        )
+
+
+def _apply_incomplete_confirmation(
+    conn: sqlite3.Connection,
+    now: datetime,
+    instance: str,
+    signature: tuple[tuple[str, ...], ...],
+    expected_ids: list[str],
+    result: dict,
+    sync_state: dict | None,
+) -> None:
+    accepted = list(result.get("accepted") or [])
+    _replace_prepared(conn, accepted)
+    _record_prepared_correlations(conn, instance, now, accepted)
+    if result.get("kind") == "partial":
+        message = "Движок не подготовил часть очереди"
+        detail = {
+            "failed": sorted(result.get("rejected") or []),
+            "missing": sorted(result.get("missing") or []),
+            "positions": expected_ids,
+        }
+    else:
+        message = "Движок недоступен, очередь сохранена и будет синхронизирована позже"
+        detail = {
+            "reason": result.get("error") or result.get("kind"),
+            "positions": expected_ids,
+        }
+    _record_sync_failure(conn, now, message, detail)
+    if sync_state is not None:
+        sync_state["failed"] = True
+        sync_state["last_sync"] = result.get("kind")
+        sync_state.pop("signature", None)
+        sync_state.pop("instance", None)
+        sync_state.pop("at", None)
+
+
+def _call_engine_sync(engine, expected_ids: list[str]) -> dict:
+    if hasattr(engine, "sync_report"):
+        try:
+            try:
+                return dict(engine.sync_report(expected_ids) or {})
+            except TypeError:
+                return dict(engine.sync_report() or {})
+        except Exception as exc:  # noqa: BLE001 - a broken client is a failed sync
+            LOGGER.warning("engine sync report failed: %s", exc)
+            return {"ok": False, "reply": "", "error": str(exc)}
+    # A legacy engine object only returns a generic boolean. That cannot prove
+    # which positions were accepted, so it is only enough for an empty window.
+    ok = bool(engine and engine.sync())
+    reply = "OK" if ok and not expected_ids else ""
+    return {"ok": ok, "reply": reply, "resolved": None, "failed": None}
+
+
 def sync_engine(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -2228,198 +3452,207 @@ def sync_engine(
     force: bool = False,
     sync_state: dict | None = None,
 ) -> bool:
-    """Refresh runtime symlinks, write the engine queue file and call ``vd_sync``."""
+    """Apply the prepared window to the engine and require a full ACK.
 
-    from .util import utcnow
+    Phase 1 (``QUEUE_LOCK``) takes the snapshot, writes the engine file and
+    commits. The socket call runs without ``QUEUE_LOCK`` and without an open
+    SQLite write transaction, so a slow engine cannot block the callback, skip
+    or queue edits. Phase 3 re-acquires ``QUEUE_LOCK`` and revalidates the
+    revision, engine instance and prepared signature before applying anything;
+    a stale ACK is never applied.
+    """
+
+    from .util import atomic_write_text, utcnow
 
     now = now or utcnow()
-    removed = _drop_unplayable_positions(conn, settings)
-    signature = prepared_signature(conn)
-    if sync_state is not None and not force and not removed:
-        last_signature = sync_state.get("signature")
-        last_at = sync_state.get("at")
-        if (
-            not sync_state.get("failed")
-            and not db.get_setting(conn, "_engine_sync_error")
-            and signature == last_signature
-            and isinstance(last_at, datetime)
-            and 0 <= (now - last_at).total_seconds() < ENGINE_SYNC_MIN_INTERVAL
-        ):
-            # Nothing changed since the last confirmed queue. Treat the current
-            # state as applied so the UI does not wait forever for a command
-            # that was never needed.
-            current_revision = state_revision(conn)
-            sync_state["applied_revision"] = current_revision
-            db.set_setting(conn, "applied_revision", str(current_revision))
+    with SYNC_LOCK:
+        # -- Phase 1: snapshot and prepare, under the queue lock -------------
+        with QUEUE_LOCK:
+            removed = _drop_unplayable_positions(conn, settings)
+            instance = db.get_setting(conn, "_engine_instance") or ""
+            signature = prepared_signature(conn, instance)
+            if (
+                not force
+                and not removed
+                and not db.get_setting(conn, "_engine_sync_error")
+                and _prepared_links_present(conn, settings)
+            ):
+                confirmed = _confirmed_signature(conn, sync_state)
+                if confirmed is not None and confirmed == _normalized_signature(signature):
+                    # This exact prepared window is already confirmed. Do not
+                    # call set_queue again regardless of elapsed time.
+                    conn.commit()
+                    return True
+            lines = build_engine_lines(conn, settings)
+            expected_ids = [line.split("\t", 1)[0] for line in lines]
+            content = "\n".join(lines)
+            if content:
+                content += "\n"
+            diagnostic = source_diagnostic(conn, now)
+            source = diagnostic.get("source")
+            playable_source = bool(
+                source is not None
+                and diagnostic.get("reason") is None
+                and playlist_track_ids(conn, source.playlist_id)
+            )
+            if not lines and playable_source:
+                db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
+                db.log_event(
+                    conn,
+                    "error",
+                    "engine",
+                    "Пустая синхронизация при наличии источника отклонена",
+                    None,
+                )
+                if sync_state is not None:
+                    sync_state["failed"] = True
+                    sync_state.pop("signature", None)
+                    sync_state.pop("at", None)
+                conn.commit()
+                return False
+            try:
+                settings.ensure_directories()
+                atomic_write_text(settings.engine_queue_file, content)
+            except OSError:
+                db.log_event(
+                    conn, "error", "engine", "Не удалось записать файл очереди движка", None
+                )
+                if sync_state is not None:
+                    sync_state["failed"] = True
+                    sync_state.pop("signature", None)
+                    sync_state.pop("at", None)
+                conn.commit()
+                return False
+            revision = state_revision(conn)
+            # Flush before external I/O: no SQLite write transaction may span
+            # the socket call.
             conn.commit()
-            return True
-    lines = build_engine_lines(conn, settings)
-    expected_ids = [line.split("\t", 1)[0] for line in lines]
-    content = "\n".join(lines)
-    if content:
-        content += "\n"
-    diagnostic = source_diagnostic(conn, now)
-    source = diagnostic.get("source")
-    playable_source = bool(
-        source is not None
-        and diagnostic.get("reason") is None
-        and playlist_track_ids(conn, source.playlist_id)
-    )
-    if not lines and playable_source:
-        db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
-        db.log_event(
-            conn,
-            "error",
-            "engine",
-            "Пустая синхронизация при наличии источника отклонена",
-            None,
-        )
-        if sync_state is not None:
-            sync_state["failed"] = True
-            sync_state.pop("signature", None)
-            sync_state.pop("at", None)
-        conn.commit()
-        return False
-    try:
-        settings.ensure_directories()
-        from .util import atomic_write_text
 
-        atomic_write_text(settings.engine_queue_file, content)
-    except OSError:
-        db.log_event(conn, "error", "engine", "Не удалось записать файл очереди движка", None)
-        if sync_state is not None:
-            sync_state["failed"] = True
-            sync_state.pop("signature", None)
-            sync_state.pop("at", None)
-        conn.commit()
-        return False
+        # -- Phase 2: engine I/O outside every queue lock --------------------
+        report = _call_engine_sync(engine, expected_ids)
+        result = _classify_sync(report, expected_ids)
 
-    revision = state_revision(conn)
-    if hasattr(engine, "sync_report"):
-        try:
-            report = engine.sync_report(expected_ids)
-        except TypeError:
-            report = engine.sync_report()
-    else:
-        engine_ok = bool(engine and engine.sync())
-        report = {
-            "ok": engine_ok,
-            "reply": "\n".join(
-                ["OK"] + [f"ok {identifier}" for identifier in expected_ids] + ["END"]
-            )
-            if engine_ok
-            else "",
-            "resolved": len(expected_ids) if engine_ok else None,
-            "failed": 0,
-        }
-
-    statuses: dict[str, str] | None = None
-    reply = str(report.get("reply") or "")
-    reply_lines = [line.strip() for line in reply.splitlines() if line.strip()]
-    header_ok = bool(report.get("ok")) and bool(reply_lines) and reply_lines[0].upper().startswith("OK")
-    ended = "END" in reply_lines
-    if header_ok and ended:
-        parsed: dict[str, str] = {}
-        malformed = False
-        for line in reply_lines[1:]:
-            if line == "END":
-                break
-            parts = line.split(maxsplit=1)
-            if len(parts) != 2 or parts[0] not in ("ok", "fail"):
-                malformed = True
-                break
-            parsed[parts[1]] = parts[0]
-        if not malformed and all(identifier in parsed for identifier in expected_ids):
-            statuses = parsed
-    if state_revision(conn) != revision:
-        # A newer state change superseded this sync; never apply stale confirmation.
-        db.log_event(
-            conn,
-            "info",
-            "engine",
-            "Устаревшее подтверждение синхронизации проигнорировано",
-            {"revision": revision, "current": state_revision(conn)},
-        )
-        conn.commit()
-        return False
-    ok_ids = {identifier for identifier, status in (statuses or {}).items() if status == "ok"}
-    fail_ids = {identifier for identifier, status in (statuses or {}).items() if status == "fail"}
-    ok = statuses is not None and (not expected_ids or bool(ok_ids))
-    if ok:
-        current = current_position(conn)
-        keep_ids = expected_ids + ([str(current["id"])] if current is not None else [])
-        _cleanup_stale_links(settings, keep_ids)
-        if sync_state is not None:
-            sync_state["signature"] = signature
-            sync_state["at"] = now
-            sync_state["failed"] = False
-            sync_state["applied_revision"] = revision
-        db.set_setting(conn, "applied_revision", str(revision))
-        if expected_ids:
-            placeholders = ",".join("?" for _ in expected_ids)
-            conn.execute(
-                f"UPDATE queue_positions SET state = 'pending' WHERE state = 'prepared' "
-                f"AND id NOT IN ({placeholders})",
+        # -- Phase 3: revalidate and apply, under the queue lock -------------
+        with QUEUE_LOCK:
+            current_instance = db.get_setting(conn, "_engine_instance") or ""
+            current_signature = prepared_signature(conn, current_instance)
+            current_revision = state_revision(conn)
+            if (
+                current_revision != revision
+                or current_instance != instance
+                or current_signature != signature
+            ):
+                db.log_event(
+                    conn,
+                    "info",
+                    "engine",
+                    "Устаревшее подтверждение синхронизации проигнорировано",
+                    {
+                        "revision": revision,
+                        "current": current_revision,
+                        "instance": instance,
+                        "current_instance": current_instance,
+                    },
+                )
+                if result.get("kind") != "full":
+                    # The failed ACK described exactly the window we still have;
+                    # do not let an old success mask it.
+                    if _persisted_signature_matches(
+                        conn, _normalized_signature(signature)
+                    ) or (
+                        sync_state is not None
+                        and _normalized_signature(sync_state.get("signature"))
+                        == _normalized_signature(signature)
+                    ):
+                        _record_sync_failure(
+                            conn,
+                            now,
+                            "Движок недоступен, очередь сохранена и будет "
+                            "синхронизирована позже",
+                            {"reason": "stale_ack", "positions": expected_ids},
+                        )
+                        if sync_state is not None:
+                            sync_state["failed"] = True
+                            sync_state.pop("signature", None)
+                            sync_state.pop("instance", None)
+                conn.commit()
+                return False
+            if result.get("kind") == "full":
+                _apply_full_confirmation(
+                    conn,
+                    settings,
+                    now,
+                    instance,
+                    signature,
+                    expected_ids,
+                    sync_state,
+                )
+                conn.commit()
+                return True
+            _apply_incomplete_confirmation(
+                conn,
+                now,
+                instance,
+                signature,
                 expected_ids,
+                result,
+                sync_state,
             )
-        else:
-            conn.execute("UPDATE queue_positions SET state = 'pending' WHERE state = 'prepared'")
-        if ok_ids:
-            placeholders = ",".join("?" for _ in ok_ids)
-            conn.execute(
-                f"UPDATE queue_positions SET state = 'prepared' WHERE id IN ({placeholders})",
-                list(ok_ids),
-            )
-        if fail_ids:
-            placeholders = ",".join("?" for _ in fail_ids)
-            conn.execute(
-                f"UPDATE queue_positions SET state = 'pending' WHERE id IN ({placeholders})",
-                list(fail_ids),
-            )
-            db.log_event(
-                conn,
-                "warning",
-                "engine",
-                "Движок не подготовил часть очереди",
-                {"failed": sorted(fail_ids), "positions": expected_ids},
-            )
-        db.delete_setting(conn, "_engine_sync_error")
-        db.set_setting(conn, "engine_last_error", "")
-        db.set_setting(conn, "_engine_start_synced", "1")
-        if db.get_setting(conn, "_sync_warned") == "1":
-            db.delete_setting(conn, "_sync_warned")
-            db.log_event(conn, "info", "engine", "Синхронизация очереди с движком восстановлена", None)
-    else:
-        conn.execute("UPDATE queue_positions SET state = 'pending' WHERE state = 'prepared'")
-        db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
-        if sync_state is not None:
-            sync_state["failed"] = True
-            sync_state.pop("signature", None)
-            sync_state.pop("at", None)
-        if fail_ids:
-            db.log_event(
-                conn,
-                "warning",
-                "engine",
-                "Движок не подготовил очередь",
-                {"failed": sorted(fail_ids), "positions": expected_ids},
-            )
-        if db.get_setting(conn, "_sync_warned") != "1":
-            db.set_setting(conn, "_sync_warned", "1")
-            db.log_event(
-                conn,
-                "warning",
-                "engine",
-                "Движок недоступен, очередь сохранена и будет синхронизирована позже",
-                None,
-            )
-    conn.commit()
-    return ok
+            conn.commit()
+            return False
 
 
 # ---------------------------------------------------------------------------
 # Track start callback
 # ---------------------------------------------------------------------------
+
+
+def _restore_position_from_correlation(
+    conn: sqlite3.Connection, correlation: dict
+) -> sqlite3.Row | None:
+    """Re-create the row of a position the engine itself accepted before it was
+    removed from the desired queue. Only a recorded engine-accepted position can
+    reach this path; an arbitrary callback still stays ``unknown``."""
+
+    identifier = str(correlation.get("position_id") or "")
+    track_id = str(correlation.get("track_id") or "")
+    if not identifier or not track_id:
+        return None
+    conn.execute(
+        "INSERT INTO queue_positions(id, track_id, source_kind, source_ref, manual, "
+        "seq, state, created_at, started_at, engine_ref) "
+        "VALUES(?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL) "
+        "ON CONFLICT(id) DO NOTHING",
+        (
+            identifier,
+            track_id,
+            str(correlation.get("source_kind") or "manual"),
+            correlation.get("source_ref") or None,
+            1 if correlation.get("manual") else 0,
+            int(correlation.get("seq") or 0),
+            correlation.get("prepared_at") or None,
+        ),
+    )
+    return conn.execute(
+        "SELECT * FROM queue_positions WHERE id = ?", (identifier,)
+    ).fetchone()
+
+
+def _snapshot_duration_for_start(
+    track: sqlite3.Row | None, correlation: dict | None
+) -> float | None:
+    if correlation is not None and (
+        track is None
+        or str(correlation.get("track_id") or "") == str(track["id"])
+    ):
+        value = correlation.get("duration")
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            pass
+    if track is not None and track["duration"] is not None:
+        return float(track["duration"])
+    return None
 
 
 @_locked
@@ -2430,30 +3663,85 @@ def handle_track_start(
     started_at: datetime,
     now: datetime,
 ) -> dict:
-    position = conn.execute(
-        "SELECT * FROM queue_positions WHERE id = ?", (position_id,)
-    ).fetchone()
-    if position is None:
+    current_instance = db.get_setting(conn, "_engine_instance") or ""
+    correlation = _load_correlations(conn).get(str(position_id))
+    if correlation is not None and _instance_mismatch(correlation, current_instance):
+        # A callback from a previous engine process must not change the current
+        # air state or create history. The engine lane reports retryable status
+        # for genuinely unknown positions; a known-but-old instance is rejected.
         db.log_event(
             conn,
             "warning",
             "engine",
-            "Движок сообщил о неизвестной позиции",
-            {"position_id": position_id},
+            "Устаревшее событие старого экземпляра движка отклонено",
+            {
+                "position_id": position_id,
+                "instance": correlation.get("instance"),
+                "current_instance": current_instance,
+            },
         )
         conn.commit()
-        return {"status": "unknown", "track_id": None}
+        return {"status": "stale", "track_id": correlation.get("track_id")}
 
     stamp = to_iso(started_at)
     previous = conn.execute("SELECT * FROM playback_state WHERE singleton = 1").fetchone()
     previous_started = parse_iso(previous["started_at"]) if previous is not None else None
-    if previous is not None and previous["position_id"] == position_id:
+    position = conn.execute(
+        "SELECT * FROM queue_positions WHERE id = ?", (position_id,)
+    ).fetchone()
+    recovered = False
+    if position is None:
+        # A replayed event for an instance that already produced history is a
+        # duplicate, never a new invented history row.
+        if conn.execute(
+            "SELECT 1 FROM history WHERE position_id = ? LIMIT 1", (position_id,)
+        ).fetchone():
+            conn.commit()
+            return {
+                "status": "duplicate",
+                "track_id": correlation.get("track_id") if correlation else None,
+            }
+        if correlation is None or not position_recoverable_by_correlation(
+            conn, position_id, now
+        ):
+            # Unknown stays retryable for the engine/API-internal lane; it does
+            # not invent a current track or a history row. This also rejects an
+            # expired/mismatched correlation instead of recovering stale state.
+            db.log_event(
+                conn,
+                "warning",
+                "engine",
+                "Движок сообщил о неизвестной позиции",
+                {"position_id": position_id},
+            )
+            conn.commit()
+            return {"status": "unknown", "track_id": None}
+        if previous_started is not None and started_at < previous_started:
+            return {"status": "stale", "track_id": correlation.get("track_id")}
+        position = _restore_position_from_correlation(conn, correlation)
+        if position is None:
+            db.log_event(
+                conn,
+                "warning",
+                "engine",
+                "Движок сообщил о неизвестной позиции",
+                {"position_id": position_id},
+            )
+            conn.commit()
+            return {"status": "unknown", "track_id": None}
+        recovered = True
+    else:
+        if previous is not None and previous["position_id"] == position_id:
+            if previous_started is not None and started_at < previous_started:
+                return {"status": "stale", "track_id": position["track_id"]}
+            return {"status": "duplicate", "track_id": position["track_id"]}
         if previous_started is not None and started_at < previous_started:
             return {"status": "stale", "track_id": position["track_id"]}
-        return {"status": "duplicate", "track_id": position["track_id"]}
-    if previous_started is not None and started_at < previous_started:
-        return {"status": "stale", "track_id": position["track_id"]}
     if position["state"] == "current":
+        return {"status": "duplicate", "track_id": position["track_id"]}
+    if conn.execute(
+        "SELECT 1 FROM history WHERE position_id = ? LIMIT 1", (position_id,)
+    ).fetchone():
         return {"status": "duplicate", "track_id": position["track_id"]}
 
     track = conn.execute("SELECT * FROM tracks WHERE id = ?", (position["track_id"],)).fetchone()
@@ -2471,9 +3759,9 @@ def handle_track_start(
         "UPDATE queue_positions SET state = 'current', started_at = ?, engine_ref = ? WHERE id = ?",
         (stamp, position_id, position_id),
     )
-    title = track["title"] if track else None
-    artist = track["artist"] if track else None
-    album = track["album"] if track else None
+    title = track["title"] if track else (correlation or {}).get("title")
+    artist = track["artist"] if track else (correlation or {}).get("artist")
+    album = track["album"] if track else (correlation or {}).get("album")
     conn.execute(
         "INSERT INTO history(track_id, position_id, started_at, ended_at, source_kind, source_ref, "
         "title, artist, album) VALUES(?, ?, ?, NULL, ?, ?, ?, ?, ?)",
@@ -2489,11 +3777,9 @@ def handle_track_start(
         ),
     )
     bump_history_revision(conn)
-    snapshot_duration = (
-        float(track["duration"])
-        if track is not None and track["duration"] is not None
-        else None
-    )
+    # The running instance keeps the duration of the concrete audio version it
+    # was prepared with. A catalog replacement afterward must not rewrite it.
+    snapshot_duration = _snapshot_duration_for_start(track, correlation)
     conn.execute(
         "INSERT INTO playback_state(singleton, position_id, track_id, started_at, source_kind, "
         "source_ref, updated_at, duration) VALUES(1, ?, ?, ?, ?, ?, ?, ?) "
@@ -2517,26 +3803,67 @@ def handle_track_start(
     )
     if not position["manual"]:
         cycle_key = key_of(position["source_ref"])
+        cycle = _ref_cycle(position["source_ref"])
         cycle_state = db.get_json_setting(conn, _cycle_setting_key(cycle_key), None)
-        if cycle_state and cycle_state.get("started"):
+        if isinstance(cycle_state, dict) and cycle_state.get("cycle"):
+            has_plan = any(
+                int(plan.get("cycle") or 0) == cycle
+                for plan in _plan_list(cycle_state)
+            )
+            if cycle and has_plan:
+                # The planned next pass has really started: it becomes the
+                # actual pass. Anything still unplayed from the old pass now
+                # belongs to this pass (no replay of the old remainder first).
+                _finalize_plan_state(
+                    conn,
+                    cycle_state,
+                    cycle,
+                    started_track_id=str(position["track_id"]),
+                )
+            elif cycle and cycle == int(cycle_state.get("cycle") or 0):
+                cycle_state["started"] = True
+                started_ids = [str(item) for item in cycle_state.get("started_ids") or []]
+                if str(position["track_id"]) not in started_ids:
+                    started_ids.append(str(position["track_id"]))
+                cycle_state["started_ids"] = started_ids
+            elif cycle and cycle > int(cycle_state.get("cycle") or 0):
+                # Defensive: an engine start proves a newer pass even if the
+                # planning state was lost. Never slide the boundary backwards.
+                cycle_state["cycle"] = cycle
+                cycle_state["started"] = True
+                cycle_state["started_ids"] = [str(position["track_id"])]
+                _set_plan_list(
+                    cycle_state,
+                    [
+                        plan
+                        for plan in _plan_list(cycle_state)
+                        if int(plan.get("cycle") or 0) > cycle
+                    ],
+                )
             cycle_state["repeat_target_id"] = str(position["track_id"])
             if cycle_state.get("repeat_one"):
                 target = str(position["track_id"])
+                remaining = cycle_state.get("remaining")
                 cycle_state["remaining"] = [
-                    item for item in cycle_state.get("remaining") or [] if item != target
+                    item for item in (remaining if remaining is not None else []) if item != target
                 ]
+                saved = cycle_state.get("repeat_saved_remaining")
                 cycle_state["repeat_saved_remaining"] = [
-                    item
-                    for item in cycle_state.get("repeat_saved_remaining") or []
-                    if item != target
+                    item for item in (saved if saved is not None else []) if item != target
                 ]
             db.set_json_setting(conn, _cycle_setting_key(cycle_key), cycle_state)
 
     override_id = parse_override_id(position["source_ref"])
-    if override_id:
-        row = conn.execute("SELECT scope FROM overrides WHERE id = ?", (override_id,)).fetchone()
-        if row is not None and row["scope"] == "one_track":
-            conn.execute("UPDATE overrides SET active = 0 WHERE id = ?", (override_id,))
+    previous_override = (
+        parse_override_id(previous["source_ref"]) if previous is not None else None
+    )
+    if previous_override and previous_override != override_id:
+        # The temporary one-track override instance has factually ended. Only
+        # now does the active override stop owning the station.
+        conn.execute(
+            "UPDATE overrides SET active = 0 WHERE id = ? AND scope = 'one_track'",
+            (previous_override,),
+        )
     item_id = parse_item_id(position["source_ref"])
     if item_id and position["source_kind"] in ("rotation", "schedule", "override"):
         played = _played(conn, item_id) + 1
@@ -2545,12 +3872,11 @@ def handle_track_start(
         item = conn.execute(
             "SELECT track_count FROM rotation_items WHERE id = ?", (item_id,)
         ).fetchone()
-        if (
-            str(rotation["mode"] or "sequential") == "by_count"
-            and item is not None
-            and played >= max(1, int(item["track_count"] or 1))
-        ):
-            _advance_rotation(conn, rotation, item_id)
+        if str(rotation["mode"] or "sequential") == "by_count":
+            if item is not None and played >= max(1, int(item["track_count"] or 1)):
+                # Quantitative rotation advances only at the real quota
+                # boundary. Exhaustion of a tiny internal pass is not a boundary.
+                _advance_rotation(conn, rotation, item_id)
         elif not _current_source_has_future(conn, key_of(position["source_ref"])) and (
             _cycle_is_exhausted(conn, key_of(position["source_ref"]))
         ):
@@ -2562,6 +3888,15 @@ def handle_track_start(
         # The prepared head actually started: commit the source and fill the
         # queue from it without rebuilding away the prepared positions.
         commit_pending_source_state(conn, settings, now, fill=True)
+    _drop_correlation(conn, position_id, now)
+    if recovered:
+        db.log_event(
+            conn,
+            "info",
+            "engine",
+            "Позднее событие движка согласовано с подготовленной позицией",
+            {"position_id": position_id},
+        )
     bump_queue_revision(conn)
     bump_state_revision(conn)
     conn.commit()
@@ -2576,6 +3911,133 @@ def handle_track_start(
 # ---------------------------------------------------------------------------
 # Snapshots
 # ---------------------------------------------------------------------------
+
+
+def _playlist_id_for_key(conn: sqlite3.Connection, key: str) -> str | None:
+    if not key:
+        return None
+    if key == SYSTEM_PLAYLIST_ID:
+        return SYSTEM_PLAYLIST_ID
+    parts = key.split(":")
+    if "playlist" in parts:
+        index = parts.index("playlist")
+        if index + 1 < len(parts):
+            return parts[index + 1]
+    if "item" in parts:
+        index = parts.index("item")
+        if index + 1 < len(parts):
+            row = conn.execute(
+                "SELECT playlist_id FROM rotation_items WHERE id = ?",
+                (parts[index + 1],),
+            ).fetchone()
+            if row is not None and row["playlist_id"]:
+                return str(row["playlist_id"])
+    return None
+
+
+def _remainder_key(conn: sqlite3.Connection) -> str | None:
+    """Read-only key of the actual pass, never resolving/mutating the source."""
+
+    playback = conn.execute(
+        "SELECT source_ref FROM playback_state WHERE singleton = 1 AND track_id IS NOT NULL"
+    ).fetchone()
+    if playback is not None and playback["source_ref"]:
+        ref = str(playback["source_ref"])
+        if parse_override_id(ref) or key_of(ref).startswith("manual:"):
+            return key_of(ref)
+        return key_of(ref)
+    if playback_mode(conn) == "playlist":
+        selected, _fallback = effective_selected_playlist(conn)
+        return SYSTEM_PLAYLIST_ID if selected == SYSTEM_PLAYLIST_ID else f"playlist:{selected}"
+    return None
+
+
+def pass_remainder(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    key: str | None = None,
+    include_items: bool = True,
+    offset: int = 0,
+    limit: int | None = None,
+) -> dict:
+    """Read-only projection of the actual pass remainder (STABILITY-05 §8.4).
+
+    Never shuffles, never opens a new pass and never consumes entropy. Excludes
+    positions already visible in the queue, manual inserts and the planned next
+    pass. ``repeat_one`` is reported separately so the UI does not present the
+    ordinary remainder as unconditionally next on air.
+    """
+
+    key = key or _remainder_key(conn)
+    payload = {
+        "source_key": key,
+        "cycle": 0,
+        "repeat_one": False,
+        "total": 0,
+        "items": [],
+    }
+    if not key:
+        return payload
+    state = db.get_json_setting(conn, _cycle_setting_key(key), None)
+    if not isinstance(state, dict) or not state.get("cycle"):
+        return payload
+    cycle = int(state.get("cycle") or 0)
+    repeat_one = bool(state.get("repeat_one"))
+    if repeat_one:
+        saved = state.get("repeat_saved_remaining")
+        if saved is None:
+            saved = state.get("remaining")
+        values = [str(item) for item in (saved if saved is not None else [])]
+    else:
+        values = [str(item) for item in state.get("remaining") or []]
+    started = {str(item) for item in state.get("started_ids") or []}
+    playback = conn.execute(
+        "SELECT track_id FROM playback_state WHERE singleton = 1 AND track_id IS NOT NULL"
+    ).fetchone()
+    current_track = str(playback["track_id"]) if playback is not None else ""
+    visible = {
+        str(row["track_id"])
+        for row in future_positions(conn)
+        if not row["manual"]
+        and key_of(row["source_ref"]) == key
+        and _ref_cycle(row["source_ref"]) == cycle
+    }
+    excluded = excluded_tracks_for_ref(conn, f"{key}:cycle:{cycle}")
+    playlist_id = _playlist_id_for_key(conn, key)
+    valid = set(playlist_track_ids(conn, playlist_id)) if playlist_id else set()
+    ordered: list[str] = []
+    for track_id in values:
+        if track_id in ordered or track_id in visible or track_id in excluded:
+            continue
+        if track_id in started:
+            continue
+        if current_track and track_id == current_track:
+            # Legacy states may lack started_ids. The running instance is never
+            # part of the unplayed remainder, regardless of the stored list.
+            continue
+        if valid and track_id not in valid:
+            continue
+        ordered.append(track_id)
+    payload["cycle"] = cycle
+    payload["repeat_one"] = repeat_one
+    payload["total"] = len(ordered)
+    if not include_items:
+        return payload
+    start = max(0, int(offset or 0))
+    selected = ordered[start:]
+    if limit is not None:
+        selected = selected[: max(0, int(limit))]
+    items = []
+    for track_id in selected:
+        track = conn.execute(
+            "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+        ).fetchone()
+        if track is None:
+            continue
+        items.append({"track_id": track_id, "track": track_payload(track, settings)})
+    payload["items"] = items
+    return payload
 
 
 def queue_snapshot(conn: sqlite3.Connection, settings: Settings, now: datetime) -> dict:
@@ -2594,13 +4056,22 @@ def queue_snapshot(conn: sqlite3.Connection, settings: Settings, now: datetime) 
                 else float(track["duration"] or 0.0)
             )
             remaining_current = max(0.0, duration - elapsed) if duration else 0.0
+            current_track = track_payload(track, settings)
+            if duration:
+                # "Now" is this running instance, not the current catalog row.
+                current_track["duration"] = round(duration, 3)
             current = {
                 "id": state["position_id"],
                 "position_id": state["position_id"],
-                "track": track_payload(track, settings),
+                "track": current_track,
                 "source": source_payload(conn, state["source_kind"], state["source_ref"]),
                 "started_at": state["started_at"],
                 "elapsed": round(elapsed, 1),
+                # The instance snapshot, not the live catalog duration: a
+                # replaced 5-minute file that now reports 2 minutes must not
+                # make the running instance look finished.
+                "duration": round(duration, 1) if duration else 0.0,
+                "remaining": round(remaining_current, 1),
             }
     items = []
     offset = remaining_current
@@ -2623,11 +4094,13 @@ def queue_snapshot(conn: sqlite3.Connection, settings: Settings, now: datetime) 
             }
         )
         offset += float(track["duration"] or 0.0)
+    remainder = pass_remainder(conn, settings, include_items=True, limit=50)
     return {
         "current": current,
         "items": items,
         "depth": db.get_int_setting(conn, "queue_depth", 6),
         "state_revision": state_revision(conn),
+        "remainder": remainder,
     }
 
 

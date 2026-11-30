@@ -1,5 +1,6 @@
 import type {
   AddTracksResult,
+  AnuCheckResult,
   ApplicationState,
   BulkDeleteResult,
   ConflictInfo,
@@ -25,6 +26,8 @@ import type {
   NowPlaying,
   NowStation,
   NowTrack,
+  PassRemainder,
+  PassRemainderItem,
   PendingMatch,
   PendingUpload,
   Playlist,
@@ -33,6 +36,12 @@ import type {
   QueueItem,
   QueueSnapshot,
   RadioLink,
+  RandomnessLastError,
+  RandomnessLastUsed,
+  RandomnessQuota,
+  RandomnessSourceStatus,
+  RandomnessState,
+  RandomnessStatus,
   RemoveTrackResult,
   ReplaceBatchItem,
   ReplaceBatchResult,
@@ -46,6 +55,7 @@ import type {
   ScheduleRuleInput,
   ServiceInfo,
   Settings,
+  StationRuntimeStatus,
   StationState,
   StationStatus,
   StorageInfo,
@@ -448,6 +458,43 @@ export function normalizeStationState(raw: unknown): StationState {
   };
 }
 
+function normalizeAudioReality(value: unknown): boolean | null {
+  if (value === true || value === 1 || value === '1') return true;
+  if (value === false || value === 0 || value === '0') return false;
+  return null;
+}
+
+/** Фактическое состояние движка для админского обзора (STABILITY-05 §6.1). */
+export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatus {
+  const data = requireObject(raw, 'статус станции');
+  const state = normalizeStatus(data.state ?? data.status);
+  const normalizedState: StationStatus = state === 'unknown' ? 'unknown' : state;
+  return {
+    state: normalizedState,
+    status: normalizedState,
+    label: asString(data.label, normalizedState),
+    reason: asStringOrNull(data.reason),
+    desired: data.desired === 'stopped' ? 'stopped' : 'playing',
+    unitActive: asBoolean(data.unit_active),
+    unitState: asStringOrNull(data.unit_state),
+    mountPresent: asBoolean(data.mount_present),
+    statsAvailable: asBoolean(data.stats_available),
+    listeners: asNumber(data.listeners),
+    bitrate: asNumber(data.bitrate),
+    hasCurrent: asBoolean(data.has_current),
+    currentDuration: asNumber(data.current_duration),
+    sourceHasTracks: asBoolean(data.source_has_tracks),
+    futureCount: Math.max(0, Math.trunc(asNumber(data.future_count) ?? 0)),
+    audioReality: normalizeAudioReality(data.audio_reality),
+    recoveryPending: asBoolean(data.recovery_pending),
+    recoveryBlocked: asBoolean(data.recovery_blocked),
+    since: asStringOrNull(data.since),
+    lastStart: asStringOrNull(data.last_start),
+    lastError: asStringOrNull(data.last_error),
+    queue: isObject(data.queue) ? normalizeQueueSnapshot(data.queue) : null,
+  };
+}
+
 function normalizeNowStation(raw: unknown): NowStation {
   const station = requireObject(raw, 'станция в now-playing');
   const status = normalizeStatus(station.status);
@@ -516,6 +563,7 @@ export function normalizeNowPlaying(raw: unknown): NowPlaying {
     statsAvailable: asBoolean(data.stats_available),
     queueRevision: asNumber(data.queue_revision),
     historyRevision: asNumber(data.history_revision),
+    serverTime: asStringOrNull(data.server_time),
   };
 }
 
@@ -991,6 +1039,35 @@ function normalizeQueueItem(raw: unknown): QueueItem {
   };
 }
 
+function normalizePassRemainderItem(raw: unknown): PassRemainderItem | null {
+  if (!isObject(raw)) return null;
+  const track = normalizeTrack(isObject(raw.track) ? raw.track : raw);
+  if (!track) return null;
+  return { trackId: asString(raw.track_id) || track.id, track };
+}
+
+/**
+ * Read-only projection of the actual pass remainder. Accepts both the
+ * dedicated paginated endpoint ({total, offset, limit, items}) and the first
+ * page embedded in the queue snapshot.
+ */
+export function normalizePassRemainder(raw: unknown): PassRemainder {
+  const data = requireObject(raw, 'остаток прохода');
+  const items = (Array.isArray(data.items) ? data.items : [])
+    .map(normalizePassRemainderItem)
+    .filter((item): item is PassRemainderItem => item !== null);
+  const limit = asNumber(data.limit);
+  return {
+    sourceKey: asStringOrNull(data.source_key ?? data.sourceKey),
+    cycle: Math.max(0, Math.trunc(asNumber(data.cycle) ?? 0)),
+    repeatOne: asBoolean(data.repeat_one ?? data.repeatOne),
+    total: Math.max(0, Math.trunc(asNumber(data.total) ?? items.length)),
+    offset: Math.max(0, Math.trunc(asNumber(data.offset) ?? 0)),
+    limit: limit === null ? null : Math.max(0, Math.trunc(limit)),
+    items,
+  };
+}
+
 export function normalizeQueueSnapshot(raw: unknown): QueueSnapshot {
   const data = requireObject(raw, 'очередь');
   const itemsRaw = requireArray(data.items, 'items очереди');
@@ -1007,6 +1084,7 @@ export function normalizeQueueSnapshot(raw: unknown): QueueSnapshot {
     appliedRevision: asNumber(data.applied_revision),
     shuffled: asNumber(data.shuffled),
     removed: asNumber(data.removed),
+    remainder: isObject(data.remainder) ? normalizePassRemainder(data.remainder) : null,
   };
 }
 
@@ -1094,6 +1172,106 @@ export function normalizeStorage(raw: unknown): StorageInfo {
     freeBytes: requireNumber(data.free_bytes, 'free_bytes хранилища'),
     totalBytes: requireNumber(data.total_bytes, 'total_bytes хранилища'),
     limitGb: asNumber(data.limit_gb) ?? 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Квантовое перемешивание: подключение ANU                            */
+/* ------------------------------------------------------------------ */
+
+const RANDOMNESS_STATES: readonly RandomnessState[] = [
+  'not_configured',
+  'unknown',
+  'connected',
+  'auth_error',
+  'rate_limited',
+  'error',
+  'quota_exhausted',
+];
+
+function normalizeRandomnessQuota(raw: unknown): RandomnessQuota | null {
+  if (!isObject(raw)) return null;
+  return {
+    provider: asStringOrNull(raw.provider),
+    limit: asNumber(raw.limit) ?? 0,
+    used: asNumber(raw.used) ?? 0,
+    remaining: asNumber(raw.remaining) ?? 0,
+    month: asString(raw.month),
+    persisted: asBoolean(raw.persisted),
+  };
+}
+
+function normalizeRandomnessSource(raw: unknown, what: string): RandomnessSourceStatus {
+  const data = requireObject(raw, what);
+  const configured = asBoolean(data.configured);
+  const stateRaw = asString(data.state);
+  const state = RANDOMNESS_STATES.includes(stateRaw as RandomnessState)
+    ? (stateRaw as RandomnessState)
+    : configured
+      ? 'unknown'
+      : 'not_configured';
+  return {
+    configured,
+    state,
+    bufferedBytes: asNumber(data.buffered_bytes) ?? 0,
+    lastError: asStringOrNull(data.last_error),
+    lastErrorAt: asStringOrNull(data.last_error_at),
+    lastFallback: asStringOrNull(data.last_fallback),
+    lastFallbackAt: asStringOrNull(data.last_fallback_at),
+    lastSuccessAt: asStringOrNull(data.last_success_at),
+    lastUsedAt: asStringOrNull(data.last_used_at),
+  };
+}
+
+function normalizeLastUsed(raw: unknown): RandomnessLastUsed {
+  if (!isObject(raw)) return { source: null, at: null };
+  const source = asString(raw.source);
+  return {
+    source: source === 'anu' || source === 'lfdr' || source === 'local' ? source : null,
+    at: asStringOrNull(raw.at),
+  };
+}
+
+function normalizeLastError(raw: unknown): RandomnessLastError {
+  if (!isObject(raw)) return { source: null, category: null, at: null };
+  return {
+    source: asStringOrNull(raw.source),
+    category: asStringOrNull(raw.category),
+    at: asStringOrNull(raw.at),
+  };
+}
+
+/**
+ * Безопасный разбор GET /api/admin/settings/qrng. Сохранённый ключ никогда
+ * не приходит с сервера, поэтому здесь нет и не должно быть поля с секретом.
+ */
+export function normalizeRandomnessStatus(raw: unknown): RandomnessStatus {
+  const data = requireObject(raw, 'состояние квантового перемешивания');
+  const sources = requireObject(data.sources, 'источники случайности');
+  const activeRaw = asString(data.active_source);
+  const activeSource =
+    activeRaw === 'anu' || activeRaw === 'lfdr' ? (activeRaw as 'anu' | 'lfdr') : null;
+  return {
+    sources: {
+      anu: normalizeRandomnessSource(sources.anu, 'состояние ANU'),
+      lfdr: normalizeRandomnessSource(sources.lfdr, 'состояние LfDR'),
+    },
+    lastUsed: normalizeLastUsed(data.last_used),
+    lastError: normalizeLastError(data.last_error),
+    activeSource,
+    quota: normalizeRandomnessQuota(data.quota),
+  };
+}
+
+/** Ответ проверки ключа ANU; вложенный status описывает сохранённое подключение. */
+export function normalizeAnuCheckResult(raw: unknown): AnuCheckResult {
+  const data = requireObject(raw, 'результат проверки ключа ANU');
+  return {
+    ok: asBoolean(data.ok),
+    category: asStringOrNull(data.category),
+    cached: asBoolean(data.cached),
+    retryable: asBoolean(data.retryable),
+    status: normalizeRandomnessStatus(data.status),
   };
 }
 
@@ -1767,6 +1945,13 @@ async function queueClearManual(): Promise<QueueSnapshot> {
   );
 }
 
+/** Read-only pass remainder page; never triggers shuffle or a new pass. */
+async function queueRemainder(offset = 0, limit = 50): Promise<PassRemainder> {
+  return normalizePassRemainder(
+    await request<unknown>('/api/admin/queue/remainder', { query: { offset, limit } }),
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Станция                                                             */
 /* ------------------------------------------------------------------ */
@@ -1777,6 +1962,10 @@ async function stationAction(action: 'start' | 'stop' | 'restart' | 'skip'): Pro
 
 async function stationStateGet(): Promise<StationState> {
   return normalizeStationState(await request<unknown>('/api/admin/station/state'));
+}
+
+async function stationStatusGet(): Promise<StationRuntimeStatus> {
+  return normalizeStationRuntimeStatus(await request<unknown>('/api/admin/station/status'));
 }
 
 async function stationModeSet(
@@ -1828,6 +2017,40 @@ async function settingsSave(patch: Record<string, unknown>): Promise<Settings> {
 
 async function storageGet(): Promise<StorageInfo> {
   return normalizeStorage(await request<unknown>('/api/admin/storage'));
+}
+
+async function randomnessGet(): Promise<RandomnessStatus> {
+  return normalizeRandomnessStatus(await request<unknown>('/api/admin/settings/qrng'));
+}
+
+/** Проверка черновика (непустой ключ) или сохранённого ключа (пустая строка). */
+async function randomnessCheck(apiKey: string): Promise<AnuCheckResult> {
+  return normalizeAnuCheckResult(
+    await request<unknown>('/api/admin/settings/anu/check', {
+      method: 'POST',
+      body: { api_key: apiKey },
+    }),
+  );
+}
+
+function randomnessEnvelope(raw: unknown): RandomnessStatus {
+  const data = requireObject(raw, 'статус подключения ANU');
+  return normalizeRandomnessStatus(data.status);
+}
+
+async function randomnessSave(apiKey: string): Promise<RandomnessStatus> {
+  return randomnessEnvelope(
+    await request<unknown>('/api/admin/settings/anu', {
+      method: 'PUT',
+      body: { api_key: apiKey },
+    }),
+  );
+}
+
+async function randomnessDelete(): Promise<RandomnessStatus> {
+  return randomnessEnvelope(
+    await request<unknown>('/api/admin/settings/anu', { method: 'DELETE' }),
+  );
 }
 
 async function servicesGet(): Promise<ServiceInfo[]> {
@@ -1922,6 +2145,7 @@ export const api = {
       remove: queueRemove,
       shuffle: queueShuffle,
       clearManual: queueClearManual,
+      remainder: queueRemainder,
     },
     station: {
       start: () => stationAction('start'),
@@ -1931,6 +2155,7 @@ export const api = {
       setOverride,
       clearOverride,
       state: stationStateGet,
+      status: stationStatusGet,
       setMode: stationModeSet,
     },
     settings: {
@@ -1941,5 +2166,11 @@ export const api = {
     services: servicesGet,
     links: linksGet,
     history: adminHistory,
+    randomness: {
+      get: randomnessGet,
+      check: randomnessCheck,
+      save: randomnessSave,
+      remove: randomnessDelete,
+    },
   },
 };

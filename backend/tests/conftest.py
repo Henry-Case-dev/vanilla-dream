@@ -168,7 +168,14 @@ def env(settings, clock):
     engine = FakeEngine()
     icecast = FakeIcecast()
     runner = FakeRunner()
-    station = StationController(settings, clock, engine=engine, icecast=icecast, runner=runner)
+    station = StationController(
+        settings,
+        clock,
+        engine=engine,
+        icecast=icecast,
+        runner=runner,
+        audio_probe=lambda *_: None,
+    )
     app = create_app(
         settings=settings, clock=clock, station=station, engine=engine, icecast=icecast
     )

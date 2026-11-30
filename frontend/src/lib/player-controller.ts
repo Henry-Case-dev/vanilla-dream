@@ -69,6 +69,13 @@ export interface PlaybackControllerOptions {
 export const RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000, 30000] as const;
 export const BUFFER_GRACE_MS = 10_000;
 export const SLOW_CHECK_MS = 30_000;
+/**
+ * Сколько ждём конкретную попытку подключения, прежде чем считать её
+ * зависшей. `play()` может остаться незавершённым навсегда, не прислав ни
+ * `playing`, ни `waiting`, ни `error`; без этого таймаута состояние навсегда
+ * застряло бы в `connecting`.
+ */
+export const CONNECT_WATCHDOG_MS = 9_000;
 export const BLOCKED_MESSAGE =
   'Браузер остановил воспроизведение. Нажмите Play, чтобы продолжить';
 const CONNECTION_ERROR =
@@ -98,6 +105,7 @@ export class PlaybackController {
   private retryTimer: number | null = null;
   private slowTimer: number | null = null;
   private tickTimer: number | null = null;
+  private watchdogTimer: number | null = null;
   private attemptId = 0;
   private retryIndex = 0;
   private lastProgressAt = 0;
@@ -154,6 +162,7 @@ export class PlaybackController {
     this.attemptId += 1;
     this.clearRetry();
     this.clearSlow();
+    this.clearWatchdog();
     if (this.tickTimer !== null) {
       this.cancelInterval(this.tickTimer);
       this.tickTimer = null;
@@ -174,10 +183,44 @@ export class PlaybackController {
     }
   }
 
+  private clearWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      this.cancelTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  /** Таймаут именно этой попытки; чужие/устаревшие срабатывания отбрасываются. */
+  private armWatchdog(id: number): void {
+    this.clearWatchdog();
+    this.watchdogTimer = this.scheduleTimeout(() => {
+      this.watchdogTimer = null;
+      this.handleWatchdog(id);
+    }, CONNECT_WATCHDOG_MS);
+  }
+
+  private handleWatchdog(id: number): void {
+    if (id !== this.attemptId) return;
+    if (this.snapshot.intent === 'idle' || this.snapshot.state === 'blocked') return;
+    // Здоровый поток (playing/buffering) охраняется отдельной проверкой прогресса.
+    if (this.snapshot.state !== 'connecting' && this.snapshot.state !== 'reconnecting') return;
+    // Попытка не дала ни playing, ни прогресса, ни ошибки — выводим её из игры
+    // и повторяем по обычной возрастающей паузе.
+    this.attemptId += 1;
+    const exhausted = this.retryIndex >= RETRY_DELAYS.length;
+    this.emit({
+      intent: this.snapshot.intent === 'playing' ? 'reconnecting' : this.snapshot.intent,
+      state: exhausted ? 'unavailable' : 'reconnecting',
+      error: exhausted ? CONNECTION_ERROR : 'Соединение с потоком прервано. Переподключаемся…',
+    });
+    this.scheduleRetry();
+  }
+
   /** Явный Play: всегда создаёт соединение, если элемент не играет. */
   play(): void {
     this.clearRetry();
     this.clearSlow();
+    this.clearWatchdog();
     this.retryIndex = 0;
     if (!this.stationAllowsPlay()) {
       this.emit({
@@ -200,6 +243,7 @@ export class PlaybackController {
   reconnect(): void {
     this.retryIndex = 0;
     this.clearRetry();
+    this.clearWatchdog();
     this.emit({ intent: 'wants', state: 'connecting', error: null, attempts: 0 });
     if (!this.stationAllowsPlay()) {
       this.emit({ state: 'station_off' });
@@ -217,6 +261,7 @@ export class PlaybackController {
     this.attemptId += 1;
     this.clearRetry();
     this.clearSlow();
+    this.clearWatchdog();
     this.retryIndex = 0;
     this.intentional();
     this.adapter.pause();
@@ -234,6 +279,7 @@ export class PlaybackController {
       this.attemptId += 1;
       this.clearRetry();
       this.clearSlow();
+      this.clearWatchdog();
       this.intentional();
       this.adapter.pause();
       this.emit({
@@ -269,6 +315,7 @@ export class PlaybackController {
     const intent = this.snapshot.intent;
     if (intent === 'idle' || this.snapshot.state === 'blocked') return;
     if (!this.stationAllowsPlay()) {
+      this.clearWatchdog();
       this.emit({ state: 'station_off' });
       return;
     }
@@ -297,8 +344,22 @@ export class PlaybackController {
       case 'timeupdate': {
         const time = this.adapter.currentTime();
         if (Math.abs(time - this.lastCurrentTime) > 0.05) {
+          // currentTime > 0 и рост относительно прошлого значения означают
+          // реальное продвижение, а не начальное событие на позиции 0.
+          const advanced = time > 0 && time > this.lastCurrentTime;
           this.lastCurrentTime = time;
           this.lastProgressAt = this.now();
+          if (advanced) {
+            // Реальный прогресс доказывает, что поток жив, даже если браузер
+            // не прислал `playing`: снимаем watchdog и фиксируем звучание.
+            this.clearWatchdog();
+            if (
+              this.snapshot.intent !== 'idle' &&
+              (this.snapshot.state === 'connecting' || this.snapshot.state === 'reconnecting')
+            ) {
+              this.markPlaying();
+            }
+          }
         }
         return;
       }
@@ -340,6 +401,7 @@ export class PlaybackController {
   private markPlaying(): void {
     this.clearRetry();
     this.clearSlow();
+    this.clearWatchdog();
     this.retryIndex = 0;
     this.lastProgressAt = this.now();
     this.lastCurrentTime = this.adapter.currentTime();
@@ -348,6 +410,7 @@ export class PlaybackController {
 
   private fail(message: string): void {
     if (this.snapshot.intent === 'idle' || this.snapshot.state === 'blocked') return;
+    this.clearWatchdog();
     this.emit({
       intent: this.snapshot.intent === 'playing' ? 'reconnecting' : this.snapshot.intent,
       state: 'reconnecting',
@@ -358,6 +421,7 @@ export class PlaybackController {
 
   private reconnectNow(): void {
     this.clearRetry();
+    this.clearWatchdog();
     this.attemptId += 1;
     this.emit({ intent: 'reconnecting', state: 'reconnecting', error: null });
     this.connect(true);
@@ -366,6 +430,7 @@ export class PlaybackController {
   private scheduleRetry(delay?: number): void {
     if (this.retryTimer !== null) return;
     if (this.snapshot.intent === 'idle' || this.snapshot.state === 'blocked') return;
+    this.clearWatchdog();
     if (!this.stationAllowsPlay()) {
       this.emit({ state: 'station_off' });
       this.scheduleSlowCheck();
@@ -403,6 +468,7 @@ export class PlaybackController {
   }
 
   private connect(cacheBust: boolean): void {
+    this.clearWatchdog();
     const station = this.getStation();
     if (!station.streamUrl || station.desired !== 'playing') return;
     const id = ++this.attemptId;
@@ -418,6 +484,9 @@ export class PlaybackController {
       state: attemptState,
       error: attemptState === 'reconnecting' ? this.snapshot.error : null,
     });
+    // Охраняем именно эту попытку: если play() зависнет без событий,
+    // handleWatchdog завершит её и запустит обычный backoff.
+    this.armWatchdog(id);
     this.adapter
       .play()
       .then(() => {
@@ -432,6 +501,7 @@ export class PlaybackController {
       .catch((caught: unknown) => {
         if (id !== this.attemptId) return;
         if (this.snapshot.intent === 'idle') return;
+        this.clearWatchdog();
         if (isNotAllowed(caught)) {
           this.clearRetry();
           this.emit({ state: 'blocked', error: BLOCKED_MESSAGE });

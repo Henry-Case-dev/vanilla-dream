@@ -3,11 +3,13 @@ import {
   PayloadError,
   normalizeAddTracksResult,
   normalizeLinks,
+  normalizePassRemainder,
   normalizePlaylist,
   normalizePlaylistDetail,
   normalizeQueueSnapshot,
   normalizeServices,
   normalizeSettings,
+  normalizeStationRuntimeStatus,
   normalizeStorage,
   normalizeTrackIds,
 } from '../../src/lib/api';
@@ -195,6 +197,93 @@ describe('queue normalizer', () => {
     expect(() =>
       normalizeQueueSnapshot({ current: { track: trackPayload }, items: [], depth: 6 }),
     ).toThrow(PayloadError);
+  });
+});
+
+describe('pass remainder normalizer', () => {
+  it('keeps the read-only remainder shape from the dedicated page', () => {
+    const remainder = normalizePassRemainder({
+      source_key: 'playlist:p1',
+      cycle: 3,
+      repeat_one: true,
+      total: 70,
+      offset: 40,
+      limit: 40,
+      items: [{ track_id: 't41', track: { ...trackPayload, id: 't41' } }],
+    });
+    expect(remainder.sourceKey).toBe('playlist:p1');
+    expect(remainder.cycle).toBe(3);
+    expect(remainder.repeatOne).toBe(true);
+    expect(remainder.total).toBe(70);
+    expect(remainder.offset).toBe(40);
+    expect(remainder.limit).toBe(40);
+    expect(remainder.items.map((item) => item.trackId)).toEqual(['t41']);
+  });
+
+  it('accepts the first page embedded in the queue snapshot', () => {
+    const snapshot = normalizeQueueSnapshot({
+      current: null,
+      items: [],
+      depth: 6,
+      remainder: {
+        total: 2,
+        repeat_one: false,
+        items: [
+          { track_id: 't1', track: trackPayload },
+          { track_id: 't2', track: { ...trackPayload, id: 't2' } },
+        ],
+      },
+    });
+    expect(snapshot.remainder?.total).toBe(2);
+    expect(snapshot.remainder?.offset).toBe(0);
+    expect(snapshot.remainder?.limit).toBeNull();
+    expect(snapshot.remainder?.items).toHaveLength(2);
+  });
+
+  it('drops an item without a resolvable track instead of inventing one', () => {
+    const remainder = normalizePassRemainder({
+      total: 1,
+      items: [{ track_id: 'broken', track: { title: 'Нет id' } }],
+    });
+    expect(remainder.items).toEqual([]);
+  });
+});
+
+describe('station runtime status normalizer', () => {
+  it('reads audio reality, recovery flags and the queue snapshot', () => {
+    const status = normalizeStationRuntimeStatus({
+      state: 'on_air',
+      label: 'В эфире',
+      reason: 'playing',
+      desired: 'playing',
+      unit_active: true,
+      mount_present: true,
+      stats_available: true,
+      has_current: true,
+      current_duration: 238,
+      source_has_tracks: true,
+      future_count: 4,
+      audio_reality: '0',
+      recovery_pending: true,
+      recovery_blocked: false,
+      queue: { current: null, items: [], depth: 6 },
+    });
+    expect(status.audioReality).toBe(false);
+    expect(status.recoveryPending).toBe(true);
+    expect(status.recoveryBlocked).toBe(false);
+    expect(status.currentDuration).toBe(238);
+    expect(status.sourceHasTracks).toBe(true);
+    expect(status.futureCount).toBe(4);
+    expect(status.queue?.items).toEqual([]);
+  });
+
+  it('does not invent a verdict when the audio probe is unknown', () => {
+    const status = normalizeStationRuntimeStatus({
+      state: 'on_air',
+      desired: 'playing',
+      audio_reality: '',
+    });
+    expect(status.audioReality).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpToLine,
@@ -25,7 +25,7 @@ import { useToast } from '../components/Toasts';
 import { useLive, effectiveControl } from '../lib/live';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useResource, useTick } from '../lib/hooks';
-import { api, errorMessage } from '../lib/api';
+import { api, ApiError, errorMessage } from '../lib/api';
 import {
   formatBytes,
   formatCount,
@@ -34,11 +34,12 @@ import {
   formatTime,
   sourceDisplayName,
   sourceKindLabel,
+  tracksLabel,
 } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
 import { useDataChanged } from '../lib/refresh';
 import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
-import type { HistoryEntry, QueueItem } from '../lib/types';
+import type { HistoryEntry, PassRemainderItem, QueueItem, StationStatus } from '../lib/types';
 
 function Metric({
   icon: Icon,
@@ -216,6 +217,43 @@ function HistoryList({ entries }: { entries: HistoryEntry[] }) {
   );
 }
 
+function RemainderRow({ item }: { item: PassRemainderItem }) {
+  return (
+    <div className="pass-remainder__row">
+      <Cover
+        src={item.track.coverUrl}
+        alt={item.track ? `Обложка: ${item.track.title}` : 'Обложка'}
+        size="xs"
+      />
+      <div className="pass-remainder__text">
+        <span className="pass-remainder__track-title">{item.track.title}</span>
+        <span className="pass-remainder__sub">{item.track.artist ?? '—'}</span>
+      </div>
+      <span className="pass-remainder__time">{formatDuration(item.track.duration)}</span>
+    </div>
+  );
+}
+
+const REMAINDER_PAGE = 40;
+/** Backend caps a single remainder page; never request more. */
+const REMAINDER_MAX_LIMIT = 200;
+
+/** Append new rows without duplicating a track already loaded from another page. */
+function mergeRemainderItems(
+  current: PassRemainderItem[],
+  incoming: PassRemainderItem[],
+): PassRemainderItem[] {
+  if (incoming.length === 0) return current;
+  const seen = new Set(current.map((item) => item.trackId));
+  const merged = [...current];
+  for (const item of incoming) {
+    if (seen.has(item.trackId)) continue;
+    seen.add(item.trackId);
+    merged.push(item);
+  }
+  return merged;
+}
+
 export function OverviewPage() {
   const { now, control, loading, error, reload, queueRevision, historyRevision } = useLive();
   const toast = useToast();
@@ -223,6 +261,7 @@ export function OverviewPage() {
   useTick(30000);
 
   const queue = useResource(() => api.admin.queue.get(), [], { pollMs: 30000 });
+  const runtime = useResource(() => api.admin.station.status(), [], { pollMs: 15000 });
   const links = useResource(() => api.admin.links(), []);
   const history = useResource(() => api.admin.history(8), [], { pollMs: 60000 });
   const library = useResource(() => api.admin.tracks.list({ limit: 1 }), [], { pollMs: 60000 });
@@ -233,19 +272,191 @@ export function OverviewPage() {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
+  const [remainderOpen, setRemainderOpen] = useState(false);
+  const [remainderItems, setRemainderItems] = useState<PassRemainderItem[]>([]);
+  const [remainderTotal, setRemainderTotal] = useState(0);
+  const [remainderNextOffset, setRemainderNextOffset] = useState(0);
+  const [remainderRepeatOne, setRemainderRepeatOne] = useState(false);
+  const [remainderLoading, setRemainderLoading] = useState(false);
+  const [remainderError, setRemainderError] = useState<string | null>(null);
+  const remainderViewportRef = useRef<HTMLDivElement | null>(null);
+  const remainderScrollRef = useRef(0);
+  const remainderOpenRef = useRef(false);
+  const remainderItemsRef = useRef<PassRemainderItem[]>([]);
+  const remainderNextOffsetRef = useRef(0);
+  const remainderRequestRef = useRef(0);
+  const remainderMountedRef = useRef(true);
+  remainderOpenRef.current = remainderOpen;
+  remainderItemsRef.current = remainderItems;
+  remainderNextOffsetRef.current = remainderNextOffset;
+
+  useEffect(() => {
+    remainderMountedRef.current = true;
+    return () => {
+      remainderMountedRef.current = false;
+    };
+  }, []);
+
   const timeZone = settings.data?.timezone ?? undefined;
   const station = now?.station ?? null;
   const track = now?.track ?? null;
-  const statusView = describeStationStatus(station?.status, station?.reason);
+  const runtimeStatus = runtime.data;
+  const audioSilent = runtimeStatus?.desired === 'playing' && runtimeStatus.audioReality === false;
+  const recoveryBlocked = runtimeStatus?.recoveryBlocked ?? false;
+  const recoveryPending = runtimeStatus?.recoveryPending ?? false;
+  const sourceEmpty =
+    runtimeStatus?.desired === 'playing' && runtimeStatus.sourceHasTracks === false;
+  const runtimeState =
+    runtimeStatus && runtimeStatus.state !== 'unknown' ? runtimeStatus.state : null;
+  const displayStatus: StationStatus = audioSilent
+    ? 'no_music'
+    : runtimeState ?? station?.status ?? 'unknown';
+  const displayReason = audioSilent ? 'audio_silent' : runtimeStatus?.reason ?? station?.reason ?? null;
+  const statusView = describeStationStatus(displayStatus, displayReason);
+  const recoveryNote = recoveryBlocked
+    ? 'Восстановление остановлено: проверьте службу вещания.'
+    : recoveryPending
+      ? 'Эфир восстанавливается…'
+      : audioSilent
+        ? sourceEmpty
+          ? 'Источник пуст: нет доступной музыки.'
+          : 'Звук не подтверждён — проверяем эфир.'
+        : null;
   const state = effectiveControl(control, now);
   const program = settingsStore.get(state?.programPlaylistId ?? null);
   const repeatOne = program?.repeatMode === 'one';
 
+  const snapshotRemainder = queue.data?.remainder ?? null;
+  const collapsedRemainderTotal = snapshotRemainder?.total ?? 0;
+  const remainderVisibleTotal = remainderOpen ? remainderTotal : collapsedRemainderTotal;
+  const remainderLoadedAll = remainderTotal > 0 && remainderItems.length >= remainderTotal;
+  const remainderHasMore = remainderOpen && remainderNextOffset < remainderTotal;
+  const remainderCountLabel =
+    remainderTotal === 0
+      ? '0 треков'
+      : remainderLoadedAll
+        ? tracksLabel(remainderTotal)
+        : `Показано ${formatCount(remainderItems.length)} из ${formatCount(remainderTotal)}`;
+
+  const loadRemainderPage = async (
+    offset: number,
+    options: { replace?: boolean; silent?: boolean } = {},
+  ) => {
+    const { replace = false, silent = false } = options;
+    const requestId = ++remainderRequestRef.current;
+    if (!silent) setRemainderLoading(true);
+    setRemainderError(null);
+    const limit = Math.min(REMAINDER_PAGE, REMAINDER_MAX_LIMIT);
+    try {
+      const page = await api.admin.queue.remainder(offset, limit);
+      if (!remainderMountedRef.current || requestId !== remainderRequestRef.current) return;
+      setRemainderTotal(page.total);
+      setRemainderRepeatOne(page.repeatOne);
+      setRemainderItems((current) =>
+        replace ? mergeRemainderItems([], page.items) : mergeRemainderItems(current, page.items),
+      );
+      setRemainderNextOffset(offset + (page.limit ?? limit));
+    } catch (caught) {
+      if (!remainderMountedRef.current || requestId !== remainderRequestRef.current) return;
+      // The queue snapshot already carries the first page. If the dedicated
+      // endpoint fails, keep those rows visible instead of dropping them.
+      if (replace && offset === 0 && snapshotRemainder && snapshotRemainder.items.length > 0) {
+        setRemainderItems(mergeRemainderItems([], snapshotRemainder.items));
+        setRemainderTotal(snapshotRemainder.total);
+        setRemainderRepeatOne(snapshotRemainder.repeatOne);
+        setRemainderNextOffset(snapshotRemainder.items.length);
+      }
+      setRemainderError(errorMessage(caught));
+    } finally {
+      if (remainderMountedRef.current && requestId === remainderRequestRef.current) {
+        setRemainderLoading(false);
+      }
+    }
+  };
+
+  // Обновляет уже загруженный диапазон, не сбрасывая раскрытие и scroll.
+  const refreshRemainder = async (silent = true) => {
+    if (!remainderOpenRef.current) return;
+    // Не отменяем пользовательскую загрузку страницы фоновым обновлением.
+    if (silent && remainderLoading) return;
+    const target = Math.max(remainderItemsRef.current.length, REMAINDER_PAGE);
+    const requestId = ++remainderRequestRef.current;
+    if (!silent) setRemainderLoading(true);
+    try {
+      let offset = 0;
+      let merged: PassRemainderItem[] = [];
+      let total = 0;
+      let repeatOne = false;
+      while (offset < target) {
+        const limit = Math.min(REMAINDER_MAX_LIMIT, target - offset);
+        const page = await api.admin.queue.remainder(offset, limit);
+        if (!remainderMountedRef.current || requestId !== remainderRequestRef.current) return;
+        total = page.total;
+        repeatOne = page.repeatOne;
+        merged = mergeRemainderItems(merged, page.items);
+        const next = offset + (page.limit ?? limit);
+        if (next <= offset) break;
+        offset = next;
+        if (total <= offset) break;
+      }
+      if (!remainderMountedRef.current || requestId !== remainderRequestRef.current) return;
+      setRemainderItems(merged);
+      setRemainderTotal(total);
+      setRemainderRepeatOne(repeatOne);
+      setRemainderNextOffset(Math.min(offset, total));
+      setRemainderError(null);
+    } catch (caught) {
+      if (!remainderMountedRef.current || requestId !== remainderRequestRef.current) return;
+      setRemainderError(errorMessage(caught));
+    } finally {
+      if (remainderMountedRef.current && requestId === remainderRequestRef.current) {
+        setRemainderLoading(false);
+      }
+    }
+  };
+
+  const refreshRemainderRef = useRef(refreshRemainder);
+  refreshRemainderRef.current = refreshRemainder;
+
+  const openRemainder = () => {
+    remainderScrollRef.current = 0;
+    setRemainderItems([]);
+    setRemainderTotal(snapshotRemainder?.total ?? 0);
+    setRemainderNextOffset(0);
+    setRemainderRepeatOne(snapshotRemainder?.repeatOne ?? false);
+    setRemainderError(null);
+    setRemainderOpen(true);
+    void loadRemainderPage(0, { replace: true });
+  };
+
+  const closeRemainder = () => {
+    remainderRequestRef.current += 1;
+    remainderScrollRef.current = 0;
+    setRemainderOpen(false);
+    setRemainderError(null);
+  };
+
+  const continueRemainder = () => {
+    if (remainderError && !remainderHasMore) {
+      void refreshRemainder(false);
+    } else {
+      void loadRemainderPage(remainderNextOffsetRef.current, { replace: false });
+    }
+  };
+
   useEffect(() => {
     if (queueRevision === null) return;
     void queue.reload(true);
+    void runtime.reload(true);
+    if (remainderOpenRef.current) void refreshRemainderRef.current(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueRevision]);
+
+  useLayoutEffect(() => {
+    if (!remainderOpen) return;
+    const viewport = remainderViewportRef.current;
+    if (viewport) viewport.scrollTop = remainderScrollRef.current;
+  }, [remainderItems, remainderOpen]);
 
   useEffect(() => {
     if (historyRevision === null && !track?.startedAt) return;
@@ -256,6 +467,8 @@ export function OverviewPage() {
   useDataChanged(() => {
     reload();
     void queue.reload(true);
+    void runtime.reload(true);
+    if (remainderOpenRef.current) void refreshRemainderRef.current(true);
     void library.reload(true);
     void history.reload(true);
     void links.reload(true);
@@ -275,6 +488,17 @@ export function OverviewPage() {
   const queueItems = queue.data?.items ?? [];
   const hasManual = queueItems.some((item) => item.manual);
 
+  // Позиция могла фактически начаться между снимком и действием: освежаем
+  // очередь и сообщаем коротко, а не показываем устаревшую ошибку.
+  const handleQueueRace = async (caught: unknown): Promise<boolean> => {
+    if (caught instanceof ApiError && caught.code === 'position_started') {
+      toast.notify('info', 'Трек уже в эфире');
+      await queue.reload(true);
+      return true;
+    }
+    return false;
+  };
+
   const moveItem = async (id: string, target: number) => {
     if (target < 0 || target >= queueItems.length) return;
     setBusyQueue(true);
@@ -285,6 +509,7 @@ export function OverviewPage() {
         toast.notify('info', 'Порядок сохранён, применяется движком…');
       }
     } catch (caught) {
+      if (await handleQueueRace(caught)) return;
       toast.notify('error', errorMessage(caught));
     } finally {
       setBusyQueue(false);
@@ -300,6 +525,7 @@ export function OverviewPage() {
         toast.notify('info', 'Позиция сохранена, применяется движком…');
       }
     } catch (caught) {
+      if (await handleQueueRace(caught)) return;
       toast.notify('error', errorMessage(caught));
     } finally {
       setBusyQueue(false);
@@ -318,6 +544,7 @@ export function OverviewPage() {
       );
       await queue.reload(true);
     } catch (caught) {
+      if (await handleQueueRace(caught)) return;
       toast.notify('error', errorMessage(caught));
     } finally {
       setBusyQueue(false);
@@ -399,8 +626,12 @@ export function OverviewPage() {
         title="Радиостанция"
         subtitle={
           <span className="page-header__status">
-            <StatusPill status={station?.status ?? 'unknown'} reason={station?.reason} />
-            {statusView.tone === 'error' && <span className="muted">{statusView.detail}</span>}
+            <StatusPill status={displayStatus} reason={displayReason} />
+            {recoveryNote ? (
+              <span className="muted">{recoveryNote}</span>
+            ) : statusView.tone === 'error' ? (
+              <span className="muted">{statusView.detail}</span>
+            ) : null}
           </span>
         }
         actions={
@@ -423,7 +654,7 @@ export function OverviewPage() {
           />
         </div>
         <div className="np-hero__info">
-          <span className="eyebrow">Сейчас в эфире</span>
+          <span className="eyebrow">{audioSilent ? 'Тишина в эфире' : 'Сейчас в эфире'}</span>
           <h2 className="np-hero__title">{track?.title ?? statusView.label}</h2>
           <p className="np-hero__artist">{track?.artist ?? statusView.detail}</p>
           {track?.album && <p className="np-hero__album">{track.album}</p>}
@@ -439,7 +670,9 @@ export function OverviewPage() {
           )}
 
           <MetaRow>
-            <Chip tone="accent">{track ? 'Трек в эфире' : 'Нет трека'}</Chip>
+            <Chip tone={audioSilent ? 'warning' : 'accent'}>
+              {audioSilent ? 'Звук не подтверждён' : track ? 'Трек в эфире' : 'Нет трека'}
+            </Chip>
             {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
             {track?.startedAt && (
               <span className="meta-item">Начало: {formatTime(track.startedAt)}</span>
@@ -577,6 +810,119 @@ export function OverviewPage() {
               title="Очередь пуста"
               description="Запустите эфир или добавьте треки из медиатеки."
             />
+          )}
+
+          {queue.data && (remainderVisibleTotal > 0 || remainderOpen) && (
+            remainderOpen ? (
+              <div className="pass-remainder pass-remainder--open">
+                <div className="pass-remainder__head">
+                  <span className="pass-remainder__title">Остаток прохода</span>
+                  <span className="pass-remainder__count">{remainderCountLabel}</span>
+                  {remainderRepeatOne && (
+                    <span className="pass-remainder__note">После выхода из повтора трека</span>
+                  )}
+                  <button
+                    type="button"
+                    className="pass-remainder__action"
+                    onClick={closeRemainder}
+                  >
+                    Свернуть
+                    <ChevronUp size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                {remainderItems.length === 0 && remainderError ? (
+                  <ErrorState
+                    message={remainderError}
+                    onRetry={() => void loadRemainderPage(0, { replace: true })}
+                  />
+                ) : remainderItems.length === 0 && remainderTotal > 0 ? (
+                  <LoadingState label="Загружаем остаток прохода…" rows={2} />
+                ) : remainderItems.length === 0 ? (
+                  <p className="pass-remainder__empty">В текущем проходе не осталось треков.</p>
+                ) : (
+                  <>
+                    <div
+                      className="pass-remainder__viewport"
+                      ref={remainderViewportRef}
+                      tabIndex={0}
+                      role="region"
+                      aria-label={`Остаток прохода: показано ${formatCount(
+                        remainderItems.length,
+                      )} из ${formatCount(remainderTotal)}. Используйте стрелки для прокрутки.`}
+                      onScroll={(event) => {
+                        remainderScrollRef.current = event.currentTarget.scrollTop;
+                      }}
+                      onKeyDown={(event) => {
+                        const viewport = event.currentTarget;
+                        const step = 40;
+                        if (event.key === 'ArrowDown') {
+                          viewport.scrollBy({ top: step });
+                          event.preventDefault();
+                        } else if (event.key === 'ArrowUp') {
+                          viewport.scrollBy({ top: -step });
+                          event.preventDefault();
+                        } else if (event.key === 'PageDown') {
+                          viewport.scrollBy({ top: viewport.clientHeight * 0.9 });
+                          event.preventDefault();
+                        } else if (event.key === 'PageUp') {
+                          viewport.scrollBy({ top: -viewport.clientHeight * 0.9 });
+                          event.preventDefault();
+                        } else if (event.key === 'Home') {
+                          viewport.scrollTo({ top: 0 });
+                          event.preventDefault();
+                        } else if (event.key === 'End') {
+                          viewport.scrollTo({ top: viewport.scrollHeight });
+                          event.preventDefault();
+                        }
+                      }}
+                    >
+                      {remainderItems.map((item) => (
+                        <RemainderRow key={item.trackId} item={item} />
+                      ))}
+                    </div>
+                    {remainderError && (
+                      <p className="pass-remainder__error" role="alert">
+                        Не удалось загрузить часть остатка. Показано{' '}
+                        {formatCount(remainderItems.length)} из {formatCount(remainderTotal)}.
+                      </p>
+                    )}
+                    {remainderHasMore || remainderError ? (
+                      <div className="pass-remainder__more">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={remainderLoading}
+                          onClick={continueRemainder}
+                        >
+                          {remainderError ? 'Повторить' : 'Показать ещё'}
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="pass-remainder__complete">
+                        Показано все {tracksLabel(remainderTotal)}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="pass-remainder">
+                <button
+                  type="button"
+                  className="pass-remainder__toggle"
+                  aria-expanded={false}
+                  onClick={openRemainder}
+                >
+                  <span className="pass-remainder__label">
+                    Ещё {tracksLabel(remainderVisibleTotal)} в текущем проходе
+                  </span>
+                  <span className="pass-remainder__action">
+                    Показать все
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </span>
+                </button>
+              </div>
+            )
           )}
         </Panel>
 

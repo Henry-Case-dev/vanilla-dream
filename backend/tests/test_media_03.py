@@ -1134,14 +1134,19 @@ def test_migration_v4_to_v5_preserves_data(settings):
             "SELECT * FROM history WHERE track_id = 'legacy-1'"
         ).fetchone()
         setting = db.get_setting(conn, "station_name")
+        export_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(export_jobs)")
+        }
     finally:
         conn.close()
 
-    assert version == db.SCHEMA_VERSION == 5
+    assert version == db.SCHEMA_VERSION == 6
     assert {"replaced_at"} <= track_columns
     assert {"match_sha", "decision_target", "decision_result"} <= pending_columns
     assert "duration" in playback_columns
     assert "retained_files" in tables
+    assert {"file_holds"} <= tables
+    assert {"active_downloads", "missing"} <= export_columns
     assert track["title"] == "Песня"
     assert track["path"] == "legacy-1.mp3"
     assert track["custom_cover_path"] == "custom/legacy.jpg"

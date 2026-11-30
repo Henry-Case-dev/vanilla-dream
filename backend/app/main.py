@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, api_admin, api_internal, api_public, auth, db, exports, media, queue_engine, uploads
+from . import __version__, api_admin, api_internal, api_public, auth, db, exports, media, queue_engine, randomness, uploads
 from .config import Settings
 from .icecast import IcecastClient
 from .liquidsoap import LiquidsoapClient
@@ -69,6 +69,14 @@ def _install_shutdown_signal(shutdown_event: asyncio.Event) -> None:
             continue
 
 
+def _effective_anu_key(conn, settings: Settings) -> str:
+    """Return the admin-owned key when set, otherwise the deployment key."""
+
+    if randomness.saved_key_ui_owned(conn):
+        return randomness.read_saved_key(conn)
+    return settings.anu_api_key
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
@@ -79,6 +87,18 @@ async def lifespan(app: FastAPI):
 
     conn = db.open_db(settings)
     try:
+        # The admin-editable key in SQLite wins once the owner has used the
+        # settings card; otherwise the deployment environment is the source.
+        effective_key = _effective_anu_key(conn, settings)
+        if effective_key != settings.anu_api_key:
+            settings = dataclasses.replace(settings, anu_api_key=effective_key)
+            app.state.settings = settings
+            app.state.station.settings = settings
+            app.state.scheduler.settings = settings
+        if effective_key:
+            randomness.activate_anu_key(settings, effective_key)
+        else:
+            randomness.deactivate_anu_key()
         base = db.get_setting(conn, "public_base_url")
         if base and base.rstrip("/") != settings.public_base_url:
             settings = dataclasses.replace(settings, public_base_url=base.rstrip("/"))
@@ -136,6 +156,32 @@ async def lifespan(app: FastAPI):
                         at=to_iso(now),
                     )
                     conn.commit()
+        # Small demand-driven warmup so the first Shuffle after a restart can use
+        # the configured quantum source without doing I/O in the queue lock.
+        # LfDR is free and may be warmed even while stopped so a later start does
+        # not lose the first large pass; ANU is only warmed for active playback.
+        library_count = int(db.library_totals(conn)["count"] or 0)
+        if (
+            (settings.anu_api_key or settings.lfdr_api_url)
+            and library_count
+            and conn.execute("SELECT 1 FROM playlists WHERE shuffle = 1 LIMIT 1").fetchone()
+        ):
+            try:
+                row = conn.execute(
+                    "SELECT MAX(c) AS m FROM "
+                    "(SELECT COUNT(*) AS c FROM playlist_tracks GROUP BY playlist_id)"
+                ).fetchone()
+                largest = max(library_count, int(row["m"] or 0) if row else 0)
+                desired_playing = (
+                    db.get_setting(conn, "desired_state") == "playing"
+                )
+                randomness.warmup(
+                    settings,
+                    randomness.needed_bytes_for_tracks(largest),
+                    include_anu=desired_playing and bool(settings.anu_api_key),
+                )
+            except Exception:  # noqa: BLE001 - QRNG must never block startup
+                LOGGER.warning("QRNG startup warmup failed", exc_info=True)
         queue_engine.ensure_queue(conn, settings, now)
         media.delete_pending_after_change(conn, settings)
         if engine_instance_changed and db.get_setting(conn, "desired_state") == "playing":
