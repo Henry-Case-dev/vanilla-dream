@@ -24,7 +24,14 @@ from mutagen.mp4 import MP4Cover
 from . import db, media
 from .config import SYSTEM_PLAYLIST_ID, SYSTEM_PLAYLIST_NAME, Settings
 from .models import playlist_available_ids
-from .util import ApiError, LeasedFileResponse, is_relative_to, parse_iso, to_iso
+from .util import (
+    ApiError,
+    LeasedFileResponse,
+    is_no_space_error,
+    is_relative_to,
+    parse_iso,
+    to_iso,
+)
 
 CONTENT_TYPES = {
     ".mp3": "audio/mpeg",
@@ -361,31 +368,57 @@ def single_download(
     temp_dir = settings.export_dir / "tmp"
     temp_dir.mkdir(parents=True, exist_ok=True)
     try:
-        free = shutil.disk_usage(temp_dir).free
         incoming = source.stat().st_size
-    except OSError:
-        free, incoming = 0, 0
-    if settings.min_free_bytes and free - incoming < settings.min_free_bytes:
-        raise ApiError(
-            507,
-            "not_enough_space",
-            "Недостаточно свободного места для подготовки файла с тегами.",
-        )
-    fd, temp_name = tempfile.mkstemp(
-        prefix="tagged-", suffix=str(row["ext"] or ""), dir=str(temp_dir)
+    except OSError as exc:
+        raise ApiError(404, "file_not_found", "Файл трека не найден.") from exc
+    space = media.reserve_space(
+        temp_dir,
+        floor_bytes=int(settings.min_free_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места для подготовки файла с тегами.",
     )
-    os.close(fd)
+    try:
+        space.ensure(incoming)
+    except BaseException:
+        space.release()
+        raise
+    try:
+        fd, temp_name = tempfile.mkstemp(
+            prefix="tagged-", suffix=str(row["ext"] or ""), dir=str(temp_dir)
+        )
+        os.close(fd)
+    except OSError as exc:
+        space.release()
+        if is_no_space_error(exc):
+            raise ApiError(
+                507,
+                "not_enough_space",
+                "Недостаточно свободного места для подготовки файла с тегами.",
+            ) from exc
+        raise
     temp_path = Path(temp_name)
     # Hold the concrete source version for the synchronous rewrite too; the
     # response itself streams from the private temp copy.
     source_lease = media.hold_version(conn, settings, source, "download-tags", now)
     try:
         _rewrite_tags(settings, row, source, temp_path)
+    except OSError as exc:
+        temp_path.unlink(missing_ok=True)
+        if is_no_space_error(exc):
+            raise ApiError(
+                507,
+                "not_enough_space",
+                "Недостаточно свободного места для подготовки файла с тегами.",
+            ) from exc
+        raise
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
     finally:
         source_lease.release()
+        # The temp copy now exists on disk; real free space covers it, so the
+        # claim is not needed any more.
+        space.release()
     return temp_path, content_type, content_disposition(name), temp_path
 
 
@@ -573,9 +606,11 @@ def _snapshot_source(settings: Settings, snapshot: dict) -> Path:
 
 
 def disk_free(settings: Settings) -> int:
+    """Free export space above the operational floor and live claims."""
+
     directory = settings.export_dir
     directory.mkdir(parents=True, exist_ok=True)
-    return shutil.disk_usage(directory).free
+    return media.available_bytes(directory, floor_bytes=int(settings.min_free_bytes or 0))
 
 
 def create_export(
@@ -634,29 +669,30 @@ def create_export(
         }
 
     total_bytes = 0
+    largest_bytes = 0
     for row in rows:
         source = media.resolve_track_path(settings, row)
         try:
-            total_bytes += source.stat().st_size
+            size = source.stat().st_size
         except OSError:
             missing.append(_missing_file(row))
             continue
-    required = (
-        int(settings.min_free_bytes or 0)
-        + int(total_bytes * 1.05)
-        + int(settings.export_reserve_bytes or 0)
-    )
-    free = disk_free(settings)
-    if free < required:
-        raise ApiError(
-            507,
-            "export_not_enough_space",
-            "Недостаточно свободного места для подготовки архива. "
-            "Освободите место и попробуйте снова.",
-        )
-
+        total_bytes += size
+        largest_bytes = max(largest_bytes, size)
+    # The claim is keyed by the filesystem, so the directory must exist first.
+    settings.export_dir.mkdir(parents=True, exist_ok=True)
     job_id = os.urandom(16).hex()
     job_dir = _job_dir(settings, job_id)
+    # Claim the job's peak space before it becomes visible. A second export
+    # created in parallel therefore sees this claim instead of the same free
+    # bytes, and the claim survives until the archive is built.
+    try:
+        _job_reservation(
+            settings, job_id, _export_required_bytes(total_bytes, largest_bytes)
+        )
+    except BaseException:
+        _drop_job_reservation(job_id)
+        raise
     try:
         snapshot = [
             _snapshot_track(settings, row, job_dir, index)
@@ -684,6 +720,7 @@ def create_export(
         conn.commit()
     except BaseException:
         _cleanup_job_files(settings, job_id)
+        _drop_job_reservation(job_id)
         raise
     return 202, {
         "job": {
@@ -753,6 +790,81 @@ def _cleanup_job_files(settings: Settings, job_id: str) -> None:
     shutil.rmtree(settings.export_dir / "tmp" / job_id, ignore_errors=True)
 
 
+# Space promised to a queued/preparing ZIP job. The claim survives the request
+# that created the job (the archive is built later by a background task) and is
+# dropped when the job finishes, is cancelled, fails or is reaped by cleanup.
+_JOB_SPACE_LOCK = threading.Lock()
+_JOB_RESERVATIONS: dict[str, media.SpaceReservation] = {}
+
+
+def _export_floor_bytes(settings: Settings) -> int:
+    """Operational reserves that must stay free for the VPS and Adminbot."""
+
+    return int(settings.min_free_bytes or 0) + int(settings.export_reserve_bytes or 0)
+
+
+def _export_required_bytes(total_bytes: int, largest_bytes: int = 0) -> int:
+    """Peak space of one ZIP job: archive (+5%) plus one prepared track."""
+
+    return int(int(total_bytes) * 1.05) + max(0, int(largest_bytes))
+
+
+def _job_reservation(
+    settings: Settings, job_id: str, needed: int
+) -> media.SpaceReservation:
+    with _JOB_SPACE_LOCK:
+        space = _JOB_RESERVATIONS.get(job_id)
+        if space is None:
+            space = media.reserve_space(
+                settings.export_dir,
+                floor_bytes=_export_floor_bytes(settings),
+                code="export_not_enough_space",
+                message="Недостаточно свободного места для подготовки архива. "
+                "Освободите место и попробуйте снова.",
+            )
+            _JOB_RESERVATIONS[job_id] = space
+    space.ensure(needed)
+    return space
+
+
+def _drop_job_reservation(job_id: str) -> None:
+    with _JOB_SPACE_LOCK:
+        space = _JOB_RESERVATIONS.pop(job_id, None)
+    if space is not None:
+        space.release()
+
+
+def release_all_space_reservations() -> int:
+    """Drop every job claim (restart semantics and test isolation)."""
+
+    with _JOB_SPACE_LOCK:
+        job_ids = list(_JOB_RESERVATIONS)
+    for job_id in job_ids:
+        _drop_job_reservation(job_id)
+    return media.release_all_space_reservations()
+
+
+def _release_finished_job_reservations(conn: sqlite3.Connection) -> None:
+    """Drop claims of jobs that are no longer queued or preparing."""
+
+    with _JOB_SPACE_LOCK:
+        job_ids = list(_JOB_RESERVATIONS)
+    if not job_ids:
+        return
+    try:
+        live = {
+            str(row["id"])
+            for row in conn.execute(
+                "SELECT id FROM export_jobs WHERE state IN ('queued', 'preparing')"
+            ).fetchall()
+        }
+    except sqlite3.Error:
+        return
+    for job_id in job_ids:
+        if job_id not in live:
+            _drop_job_reservation(job_id)
+
+
 def process_job(settings: Settings, job_id: str, now: datetime | None = None) -> None:
     with _ARCHIVE_LOCK:
         conn = db.open_db(settings)
@@ -791,23 +903,21 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                         )
             metadata_mode = row["metadata_mode"] or "tags"
             total_bytes = 0
+            largest_bytes = 0
             for item in snapshot:
                 try:
-                    total_bytes += _snapshot_source(settings, item).stat().st_size
+                    size = _snapshot_source(settings, item).stat().st_size
                 except OSError:
                     _append_missing(missing, _missing_snapshot(item))
-            required = (
-                int(settings.min_free_bytes or 0)
-                + int(total_bytes * 1.05)
-                + int(settings.export_reserve_bytes or 0)
+                    continue
+                total_bytes += size
+                largest_bytes = max(largest_bytes, size)
+            # Ledger-aware check: claims of parallel uploads, replacements and
+            # other exports are subtracted, so two jobs can never promise the
+            # same free bytes. The claim is reused across retries.
+            space = _job_reservation(
+                settings, job_id, _export_required_bytes(total_bytes, largest_bytes)
             )
-            if disk_free(settings) < required:
-                raise ApiError(
-                    507,
-                    "export_not_enough_space",
-                    "Недостаточно свободного места для подготовки архива. "
-                    "Освободите место и попробуйте снова.",
-                )
             job_dir.mkdir(parents=True, exist_ok=True)
             tmp_dir.mkdir(parents=True, exist_ok=True)
             scope_name = None
@@ -846,15 +956,27 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                         continue
                     ext = str(item.get("ext") or "")
                     arcname = _entry_name(index, item, ext, used)
+                    entry_bytes = 0
                     try:
                         if metadata_mode == "tags":
                             prepared = tmp_dir / f"{index}{ext}"
                             _rewrite_tags(settings, item, source, prepared)
+                            entry_bytes = prepared.stat().st_size
                             archive.write(prepared, arcname)
                             prepared.unlink(missing_ok=True)
                         else:
+                            entry_bytes = source.stat().st_size
                             archive.write(source, arcname)
                     except (ApiError, OSError) as exc:
+                        if is_no_space_error(exc):
+                            # Real exhaustion: stop the whole job instead of
+                            # marking every remaining track as missing.
+                            raise ApiError(
+                                507,
+                                "export_not_enough_space",
+                                "Недостаточно свободного места для подготовки архива. "
+                                "Освободите место и попробуйте снова.",
+                            ) from exc
                         reason = (
                             exc.code
                             if isinstance(exc, ApiError)
@@ -865,6 +987,9 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                         prepared.unlink(missing_ok=True)
                     else:
                         entries.append(arcname)
+                        # The archive now really occupies these bytes; give
+                        # the claim back so it is not counted twice.
+                        space.note_written(entry_bytes)
                     conn.execute(
                         "UPDATE export_jobs SET processed = ?, updated_at = ? WHERE id = ?",
                         (index, to_iso(now), job_id),
@@ -926,14 +1051,19 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                 ),
             )
             conn.commit()
-        except Exception:  # noqa: BLE001 - a background job must not crash the app
+        except Exception as exc:  # noqa: BLE001 - a background job must not crash the app
             _cleanup_job_files(settings, job_id)
+            message = (
+                "Недостаточно свободного места на диске для подготовки архива."
+                if is_no_space_error(exc)
+                else "Не удалось подготовить архив."
+            )
             try:
                 conn.execute(
                     "UPDATE export_jobs SET state = 'error', error = ?, missing = ?, "
                     "updated_at = ? WHERE id = ?",
                     (
-                        "Не удалось подготовить архив.",
+                        message,
                         json.dumps(missing, ensure_ascii=False) if missing else None,
                         to_iso(now),
                         job_id,
@@ -944,6 +1074,9 @@ def process_job(settings: Settings, job_id: str, now: datetime | None = None) ->
                 conn.rollback()
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+            # The archive is either ready (its bytes are real) or removed; the
+            # claim must never outlive the job that owned it.
+            _drop_job_reservation(job_id)
             conn.close()
 
 
@@ -1031,8 +1164,10 @@ def cancel_job(
         raise ApiError(409, "export_downloading", "Архив уже скачивается.")
     if state in ("cancelled", "error"):
         _cleanup_job_files(settings, job_id)
+        _drop_job_reservation(job_id)
         return {"job": job_payload(row)}
     _cleanup_job_files(settings, job_id)
+    _drop_job_reservation(job_id)
     conn.execute(
         "UPDATE export_jobs SET state = 'cancelled', archive_path = NULL, updated_at = ? "
         "WHERE id = ?",
@@ -1051,6 +1186,9 @@ def retry_job(
     if str(row["state"] or "") != "error":
         raise ApiError(409, "export_not_retryable", "Повторить можно только неудачный экспорт.")
     _cleanup_job_files(settings, job_id)
+    # A retry recomputes its requirement against current free space, so the old
+    # claim (sized for the previous attempt) must not linger.
+    _drop_job_reservation(job_id)
     conn.execute(
         "UPDATE export_jobs SET state = 'queued', processed = 0, archive_path = NULL, "
         "archive_name = NULL, size = NULL, error = NULL, missing = NULL, finished_at = NULL, "
@@ -1151,6 +1289,7 @@ def cleanup_exports(
                     except OSError:
                         pass
     conn.commit()
+    _release_finished_job_reservations(conn)
     return removed
 
 
@@ -1159,6 +1298,8 @@ def startup_cleanup(conn: sqlite3.Connection, settings: Settings, now: datetime)
     # No HTTP response survives a process restart. Clear concrete file leases
     # and per-job transfer counters conservatively before reconciling jobs.
     media.clear_file_holds(conn)
+    # Fresh process: no queued job keeps a space claim across a restart.
+    release_all_space_reservations()
     conn.execute("UPDATE export_jobs SET active_downloads = 0")
     tmp_root = settings.export_dir / "tmp"
     if tmp_root.is_dir():

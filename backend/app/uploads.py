@@ -740,39 +740,45 @@ def receive_upload(
         base_name, ext = media._normalise_filename(filename)
         max_upload_mb = db.get_int_setting(conn, "max_upload_mb", 300)
         max_bytes = max_upload_mb * 1024 * 1024
-        usage = media.disk_state(settings)
-        if settings.min_free_bytes and usage["free_bytes"] < settings.min_free_bytes:
-            raise ApiError(
-                507,
-                "not_enough_space",
-                "Недостаточно свободного места на диске для загрузки файла.",
-            )
 
         digest = hashlib.sha256()
-        fd, temp_name = tempfile.mkstemp(
-            prefix="incoming-", suffix=ext, dir=str(settings.pending_dir)
-        )
-        temp_path = Path(temp_name)
-        with os.fdopen(fd, "wb") as handle:
-            while True:
-                chunk = stream.read(media.CHUNK_SIZE)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
-                    raise ApiError(
-                        413,
-                        "file_too_large",
-                        f"Файл превышает допустимый размер {max_upload_mb} МБ.",
-                    )
-                digest.update(chunk)
-                handle.write(chunk)
-            handle.flush()
-            os.fsync(handle.fileno())
+        # Space is claimed while the temp file grows and given back chunk by
+        # chunk as the bytes reach the disk. Concurrent uploads therefore share
+        # one accounting: the second stream stops at the operational floor
+        # instead of both of them racing the same free bytes.
+        with media.reserve_space(
+            settings.pending_dir,
+            floor_bytes=int(settings.min_free_bytes or 0),
+            code="not_enough_space",
+            message="Недостаточно свободного места на диске для загрузки файла.",
+        ) as space:
+            space.ensure(0)
+            fd, temp_name = tempfile.mkstemp(
+                prefix="incoming-", suffix=ext, dir=str(settings.pending_dir)
+            )
+            temp_path = Path(temp_name)
+            with os.fdopen(fd, "wb") as handle:
+                while True:
+                    chunk = stream.read(media.CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ApiError(
+                            413,
+                            "file_too_large",
+                            f"Файл превышает допустимый размер {max_upload_mb} МБ.",
+                        )
+                    space.ensure(len(chunk))
+                    digest.update(chunk)
+                    handle.write(chunk)
+                    space.note_written(len(chunk))
+                handle.flush()
+                os.fsync(handle.fileno())
         if size == 0:
             raise ApiError(422, "empty_file", "Файл пустой.")
 
-        media._check_upload_limits(conn, settings, size)
+        media._check_upload_limits(conn, settings, size, already_written=True)
         sha256 = digest.hexdigest()
         meta = media.probe_audio(temp_path, ext)
         cover_bytes = media.extract_cover_bytes(meta["audio"], ext)
@@ -1249,7 +1255,24 @@ def _decide_impl(
                 cover_bytes = cover_path.read_bytes()
             except OSError:
                 cover_bytes = None
-    staged = _stage_track_file(settings, temp_path, ext, cover_bytes)
+    with media.reserve_space(
+        settings.music_dir,
+        floor_bytes=int(settings.min_free_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для загрузки файла.",
+    ) as space:
+        try:
+            space.ensure(size)
+            staged = _stage_track_file(settings, temp_path, ext, cover_bytes)
+        except OSError as exc:
+            # A staging copy that cannot complete is reported as space
+            # pressure; the partial staged copy was already removed by
+            # _stage_track_file and the pending item stays retryable.
+            raise ApiError(
+                507,
+                "not_enough_space",
+                "Недостаточно свободного места на диске для сохранения трека.",
+            ) from exc
     used_staged = False
     try:
         # Re-decode the exact staged bytes before the track insert. A pending
@@ -1462,14 +1485,16 @@ def _target_matches_snapshot(target, entry: dict | None, row) -> bool:
 
 
 def _check_replace_space(settings: Settings, incoming: int) -> None:
-    usage = media.disk_state(settings)
-    required = int(settings.min_free_bytes or 0) + int(settings.export_reserve_bytes or 0)
-    if usage["free_bytes"] - incoming < required:
-        raise ApiError(
-            507,
-            "not_enough_space",
-            "Недостаточно свободного места на диске для замены файла.",
-        )
+    # A replacement keeps the old file until the switch commits, so it needs
+    # room for the incoming copy above the shared floor plus the export reserve.
+    media.check_space(
+        settings.music_dir,
+        int(incoming),
+        floor_bytes=int(settings.min_free_bytes or 0)
+        + int(settings.export_reserve_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для замены файла.",
+    )
 
 
 def _write_extracted_cover(
@@ -1783,16 +1808,26 @@ def _decide_replace(
                 cover_bytes = None
 
     staged = None
-    try:
-        staged = _stage_replacement_file(
-            settings, temp_path, str(row["ext"] or ""), cover_bytes, target_id
-        )
-    except OSError as exc:
-        raise ApiError(
-            507,
-            "not_enough_space",
-            "Не удалось подготовить файл замены. Проверьте свободное место и повторите.",
-        ) from exc
+    # Claim the copy's bytes for the whole staging step: a parallel replace or
+    # upload then sees this operation as already committed space.
+    with media.reserve_space(
+        settings.music_dir,
+        floor_bytes=int(settings.min_free_bytes or 0)
+        + int(settings.export_reserve_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для замены файла.",
+    ) as space:
+        try:
+            space.ensure(size)
+            staged = _stage_replacement_file(
+                settings, temp_path, str(row["ext"] or ""), cover_bytes, target_id
+            )
+        except OSError as exc:
+            raise ApiError(
+                507,
+                "not_enough_space",
+                "Не удалось подготовить файл замены. Проверьте свободное место и повторите.",
+            ) from exc
     try:
         # Never displace a working file with audio that only parses as headers.
         # Decode the exact staged bytes (outside any SQLite transaction); on

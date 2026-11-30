@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -9,6 +10,22 @@ from pathlib import Path
 from typing import Any
 
 from starlette.responses import FileResponse
+
+# ENOSPC (28) and EDQUOT (122) on POSIX, ERROR_HANDLE_DISK_FULL (39) and
+# ERROR_DISK_FULL (112) on Windows. A full filesystem must always surface as a
+# clear 507, never as a generic 500 or a raw OSError.
+_NO_SPACE_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_NO_SPACE_WINERRORS = {39, 112}
+
+
+def is_no_space_error(exc: BaseException) -> bool:
+    """True when ``exc`` is the filesystem reporting a real out-of-space error."""
+
+    if not isinstance(exc, OSError):
+        return False
+    if exc.errno in _NO_SPACE_ERRNOS:
+        return True
+    return getattr(exc, "winerror", None) in _NO_SPACE_WINERRORS
 
 
 class ApiError(Exception):
@@ -45,6 +62,12 @@ class LeasedFileResponse(FileResponse):
     lease. This wrapper owns the ``try/finally`` around the whole response call,
     so success, early 400/416, disconnect and exceptions all release exactly
     once. The lease object must expose ``release()`` and be idempotent.
+
+    Every streamed body chunk also renews the lease when it exposes
+    ``renew()``. A long transfer therefore keeps its concrete file version
+    protected for as long as bytes are actually moving, instead of losing the
+    hold when the initial TTL elapses. Renewal is best effort and rate limited
+    inside the lease: a failed renewal must never break a transfer.
     """
 
     def __init__(self, *args, lease, **kwargs) -> None:  # noqa: ANN002, ANN003
@@ -59,8 +82,21 @@ class LeasedFileResponse(FileResponse):
         self.lease.release()
 
     async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
+        renew = getattr(self.lease, "renew", None)
+        outgoing = send
+        if renew is not None:
+
+            async def _send(message):  # noqa: ANN001, ANN202
+                if message.get("type") == "http.response.body":
+                    try:
+                        renew()
+                    except Exception:  # noqa: BLE001 - renewal is best effort
+                        pass
+                await send(message)
+
+            outgoing = _send
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, outgoing)
         finally:
             self.release_lease()
 

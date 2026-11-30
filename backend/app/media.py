@@ -13,6 +13,8 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
@@ -43,10 +45,12 @@ PLAYLIST_COVER_MAX_BYTES = 8 * 1024 * 1024
 YEAR_MIN = 1900
 YEAR_MAX = 2100
 # A direct download/Range response must keep the exact file version readable
-# until it ends. The lease is normally released by the response background; the
-# expiry only prevents a crashed/failed response from holding disk space
-# forever. It is not the export TTL and never shortens a live transfer.
-FILE_HOLD_TTL_SECONDS = 24 * 60 * 60
+# until it ends. The lease is renewed by every streamed body chunk, so the TTL
+# only bounds a hold whose consumer disappeared without releasing it (crashed
+# response, lost object, previous process). It is not the export TTL and never
+# shortens a live transfer: a live ``FileLease`` is authoritative in-process.
+FILE_HOLD_TTL_SECONDS = 10 * 60
+FILE_HOLD_RENEW_INTERVAL_SECONDS = 30.0
 
 # A Mutagen header parse is not proof that the audio actually decodes. The
 # import and replacement paths therefore run one bounded ffmpeg decode (to the
@@ -526,19 +530,207 @@ def resolve_track_path(settings: Settings, row: sqlite3.Row) -> Path:
     return path
 
 
+def disk_free_bytes(directory: Path | str) -> int:
+    """Free bytes of the filesystem that holds ``directory``.
+
+    This is the single probe for the local space ledger. Tests replace it to
+    simulate a controlled filesystem instead of filling a real disk.
+    """
+
+    return shutil.disk_usage(str(directory)).free
+
+
+def _space_key(directory: Path | str) -> str:
+    """Identify the filesystem a reservation belongs to (device, not path)."""
+
+    try:
+        return f"dev:{os.stat(str(directory)).st_dev}"
+    except OSError:
+        return f"root:{Path(directory).resolve().anchor}"
+
+
+# In-process accounting of bytes promised to running operations but not yet on
+# disk. The backend runs one worker process (deploy/systemd unit), so this is
+# the authoritative view for concurrent uploads, replacements and exports; a
+# restart drops every claim together with the operations that owned them.
+SPACE_RESERVATION_LOCK = threading.Lock()
+_SPACE_RESERVATIONS: dict[str, tuple[str, int]] = {}
+
+
+def reserved_bytes(directory: Path | str) -> int:
+    key = _space_key(directory)
+    with SPACE_RESERVATION_LOCK:
+        return sum(size for owner, size in _SPACE_RESERVATIONS.values() if owner == key)
+
+
+def available_bytes(directory: Path | str, floor_bytes: int = 0) -> int:
+    """Free bytes minus operational floor and every live reservation."""
+
+    reserved = reserved_bytes(directory)
+    return disk_free_bytes(directory) - int(floor_bytes or 0) - reserved
+
+
+def release_all_space_reservations() -> int:
+    """Drop every in-process claim (process restart semantics, test isolation)."""
+
+    with SPACE_RESERVATION_LOCK:
+        count = len(_SPACE_RESERVATIONS)
+        _SPACE_RESERVATIONS.clear()
+    return count
+
+
+class SpaceReservation:
+    """One operation's claim on filesystem space.
+
+    ``ensure(n)`` asks for ``n`` more bytes that are not on disk yet and raises
+    a 507 ``ApiError`` when the filesystem cannot hold them above the
+    operational floor and every other live claim. ``note_written(n)`` gives the
+    claim back for bytes that actually reached the disk, so a growing temporary
+    file is never counted twice: real free space already reflects them.
+
+    The claim lives only in this process and is released by ``release()`` (or
+    by garbage collection if a caller forgot it), so an aborted operation can
+    never leave permanent pressure behind.
+    """
+
+    def __init__(
+        self,
+        directory: Path | str,
+        floor_bytes: int = 0,
+        *,
+        code: str = "not_enough_space",
+        message: str = "Недостаточно свободного места на диске.",
+    ) -> None:
+        self.directory = Path(directory)
+        self.floor_bytes = max(0, int(floor_bytes or 0))
+        self.code = code
+        self.message = message
+        self.id = os.urandom(16).hex()
+        self._key = _space_key(self.directory)
+        self._claim = 0
+        self._released = False
+        self._lock = threading.Lock()
+        with SPACE_RESERVATION_LOCK:
+            _SPACE_RESERVATIONS[self.id] = (self._key, 0)
+
+    @property
+    def reserved(self) -> int:
+        with self._lock:
+            return 0 if self._released else self._claim
+
+    def ensure(self, needed: int) -> None:
+        needed = max(0, int(needed))
+        with self._lock:
+            if self._released:
+                raise RuntimeError("space reservation already released")
+            if needed <= self._claim:
+                return
+            with SPACE_RESERVATION_LOCK:
+                others = sum(
+                    size
+                    for reservation_id, (owner, size) in _SPACE_RESERVATIONS.items()
+                    if owner == self._key and reservation_id != self.id
+                )
+                free = disk_free_bytes(self.directory)
+                if free - self.floor_bytes - others < needed:
+                    raise ApiError(507, self.code, self.message)
+                self._claim = needed
+                _SPACE_RESERVATIONS[self.id] = (self._key, needed)
+
+    def note_written(self, written: int) -> None:
+        """Hand the claim back for bytes that are now really on disk."""
+
+        written = max(0, int(written))
+        if not written:
+            return
+        with self._lock:
+            if self._released:
+                return
+            claim = max(0, self._claim - written)
+            self._claim = claim
+            with SPACE_RESERVATION_LOCK:
+                if self.id in _SPACE_RESERVATIONS:
+                    _SPACE_RESERVATIONS[self.id] = (self._key, claim)
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+            self._claim = 0
+            with SPACE_RESERVATION_LOCK:
+                _SPACE_RESERVATIONS.pop(self.id, None)
+
+    def __enter__(self) -> "SpaceReservation":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
+
+    def __del__(self) -> None:  # pragma: no cover - safety net for lost owners
+        try:
+            self.release()
+        except Exception:  # noqa: BLE001 - destructors must not raise
+            pass
+
+
+def reserve_space(
+    directory: Path | str,
+    floor_bytes: int = 0,
+    *,
+    code: str = "not_enough_space",
+    message: str = "Недостаточно свободного места на диске.",
+) -> SpaceReservation:
+    return SpaceReservation(directory, floor_bytes, code=code, message=message)
+
+
+def check_space(
+    directory: Path | str,
+    needed: int,
+    floor_bytes: int = 0,
+    *,
+    code: str = "not_enough_space",
+    message: str = "Недостаточно свободного места на диске.",
+) -> None:
+    """One-shot ledger-aware availability check (no lasting claim)."""
+
+    reservation = reserve_space(directory, floor_bytes, code=code, message=message)
+    try:
+        reservation.ensure(needed)
+    finally:
+        reservation.release()
+
+
 def disk_state(settings: Settings) -> dict:
     usage = shutil.disk_usage(settings.music_dir)
-    return {"free_bytes": usage.free, "total_bytes": usage.total, "used_bytes": usage.used}
+    reserved = reserved_bytes(settings.music_dir)
+    floor = int(settings.min_free_bytes or 0)
+    return {
+        "free_bytes": usage.free,
+        "total_bytes": usage.total,
+        "used_bytes": usage.used,
+        "reserved_bytes": reserved,
+        "available_bytes": max(0, usage.free - floor - reserved),
+    }
 
 
-def _check_upload_limits(conn: sqlite3.Connection, settings: Settings, incoming: int) -> None:
-    usage = disk_state(settings)
-    if settings.min_free_bytes and usage["free_bytes"] - incoming < settings.min_free_bytes:
-        raise ApiError(
-            507,
-            "not_enough_space",
-            "Недостаточно свободного места на диске для загрузки файла.",
-        )
+def _check_upload_limits(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    incoming: int,
+    *,
+    already_written: bool = False,
+) -> None:
+    # ``incoming`` counts bytes that will additionally be written. When the
+    # caller already stored them (the ingest temp file), real free space covers
+    # them, so only the operational floor is required.
+    check_space(
+        settings.music_dir,
+        0 if already_written else int(incoming),
+        floor_bytes=int(settings.min_free_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для загрузки файла.",
+    )
     limit_gb = db.get_float_setting(conn, "max_library_gb", 0.0)
     if limit_gb > 0:
         limit_bytes = int(limit_gb * 1024**3)
@@ -617,6 +809,20 @@ def _path_key(path: Path) -> str:
         return str(path)
 
 
+# Live leases owned by this process. A weak reference means the registry never
+# keeps a finished response alive: once the response object is collected the
+# hold is no longer "active" and its expired row is ordinary cleanup. While the
+# object exists the consumer is real - even if a slow client stalls the stream
+# longer than the TTL - so its hold must survive any TTL sweep.
+_ACTIVE_LEASES: "weakref.WeakValueDictionary[str, FileLease]" = weakref.WeakValueDictionary()
+_ACTIVE_LEASES_LOCK = threading.Lock()
+
+
+def active_file_hold_ids() -> set[str]:
+    with _ACTIVE_LEASES_LOCK:
+        return set(_ACTIVE_LEASES.keys())
+
+
 def hold_file(
     conn: sqlite3.Connection,
     path: Path,
@@ -628,7 +834,8 @@ def hold_file(
 
     The caller releases the hold with :func:`release_file_hold` after the last
     consumer finished (or after a failed response). A hold always names the
-    absolute resolved path, never only a track ID.
+    absolute resolved path, never only a track ID. The TTL is a safety net for
+    a hold whose owner vanished; a live :class:`FileLease` renews it.
     """
 
     hold_id = os.urandom(16).hex()
@@ -649,19 +856,62 @@ class FileLease:
     idempotent and opens its own short-lived DB connection, so it works after
     the request dependency closed its connection. ``unlink`` is kept as a
     Path-compatible alias for older call sites/background tasks.
+
+    ``renew`` extends the DB deadline while a consumer still reads the file. It
+    is rate limited to one write per renew interval, so per-chunk calls from a
+    streaming response are cheap, and a failed renewal never raises: the
+    in-process registry already marks this hold as active.
     """
 
-    def __init__(self, settings: Settings, hold_id: str) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        hold_id: str,
+        ttl_seconds: float = FILE_HOLD_TTL_SECONDS,
+    ) -> None:
         self.settings = settings
         self.hold_id = hold_id
+        self.ttl_seconds = max(1.0, float(ttl_seconds))
         self._released = False
         self._lock = threading.Lock()
+        self._last_renew = time.monotonic()
+        with _ACTIVE_LEASES_LOCK:
+            _ACTIVE_LEASES[hold_id] = self
+
+    def renew(self, now: datetime | None = None, *, force: bool = False) -> bool:
+        """Extend the hold deadline; returns True when the row was updated."""
+
+        with self._lock:
+            if self._released:
+                return False
+            moment = time.monotonic()
+            if not force and moment - self._last_renew < FILE_HOLD_RENEW_INTERVAL_SECONDS:
+                return False
+            self._last_renew = moment
+        conn = None
+        try:
+            conn = db.open_db(self.settings)
+            expires = (now or utcnow()) + timedelta(seconds=self.ttl_seconds)
+            conn.execute(
+                "UPDATE file_holds SET expires_at = ? WHERE id = ?",
+                (to_iso(expires), self.hold_id),
+            )
+            conn.commit()
+            return True
+        except sqlite3.Error:
+            LOGGER.warning("failed to renew file hold %s", self.hold_id, exc_info=True)
+            return False
+        finally:
+            if conn is not None:
+                conn.close()
 
     def release(self) -> None:
         with self._lock:
             if self._released:
                 return
             self._released = True
+        with _ACTIVE_LEASES_LOCK:
+            _ACTIVE_LEASES.pop(self.hold_id, None)
         conn = None
         try:
             conn = db.open_db(self.settings)
@@ -707,7 +957,7 @@ def hold_version(
     """
 
     hold_id = hold_file(conn, path, kind, now, ttl_seconds=ttl_seconds)
-    return FileLease(settings, hold_id)
+    return FileLease(settings, hold_id, ttl_seconds=ttl_seconds)
 
 
 def leased_file_response(
@@ -744,10 +994,28 @@ def release_file_hold(conn: sqlite3.Connection, hold_id: str | None) -> None:
     conn.commit()
 
 
-def cleanup_file_holds(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+def cleanup_file_holds(
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+    *,
+    active_hold_ids: set[str] | None = None,
+) -> int:
+    """Drop only holds that expired AND have no live owner in this process.
+
+    An expired row alone is not proof of an orphan: a client can stall a
+    transfer for longer than the TTL, and the response object still reads that
+    exact version. A hold whose ``FileLease`` is alive is therefore kept no
+    matter how old it looks; rows without a live owner (crash, lost response,
+    previous process) are removed once the deadline passed. ``active_hold_ids``
+    lets a caller freeze the snapshot for one sweep.
+    """
+
     now = now or utcnow()
+    active = active_hold_ids if active_hold_ids is not None else active_file_hold_ids()
     removed = 0
     for row in conn.execute("SELECT id, expires_at FROM file_holds").fetchall():
+        if str(row["id"]) in active:
+            continue
         expires = parse_iso(row["expires_at"])
         if expires is not None and expires <= now:
             conn.execute("DELETE FROM file_holds WHERE id = ?", (row["id"],))
