@@ -1560,11 +1560,12 @@ def test_unchanged_confirmed_queue_is_not_resynced(env, admin):
             conn, env.settings, env.engine, now=now, force=True, sync_state=sync_state
         )
         calls = env.engine.sync_calls
-        applied = db.get_setting(conn, "applied_revision")
         # An unrelated semantic bump with an identical confirmed prepared window
-        # must not create a new set_queue and must not fake a newer applied ACK.
+        # must not create a new set_queue: the engine already holds exactly this
+        # window, so the logical change is applied without any ACK to fake.
         queue_engine.bump_state_revision(conn)
         conn.commit()
+        revision = queue_engine.state_revision(conn)
         assert queue_engine.sync_engine(
             conn,
             env.settings,
@@ -1574,8 +1575,10 @@ def test_unchanged_confirmed_queue_is_not_resynced(env, admin):
             sync_state=sync_state,
         )
         assert env.engine.sync_calls == calls
-        assert sync_state["applied_revision"] == int(applied)
-        assert db.get_setting(conn, "applied_revision") == applied
+        # The unchanged window is confirmed, so consumers that compare
+        # applied_revision with state_revision must not stay pending forever.
+        assert sync_state["applied_revision"] == revision
+        assert int(db.get_setting(conn, "applied_revision")) == revision
     finally:
         conn.close()
 

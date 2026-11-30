@@ -42,6 +42,10 @@ STATE_MODES = ("playlist", "auto")
 ENGINE_APPLIED_KEY = "_engine_applied"
 ENGINE_CORRELATION_KEY = "_engine_prepared"
 ENGINE_CORRELATION_LIMIT = 16
+# Live records (a start callback can still arrive) are kept regardless of the
+# fixed limit; this is only a guard against pathological growth. The real bound
+# is the queue plus the engine window.
+ENGINE_CORRELATION_LIVE_LIMIT = 128
 ENGINE_CORRELATION_TTL_SECONDS = 6 * 3600.0
 
 # One backend process owns programming; this lock keeps the scheduler thread and
@@ -3008,10 +3012,73 @@ def _load_correlations(conn: sqlite3.Connection) -> dict[str, dict]:
     return {str(key): value for key, value in data.items() if isinstance(value, dict)}
 
 
+def _engine_held_ids(conn: sqlite3.Connection) -> set[str]:
+    """Positions the current engine window can still start.
+
+    The engine only ever receives the prefetch window, so those positions plus
+    the last confirmed window and the ACKed prepared rows are exactly the
+    requests it really holds. Anything else is a released/orphaned request.
+    """
+
+    held = {str(row["id"]) for row in future_positions(conn)[:ENGINE_PREFETCH]}
+    applied = _persisted_applied(conn)
+    if applied is not None:
+        held.update(str(item) for item in applied.get("ids") or [])
+    held.update(_prepared_ids(conn))
+    return held
+
+
+def _correlation_is_live(
+    conn: sqlite3.Connection,
+    identifier: str,
+    entry: dict,
+    current_instance: str,
+    now: datetime,
+    held: set[str] | None = None,
+) -> bool:
+    """Whether the callback for this record can still confirm a real start.
+
+    A record is dead once the engine cannot report that start anymore: another
+    engine process owns the air, the start already happened (history exists), or
+    the request was released and the callback lifetime has passed.
+    """
+
+    if _instance_mismatch(entry, current_instance):
+        return False
+    if conn.execute(
+        "SELECT 1 FROM history WHERE position_id = ? LIMIT 1", (identifier,)
+    ).fetchone():
+        return False
+    row = conn.execute(
+        "SELECT state FROM queue_positions WHERE id = ?", (identifier,)
+    ).fetchone()
+    if row is not None:
+        return str(row["state"]) != "current"
+    if held is None:
+        held = _engine_held_ids(conn)
+    if identifier in held:
+        return True
+    # Released without being started: the callback may still be in flight, but
+    # only within the callback lifetime. This keeps orphaned records bounded.
+    return _correlation_is_bounded(entry, now)
+
+
 def _store_correlations(
     conn: sqlite3.Connection, data: dict[str, dict], now: datetime
 ) -> None:
-    kept: list[tuple[str, dict]] = []
+    """Persist correlations, pruning only records that can no longer matter.
+
+    The TTL is the callback lifetime, so an older record is unusable whatever it
+    describes. The size bound is separate: a live record (its start callback can
+    still arrive) is never evicted by the fixed limit, while completed or
+    orphaned records stay bounded. A live set is naturally bounded by the queue
+    and the engine window; the hard cap only guards against pathological growth.
+    """
+
+    current_instance = db.get_setting(conn, "_engine_instance") or ""
+    live: list[tuple[str, dict]] = []
+    dead: list[tuple[str, dict]] = []
+    held = _engine_held_ids(conn)
     for identifier, entry in data.items():
         prepared = parse_iso(entry.get("prepared_at"))
         if prepared is None:
@@ -3021,37 +3088,33 @@ def _store_correlations(
         # bounded and must remain usable by the callback.
         if (now - prepared).total_seconds() > ENGINE_CORRELATION_TTL_SECONDS:
             continue
-        kept.append((str(identifier), entry))
-    kept.sort(key=lambda item: str(item[1].get("prepared_at") or ""))
-    db.set_json_setting(
-        conn, ENGINE_CORRELATION_KEY, dict(kept[-ENGINE_CORRELATION_LIMIT:])
-    )
+        if _correlation_is_live(
+            conn, str(identifier), entry, current_instance, now, held
+        ):
+            live.append((str(identifier), entry))
+        else:
+            dead.append((str(identifier), entry))
+    live.sort(key=lambda item: str(item[1].get("prepared_at") or ""))
+    dead.sort(key=lambda item: str(item[1].get("prepared_at") or ""))
+    kept = live[-ENGINE_CORRELATION_LIVE_LIMIT:] + dead[-ENGINE_CORRELATION_LIMIT:]
+    db.set_json_setting(conn, ENGINE_CORRELATION_KEY, dict(kept))
 
 
-def _record_prepared_correlations(
-    conn: sqlite3.Connection,
-    instance: str,
-    now: datetime,
-    accepted_ids: list[str],
-) -> None:
-    """Persist the positions actually accepted by the engine for callbacks.
+def _correlation_entries(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Capture the prepared window as correlation entries.
 
-    This is deliberately the engine's accepted set, not the desired queue: an
-    unaccepted request can never produce a real start and must not be recovered.
+    Taken from the exact snapshot that was handed to the engine, so an ACK that
+    arrives after the desired queue changed can still be mapped to the positions
+    the engine really accepted (and to their audio version).
     """
 
-    accepted = set(accepted_ids)
-    if not accepted:
-        return
-    data = _load_correlations(conn)
+    entries: dict[str, dict] = {}
     for row in future_positions(conn)[:ENGINE_PREFETCH]:
         identifier = str(row["id"])
-        if identifier not in accepted:
-            continue
         track = conn.execute(
             "SELECT * FROM tracks WHERE id = ?", (row["track_id"],)
         ).fetchone()
-        data[identifier] = {
+        entries[identifier] = {
             "position_id": identifier,
             "track_id": str(row["track_id"]),
             "source_kind": str(row["source_kind"] or ""),
@@ -3067,10 +3130,54 @@ def _record_prepared_correlations(
             "title": track["title"] if track is not None else None,
             "artist": track["artist"] if track is not None else None,
             "album": track["album"] if track is not None else None,
+        }
+    return entries
+
+
+def _record_correlations(
+    conn: sqlite3.Connection,
+    instance: str,
+    now: datetime,
+    entries: dict[str, dict],
+    accepted_ids: list[str],
+) -> None:
+    """Persist engine-accepted positions, bound to the engine instance."""
+
+    accepted = set(accepted_ids)
+    if not accepted:
+        return
+    data = _load_correlations(conn)
+    for identifier in accepted:
+        entry = entries.get(str(identifier))
+        if entry is None:
+            # Only positions from the snapshot handed to the engine can be
+            # recorded; an id that never left this backend is not trusted.
+            continue
+        data[str(identifier)] = {
+            **entry,
             "instance": str(instance or ""),
             "prepared_at": to_iso(now) or "",
         }
     _store_correlations(conn, data, now)
+
+
+def _record_prepared_correlations(
+    conn: sqlite3.Connection,
+    instance: str,
+    now: datetime,
+    accepted_ids: list[str],
+) -> None:
+    """Persist the positions actually accepted by the engine for callbacks.
+
+    This is deliberately the engine's accepted set, not the desired queue: an
+    unaccepted request can never produce a real start and must not be recovered.
+    """
+
+    if not accepted_ids:
+        return
+    _record_correlations(
+        conn, instance, now, _correlation_entries(conn), accepted_ids
+    )
 
 
 def _drop_correlation(conn: sqlite3.Connection, position_id: str, now: datetime) -> None:
@@ -3293,6 +3400,30 @@ def _confirmed_signature(
     return _normalized_signature(raw.get("signature"))
 
 
+def _confirm_applied_revision(
+    conn: sqlite3.Connection, sync_state: dict | None
+) -> int:
+    """Confirm the current revision for an engine window that is already there.
+
+    Equal signatures mean the engine holds exactly the same positions with the
+    same audio versions in the same process, so no ``set_queue`` is needed. A
+    logical change that did not alter the live window (a far remainder, a
+    playlist fact) is therefore already effective: reporting it as unapplied
+    would keep consumers that compare ``applied_revision`` with
+    ``state_revision`` waiting forever.
+    """
+
+    applied = state_revision(conn)
+    db.set_setting(conn, "applied_revision", str(applied))
+    raw = _persisted_applied(conn)
+    if raw is not None:
+        raw["revision"] = applied
+        db.set_json_setting(conn, ENGINE_APPLIED_KEY, raw)
+    if sync_state is not None:
+        sync_state["applied_revision"] = applied
+    return applied
+
+
 def _mark_prepared(conn: sqlite3.Connection, identifiers: list[str]) -> None:
     if not identifiers:
         return
@@ -3459,7 +3590,9 @@ def sync_engine(
     SQLite write transaction, so a slow engine cannot block the callback, skip
     or queue edits. Phase 3 re-acquires ``QUEUE_LOCK`` and revalidates the
     revision, engine instance and prepared signature before applying anything;
-    a stale ACK is never applied.
+    a stale ACK is never applied. A stale ACK still proves which positions the
+    engine accepted, so those are recorded for the later start callback without
+    confirming the new revision.
     """
 
     from .util import atomic_write_text, utcnow
@@ -3481,10 +3614,15 @@ def sync_engine(
                 if confirmed is not None and confirmed == _normalized_signature(signature):
                     # This exact prepared window is already confirmed. Do not
                     # call set_queue again regardless of elapsed time.
+                    _confirm_applied_revision(conn, sync_state)
                     conn.commit()
                     return True
             lines = build_engine_lines(conn, settings)
             expected_ids = [line.split("\t", 1)[0] for line in lines]
+            # The correlation snapshot describes exactly this window. It is
+            # taken here so an ACK that arrives after the desired queue changed
+            # can still be mapped to the positions the engine really accepted.
+            snapshot_correlations = _correlation_entries(conn)
             content = "\n".join(lines)
             if content:
                 content += "\n"
@@ -3575,6 +3713,16 @@ def sync_engine(
                             sync_state["failed"] = True
                             sync_state.pop("signature", None)
                             sync_state.pop("instance", None)
+                accepted = list(result.get("accepted") or [])
+                if accepted:
+                    # The stale ACK never confirms the new revision, but the
+                    # engine really accepted these positions and will report
+                    # their start. Keep that fact (bound to the instance and to
+                    # the audio version of the snapshot) so the callback is
+                    # handled consistently instead of as an unknown position.
+                    _record_correlations(
+                        conn, instance, now, snapshot_correlations, accepted
+                    )
                 conn.commit()
                 return False
             if result.get("kind") == "full":
@@ -3942,10 +4090,23 @@ def _remainder_key(conn: sqlite3.Connection) -> str | None:
         "SELECT source_ref FROM playback_state WHERE singleton = 1 AND track_id IS NOT NULL"
     ).fetchone()
     if playback is not None and playback["source_ref"]:
-        ref = str(playback["source_ref"])
-        if parse_override_id(ref) or key_of(ref).startswith("manual:"):
-            return key_of(ref)
-        return key_of(ref)
+        key = key_of(str(playback["source_ref"]))
+        # A manual insertion does not own a pass of its own: the automatic
+        # program underneath keeps the actual remainder. An override instance
+        # does own its own source key.
+        if key and not key.startswith("manual:"):
+            return key
+    # No pass-owning instance is on air: the next automatic position already
+    # describes the source whose pass continues.
+    row = conn.execute(
+        "SELECT source_ref FROM queue_positions WHERE manual = 0 "
+        "AND state IN ('pending', 'prepared') "
+        "ORDER BY seq ASC, created_at ASC, id ASC LIMIT 1"
+    ).fetchone()
+    if row is not None and row["source_ref"]:
+        key = key_of(str(row["source_ref"]))
+        if key:
+            return key
     if playback_mode(conn) == "playlist":
         selected, _fallback = effective_selected_playlist(conn)
         return SYSTEM_PLAYLIST_ID if selected == SYSTEM_PLAYLIST_ID else f"playlist:{selected}"
@@ -3993,9 +4154,21 @@ def pass_remainder(
         values = [str(item) for item in state.get("remaining") or []]
     started = {str(item) for item in state.get("started_ids") or []}
     playback = conn.execute(
-        "SELECT track_id FROM playback_state WHERE singleton = 1 AND track_id IS NOT NULL"
+        "SELECT track_id, source_ref FROM playback_state "
+        "WHERE singleton = 1 AND track_id IS NOT NULL"
     ).fetchone()
     current_track = str(playback["track_id"]) if playback is not None else ""
+    current_ref = str(playback["source_ref"] or "") if playback is not None else ""
+    # Only an instance of *this* pass is consumed by its start. A manual insert
+    # or another source playing the same composition does not make it played in
+    # the automatic pass.
+    current_in_pass = bool(
+        current_track
+        and current_ref
+        and not current_ref.startswith("manual:")
+        and key_of(current_ref) == key
+        and _ref_cycle(current_ref) == cycle
+    )
     visible = {
         str(row["track_id"])
         for row in future_positions(conn)
@@ -4012,9 +4185,10 @@ def pass_remainder(
             continue
         if track_id in started:
             continue
-        if current_track and track_id == current_track:
-            # Legacy states may lack started_ids. The running instance is never
-            # part of the unplayed remainder, regardless of the stored list.
+        if current_in_pass and current_track and track_id == current_track:
+            # Legacy states may lack started_ids. The running instance of this
+            # pass is never part of the unplayed remainder, regardless of the
+            # stored list.
             continue
         if valid and track_id not in valid:
             continue
