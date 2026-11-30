@@ -185,6 +185,12 @@ def _posix(bash: str, path: Path) -> str:
     return converted.stdout.strip() or str(path).replace("\\", "/")
 
 
+def _winpath(path: Path) -> str:
+    """A drive-letter path for native Python (no MSYS argument conversion)."""
+
+    return str(path).replace("\\", "/")
+
+
 def test_rollback_engine_restart_requires_applied_process_update():
     bash = _bash()
     if bash is None:
@@ -517,6 +523,9 @@ def test_rollback_stops_api_before_restore_and_starts_after(tmp_path):
         pytest.skip("bash is not available")
     helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
     log = tmp_path / "systemctl.log"
+    prev = _schema_release(tmp_path / "prev", 6)
+    app = tmp_path / "app"
+    app.mkdir()
     program = helpers + f"""
 log() {{ :; }}
 systemctl() {{ printf '%s\\n' "$*" >> {_posix(bash, log)!r}; return 0; }}
@@ -524,8 +533,8 @@ systemd-tmpfiles() {{ :; }}
 api_healthy() {{ return 0; }}
 restore_config() {{ printf 'restore-config\\n' >> {_posix(bash, log)!r}; }}
 restore_frontend() {{ :; }}
-APP_DIR={_posix(bash, tmp_path / 'app')!r}
-PREV=""
+APP_DIR={_posix(bash, app)!r}
+PREV={_posix(bash, prev)!r}
 PREV_VENV_LINK=""
 PREV_VENV_DIR=""
 VENV_TOUCHED=0
@@ -536,6 +545,8 @@ FRONTEND_BACKUP_READY=0
 STAGE=""
 FRONTEND_STAGE=""
 ROLLBACK_DIR=""
+DB_PATH={_posix(bash, tmp_path / 'app.db')!r}
+BACKUP_FILE=""
 API_WAS_ACTIVE_BEFORE=1
 API_STARTED=0
 rollback_release "rollback test"
@@ -588,16 +599,53 @@ cleanup_old_venvs {_posix(bash, root)!r} '' '' keep-sha || echo cleanup-warning
     assert "could not remove old release" in text
 
 
+def _schema_release(root: Path, version: int | str) -> Path:
+    """Create a staged release tree whose db.py advertises ``version``."""
+
+    (root / "backend" / "app").mkdir(parents=True, exist_ok=True)
+    (root / "backend" / "app" / "db.py").write_text(
+        f'"""Database layer."""\n\nSCHEMA_VERSION = {version}\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+def _schema_db(path: Path, user_version: int) -> Path:
+    """Create a real SQLite database with an actual ``PRAGMA user_version``."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO settings VALUES ('station_name', 'x')")
+        conn.execute(f"PRAGMA user_version = {user_version}")
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def _user_version(path: Path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+
+
 def _rollback_program(helpers, bash, tmp_path, systemctl_body, extra=""):
     log = tmp_path / "systemctl.log"
+    prev = _schema_release(tmp_path / "prev", 6)
+    app = tmp_path / "app"
+    app.mkdir(exist_ok=True)
     return helpers + f"""
 log() {{ :; }}
 systemctl() {{ printf '%s\\n' "$*" >> {_posix(bash, log)!r}; {systemctl_body} }}
 api_healthy() {{ return 0; }}
 restore_config() {{ :; }}
 restore_frontend() {{ :; }}
-APP_DIR={_posix(bash, tmp_path / 'app')!r}
-PREV=""
+APP_DIR={_posix(bash, app)!r}
+PREV={_posix(bash, prev)!r}
 PREV_VENV_LINK=""
 PREV_VENV_DIR=""
 VENV_TOUCHED=0
@@ -608,6 +656,8 @@ FRONTEND_BACKUP_READY=0
 STAGE=""
 FRONTEND_STAGE=""
 ROLLBACK_DIR=""
+DB_PATH={_posix(bash, tmp_path / 'app.db')!r}
+BACKUP_FILE=""
 API_WAS_ACTIVE_BEFORE=0
 API_STARTED=0
 {extra}
@@ -722,6 +772,7 @@ def test_pre_switch_failure_restores_config_units_and_venv(tmp_path):
     target.mkdir(parents=True)
     previous = app / "venv.previous.test"
     rollback = tmp_path / "rollback"
+    prev = _schema_release(tmp_path / "prev", 6)
     unit = tmp_path / "api.service"
     env = tmp_path / "env"
     unit.write_text("old-unit", encoding="utf-8")
@@ -732,14 +783,16 @@ systemctl() {{ :; }}
 api_healthy() {{ return 0; }}
 restore_frontend() {{ :; }}
 APP_DIR={_posix(bash, app)!r}
+PREV={_posix(bash, prev)!r}
 ROLLBACK_DIR={_posix(bash, rollback)!r}
 CONFIG_NAMES=(api.service env)
 CONFIG_PATHS=({_posix(bash, unit)!r} {_posix(bash, env)!r})
+DB_PATH={_posix(bash, tmp_path / 'app.db')!r}
+BACKUP_FILE=""
 snapshot_config
 printf 'new-unit' > {_posix(bash, unit)!r}
 printf 'NEW=1' > {_posix(bash, env)!r}
 switch_venv_link "$APP_DIR" {_posix(bash, target)!r} {_posix(bash, previous)!r}
-PREV=""
 PREV_VENV_LINK=""
 PREV_VENV_DIR={_posix(bash, previous)!r}
 VENV_TOUCHED=1
@@ -1375,3 +1428,240 @@ def test_update_real_parse_rejects_unknown_option(tmp_path):
     assert result.returncode == 2, (result.stdout, result.stderr)
     assert "Unknown argument: --bogus" in result.stderr
     assert not marker.exists()
+
+
+# --- Corrective 06 (DEPLOY-01): rollback must respect the actual DB schema -------
+
+
+def test_release_schema_version_reads_staged_constant(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    good = _schema_release(tmp_path / "good", 7)
+    commented = _schema_release(tmp_path / "commented", 8)
+    (commented / "backend" / "app" / "db.py").write_text(
+        "SCHEMA_VERSION = 8  # bumped\n", encoding="utf-8"
+    )
+    broken = _schema_release(tmp_path / "broken", "'six'")
+    empty = tmp_path / "empty"
+    (empty / "backend" / "app").mkdir(parents=True)
+    program = helpers + f"""
+[ "$(release_schema_version {_posix(bash, good)!r})" = 7 ] || exit 11
+[ "$(release_schema_version {_posix(bash, commented)!r})" = 8 ] || exit 12
+release_schema_version {_posix(bash, broken)!r} && exit 13 || true
+release_schema_version {_posix(bash, empty)!r} && exit 14 || true
+release_schema_version {_posix(bash, tmp_path / 'missing')!r} && exit 15 || true
+release_schema_version '' && exit 16 || true
+exit 0
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_database_schema_version_reads_actual_user_version(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    db = _schema_db(tmp_path / "state" / "app.db", 7)
+    zero = _schema_db(tmp_path / "zero" / "app.db", 0)
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not sqlite at all")
+    python_bin = sys.executable.replace("\\", "/")
+    program = helpers + f"""
+[ "$(database_schema_version {_winpath(db)!r} {python_bin!r})" = 7 ] || exit 11
+[ "$(database_schema_version {_winpath(zero)!r} {python_bin!r})" = 0 ] || exit 12
+database_schema_version {_winpath(corrupt)!r} {python_bin!r} && exit 13 || true
+database_schema_version {_winpath(tmp_path / 'missing.db')!r} {python_bin!r} && exit 14 || true
+exit 0
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _user_version(db) == 7
+    assert _user_version(zero) == 0
+
+
+def test_rollback_schema_check_is_fail_closed(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    prev = _schema_release(tmp_path / "prev", 6)
+    prev_newer = _schema_release(tmp_path / "prev-newer", 8)
+    db6 = _schema_db(tmp_path / "db6" / "app.db", 6)
+    db7 = _schema_db(tmp_path / "db7" / "app.db", 7)
+    db0 = _schema_db(tmp_path / "db0" / "app.db", 0)
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not sqlite at all")
+    missing_db = tmp_path / "missing.db"
+    unparsable = tmp_path / "unparsable"
+    (unparsable / "backend" / "app").mkdir(parents=True)
+    python_bin = sys.executable.replace("\\", "/")
+    program = helpers + f"""
+rollback_schema_check {_posix(bash, prev)!r} {_winpath(db6)!r} {python_bin!r} >/dev/null || exit 11
+rollback_schema_check {_posix(bash, prev)!r} {_winpath(missing_db)!r} {python_bin!r} >/dev/null || exit 12
+rollback_schema_check {_posix(bash, prev)!r} {_winpath(db7)!r} {python_bin!r} && exit 13 || true
+rollback_schema_check {_posix(bash, prev)!r} {_winpath(db0)!r} {python_bin!r} && exit 14 || true
+rollback_schema_check {_posix(bash, prev_newer)!r} {_winpath(db7)!r} {python_bin!r} && exit 15 || true
+rollback_schema_check {_posix(bash, prev)!r} {_winpath(corrupt)!r} {python_bin!r} && exit 16 || true
+rollback_schema_check '' {_winpath(db6)!r} {python_bin!r} && exit 17 || true
+rollback_schema_check {_posix(bash, tmp_path / 'gone')!r} {_winpath(db6)!r} {python_bin!r} && exit 18 || true
+rollback_schema_check {_posix(bash, unparsable)!r} {_winpath(db6)!r} {python_bin!r} && exit 19 || true
+newer="$(rollback_schema_check {_posix(bash, prev)!r} {_winpath(db7)!r} {python_bin!r})" || true
+grep -q 'incompatible: previous release expects schema 6 but database is 7' <<<"$newer" || exit 20
+older="$(rollback_schema_check {_posix(bash, prev)!r} {_winpath(db0)!r} {python_bin!r})" || true
+grep -q 'database is older' <<<"$older" || exit 21
+exit 0
+"""
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def _schema_rollback_program(bash, helpers, tmp_path, prev, db, *, backup=None, rollback_dir=None):
+    app = tmp_path / "app"
+    app.mkdir(exist_ok=True)
+    log = tmp_path / "systemctl.log"
+    backup = backup if backup is not None else tmp_path / "backup.db"
+    backup.write_bytes(b"backup-placeholder")
+    rollback_dir = rollback_dir if rollback_dir is not None else tmp_path / "config-snapshot"
+    rollback_dir.mkdir(exist_ok=True)
+    program = helpers + f"""
+export MSYS=winsymlinks:nativestrict
+log() {{ :; }}
+systemctl() {{ printf '%s\\n' "$*" >> {_posix(bash, log)!r}; return 0; }}
+systemd-tmpfiles() {{ :; }}
+api_healthy() {{ return 0; }}
+restore_config() {{ printf 'restore-config\\n' >> {_posix(bash, log)!r}; }}
+restore_frontend() {{ :; }}
+APP_DIR={_posix(bash, app)!r}
+PREV={_posix(bash, prev)!r}
+PREV_VENV_LINK=""
+PREV_VENV_DIR=""
+VENV_TOUCHED=0
+ENGINE_WAS_ACTIVE=0
+ENGINE_PROCESS_UPDATED=0
+FRONTEND_BACKUP=""
+FRONTEND_BACKUP_READY=0
+STAGE=""
+FRONTEND_STAGE=""
+ROLLBACK_DIR={_posix(bash, rollback_dir)!r}
+DB_PATH={_winpath(db)!r}
+BACKUP_FILE={_posix(bash, backup)!r}
+PYTHON_BIN={sys.executable.replace(chr(92), "/")!r}
+API_WAS_ACTIVE_BEFORE=1
+API_STARTED=0
+rollback_release "health check failed"
+printf 'status=%s\\n' "$?"
+printf 'current-target=%s\\n' "$(readlink "$APP_DIR/current" 2>/dev/null || true)"
+exit 0
+"""
+    return program, app, log, rollback_dir, backup
+
+
+def test_rollback_refuses_incompatible_schema_and_leaves_api_stopped(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    prev = _schema_release(tmp_path / "prev", 6)
+    db = _schema_db(tmp_path / "state" / "app.db", 7)
+    program, app, log, rollback_dir, backup = _schema_rollback_program(
+        bash, helpers, tmp_path, prev, db
+    )
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "status=1" in result.stdout
+    assert "rollback refused" in result.stderr
+    assert (
+        "incompatible: previous release expects schema 6 but database is 7"
+        in result.stderr
+    )
+    assert "API stays stopped" in result.stderr
+    assert "pre-deploy database backup" in result.stderr
+    assert _posix(bash, backup) in result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "stop vanilla-dream-radio-api.service" in calls
+    assert "start vanilla-dream-radio-api.service" not in calls
+    assert "restore-config" not in calls
+    # The previous release is not linked in and the config snapshot is kept.
+    assert not (app / "current").exists()
+    assert rollback_dir.exists()
+    # The database itself is untouched by the refusal.
+    assert _user_version(db) == 7
+
+
+def test_rollback_allows_matching_schema_and_starts_previous_release(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    prev = _schema_release(tmp_path / "prev", 6)
+    db = _schema_db(tmp_path / "state" / "app.db", 6)
+    program, app, log, _rollback_dir, _backup = _schema_rollback_program(
+        bash, helpers, tmp_path, prev, db
+    )
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "status=0" in result.stdout
+    assert "rollback restored" in result.stdout
+    assert "rollback refused" not in result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "stop vanilla-dream-radio-api.service" in calls
+    assert "restore-config" in calls
+    assert "start vanilla-dream-radio-api.service" in calls
+    assert calls.index("stop vanilla-dream-radio-api.service") < calls.index("restore-config")
+    assert calls.index("restore-config") < calls.index("start vanilla-dream-radio-api.service")
+    assert f"current-target={_posix(bash, prev)}" in result.stdout
+    assert _user_version(db) == 6
+
+
+def test_rollback_refuses_when_previous_release_is_missing(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
+    db = _schema_db(tmp_path / "state" / "app.db", 6)
+    program, _app, log, _rollback_dir, _backup = _schema_rollback_program(
+        bash, helpers, tmp_path, tmp_path / "no-such-release", db
+    )
+    result = subprocess.run(
+        [bash, "-s"], input=program, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "status=1" in result.stdout
+    assert "previous release directory is missing" in result.stderr
+    assert "start vanilla-dream-radio-api.service" not in log.read_text(encoding="utf-8")
+
+
+def test_rollback_gate_is_wired_before_restore_and_keeps_backup_contract():
+    text = SCRIPT.read_text(encoding="utf-8")
+    body = _function("rollback_release")
+    assert "rollback_schema_check" in body
+    assert body.index("rollback_schema_check") < body.index(
+        "systemctl start vanilla-dream-radio-api.service"
+    )
+    assert body.index("rollback_schema_check") < body.index("restore_config")
+    assert 'DB_PATH="${VDR_DB_PATH:-/var/lib/vanilla-dream-radio/app.db}"' in text
+    assert "release_schema_version" in _function("rollback_schema_check")
+    assert "mode=ro" in _function("database_schema_version")
+    # The pre-deploy backup is still taken before the release venv is prepared,
+    # and the rollback never copies a backup over the live database on its own.
+    assert text.index('log "Backup before migration"') < text.index(
+        'log "Preparing release virtualenv"'
+    )
+    assert 'BACKUP_FILE="$BACKUP_DIR/app-$STAMP.db"' in text
+    assert "sqlite_integrity_ok" in text
+    assert 'cp -a "$BACKUP_FILE"' not in text
+    assert 'mv -Tf "$BACKUP_FILE"' not in text
+    assert "PRAGMA user_version" not in body

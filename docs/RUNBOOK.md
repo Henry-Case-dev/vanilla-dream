@@ -120,7 +120,9 @@ ls -la /var/backups/vanilla-dream-radio
 ```
 
 Restore: stop the API, copy the chosen `app-*.db` over
-`/var/lib/vanilla-dream-radio/app.db`, start the API.
+`/var/lib/vanilla-dream-radio/app.db`, start the API. A backup also restores the
+schema version it was taken with, so the release you start afterwards must expect
+that `SCHEMA_VERSION` (see “Rollback refused” below).
 
 Backups contain the settings table including the provider key, so they are
 created with `UMask=0077` and stored as `0600` under
@@ -152,19 +154,76 @@ backend-only releases do not touch it, and a stopped station stays stopped.
 
 On a failed health check `update.sh` restores the previous release, virtualenv,
 frontend build and configuration, then verifies the API (and the engine only if
-it was restarted). The database is **not** rolled back automatically; migrations
-are additive and idempotent, so new uploads and edits survive. If a rollback needs
-data recovery, use the backup procedure below and decide explicitly what to keep.
+it was restarted). Before it starts the previous release it compares that
+release's own `SCHEMA_VERSION` (`releases/<old-sha>/backend/app/db.py`) with the
+actual `PRAGMA user_version` of `/var/lib/vanilla-dream-radio/app.db`; rollback is
+allowed only when both are equal, or when no database exists yet. The database is
+**not** rolled back automatically; migrations are additive and idempotent, so new
+uploads and edits survive.
+
+### Rollback refused: the previous release does not match the database schema
+
+`update.sh` never starts a release that cannot handle the actual schema. If the
+failed release already migrated the database (`PRAGMA user_version` grew), the
+automatic rollback stops the API, then refuses to continue and prints:
+
+```text
+ERROR: rollback refused: incompatible: previous release expects schema 6 but database is 7
+ERROR: previous release was not started; the API stays stopped
+ERROR: forward-fix by deploying a compatible release, or restore the database
+ERROR: from the pre-deploy backup explicitly (see docs/RUNBOOK.md)
+ERROR: pre-deploy database backup: /var/backups/vanilla-dream-radio/pre-deploy/app-<stamp>.db
+ERROR: configuration snapshot kept at: /opt/vanilla-dream-radio/.config-backup.<random>
+```
+
+Nothing is switched back: `current`, the units and the configuration stay at the
+failed release (the only release that matches the migrated database), the API is
+stopped and the command exits non-zero. Decide explicitly — this choice is never
+automatic:
+
+1. **Forward-fix (preferred).** Fix the defect and deploy a commit whose
+   `SCHEMA_VERSION` is equal to or newer than the database. Migrations are
+   additive and idempotent, so the corrected release starts on the already
+   migrated database; the data written by the failed release is kept.
+2. **Roll the database back — only if data written after the pre-deploy backup
+   can be discarded.** The backup was taken before the migration, so it has the
+   old schema and the old data:
+   ```bash
+   systemctl stop vanilla-dream-radio-api.service
+   sudo -u vdradio cp /var/backups/vanilla-dream-radio/pre-deploy/app-<stamp>.db \
+     /var/lib/vanilla-dream-radio/app.db
+   rm -f /var/lib/vanilla-dream-radio/app.db-wal /var/lib/vanilla-dream-radio/app.db-shm
+   chown vdradio:vdradio /var/lib/vanilla-dream-radio/app.db
+   chmod 0600 /var/lib/vanilla-dream-radio/app.db
+   # must print the SCHEMA_VERSION of the release you are about to start:
+   sudo -u vdradio /opt/vanilla-dream-radio/venv/bin/python -c \
+     "import sqlite3;print(sqlite3.connect('file:/var/lib/vanilla-dream-radio/app.db?mode=ro',uri=True).execute('PRAGMA user_version').fetchone()[0])"
+   ```
+   Then point `current`/`venv` at the old release (below), start the API and
+   verify it. The configuration snapshot named in the error message holds the
+   previous units, `env`, `liquidsoap.liq`, sudoers, logrotate and tmpfiles.
+3. A database older than the previous release, a missing or unparsable
+   `backend/app/db.py` in the previous release, an unreadable database, or a
+   missing previous release directory are refused as well: compatibility is not
+   proven, so the gate fails closed and the operator decides.
 
 Manual rollback to a previous release:
 
 ```bash
+# check the target release against the live schema first (both must print the same N):
+grep -m1 '^SCHEMA_VERSION' /opt/vanilla-dream-radio/releases/<old-sha>/backend/app/db.py
+sudo -u vdradio /opt/vanilla-dream-radio/venv/bin/python -c \
+  "import sqlite3;print(sqlite3.connect('file:/var/lib/vanilla-dream-radio/app.db?mode=ro',uri=True).execute('PRAGMA user_version').fetchone()[0])"
+
 sudo ln -sfn /opt/vanilla-dream-radio/releases/<old-sha> /opt/vanilla-dream-radio/current.tmp
 sudo mv -Tf /opt/vanilla-dream-radio/current.tmp /opt/vanilla-dream-radio/current
 # only for a release that has its own venv directory:
 sudo ln -sfn /opt/vanilla-dream-radio/venvs/<old-sha> /opt/vanilla-dream-radio/venv
 sudo systemctl restart vanilla-dream-radio-api.service
 ```
+
+A manual rollback has the same rule: if the two numbers differ, do not start the
+old release; forward-fix or restore the database explicitly as described above.
 
 Releases before 1.4.0 may keep the virtualenv as a plain directory or at the path
 recorded by the previous deploy; check `readlink /opt/vanilla-dream-radio/venv`

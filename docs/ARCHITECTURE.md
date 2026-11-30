@@ -264,6 +264,17 @@ and (only if it was touched) the engine. The database is never restored
 automatically; migrations are additive and idempotent, so new uploads and edits
 are not lost by a rollback.
 
+A rollback must not start a release that cannot handle the live schema. Before
+starting the previous release, `update.sh` reads that release's own
+`SCHEMA_VERSION` from `releases/<old-sha>/backend/app/db.py` and the actual
+`PRAGMA user_version` of the database, and allows the rollback only when both
+numbers are equal (or no database exists yet). A database newer than the previous
+release, a database older than it, an unreadable database, or a missing/unparsable
+`db.py` fail closed: the API stays stopped, nothing is switched back, the
+pre-deploy backup path and configuration snapshot are printed, and the operator
+chooses between a forward-fix and an explicit database restore. There are no
+down-migrations; compatibility is proven by comparing versions, not by guessing.
+
 `deploy/deploy.ps1` does not run the installed `current/deploy/update.sh`: it
 fetches the selected commit into `releases/<sha>`, verifies that `HEAD` and
 `deploy/update.sh` belong to that commit, and executes that release's own script.

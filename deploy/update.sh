@@ -9,6 +9,7 @@ set -Eeuo pipefail
 
 APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
+DB_PATH="${VDR_DB_PATH:-/var/lib/vanilla-dream-radio/app.db}"
 RADIO_USER=vdradio
 RADIO_GROUP=vdradio
 REPO_URL="${VDR_REPO_URL:-https://github.com/Henry-Case-dev/vanilla-dream.git}"
@@ -224,7 +225,7 @@ cleanup_old_legacy_venvs() {
 
 rollback_and_die() {
   local reason="$1"
-  rollback_release "$reason"
+  rollback_release "$reason" || true
   die "$reason"
 }
 
@@ -247,6 +248,79 @@ finally:
     except Exception:
         pass
 PY
+}
+
+# The schema version a release expects is its own SCHEMA_VERSION constant. The
+# release tree is immutable and already staged, so this reads the exact code that
+# would be executed by the rollback target instead of trusting a marker file.
+release_schema_version() {
+  local release="$1" source matches version
+  [[ -n "$release" && -d "$release" ]] || return 1
+  source="$release/backend/app/db.py"
+  [[ -f "$source" ]] || return 1
+  matches="$(sed -n 's/^SCHEMA_VERSION[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*$/\1/p' \
+    "$source" 2>/dev/null || true)"
+  version="$(head -n1 <<<"$matches")"
+  [[ -n "$version" ]] || return 1
+  printf '%s\n' "$version"
+}
+
+# Actual schema version recorded by the application in PRAGMA user_version.
+# A missing database is not an error: a previous release creates it on start.
+database_schema_version() {
+  local db="$1" python_bin="${2:-${PYTHON_BIN:-python3}}"
+  [[ -f "$db" && -s "$db" ]] || return 1
+  "$python_bin" - "$db" <<'PY'
+import sqlite3
+import sys
+
+try:
+    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    value = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+except Exception:
+    raise SystemExit(1)
+finally:
+    try:
+        conn.close()
+    except Exception:
+        pass
+print(value)
+PY
+}
+
+# Fail-closed gate before a rollback starts the previous release. Returns 0 only
+# when the previous release provably expects exactly the schema the database has
+# (or when no database exists yet). Prints a human-readable reason either way.
+# The database is only read here; it is never restored automatically.
+rollback_schema_check() {
+  local prev="$1" db="$2" python_bin="${3:-${PYTHON_BIN:-python3}}"
+  local prev_version db_version
+  if [[ -z "$prev" || ! -d "$prev" ]]; then
+    echo "unknown: previous release directory is missing"
+    return 1
+  fi
+  if ! prev_version="$(release_schema_version "$prev")"; then
+    echo "unknown: cannot read SCHEMA_VERSION from $prev/backend/app/db.py"
+    return 1
+  fi
+  if [[ ! -e "$db" ]]; then
+    echo "compatible: no database yet (previous release expects schema $prev_version)"
+    return 0
+  fi
+  if ! db_version="$(database_schema_version "$db" "$python_bin")"; then
+    echo "unknown: cannot read PRAGMA user_version from $db"
+    return 1
+  fi
+  if [[ "$prev_version" == "$db_version" ]]; then
+    echo "compatible: previous release schema $prev_version matches database $db_version"
+    return 0
+  fi
+  if [[ "$prev_version" -lt "$db_version" ]]; then
+    echo "incompatible: previous release expects schema $prev_version but database is $db_version"
+  else
+    echo "incompatible: previous release expects schema $prev_version but database is older ($db_version)"
+  fi
+  return 1
 }
 
 adminbot_compare_states() {
@@ -298,6 +372,27 @@ rollback_release() {
     echo "ERROR: could not stop API; refusing destructive restore; manual attention required" >&2
     return 1
   fi
+  # Never start a release that cannot handle the actual database schema. The
+  # pre-deploy backup is kept; restoring it stays an explicit operator decision.
+  local schema_detail="" schema_python
+  schema_python="$APP_DIR/venv/bin/python"
+  [[ -x "$schema_python" ]] || schema_python="${PYTHON_BIN:-python3}"
+  if ! schema_detail="$(rollback_schema_check "$PREV" "$DB_PATH" "$schema_python")"; then
+    echo "ERROR: rollback refused: $schema_detail" >&2
+    echo "ERROR: previous release was not started; the API stays stopped" >&2
+    echo "ERROR: forward-fix by deploying a compatible release, or restore the database" >&2
+    echo "ERROR: from the pre-deploy backup explicitly (see docs/RUNBOOK.md)" >&2
+    if [[ -n "${BACKUP_FILE:-}" && -f "${BACKUP_FILE:-}" ]]; then
+      echo "ERROR: pre-deploy database backup: $BACKUP_FILE" >&2
+    fi
+    if [[ -n "$ROLLBACK_DIR" ]]; then
+      echo "ERROR: configuration snapshot kept at: $ROLLBACK_DIR" >&2
+    fi
+    if [[ -n "$STAGE" ]]; then rm -rf "$STAGE" || true; fi
+    if [[ -n "$FRONTEND_STAGE" ]]; then rm -rf "$FRONTEND_STAGE" || true; fi
+    return 1
+  fi
+  log "Rollback schema check: $schema_detail"
   restore_config || restore_errors=1
   if [[ -n "$PREV" && -d "$PREV" ]]; then
     ln -sfn "$PREV" "$APP_DIR/current.tmp" || restore_errors=1
