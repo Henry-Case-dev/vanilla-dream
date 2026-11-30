@@ -54,6 +54,13 @@ REFILL_TIME_BUDGET = 20.0
 
 ANU_MONTHLY_QUOTA_DEFAULT = 100
 QUOTA_FILE_NAME = "qrng-quota.json"
+# ANU counts quota per API key/subscription, so the persisted counter is kept
+# per connection.  Buckets are identified by a SHA-256 digest of the key; the
+# plaintext key is never written to disk.  The legacy bucket holds usage that
+# was accumulated by the old single-counter format while no key was configured
+# and must never block a different connection.
+LEGACY_QUOTA_BUCKET = "legacy"
+QUOTA_VERSION = 2
 CHECK_TTL_SECONDS = 300.0
 
 ANU_KEY_SETTING = "_qrng_anu_api_key"
@@ -89,6 +96,11 @@ class _SourceBuffer:
     data: bytearray = field(default_factory=bytearray)
     key_digest: bytes = b""
     provider_url: str = ""
+    # False only before an authorised configuration path (activate/deactivate)
+    # or an explicit buffer reset has claimed the buffer.  A pristine buffer may
+    # adopt the current settings snapshot once; a claimed buffer is never
+    # rewritten from a settings snapshot.
+    configured: bool = False
     generation: int = 0
     refill_active: bool = False
     refill_token: int = 0
@@ -187,26 +199,134 @@ def _quota_limit(settings) -> int:
     return _anu_limit(settings)
 
 
+def _quota_bucket(key: str) -> str:
+    """Stable, non-reversible identifier for a connection's quota scope."""
+
+    if not key:
+        return LEGACY_QUOTA_BUCKET
+    return _digest(key).hex()
+
+
+def _current_quota_bucket(settings) -> str:
+    if settings is None:
+        return LEGACY_QUOTA_BUCKET
+    key, _url = _anu_config(settings)
+    return _quota_bucket(key)
+
+
+def _empty_quota(month: str) -> dict:
+    return {"version": QUOTA_VERSION, "month": month, "buckets": {}}
+
+
+def _copy_quota(payload: dict) -> dict:
+    buckets = {}
+    for bucket, used in (payload.get("buckets") or {}).items():
+        if isinstance(bucket, str) and bucket:
+            buckets[bucket] = _coerce_used(used)
+    return {
+        "version": QUOTA_VERSION,
+        "month": str(payload.get("month") or ""),
+        "buckets": buckets,
+    }
+
+
+def _coerce_used(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _write_quota_payload(path: Path, payload: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        LOGGER.warning("could not persist QRNG quota counter")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _load_quota_payload(settings, path: Path, month: str) -> dict:
+    """Read the counter file, migrating the old single-counter format once.
+
+    The old ``{"month", "used"}`` payload cannot be attributed to a connection
+    by itself.  On the first read its usage is assigned to the currently
+    configured key (the connection that produced it in practice) and rewritten
+    in the per-connection format.  With no configured key the usage goes to a
+    legacy bucket that never applies to a different connection.
+    """
+
+    payload = _empty_quota(month)
+    migrated = False
+    with _QUOTA_IO_LOCK:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            raw = None
+        if isinstance(raw, dict) and raw.get("month") == month:
+            raw_buckets = raw.get("buckets")
+            if isinstance(raw_buckets, dict):
+                for bucket, used in raw_buckets.items():
+                    if isinstance(bucket, str) and bucket:
+                        payload["buckets"][bucket] = _coerce_used(used)
+            elif "used" in raw:
+                used = _coerce_used(raw.get("used"))
+                if used:
+                    payload["buckets"][_current_quota_bucket(settings)] = used
+                migrated = True
+        elif isinstance(raw, dict) and ("used" in raw or "buckets" in raw):
+            # A previous month's counter is spent: provider quotas reset
+            # monthly.  Normalise the file so the old value is never
+            # re-attributed to a future connection.
+            migrated = True
+        if migrated:
+            _write_quota_payload(path, payload)
+    return payload
+
+
 def _read_quota(settings) -> dict:
     month = _month_key()
     path = _quota_path(settings)
-    if path is None:
-        return {"month": month, "used": 0}
-    key = str(path)
+    cache_key = str(path) if path is not None else ""
     with _LOCK:
-        cached = _QUOTA_CACHE.get(key)
+        cached = _QUOTA_CACHE.get(cache_key)
         if cached is not None and cached.get("month") == month:
-            return dict(cached)
-    payload = {"month": month, "used": 0}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and raw.get("month") == month:
-            payload["used"] = max(0, int(raw.get("used") or 0))
-    except (OSError, ValueError, TypeError):
-        pass
+            return _copy_quota(cached)
+    if path is None:
+        payload = _empty_quota(month)
+    else:
+        payload = _load_quota_payload(settings, path, month)
     with _LOCK:
-        _QUOTA_CACHE[key] = dict(payload)
-    return payload
+        existing = _QUOTA_CACHE.get(cache_key)
+        if existing is not None and existing.get("month") == month:
+            return _copy_quota(existing)
+        _QUOTA_CACHE[cache_key] = _copy_quota(payload)
+        return payload
+
+
+def _merge_quota_payload(primary: dict, existing, settings) -> dict:
+    """Never persist a used count below what the file already records."""
+
+    if not isinstance(existing, dict) or existing.get("month") != primary.get("month"):
+        return primary
+    buckets = dict(primary.get("buckets") or {})
+    raw_buckets = existing.get("buckets")
+    if isinstance(raw_buckets, dict):
+        for bucket, used in raw_buckets.items():
+            if isinstance(bucket, str) and bucket:
+                buckets[bucket] = max(buckets.get(bucket, 0), _coerce_used(used))
+    elif "used" in existing:
+        bucket = _current_quota_bucket(settings)
+        buckets[bucket] = max(buckets.get(bucket, 0), _coerce_used(existing.get("used")))
+    primary["buckets"] = buckets
+    return primary
 
 
 def _persist_quota(settings) -> None:
@@ -223,58 +343,41 @@ def _persist_quota(settings) -> None:
             payload = _QUOTA_CACHE.get(cache_key)
             if payload is None:
                 return
-            snapshot = dict(payload)
+            snapshot = _copy_quota(payload)
             try:
                 existing = json.loads(path.read_text(encoding="utf-8"))
-                if (
-                    isinstance(existing, dict)
-                    and existing.get("month") == snapshot.get("month")
-                ):
-                    persisted_used = max(0, int(existing.get("used") or 0))
-                    if persisted_used > int(snapshot.get("used") or 0):
-                        snapshot["used"] = persisted_used
-                        _QUOTA_CACHE[cache_key] = dict(snapshot)
             except (OSError, ValueError, TypeError):
-                pass
-            tmp = path.with_name(
-                f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-            )
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_text(
-                    json.dumps(snapshot, separators=(",", ":")), encoding="utf-8"
-                )
-                os.replace(tmp, path)
-            except OSError:
-                LOGGER.warning("could not persist QRNG quota counter")
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                existing = None
+            snapshot = _merge_quota_payload(snapshot, existing, settings)
+            _QUOTA_CACHE[cache_key] = _copy_quota(snapshot)
+        _write_quota_payload(path, snapshot)
 
 
-def _reserve_anu_request(settings) -> bool:
-    """Consume one ANU request from the local monthly budget."""
+def _reserve_anu_request(settings, key: str | None = None) -> bool:
+    """Consume one ANU request from the connection's monthly budget.
+
+    ANU counts usage per API key/subscription, so the reservation is recorded
+    against the digest of ``key`` (defaults to the configured key).  A new key
+    never inherits another connection's spent counter.
+    """
 
     limit = _quota_limit(settings)
     month = _month_key()
     path = _quota_path(settings)
     cache_key = str(path) if path is not None else ""
+    bucket = _quota_bucket(_anu_config(settings)[0] if key is None else str(key or ""))
+    # Read outside _LOCK: the read path may take the quota I/O lock to migrate
+    # the counter file, and persistence uses the same locks in the same order.
+    _read_quota(settings)
     with _LOCK:
-        if path is None:
-            payload = _QUOTA_CACHE.get(cache_key)
-            if payload is None or payload.get("month") != month:
-                payload = {"month": month, "used": 0}
-                _QUOTA_CACHE[cache_key] = payload
-        else:
-            payload = _QUOTA_CACHE.get(cache_key)
-            if payload is None or payload.get("month") != month:
-                payload = dict(_read_quota(settings))
-                _QUOTA_CACHE[cache_key] = payload
-        if int(payload.get("used") or 0) >= limit:
+        payload = _QUOTA_CACHE.get(cache_key)
+        if payload is None or payload.get("month") != month:
+            payload = _empty_quota(month)
+            _QUOTA_CACHE[cache_key] = payload
+        used = int((payload.get("buckets") or {}).get(bucket) or 0)
+        if used >= limit:
             return False
-        payload["used"] = int(payload.get("used") or 0) + 1
-        _QUOTA_CACHE[cache_key] = payload
+        payload["buckets"][bucket] = used + 1
     _persist_quota(settings)
     return True
 
@@ -282,9 +385,11 @@ def _reserve_anu_request(settings) -> bool:
 def _quota_snapshot(settings) -> dict:
     limit = _quota_limit(settings)
     payload = _read_quota(settings)
-    used = int(payload.get("used") or 0)
+    bucket = _current_quota_bucket(settings)
+    used = int((payload.get("buckets") or {}).get(bucket) or 0)
     return {
         "provider": SOURCE_ANU,
+        "scope": "connection",
         "limit": limit,
         "used": used,
         "remaining": max(0, limit - used),
@@ -293,10 +398,17 @@ def _quota_snapshot(settings) -> dict:
     }
 
 
-def _reset_buffer_locked(buf: _SourceBuffer, key_digest: bytes = b"", url: str = "") -> None:
+def _reset_buffer_locked(
+    buf: _SourceBuffer,
+    key_digest: bytes = b"",
+    url: str = "",
+    *,
+    configured: bool = True,
+) -> None:
     buf.data.clear()
     buf.key_digest = key_digest
     buf.provider_url = url
+    buf.configured = configured
     buf.generation += 1
     buf.refill_active = False
     buf.refill_token += 1
@@ -312,21 +424,40 @@ def _reset_buffer_locked(buf: _SourceBuffer, key_digest: bytes = b"", url: str =
     buf.last_used_at = None
 
 
-def _ensure_buffer(source: str, settings) -> _SourceBuffer:
-    """Synchronise a buffer with its current configuration (no I/O)."""
+def _adopt_config_locked(buf: _SourceBuffer, source: str, settings) -> bool:
+    """Match a buffer against a settings snapshot without destructive changes.
 
-    with _LOCK:
-        buf = _BUFFERS[source]
-        if source == SOURCE_ANU:
-            key, url = _anu_config(settings)
-            digest = _digest(key) if key else b""
-            if buf.key_digest != digest or (url and buf.provider_url != url):
-                _reset_buffer_locked(buf, digest, url)
-        else:
-            url = _lfdr_config(settings)
-            if buf.provider_url != url:
-                _reset_buffer_locked(buf, b"", url)
-        return buf
+    A pristine buffer (never claimed by an authorised configuration path) may
+    adopt the snapshot once so startup and direct callers work.  Once claimed,
+    a mismatching snapshot is reported as stale and the buffer is left alone:
+    only ``activate_anu_key``/``deactivate_anu_key`` may change it.  This is
+    what stops a background worker holding an old settings object from
+    restoring the previous key or URL.
+    """
+
+    if source == SOURCE_ANU:
+        key, url = _anu_config(settings)
+        digest = _digest(key) if key else b""
+        provider_url = url if key else ""
+    else:
+        digest = b""
+        provider_url = _lfdr_config(settings)
+    if not buf.configured:
+        buf.key_digest = digest
+        buf.provider_url = provider_url
+        buf.configured = True
+        return True
+    if source == SOURCE_ANU:
+        return buf.key_digest == digest and buf.provider_url == provider_url
+    return buf.provider_url == provider_url
+
+
+def _snapshot_matches_locked(
+    buf: _SourceBuffer, source: str, digest: bytes, url: str
+) -> bool:
+    if source == SOURCE_ANU:
+        return buf.key_digest == digest and buf.provider_url == url
+    return buf.provider_url == url
 
 
 # ---------------------------------------------------------------------------
@@ -521,10 +652,21 @@ def _source_low_water(source: str) -> int:
     return ANU_LOW_WATER if source == SOURCE_ANU else LFDR_LOW_WATER
 
 
-def _record_source_error(source: str, category: str, retry_after: float | None = None) -> None:
+def _record_source_error(
+    source: str,
+    category: str,
+    retry_after: float | None = None,
+    *,
+    generation: int | None = None,
+) -> None:
     at = _now_iso()
     with _LOCK:
         buf = _BUFFERS[source]
+        if generation is not None and buf.generation != generation:
+            # A late failure from an obsolete configuration must not poison the
+            # status, cooldown or failure counter of the connection that now
+            # owns the buffer.
+            return
         buf.last_error = category
         buf.last_error_at = at
         buf.consecutive_failures += 1
@@ -543,10 +685,12 @@ def _record_source_error(source: str, category: str, retry_after: float | None =
         _LAST_ERROR.update({"source": source, "category": category, "at": at})
 
 
-def _record_source_success(source: str) -> None:
+def _record_source_success(source: str, *, generation: int | None = None) -> None:
     at = _now_iso()
     with _LOCK:
         buf = _BUFFERS[source]
+        if generation is not None and buf.generation != generation:
+            return
         buf.last_success_at = at
         buf.consecutive_failures = 0
         buf.retry_at = 0.0
@@ -655,18 +799,20 @@ def _refill_source(
             return {"ok": False, "source": source, "category": "not_configured"}
         digest = b""
 
-    buf = _ensure_buffer(source, settings)
     with _LOCK:
+        buf = _BUFFERS[source]
+        # Never rewrite the buffer from this snapshot: a worker started before
+        # a key replacement/removal would otherwise restore the old connection.
+        if not _adopt_config_locked(buf, source, settings):
+            return {"ok": False, "source": source, "category": "stale"}
         if time.monotonic() < buf.retry_at:
             return {"ok": False, "source": source, "category": "cooldown"}
         buffered = len(buf.data)
         if buffered >= target:
             return {"ok": True, "source": source, "filled": 0, "available": buffered}
+        if not _snapshot_matches_locked(buf, source, digest, url):
+            return {"ok": False, "source": source, "category": "stale"}
         generation = buf.generation
-        if digest and buf.key_digest != digest:
-            return {"ok": False, "source": source, "category": "stale"}
-        if not digest and buf.provider_url != url:
-            return {"ok": False, "source": source, "category": "stale"}
         remaining = max(0, target - buffered)
         needed_blocks = (remaining + block - 1) // block
         if max_blocks is None:
@@ -687,9 +833,17 @@ def _refill_source(
         if deadline is not None and time.monotonic() >= deadline:
             category = "time_budget"
             break
-        if source == SOURCE_ANU and not _reserve_anu_request(settings):
+        with _LOCK:
+            # Stop before spending provider quota for a connection that no
+            # longer owns the buffer.
+            if buf.generation != generation or not _snapshot_matches_locked(
+                buf, source, digest, url
+            ):
+                category = "stale"
+                break
+        if source == SOURCE_ANU and not _reserve_anu_request(settings, key):
             category = "quota"
-            _record_source_error(source, category)
+            _record_source_error(source, category, generation=generation)
             break
         try:
             if source == SOURCE_ANU:
@@ -698,21 +852,29 @@ def _refill_source(
                 data = _fetch_lfdr(url, block)
         except RandomSourceError as exc:
             category = exc.category
-            _record_source_error(source, category, getattr(exc, "retry_after", None))
+            _record_source_error(
+                source,
+                category,
+                getattr(exc, "retry_after", None),
+                generation=generation,
+            )
             break
         except BaseException as exc:  # noqa: BLE001 - external source must fail over
             mapped = _classify_exception(exc)
             category = mapped.category
-            _record_source_error(source, category, getattr(mapped, "retry_after", None))
+            _record_source_error(
+                source,
+                category,
+                getattr(mapped, "retry_after", None),
+                generation=generation,
+            )
             break
         with _LOCK:
-            if buf.generation != generation:
-                category = "stale"
-                break
-            if source == SOURCE_ANU and buf.key_digest != digest:
-                category = "stale"
-                break
-            if source == SOURCE_LFDR and buf.provider_url != url:
+            # A late response from an obsolete generation is dropped whole; it
+            # is never appended to the new connection's buffer.
+            if buf.generation != generation or not _snapshot_matches_locked(
+                buf, source, digest, url
+            ):
                 category = "stale"
                 break
             if not _append_block_locked(buf, data, limit):
@@ -720,14 +882,14 @@ def _refill_source(
                 break
             available = len(buf.data)
         filled += len(data)
-        _record_source_success(source)
+        _record_source_success(source, generation=generation)
         if available >= target:
             break
 
     with _LOCK:
         available = len(buf.data)
     return {
-        "ok": filled > 0,
+        "ok": filled > 0 and category != "stale",
         "source": source,
         "filled": filled,
         "available": available,
@@ -797,26 +959,22 @@ def _schedule_refill(settings, source: str, need: int = 0) -> None:
         return
     with _LOCK:
         buf = _BUFFERS[source]
-        if buf.refill_active:
-            return
-        now = time.monotonic()
-        if now < buf.retry_at:
+        if not _adopt_config_locked(buf, source, settings):
+            # A newer key/URL owns the buffer; never revert it from a stale
+            # settings snapshot.
             return
         if source == SOURCE_ANU:
             key, url = _anu_config(settings)
             if not key or not url:
                 return
-            digest = _digest(key)
-            if buf.key_digest != digest or buf.provider_url != url:
-                # A newer key/URL owns the buffer; never revert it from a
-                # stale settings snapshot.
-                return
         else:
-            url = _lfdr_config(settings)
-            if not url:
+            if not _lfdr_config(settings):
                 return
-            if buf.provider_url != url:
-                return
+        if buf.refill_active:
+            return
+        now = time.monotonic()
+        if now < buf.retry_at:
+            return
         target = max(_source_target(source), int(need))
         required = min(target, max(_source_low_water(source), int(need)))
         if len(buf.data) >= required:
@@ -919,8 +1077,12 @@ def _local_take(factory):
 
 
 def _shuffle_with_buffer(source: str, original, settings) -> list[list]:
-    buf = _ensure_buffer(source, settings)
     with _LOCK:
+        buf = _BUFFERS[source]
+        # Shuffle never mutates configuration; a mismatch means the caller's
+        # snapshot is stale and this source cannot be used for the operation.
+        if not _adopt_config_locked(buf, source, settings):
+            raise RandomSourceError("random source configuration changed", "not_configured")
         if source == SOURCE_ANU:
             key, url = _anu_config(settings)
             if not key or not url or buf.key_digest != _digest(key) or buf.provider_url != url:
@@ -1111,15 +1273,23 @@ def status(settings=None) -> dict:
     }
 
 
-def _pending_valid(digest: bytes) -> bool:
+def _clear_pending_locked() -> None:
+    _PENDING_CHECK.update(
+        {"digest": b"", "data": b"", "url": "", "at": 0.0, "at_iso": None}
+    )
+
+
+def _pending_valid(digest: bytes, url: str | None = None) -> bool:
     with _LOCK:
         if not digest or _PENDING_CHECK.get("digest") != digest:
+            return False
+        if url is not None and _PENDING_CHECK.get("url") != url:
             return False
         return (time.monotonic() - float(_PENDING_CHECK.get("at") or 0.0)) <= CHECK_TTL_SECONDS
 
 
-def pending_check_matches(key: str) -> bool:
-    return _pending_valid(_digest(key) if key else b"")
+def pending_check_matches(key: str, url: str | None = None) -> bool:
+    return _pending_valid(_digest(key) if key else b"", url)
 
 
 def _store_pending_check(digest: bytes, data: bytes, url: str) -> None:
@@ -1135,11 +1305,27 @@ def _store_pending_check(digest: bytes, data: bytes, url: str) -> None:
         )
 
 
+def _take_pending_check_locked(digest: bytes, url: str) -> tuple[bytes, str | None]:
+    """Pop a pending block atomically; it can never be consumed twice.
+
+    A block whose digest matches but whose URL differs is discarded instead of
+    being carried over to another endpoint.
+    """
+
+    if not digest or _PENDING_CHECK.get("digest") != digest:
+        return b"", None
+    data = bytes(_PENDING_CHECK.get("data") or b"")
+    at_iso = _PENDING_CHECK.get("at_iso")
+    pending_url = _PENDING_CHECK.get("url")
+    _clear_pending_locked()
+    if pending_url != url:
+        return b"", None
+    return data, at_iso
+
+
 def clear_pending_check() -> None:
     with _LOCK:
-        _PENDING_CHECK.update(
-            {"digest": b"", "data": b"", "url": "", "at": 0.0, "at_iso": None}
-        )
+        _clear_pending_locked()
 
 
 def validate_anu_key(settings, candidate: str, *, use_pending: bool = True) -> dict:
@@ -1152,13 +1338,9 @@ def validate_anu_key(settings, candidate: str, *, use_pending: bool = True) -> d
     if not url:
         return {"ok": False, "category": "not_configured"}
     digest = _digest(candidate)
-    if (
-        use_pending
-        and _pending_valid(digest)
-        and _PENDING_CHECK.get("url") == url
-    ):
+    if use_pending and _pending_valid(digest, url):
         return {"ok": True, "category": None, "cached": True}
-    if not _reserve_anu_request(settings):
+    if not _reserve_anu_request(settings, candidate):
         # A candidate verification must never poison the saved source's
         # status/retry/refill state with a candidate-only failure.
         return {"ok": False, "category": "quota"}
@@ -1169,48 +1351,70 @@ def validate_anu_key(settings, candidate: str, *, use_pending: bool = True) -> d
     except BaseException as exc:  # noqa: BLE001 - a check must not crash the API
         mapped = _classify_exception(exc)
         return {"ok": False, "category": mapped.category}
+    # The fetched block belongs to exactly one consumable store: the live
+    # buffer when the candidate is the connection that already owns it,
+    # otherwise the single pending hand-off slot.  A saved-key check never
+    # leaves a second copy behind.
+    with _LOCK:
+        buf = _BUFFERS[SOURCE_ANU]
+        _adopt_config_locked(buf, SOURCE_ANU, settings)
+        live_match = (
+            buf.configured
+            and buf.key_digest == digest
+            and buf.provider_url == url
+        )
+        if live_match:
+            _append_block_locked(buf, data)
+            buf.retry_at = 0.0
+            buf.consecutive_failures = 0
+            buf.last_success_at = _now_iso()
+            if (
+                _PENDING_CHECK.get("digest") == digest
+                and _PENDING_CHECK.get("url") == url
+            ):
+                _clear_pending_locked()
+            return {"ok": True, "category": None, "cached": False}
     _store_pending_check(digest, data, url)
-    current_key, current_url = _anu_config(settings)
-    matches_current = bool(
-        current_key
-        and _digest(current_key) == digest
-        and current_url == url
-    )
-    if matches_current:
-        # Checking the already saved key is a successful observation of that
-        # same source and may refresh its buffer/status.
-        _record_source_success(SOURCE_ANU)
-        with _LOCK:
-            buf = _BUFFERS[SOURCE_ANU]
-            if buf.key_digest == digest and buf.provider_url == url:
-                _append_block_locked(buf, data)
-                buf.retry_at = 0.0
     return {"ok": True, "category": None, "cached": False}
 
 
 def activate_anu_key(settings, key: str) -> None:
-    """Install the configured ANU key, clearing any previous bytes/status."""
+    """Install the configured ANU key through the only authorised path."""
 
     key = str(key or "")
     url = str(getattr(settings, "anu_api_url", "") or "")
     digest = _digest(key) if key else b""
     with _LOCK:
         buf = _BUFFERS[SOURCE_ANU]
+        if (
+            key
+            and buf.configured
+            and buf.key_digest == digest
+            and buf.provider_url == url
+        ):
+            # Re-saving the live connection is idempotent for configuration and
+            # entropy: keep the buffer, never reset it and never re-add the
+            # checked block.
+            if (
+                _PENDING_CHECK.get("digest") == digest
+                and _PENDING_CHECK.get("url") == url
+            ):
+                _clear_pending_locked()
+            return
         _reset_buffer_locked(buf, digest, url if key else "")
-        if key and _PENDING_CHECK.get("digest") == digest:
-            data = bytes(_PENDING_CHECK.get("data") or b"")
+        if key:
+            data, at_iso = _take_pending_check_locked(digest, url)
             if data:
                 _append_block_locked(buf, data)
-                buf.last_success_at = _PENDING_CHECK.get("at_iso")
-            clear_pending_check()
-        elif not key:
-            clear_pending_check()
+                buf.last_success_at = at_iso or _now_iso()
+        else:
+            _clear_pending_locked()
 
 
 def deactivate_anu_key() -> None:
     with _LOCK:
         _reset_buffer_locked(_BUFFERS[SOURCE_ANU], b"", "")
-        clear_pending_check()
+        _clear_pending_locked()
 
 
 def read_saved_key(conn) -> str:
@@ -1262,7 +1466,9 @@ def reset_state() -> None:
 
     with _LOCK:
         for buf in _BUFFERS.values():
-            _reset_buffer_locked(buf)
+            # Back to pristine so the next settings snapshot may configure the
+            # buffer once again (tests and explicit restart paths only).
+            _reset_buffer_locked(buf, configured=False)
         _LAST_USED.update({"source": None, "at": None})
         _LAST_ERROR.update({"source": None, "category": None, "at": None})
         _LAST_WARMUP.update({"source": None, "category": None, "at": None})

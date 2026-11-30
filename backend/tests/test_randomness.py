@@ -865,6 +865,7 @@ def test_rev06r_post_startup_17k_shuffle_uses_quantum(env, admin, monkeypatch):
     env.app.state.settings = settings
     env.app.state.station.settings = settings
     env.app.state.scheduler.settings = settings
+    randomness.activate_anu_key(settings, "anu-key")
 
     def opener(request, _timeout):
         if "anu.test" in request.full_url:
@@ -969,11 +970,13 @@ def test_rng_quota_concurrent_persist_never_lags_memory(tmp_path):
 
     assert total["count"] == 400
     path = randomness._quota_path(settings)
+    bucket = randomness._quota_bucket("anu-key")
     with randomness._LOCK:
-        memory_used = int(randomness._QUOTA_CACHE[str(path)]["used"])
+        memory_used = int(randomness._QUOTA_CACHE[str(path)]["buckets"][bucket])
     persisted = json.loads(path.read_text(encoding="utf-8"))
     assert memory_used == 400
-    assert int(persisted["used"]) >= memory_used
+    assert int(persisted["buckets"][bucket]) >= memory_used
+    assert "anu-key" not in path.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -1349,6 +1352,12 @@ def _set_anu_endpoint(env, *, key: str = "") -> None:
     )
     env.app.state.station.settings = env.app.state.settings
     env.app.state.scheduler.settings = env.app.state.settings
+    # Runtime configuration only changes through the authorised path, exactly
+    # like the settings API does after saving/deleting a key.
+    if key:
+        randomness.activate_anu_key(env.app.state.settings, key)
+    else:
+        randomness.deactivate_anu_key()
 
 
 def _persist_key(env, key: str) -> None:
