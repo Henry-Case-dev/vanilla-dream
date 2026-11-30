@@ -487,6 +487,13 @@ export function OverviewPage() {
   const radioLinks = links.data ?? [];
   const queueItems = queue.data?.items ?? [];
   const hasManual = queueItems.some((item) => item.manual);
+  const shuffleableQueue =
+    queue.data === null || queueItems.filter((item) => !item.manual).length > 1;
+  const shuffleQueueTitle = repeatOne
+    ? 'При повторе трека разовое перемешивание недоступно'
+    : !shuffleableQueue
+      ? 'В очереди нет нескольких будущих автоматических треков'
+      : 'Перемешать ближайшие автоматические треки один раз';
 
   // Позиция могла фактически начаться между снимком и действием: освежаем
   // очередь и сообщаем коротко, а не показываем устаревшую ошибку.
@@ -743,12 +750,8 @@ export function OverviewPage() {
                 size="sm"
                 icon={Shuffle}
                 onClick={() => void shuffleQueue()}
-                disabled={busyQueue || repeatOne}
-                title={
-                  repeatOne
-                    ? 'При повторе трека разовое перемешивание недоступно'
-                    : 'Перемешать ближайшие автоматические треки один раз'
-                }
+                disabled={busyQueue || repeatOne || !shuffleableQueue}
+                title={shuffleQueueTitle}
               >
                 Перемешать
               </Button>

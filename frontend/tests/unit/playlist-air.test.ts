@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import { playlistAirMarker, playlistAirState } from '../../src/lib/playlist-air';
+import type { NowPlaying, StationState } from '../../src/lib/types';
+
+function stationState(patch: Partial<StationState> = {}): StationState {
+  return {
+    mode: 'playlist',
+    selectedPlaylistId: 'p1',
+    programPlaylistId: 'p1',
+    effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+    pendingSource: null,
+    override: null,
+    desired: 'playing',
+    status: 'on_air',
+    reason: 'playing',
+    repeatGovernedBy: 'playlist',
+    engineInstance: null,
+    revision: 1,
+    appliedRevision: 1,
+    notice: null,
+    diagnosticReason: null,
+    ...patch,
+  };
+}
+
+function nowPlaying(
+  patch: Partial<NowPlaying['station']> = {},
+  source: NowPlaying['source'] = null,
+): NowPlaying {
+  return {
+    station: {
+      name: 'Station',
+      description: null,
+      status: 'on_air',
+      statusLabel: 'В эфире',
+      reason: 'playing',
+      desired: 'playing',
+      streamUrl: '',
+      m3uUrl: '',
+      plsUrl: '',
+      baseUrl: '',
+      bitrate: 128,
+      mode: 'playlist',
+      programPlaylistId: 'p1',
+      effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+      pendingSource: null,
+      override: null,
+      repeatGovernedBy: 'playlist',
+      revision: 1,
+      notice: null,
+      diagnosticReason: null,
+      ...patch,
+    },
+    track: null,
+    source,
+    listeners: { available: true, count: 0 },
+    nextTrack: null,
+    nextScheduleChange: null,
+    statsAvailable: true,
+    queueRevision: 1,
+    historyRevision: 1,
+    serverTime: null,
+  };
+}
+
+describe('playlistAirState', () => {
+  it('marks the effective program source live on air', () => {
+    expect(playlistAirState({ playlistId: 'p1', state: stationState(), now: null })).toBe('live');
+  });
+
+  it('keeps technical silence as an active program, not a stopped station', () => {
+    const state = stationState({ status: 'no_music', reason: 'library_empty' });
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('live');
+  });
+
+  it('does not deactivate the program playlist for a manual current track', () => {
+    const now = nowPlaying({}, { kind: 'manual', label: 'Ручная вставка', playlistId: null, name: null });
+    expect(playlistAirState({ playlistId: 'p1', state: null, now })).toBe('live');
+  });
+
+  it('shows the active scheduled/rotation playlist regardless of selection method', () => {
+    const state = stationState({
+      mode: 'auto',
+      selectedPlaylistId: 'library',
+      effectiveSource: { kind: 'schedule', playlistId: 'p2', name: 'P2', reason: null },
+    });
+    expect(playlistAirState({ playlistId: 'p2', state, now: null })).toBe('live');
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('idle');
+  });
+
+  it('reports a requested switch as pending, never live', () => {
+    const state = stationState({
+      pendingSource: { playlistId: 'p2', mode: 'playlist', requestedAt: null },
+      effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+    });
+    expect(playlistAirState({ playlistId: 'p2', state, now: null })).toBe('pending');
+    expect(playlistAirMarker('pending')).toBe('Ожидает переключения');
+  });
+
+  it('keeps an accepted but unconfirmed switch pending even if the source id already changed', () => {
+    const state = stationState({
+      effectiveSource: { kind: 'playlist', playlistId: 'p2', name: 'P2', reason: null },
+    });
+    expect(
+      playlistAirState({ playlistId: 'p2', state, now: null, awaiting: true }),
+    ).toBe('pending');
+  });
+
+  it('offers resume only for the saved selected source while stopped', () => {
+    const stopped = stationState({ desired: 'stopped', status: 'off', reason: 'stopped_by_owner' });
+    expect(playlistAirState({ playlistId: 'p1', state: stopped, now: null })).toBe('resume');
+    expect(playlistAirState({ playlistId: 'p2', state: stopped, now: null })).toBe('idle');
+  });
+
+  it('does not treat a stopped auto source as the saved selection', () => {
+    const stopped = stationState({
+      mode: 'auto',
+      desired: 'stopped',
+      status: 'off',
+      selectedPlaylistId: 'library',
+      effectiveSource: { kind: 'rotation', playlistId: 'p2', name: 'P2', reason: null },
+    });
+    expect(playlistAirState({ playlistId: 'p2', state: stopped, now: null })).toBe('idle');
+  });
+
+  it('uses the public fallback only until admin state arrives', () => {
+    const now = nowPlaying({
+      effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+    });
+    expect(playlistAirState({ playlistId: 'p1', state: null, now })).toBe('live');
+  });
+});

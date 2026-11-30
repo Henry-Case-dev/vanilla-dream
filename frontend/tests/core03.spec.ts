@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 
 const BASE = 'http://127.0.0.1:4199';
 
@@ -81,16 +81,39 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   });
   await page.goto('/admin/playlists/p1');
   await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+  const livePrimary = page.locator('.playlist-head__actions .playlist-air-btn');
+  await expect(livePrimary).toHaveText(/В эфире/);
+  await expect(livePrimary).toBeDisabled();
+  await expect(livePrimary).toHaveClass(/is-live/);
+  const liveWidth = (await livePrimary.boundingBox())?.width ?? 0;
 
   await page.goto('/admin/playlists/p2');
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
+  const launchPrimary = page.locator('.playlist-head__actions .playlist-air-btn');
+  await expect(launchPrimary).toHaveText(/В эфир/);
+  await expect(launchPrimary).toBeEnabled();
+  await expect(launchPrimary).toHaveClass(/btn--primary/);
+  const launchWidth = (await launchPrimary.boundingBox())?.width ?? 0;
   await page.getByRole('button', { name: 'Варианты запуска плейлиста' }).click();
   await page.getByRole('menuitem', { name: 'После текущего трека' }).click();
   await expect(page.locator('.playlist-switch-note')).toContainText('После текущего трека');
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Ожидает переключения');
+  await expect(launchPrimary).toHaveText(/Ожидает эфира/);
+  await expect(launchPrimary).toBeDisabled();
+  await expect(launchPrimary).toHaveClass(/is-awaiting/);
+  const pendingWidth = (await launchPrimary.boundingBox())?.width ?? 0;
+  expect(Math.abs(pendingWidth - launchWidth)).toBeLessThan(2);
+  expect(Math.abs(pendingWidth - liveWidth)).toBeLessThan(2);
+  await page.getByRole('button', { name: 'Варианты запуска плейлиста' }).click();
+  await expect(page.getByRole('menuitem', { name: 'После текущего трека' })).toBeDisabled();
+  await page.keyboard.press('Escape');
   expect((await state(page)).pending_source).not.toBeNull();
   await page.request.get(`${BASE}/api/mock/advance`);
   await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
   await expect(page.locator('.playlist-switch-note')).toHaveCount(0);
+  await expect(launchPrimary).toHaveText(/В эфире/);
+  await expect(launchPrimary).toBeDisabled();
+  await expect(launchPrimary).toHaveClass(/is-live/);
 
   // Нижние настройки перешли на подтверждённый новый источник.
   await expect(
@@ -117,11 +140,30 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   await page.request.get(`${BASE}/api/mock/station?desired=stopped`);
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   await expect(page.locator('.playlist-selected-marker')).toContainText('Выбран');
-  await page.locator('.playlist-head__actions').getByRole('button', { name: 'В эфир' }).click();
+  const resumePrimary = page.locator('.playlist-head__actions .playlist-air-btn');
+  await expect(resumePrimary).toHaveText(/Запустить эфир/);
+  await expect(resumePrimary).toBeEnabled();
+  await expect(resumePrimary).toHaveClass(/btn--primary/);
+  const playRequests: string[] = [];
+  const countPlay = (request: Request) => {
+    if (request.method() === 'POST' && /\/api\/admin\/playlists\/[^/]+\/play$/.test(request.url())) {
+      playRequests.push(request.url());
+    }
+  };
+  page.on('request', countPlay);
+  // Двойное нажатие до перерисовки не должно отправить вторую команду.
+  await resumePrimary.evaluate((element) => {
+    (element as HTMLButtonElement).click();
+    (element as HTMLButtonElement).click();
+  });
   await expect(page.locator('.playlist-switch-note')).toContainText('Переключаем на');
   await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире', {
     timeout: 10_000,
   });
+  await expect(resumePrimary).toHaveText(/В эфире/);
+  await expect(resumePrimary).toBeDisabled();
+  page.off('request', countPlay);
+  expect(playRequests).toHaveLength(1);
 });
 
 test('bottom shuffle/repeat share stored settings with cards/pages, survive rapid toggles and respect rotation', async ({

@@ -1509,7 +1509,10 @@ def play_playlist(
         response_status = "applied" if synced and status.get("has_current") else "switching"
     elif response_status == "applied" and not status.get("has_current"):
         response_status = "switching"
-    _prefetch_shuffle_source(request, conn, playlist_id)
+    # Повторный выбор уже действующего источника не должен запускать даже
+    # упреждающую догрузку квантовой энтропии: это не новая операция shuffle.
+    if sync_application != "already_active":
+        _prefetch_shuffle_source(request, conn, playlist_id)
     return {
         "status": response_status,
         "started": started,

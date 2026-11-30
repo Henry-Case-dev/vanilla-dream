@@ -3545,6 +3545,33 @@
   color: var(--text-muted);
 }
 
+/* Основное действие не меняет ширину между состояниями и остаётся читаемым
+   в недоступном состоянии подтверждённого эфира/ожидания. */
+.playlist-head__actions .playlist-air-btn {
+  flex: 0 0 158px;
+  width: 158px;
+  min-width: 158px;
+}
+
+.playlist-head__actions .playlist-air-btn.is-live:disabled {
+  opacity: 1;
+  background: var(--success-soft);
+  border-color: rgba(114, 203, 160, 0.32);
+  color: #a9e6c6;
+}
+
+.playlist-head__actions .playlist-air-btn.is-awaiting:disabled {
+  opacity: 1;
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-hover);
+}
+
+.playlist-air-btn.is-awaiting svg {
+  width: 14px;
+  height: 14px;
+}
+
 .queue-row__grip {
   opacity: 0.4;
 }
