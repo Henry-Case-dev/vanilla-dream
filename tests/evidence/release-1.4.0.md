@@ -13,6 +13,10 @@ Liquidsoap kept running (start time `2026-11-30 13:47:20 UTC` unchanged); only t
 API was stopped for the switch. This evidence file is a documentation-only commit
 after the deployed commit and is not part of the running release.
 
+- Independent review verdicts and their candidate identities: see
+  [`release-1.4.0-review.md`](release-1.4.0-review.md).
+
+
 ## What this release adds
 
 - **Queue contract.** Desired/applied/actual facts are separate; full and partial
