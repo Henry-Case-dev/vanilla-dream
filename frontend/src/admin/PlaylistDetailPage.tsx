@@ -456,7 +456,7 @@ export function PlaylistDetailPage() {
   const tracksTotal = detail.data?.tracksTotal ?? ordered.length;
   const limited = tracksTotal > ordered.length;
   const canReorder = !isSystem && !savingOrder && !limited;
-  const isPending = state?.pendingSource?.playlistId === playlist.id;
+  const pendingSourceSelected = state?.pendingSource?.playlistId === playlist.id;
   const pendingName =
     (state?.pendingSource
       ? settingsStore.playlists?.find((item) => item.id === state.pendingSource?.playlistId)?.name
@@ -472,7 +472,10 @@ export function PlaylistDetailPage() {
   });
   const marker = playlistAirMarker(air);
   const isLive = air === 'live';
-  const isAwaiting = air === 'pending';
+  const isPending = air === 'pending';
+  const isStarting = air === 'starting' || air === 'reconnecting';
+  const isAwaiting = isPending || isStarting;
+  const isError = air === 'error';
   const isResume = air === 'resume';
   const playDisabled = isEmpty || isLive || isAwaiting || !state;
   const playIcon = isLive ? Radio : isAwaiting ? Hourglass : Play;
@@ -488,20 +491,34 @@ export function PlaylistDetailPage() {
     'playlist-air-btn',
     isLive ? 'is-live' : '',
     isAwaiting ? 'is-awaiting' : '',
+    isError ? 'is-error' : '',
   ]
     .filter(Boolean)
     .join(' ');
+  const markerClass = isLive
+    ? 'playlist-live-marker'
+    : isPending || isStarting
+      ? 'playlist-awaiting-marker'
+      : isError
+        ? 'playlist-error-marker'
+        : 'playlist-selected-marker';
   const playTitle = isEmpty
     ? 'В плейлисте нет доступных треков'
     : isLive
       ? 'Плейлист уже в эфире'
-      : isAwaiting
+      : isPending
         ? 'Переключение уже запрошено — дождитесь подтверждения эфира'
-        : isResume
-          ? 'Запустить эфир с выбранного плейлиста'
-          : !state
-            ? 'Состояние эфира ещё не получено'
-            : 'Запустить плейлист в эфир';
+        : air === 'starting'
+          ? 'Эфир запускается — дождитесь подтверждения'
+          : air === 'reconnecting'
+            ? 'Поток переподключается — дождитесь подтверждения'
+            : isError
+              ? 'Восстановить эфир на этом плейлисте'
+              : isResume
+                ? 'Запустить эфир с выбранного плейлиста'
+                : !state
+                  ? 'Состояние эфира ещё не получено'
+                  : 'Запустить плейлист в эфир';
 
   const openPlaylistExport = () => {
     const sizeKnown = ordered.every((track) => track.size !== null);
@@ -545,19 +562,7 @@ export function PlaylistDetailPage() {
           <div className="playlist-head__eyebrow">
             <span className="eyebrow">Плейлист</span>
             {isSystem && <span className="playlist-system-label">Системный плейлист</span>}
-            {marker && (
-              <span
-                className={
-                  isLive
-                    ? 'playlist-live-marker'
-                    : isAwaiting
-                      ? 'playlist-awaiting-marker'
-                      : 'playlist-selected-marker'
-                }
-              >
-                {marker}
-              </span>
-            )}
+            {marker && <span className={markerClass}>{marker}</span>}
           </div>
           <h1 className="playlist-head__name">{playlist.name}</h1>
           <p className="playlist-head__desc">{playlist.description || 'Без описания'}</p>
@@ -683,7 +688,7 @@ export function PlaylistDetailPage() {
               После текущего трека: {switching.name}
             </p>
           )}
-          {!switchBusy && isPending && (
+          {!switchBusy && pendingSourceSelected && (
             <p className="playlist-switch-note" role="status">
               После текущего трека: {pendingName}
             </p>

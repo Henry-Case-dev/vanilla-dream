@@ -3502,7 +3502,8 @@
 
 .playlist-live-marker,
 .playlist-awaiting-marker,
-.playlist-selected-marker {
+.playlist-selected-marker,
+.playlist-error-marker {
   display: inline-flex;
   align-items: center;
   height: 20px;
@@ -3529,6 +3530,12 @@
   color: var(--text-secondary);
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.03);
+}
+
+.playlist-error-marker {
+  color: #f2a9b8;
+  border: 1px solid rgba(229, 139, 158, 0.32);
+  background: var(--danger-soft);
 }
 
 .playlist-switch-note,

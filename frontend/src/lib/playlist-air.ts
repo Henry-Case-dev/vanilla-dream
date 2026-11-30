@@ -3,20 +3,32 @@ import type { NowPlaying, StationState } from './types';
 /**
  * Единственное состояние основного действия страницы плейлиста.
  *
- * `live`     — плейлист является действующим программным источником, станция
- *              вещает (в том числе техническую тишину без текущей композиции).
- * `pending`  — переключение уже запрошено, но ещё не применено/не подтверждено.
- * `resume`   — станция остановлена, а этот плейлист остаётся сохранённым
- *              выбранным источником; запуск возобновит его, не сбрасывая цикл.
- * `idle`     — плейлист не в эфире; доступен обычный запуск.
+ * `live`         — подтверждённое вещание: `on_air` либо техническая тишина,
+ *                  не вызванная запуском/сбоем. Отсутствие композиции само по
+ *                  себе не означает остановку.
+ * `pending`      — переключение уже запрошено, но ещё не применено.
+ * `starting`     — станция запускается; «В эфире» ещё не подтверждено.
+ * `reconnecting` — поток временно отсутствует; «В эфире» ещё не подтверждено.
+ * `error`        — реальная ошибка вещания; повторный запуск остаётся доступным,
+ *                  потому что backend по этому маршруту поднимает движок.
+ * `resume`       — станция остановлена, а этот плейлист остаётся сохранённым
+ *                  выбранным источником; запуск возобновит его без сброса цикла.
+ * `idle`         — плейлист не в эфире; доступен обычный запуск.
  *
  * Состояние вычисляется по административному station/state (эффективный
- * программный источник, ожидающий источник, желаемое состояние), а не по
- * совпадению одного поля настроек и не по источнику текущей композиции:
- * ручная вставка трека или временное переопределение не должны ложно
- * выключать действующий программный плейлист.
+ * программный источник, ожидающий источник, желаемое состояние, статус и
+ * причина), а не по совпадению одного поля настроек и не по источнику текущей
+ * композиции: ручная вставка трека или временное переопределение не должны
+ * ложно выключать действующий программный плейлист.
  */
-export type PlaylistAirState = 'live' | 'pending' | 'resume' | 'idle';
+export type PlaylistAirState =
+  | 'live'
+  | 'pending'
+  | 'starting'
+  | 'reconnecting'
+  | 'error'
+  | 'resume'
+  | 'idle';
 
 export interface PlaylistAirInput {
   playlistId: string;
@@ -31,18 +43,15 @@ export interface PlaylistAirInput {
   awaiting?: boolean;
 }
 
-function playing(state: StationState | null, now: NowPlaying | null): boolean {
-  const desired = state?.desired ?? now?.station.desired ?? 'stopped';
-  const status = state?.status ?? now?.station.status ?? 'unknown';
-  return desired === 'playing' && status !== 'off' && status !== 'unknown';
-}
-
 export function playlistAirState({
   playlistId,
   state,
   now,
   awaiting = false,
 }: PlaylistAirInput): PlaylistAirState {
+  const desired = state?.desired ?? now?.station.desired ?? 'stopped';
+  const status = state?.status ?? now?.station.status ?? 'unknown';
+  const reason = state?.reason ?? now?.station.reason ?? null;
   const effectiveId =
     state?.effectiveSource?.playlistId ?? now?.station.effectiveSource?.playlistId ?? null;
   const pendingId = state?.pendingSource?.playlistId ?? null;
@@ -54,12 +63,24 @@ export function playlistAirState({
     null;
   const selectionIsPlaylist =
     (state?.mode ?? now?.station.mode) === 'playlist' && selectedId === playlistId;
+  const activeRequest =
+    desired === 'playing' && status !== 'off' && status !== 'unknown';
 
-  if (playing(state, now)) {
+  if (activeRequest) {
     if (awaiting || pendingId === playlistId) return 'pending';
-    if (effectiveId === playlistId) return 'live';
+    if (effectiveId === playlistId) {
+      if (status === 'on_air') return 'live';
+      if (status === 'no_music') {
+        // `engine_starting` — ещё не вещание, а ожидание первого трека.
+        // Остальные причины no_music — реальная техническая тишина.
+        return reason === 'engine_starting' ? 'starting' : 'live';
+      }
+      if (status === 'starting') return 'starting';
+      if (status === 'reconnecting') return 'reconnecting';
+      if (status === 'error') return 'error';
+    }
   }
-  if (!playing(state, now) && selectionIsPlaylist) return 'resume';
+  if (!activeRequest && selectionIsPlaylist) return 'resume';
   return 'idle';
 }
 
@@ -67,6 +88,9 @@ export function playlistAirState({
 export function playlistAirMarker(air: PlaylistAirState): string | null {
   if (air === 'live') return 'Сейчас в эфире';
   if (air === 'pending') return 'Ожидает переключения';
+  if (air === 'starting') return 'Эфир запускается';
+  if (air === 'reconnecting') return 'Переподключение';
+  if (air === 'error') return 'Ошибка эфира';
   if (air === 'resume') return 'Выбран';
   return null;
 }

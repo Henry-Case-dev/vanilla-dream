@@ -73,6 +73,31 @@ describe('playlistAirState', () => {
     expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('live');
   });
 
+  it('does not call engine_starting technical silence an active program', () => {
+    const state = stationState({ status: 'no_music', reason: 'engine_starting' });
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('starting');
+    expect(playlistAirMarker('starting')).toBe('Эфир запускается');
+  });
+
+  it('never shows live before the engine start is confirmed', () => {
+    const state = stationState({ status: 'starting', reason: 'engine_starting' });
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('starting');
+    const liveMarker = playlistAirMarker('live');
+    expect(playlistAirMarker('starting')).not.toBe(liveMarker);
+  });
+
+  it('treats reconnecting as waiting, not as live', () => {
+    const state = stationState({ status: 'reconnecting', reason: 'mount_missing' });
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('reconnecting');
+    expect(playlistAirMarker('reconnecting')).toBe('Переподключение');
+  });
+
+  it('exposes a real error instead of a false live state', () => {
+    const state = stationState({ status: 'error', reason: 'engine_unavailable' });
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('error');
+    expect(playlistAirMarker('error')).toBe('Ошибка эфира');
+  });
+
   it('does not deactivate the program playlist for a manual current track', () => {
     const now = nowPlaying({}, { kind: 'manual', label: 'Ручная вставка', playlistId: null, name: null });
     expect(playlistAirState({ playlistId: 'p1', state: null, now })).toBe('live');

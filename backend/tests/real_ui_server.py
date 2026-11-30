@@ -10,9 +10,11 @@ directories and the internal token. Nothing here is imported by the app.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,11 +29,15 @@ import uvicorn
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import auth, db  # noqa: E402
-from app.config import Settings
-from app.icecast import IcecastClient
-from app.main import create_app
-from app.station import StationController
-from app.util import Clock
+from app import station as station_module  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.icecast import IcecastClient  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.station import StationController  # noqa: E402
+from app.util import Clock  # noqa: E402
+
+# Ускоряем только тестовый переход starting -> reconnecting.
+station_module.STARTING_GRACE_SECONDS = 1
 
 ADMIN_PASSWORD = "correct-horse-9"
 INTERNAL_TOKEN = "ui04-internal-token"
@@ -39,6 +45,15 @@ BACKEND_PORT = 8100
 ICECAST_PORT = 8101
 
 MOUNT = {"on": False, "title": "UI-04 technical tone"}
+CONTROL = {"unit": None}
+SERVER_ROOT: Path | None = None
+
+
+def cleanup_server_root() -> None:
+    global SERVER_ROOT
+    if SERVER_ROOT is not None:
+        shutil.rmtree(SERVER_ROOT, ignore_errors=True)
+        SERVER_ROOT = None
 
 
 class FakeRunner:
@@ -60,16 +75,19 @@ class FakeRunner:
             action = command[-2]
             unit = command[-1]
             if action == "is-active":
-                state = self.units.get(unit, "inactive")
+                state = CONTROL["unit"] or self.units.get(unit, "inactive")
                 code = 0 if state == "active" else 3
                 return subprocess.CompletedProcess(command, code, state + "\n", "")
             if action == "start":
+                CONTROL["unit"] = None
                 self.units[unit] = "active"
                 return subprocess.CompletedProcess(command, 0, "", "")
             if action == "stop":
+                CONTROL["unit"] = None
                 self.units[unit] = "inactive"
                 return subprocess.CompletedProcess(command, 0, "", "")
             if action == "restart":
+                CONTROL["unit"] = None
                 self.units[unit] = "active"
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 0, "", "")
@@ -128,11 +146,22 @@ def icecast_handler():
                 )
             if parsed.path == "/control":
                 query = parse_qs(parsed.query)
+                if query.get("shutdown") == ["1"]:
+                    self._json({"ok": True})
+                    # Playwright завершает стенд без graceful-сигнала на Windows:
+                    # отдельный control-запрос гарантированно убирает temp-корень.
+                    threading.Timer(0.2, lambda: (cleanup_server_root(), os._exit(0))).start()
+                    return
                 if "mount" in query:
                     MOUNT["on"] = query["mount"][0] == "1"
                 if "title" in query:
                     MOUNT["title"] = query["title"][0]
-                return self._json({"mount": MOUNT["on"], "title": MOUNT["title"]})
+                if "unit" in query:
+                    value = query["unit"][0]
+                    CONTROL["unit"] = None if value in ("", "auto") else value
+                return self._json(
+                    {"mount": MOUNT["on"], "title": MOUNT["title"], "unit": CONTROL["unit"]}
+                )
             return self._json({"error": "not found"}, 404)
 
     return Handler
@@ -154,7 +183,37 @@ def write_state(path: Path, settings: Settings) -> None:
 
 
 def main() -> None:
+    global SERVER_ROOT
+    # Стенд может быть убит Playwright'ом без graceful-finally; подчищаем
+    # собственные временные каталоги прошлых запусков при старте.
+    for stale in Path(tempfile.gettempdir()).glob("vd-ui04-real-*"):
+        try:
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+        except OSError:
+            pass
     root = Path(tempfile.mkdtemp(prefix="vd-ui04-real-"))
+    SERVER_ROOT = root
+    cleaned = {"done": False}
+
+    def cleanup() -> None:
+        if cleaned["done"]:
+            return
+        cleaned["done"] = True
+        cleanup_server_root()
+
+    atexit.register(cleanup)
+
+    def on_signal(_signum, _frame):
+        cleanup()
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, on_signal)
+        except (OSError, ValueError):
+            pass
+
     settings = Settings(
         db_path=root / "app.db",
         music_dir=root / "music",
@@ -174,12 +233,13 @@ def main() -> None:
         icecast_admin_password="icecast-secret",
         secure_cookies=False,
         scheduler_tick=0.5,
+        unit_state_ttl=0.0,
         frontend_dist=root / "frontend",
         log_dir=root / "logs",
         min_free_bytes=0,
-        scheduler_enabled=True,
+        scheduler_enabled=False,
         station_sudo=False,
-        engine_start_grace=10.0,
+        engine_start_grace=3.0,
         lfdr_api_url="",
     )
     settings.ensure_directories()
@@ -217,7 +277,7 @@ def main() -> None:
         uvicorn.run(app, host="127.0.0.1", port=BACKEND_PORT, log_level="warning")
     finally:
         icecast_server.shutdown()
-        shutil.rmtree(root, ignore_errors=True)
+        cleanup()
 
 
 if __name__ == "__main__":

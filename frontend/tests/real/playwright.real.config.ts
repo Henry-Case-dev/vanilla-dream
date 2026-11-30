@@ -35,6 +35,7 @@ export default defineConfig({
       url: 'http://127.0.0.1:8100/api/public/now-playing',
       reuseExistingServer: false,
       timeout: 120_000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5_000 },
       env: { ...process.env, VD_UI04_STATE_FILE: STATE_FILE },
     },
     {
