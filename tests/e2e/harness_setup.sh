@@ -10,14 +10,102 @@ APP="${VDR_E2E_APP:-/opt/vanilla-dream-radio/current}"
 DIST="${VDR_E2E_DIST:-/opt/vanilla-dream-radio/frontend-dist}"
 PORT_API=8301
 PORT_ICE=8401
+PORT_RNG=8302
 PORT_WEB=8300
 UNIT=vanilla-dream-radio-e2e-liquidsoap.service
+PROVIDER_PID=""
+PROVIDER_LAUNCH_PID=""
+PROVIDER_PID_FILE="$ROOT/run/rng-provider.pid"
 
 log() { printf '\n== %s\n' "$*"; }
+
+provider_args() {
+  local pid="$1"
+  ps -ww -o args= -p "$pid" 2>/dev/null || true
+}
+
+provider_matches() {
+  local pid="$1"
+  local user
+  local state
+  local args
+  user="$(ps -o user= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  args="$(provider_args "$pid")"
+  [[ "$user" == "vdradio" ]] \
+    && [[ "$state" != *Z* ]] \
+    && [[ "$args" == *"$APP/tests/e2e/rng_provider.py --port $PORT_RNG --state $ROOT/run/rng-provider.json --bytes 1024"* ]]
+}
+
+provider_for_launch() {
+  local launch_pid="$1"
+  local candidate
+  local child
+  local index=0
+  local -a pending=("$launch_pid")
+  while (( index < ${#pending[@]} )); do
+    candidate="${pending[index]}"
+    index=$((index + 1))
+    if provider_matches "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+    while read -r child; do
+      [[ -n "$child" ]] && pending+=("$child")
+    done < <(ps -o pid= --ppid "$candidate" 2>/dev/null || true)
+  done
+  return 1
+}
+
+stop_owned_provider() {
+  local pid="${1:-$PROVIDER_PID}"
+  local launch_pid="${2:-$PROVIDER_LAUNCH_PID}"
+  [[ -n "$pid" ]] || return 0
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  provider_matches "$pid" || return 0
+  kill "$pid" 2>/dev/null || true
+  if [[ -n "$launch_pid" && "$launch_pid" =~ ^[0-9]+$ ]]; then
+    wait "$launch_pid" 2>/dev/null || true
+  else
+    for _ in {1..50}; do
+      provider_matches "$pid" || return 0
+      sleep 0.1
+    done
+  fi
+  for _ in {1..50}; do
+    provider_matches "$pid" || return 0
+    sleep 0.1
+  done
+  provider_matches "$pid" && return 1
+  return 0
+}
+
+setup_failed() {
+  local status="${1:-$?}"
+  trap - EXIT ERR INT TERM
+  if [[ -n "$PROVIDER_PID" ]]; then
+    stop_owned_provider "$PROVIDER_PID" "$PROVIDER_LAUNCH_PID" || true
+  elif [[ -n "$PROVIDER_LAUNCH_PID" ]]; then
+    local candidate
+    candidate="$(provider_for_launch "$PROVIDER_LAUNCH_PID" || true)"
+    if [[ -n "$candidate" ]]; then
+      stop_owned_provider "$candidate" "$PROVIDER_LAUNCH_PID" || true
+    fi
+  fi
+  exit "$status"
+}
+
+trap setup_failed EXIT
+trap 'setup_failed 130' INT
+trap 'setup_failed 143' TERM
 
 log "Reset isolated state (test instance only)"
 pkill -f "uvicorn app.main:app --host 127.0.0.1 --port $PORT_API" 2>/dev/null || true
 systemctl stop "$UNIT" vanilla-dream-radio-e2e-icecast.service 2>/dev/null || true
+if [[ -r "$PROVIDER_PID_FILE" ]]; then
+  stop_owned_provider "$(cat "$PROVIDER_PID_FILE" 2>/dev/null || true)"
+fi
 rm -rf "$ROOT"
 install -d -o vdradio -g vdradio -m 0755 "$ROOT"/{music,covers,covers/playlists,state,log,run,etc}
 install -d -m 0755 "$ROOT/fixtures"
@@ -140,9 +228,29 @@ visudo -cf /etc/sudoers.d/vdr-e2e >/dev/null
 systemctl daemon-reload
 systemctl start vanilla-dream-radio-e2e-icecast.service
 sleep 2
-curl -fsS --max-time 3 http://127.0.0.1:$PORT_ICE/status-json.xsl >/dev/null && echo "e2e icecast up on $PORT_ICE"
+curl -fsS --max-time 3 http://127.0.0.1:$PORT_ICE/status-json.xsl >/dev/null
+echo "e2e icecast up on $PORT_ICE"
 
 log "Isolated API as vdradio (same user as the engine, like production)"
+log "Deterministic QRNG provider (test-only loopback service)"
+nohup sudo -u vdradio python3 "$APP/tests/e2e/rng_provider.py" \
+  --port "$PORT_RNG" --state "$ROOT/run/rng-provider.json" --bytes 1024 \
+  > "$ROOT/log/rng-provider.log" 2>&1 < /dev/null &
+PROVIDER_LAUNCH_PID=$!
+for _ in {1..50}; do
+  PROVIDER_PID="$(provider_for_launch "$PROVIDER_LAUNCH_PID" || true)"
+  [[ -n "$PROVIDER_PID" ]] && break
+  kill -0 "$PROVIDER_LAUNCH_PID" 2>/dev/null || break
+  sleep 0.1
+done
+if [[ -z "$PROVIDER_PID" ]] || ! kill -0 "$PROVIDER_PID" 2>/dev/null || ! provider_matches "$PROVIDER_PID"; then
+  echo "deterministic provider did not start as the owned process" >&2
+  exit 1
+fi
+printf '%s\n' "$PROVIDER_PID" > "$PROVIDER_PID_FILE"
+curl -fsS --max-time 3 http://127.0.0.1:$PORT_RNG/status >/dev/null
+echo "e2e deterministic QRNG up on $PORT_RNG"
+
 cat > "$ROOT/state/env" <<EOF
 VD_DB_PATH=$ROOT/state/app.db
 VD_MUSIC_DIR=$ROOT/music
@@ -161,6 +269,9 @@ VD_ICECAST_STATS_URL=http://127.0.0.1:$PORT_ICE/status-json.xsl
 VD_ICECAST_ADMIN_USER=admin
 VD_ICECAST_ADMIN_PASSWORD=e2eadmin
 VD_INTERNAL_TOKEN=e2e-token
+VD_ANU_API_KEY=
+VD_ANU_API_URL=
+VD_LFDR_API_URL=http://127.0.0.1:$PORT_RNG/qrng_api/qrng
 VD_BACKEND_URL=http://127.0.0.1:$PORT_API
 VD_PUBLIC_BASE_URL=http://127.0.0.1:18080
 VD_SECURE_COOKIES=0
@@ -169,6 +280,66 @@ EOF
 chown root:vdradio "$ROOT/state/env"
 chmod 0640 "$ROOT/state/env"
 
+install -d -m 0755 "$ROOT/run/e2e-python"
+cat > "$ROOT/run/e2e-python/sitecustomize.py" <<'PY'
+from pathlib import Path
+from types import SimpleNamespace
+
+import app.queue_engine as queue_engine
+import app.randomness as randomness
+import time
+
+
+class LocalFallbackProbe:
+    def randbytes(self, length):
+        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+
+    def getrandbits(self, _bits):
+        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+
+    def choice(self, values):
+        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+
+    def shuffle(self, values):
+        raise RuntimeError("isolated stability flow requires a completed QRNG snapshot")
+
+
+real_randomness_system_random = randomness.random.SystemRandom
+
+
+def make_system_random():
+    marker = Path("/srv/vdr-e2e/run/local-fallback-probe.enabled")
+    try:
+        active = time.time() - marker.stat().st_mtime < 30
+    except FileNotFoundError:
+        active = False
+    if active:
+        return LocalFallbackProbe()
+    return real_randomness_system_random()
+
+
+queue_engine.random = SimpleNamespace(SystemRandom=make_system_random)
+randomness.random = SimpleNamespace(SystemRandom=make_system_random)
+
+schedule_refresh = randomness._schedule_refresh
+
+
+def schedule_refresh_for_test(settings):
+    marker = Path("/srv/vdr-e2e/run/local-fallback-probe.enabled")
+    try:
+        active = time.time() - marker.stat().st_mtime < 30
+    except FileNotFoundError:
+        active = False
+    if active:
+        return
+    schedule_refresh(settings)
+
+
+randomness._schedule_refresh = schedule_refresh_for_test
+Path("/srv/vdr-e2e/run/local-rng-probe.ready").write_text("loaded", encoding="utf-8")
+PY
+chown -R vdradio:vdradio "$ROOT/run/e2e-python"
+
 cd "$APP/backend"
 sudo -u vdradio env $(grep -v '^#' "$ROOT/state/env" | xargs) \
   /opt/vanilla-dream-radio/venv/bin/python -m app.cli init-db
@@ -176,20 +347,25 @@ printf 'e2e-owner-password\n' | sudo -u vdradio env $(grep -v '^#' "$ROOT/state/
   /opt/vanilla-dream-radio/venv/bin/python -m app.cli set-password
 
 setsid sudo -u vdradio env $(grep -v '^#' "$ROOT/state/env" | xargs) \
+  PYTHONPATH="$ROOT/run/e2e-python:$APP/backend" \
   /opt/vanilla-dream-radio/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT_API \
   > "$ROOT/log/api.log" 2>&1 < /dev/null &
 sleep 3
-curl -fsS --max-time 5 http://127.0.0.1:$PORT_API/api/public/now-playing >/dev/null && echo "e2e api up on $PORT_API"
+curl -fsS --max-time 5 http://127.0.0.1:$PORT_API/api/public/now-playing >/dev/null
+echo "e2e api up on $PORT_API"
+test -s "$ROOT/run/local-rng-probe.ready"
 
 log "Front door (static + proxy)"
 pkill -f harness_proxy.py 2>/dev/null || true
 sleep 1
 cd "$APP"
 nohup setsid env VDR_E2E_DIST="$DIST" \
-  VDR_E2E_API_PORT=$PORT_API VDR_E2E_ICECAST_PORT=$PORT_ICE VDR_E2E_PROXY_PORT=$PORT_WEB \
+  VDR_E2E_API_PORT=$PORT_API VDR_E2E_ICECAST_PORT=$PORT_ICE VDR_E2E_RNG_PORT=$PORT_RNG VDR_E2E_PROXY_PORT=$PORT_WEB \
   python3 tests/e2e/harness_proxy.py > "$ROOT/log/proxy.log" 2>&1 < /dev/null &
 sleep 2
 curl -fsS --max-time 5 -o /dev/null -w "e2e front door: %{http_code}\n" http://127.0.0.1:$PORT_WEB/
+
+trap - EXIT ERR INT TERM
 
 log "Tunnel: ssh -N -L 18080:127.0.0.1:8300 root@192.255.209.205"
 echo "Browser URL: http://127.0.0.1:18080/"

@@ -16,6 +16,7 @@ from pathlib import Path
 DIST = Path(os.environ.get("VDR_E2E_DIST", "/opt/vanilla-dream-radio/frontend-dist"))
 API = ("127.0.0.1", int(os.environ.get("VDR_E2E_API_PORT", "8301")))
 ICECAST = ("127.0.0.1", int(os.environ.get("VDR_E2E_ICECAST_PORT", "8401")))
+RNG = ("127.0.0.1", int(os.environ.get("VDR_E2E_RNG_PORT", "8302")))
 PORT = int(os.environ.get("VDR_E2E_PROXY_PORT", "8300"))
 
 CONTENT_TYPES = {
@@ -88,6 +89,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/"):
             return self._proxy(API)
+        if self.path.split("?", 1)[0] == "/e2e/rng-fallback-probe":
+            self.path = "/fallback-probe" + (
+                "?" + self.path.split("?", 1)[1] if "?" in self.path else ""
+            )
+            return self._proxy(RNG)
+        if self.path.split("?", 1)[0] == "/e2e/rng-status":
+            self.path = "/status"
+            return self._proxy(RNG)
         if self.path.startswith("/radio.mp3"):
             return self._proxy(ICECAST, streaming=True)
         if self.path.startswith(("/radio.m3u", "/radio.pls")):
