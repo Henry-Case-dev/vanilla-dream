@@ -10,6 +10,7 @@ set -Eeuo pipefail
 APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
 RADIO_USER=vdradio
+RADIO_GROUP=vdradio
 REPO_URL="${VDR_REPO_URL:-https://github.com/Henry-Case-dev/vanilla-dream.git}"
 
 # BEGIN ARG PARSING
@@ -554,6 +555,11 @@ fi
 
 log "Staging and validating configuration"
 STAGE="$(mktemp -d "$APP_DIR/.config-stage.XXXXXX")"
+# The runtime user runs `liquidsoap --check` on the staged file; make the
+# directory traversable by its group while keeping it root-owned and
+# non-writable for the service user. The staged files themselves stay 0644.
+chown "root:$RADIO_GROUP" "$STAGE" || die "could not set config stage ownership"
+chmod 0750 "$STAGE" || die "could not set config stage permissions"
 cp -a "$ETC_DIR/env" "$STAGE/env" 2>/dev/null || : > "$STAGE/env"
 if ! grep -q '^VD_PLAYLIST_COVER_DIR=' "$STAGE/env"; then
   printf 'VD_PLAYLIST_COVER_DIR=/srv/vanilla-dream-radio/covers/playlists\n' >> "$STAGE/env"

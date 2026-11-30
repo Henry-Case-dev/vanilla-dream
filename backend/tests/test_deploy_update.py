@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -292,6 +293,75 @@ def test_pipefail_guard_detects_old_forms():
     hits = _unsafe_pipefail_consumers(sample)
     assert len(hits) == 3, hits
     assert not _unsafe_pipefail_consumers('grep -qE "x" <<<"$value"\n')
+
+
+def test_config_stage_is_group_readable_before_liquidsoap_check():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert re.search(r"^RADIO_GROUP=vdradio$", text, flags=re.M)
+    marker = 'STAGE="$(mktemp -d "$APP_DIR/.config-stage.XXXXXX")"'
+    check = (
+        'sudo -u "$RADIO_USER" /usr/bin/liquidsoap --check '
+        '"$STAGE/liquidsoap.liq"'
+    )
+    assert marker in text
+    assert check in text
+    segment = text[text.index(marker) : text.index(check)]
+    assert 'chown "root:$RADIO_GROUP" "$STAGE"' in segment
+    assert 'chmod 0750 "$STAGE"' in segment
+    # Staged files keep their root-owned, world-readable mode.
+    assert (
+        'install -o root -g root -m 0644 "$REL/radio/liquidsoap.liq" '
+        '"$STAGE/liquidsoap.liq"'
+    ) in segment
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership/mode semantics only")
+def test_config_stage_group_reader_can_traverse_and_open():
+    import pwd
+    import tempfile
+
+    # Use a world-traversable parent (/tmp) like /opt/vanilla-dream-radio in
+    # production; pytest's own tmp root is often 0700 and would block the
+    # non-owner child before it reaches the 0750 stage.
+    stage_root = Path(tempfile.mkdtemp(prefix="vdr-config-stage-", dir="/tmp"))
+    try:
+        os.chmod(stage_root, 0o755)
+        stage = stage_root / "stage"
+        stage.mkdir()
+        liquidsoap = stage / "liquidsoap.liq"
+        liquidsoap.write_text("radio = ...\n", encoding="utf-8")
+        os.chmod(stage, 0o700)
+        os.chmod(liquidsoap, 0o644)
+
+        gid = os.getgid()
+        os.chown(stage, -1, gid)  # same as chown root:vdradio, group side
+        os.chmod(stage, 0o750)
+        assert stat.S_IMODE(stage.stat().st_mode) == 0o750
+        assert stat.S_IMODE(liquidsoap.stat().st_mode) == 0o644
+        assert stage.stat().st_gid == gid
+
+        if os.geteuid() != 0:
+            pytest.skip("requires root to switch to a non-owner uid; mode bits asserted")
+        try:
+            nobody = pwd.getpwnam("nobody").pw_uid
+        except KeyError:
+            nobody = 65534
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.setgid(gid)
+                os.setuid(nobody)
+                os.chdir(stage)
+                with open(liquidsoap, "rb") as handle:
+                    assert handle.read(1)
+            except BaseException:
+                os._exit(1)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
 
 
 def test_caddy_public_asset_ok_under_pipefail_many_matches(tmp_path):
