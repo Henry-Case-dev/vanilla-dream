@@ -576,13 +576,22 @@ def _stage_track_file_reserved(
     the bytes are real (or on any error).
     """
 
+    claim = int(size)
+    try:
+        # The recorded size is authoritative for a healthy pending file, but the
+        # claim must cover the bytes that will really be copied: a legacy row
+        # without a size, or a file changed after ingest (rejected later by the
+        # hash/decode check), must never be copied above the claim.
+        claim = max(claim, int(source_path.stat().st_size))
+    except OSError:
+        pass
     with media.reserve_space(
         settings.music_dir,
         floor_bytes=int(settings.min_free_bytes or 0),
         code="not_enough_space",
         message="Недостаточно свободного места на диске для загрузки файла.",
     ) as space:
-        space.ensure(int(size))
+        space.ensure(claim)
         return _stage_track_file(settings, source_path, ext, cover_bytes)
 
 
