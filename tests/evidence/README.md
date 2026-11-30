@@ -50,7 +50,7 @@ DevOps and are not claimed here.
 
 | Check | Command | Local result |
 | --- | --- | --- |
-| Backend | `cd backend && .venv/Scripts/python -m pytest -q` | **617 passed**, 3 skipped (POSIX-only permission tests) |
+| Backend | `cd backend && .venv/Scripts/python -m pytest -q` | **623 passed**, 3 skipped (POSIX-only permission tests) |
 | Frontend unit | `cd frontend && npx vitest run` | **70 passed** (7 files) |
 | Frontend browser | `cd frontend && npx playwright test` | **70 passed** (11 files, real Chromium against the mock server) |
 | Frontend types/build | `cd frontend && npx tsc --noEmit && npm run build` | clean |

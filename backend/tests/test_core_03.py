@@ -1870,6 +1870,10 @@ def test_play_now_requires_sync_confirmation(env, admin):
 
     failing = _upload(env, "manual-sync-fail", "Manual fail")
     env.engine.sync_ok = False
+    # A missing command socket on an active unit is the starting window now
+    # handled as 409; simulate a genuine engine failure instead.
+    env.runner.units[env.settings.engine_unit] = "inactive"
+    env.station.invalidate_unit_cache(env.settings.engine_unit)
     skips = env.engine.skip_calls
     failed = env.client.post(f"/api/admin/station/play-now/{failing['id']}")
     assert failed.status_code == 502

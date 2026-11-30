@@ -45,11 +45,7 @@ def _settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def _sync(request: Request, conn) -> bool:
-    """Only talk to the engine for sync when the station is meant to be playing."""
-
-    if request.app.state.station.desired(conn) != "playing":
-        return False
+def _sync_once(request: Request, conn) -> bool:
     return queue_engine.sync_engine(
         conn,
         request.app.state.settings,
@@ -59,13 +55,56 @@ def _sync(request: Request, conn) -> bool:
     )
 
 
+def _sync(request: Request, conn) -> bool:
+    """Sync the engine; briefly wait only for a cold-start command socket.
+
+    A unit can be active while Liquidsoap has not created its UNIX socket yet.
+    In that specific window a failed sync is retried once after a bounded wait.
+    The wait helper returns immediately when the socket already exists, so the
+    socket may appear between the failed attempt and this check without losing
+    the retry. Every other failure (unit inactive, unexpected reply) is
+    returned as-is.
+    """
+
+    if request.app.state.station.desired(conn) != "playing":
+        return False
+    if _sync_once(request, conn):
+        return True
+    station = request.app.state.station
+    now = request.app.state.clock.now()
+    if station.desired(conn) != "playing":
+        return False
+    if not station.unit_info(now)[0]:
+        return False
+    # A starting unit is required. The wait helper returns True without
+    # sleeping when the socket already exists, covering the N=0 gap between the
+    # failed attempt and this check; it polls only while it is still absent.
+    if not station.wait_for_engine_socket(conn, now):
+        return False
+    return _sync_once(request, conn)
+
+
+def _engine_sync_error(request: Request, conn, message: str) -> ApiError:
+    """Honest error for a failed sync, distinguishing a starting engine."""
+
+    station = request.app.state.station
+    if station.engine_socket_pending(conn, request.app.state.clock.now()):
+        return ApiError(
+            409,
+            "engine_starting",
+            "Источник применён, движок запускается. Очередь подтвердится "
+            "автоматически, повторять действие не нужно.",
+        )
+    return ApiError(502, "engine_sync_failed", message)
+
+
 def _queue_sync(request: Request, conn) -> bool:
     if request.app.state.station.desired(conn) != "playing":
         return False
     if not _sync(request, conn):
-        raise ApiError(
-            502,
-            "engine_sync_failed",
+        raise _engine_sync_error(
+            request,
+            conn,
             "Движок не подтвердил изменение очереди. Повторите попытку.",
         )
     return True
@@ -637,9 +676,9 @@ def delete_track(
     skipped = False
     if result.get("current") and mode == "now" and playing:
         if not synced:
-            raise ApiError(
-                502,
-                "engine_sync_failed",
+            raise _engine_sync_error(
+                request,
+                conn,
                 "Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.",
             )
         request.app.state.station.skip(conn)
@@ -681,9 +720,9 @@ def bulk_delete(
     skipped = False
     if result["current"] and mode == "now" and playing:
         if not synced:
-            raise ApiError(
-                502,
-                "engine_sync_failed",
+            raise _engine_sync_error(
+                request,
+                conn,
                 "Не удалось подтвердить очередь перед удалением. Треки исключены и будут удалены позже.",
             )
         request.app.state.station.skip(conn)
@@ -852,6 +891,14 @@ def _after_manual_change(
     synced = _sync(request, conn)
     if skip:
         if not synced:
+            if request.app.state.station.engine_socket_pending(conn, now):
+                # Cold start: the manual position is already applied. Keep it
+                # for the scheduler instead of cancelling/rebuilding the queue.
+                raise _engine_sync_error(
+                    request,
+                    conn,
+                    "Движок не подтвердил очередь. Трек не запущен, попробуйте снова.",
+                )
             # Never skip into a track the engine did not confirm. Roll the
             # manual position back so the previous queue stays intact.
             if position_id:
@@ -862,9 +909,9 @@ def _after_manual_change(
                 # Restore the previous queue file even though the engine is
                 # currently refusing the command.
                 _sync(request, conn)
-            raise ApiError(
-                502,
-                "engine_sync_failed",
+            raise _engine_sync_error(
+                request,
+                conn,
                 "Движок не подтвердил очередь. Трек не запущен, попробуйте снова.",
             )
         request.app.state.station.skip(conn)
@@ -1325,6 +1372,15 @@ def play_playlist(
             synced = _sync(request, conn)
             sync_application = "applied" if synced else "pending"
             if not synced:
+                if request.app.state.station.engine_socket_pending(conn, now):
+                    # A starting unit has already accepted/kept the applied
+                    # intent. Do not cancel or rebuild it; the scheduler will
+                    # confirm it once the socket appears.
+                    raise _engine_sync_error(
+                        request,
+                        conn,
+                        "Движок не подтвердил новую очередь. Переключение не выполнено.",
+                    )
                 if result["pending"]:
                     queue_engine.cancel_pending_source(conn)
                     queue_engine.ensure_queue(conn, settings, now)
@@ -1332,9 +1388,9 @@ def play_playlist(
                     # Restore the old queue file even though the engine refused
                     # the command; the next scheduler retry will confirm it.
                     _sync(request, conn)
-                raise ApiError(
-                    502,
-                    "engine_sync_failed",
+                raise _engine_sync_error(
+                    request,
+                    conn,
                     "Движок не подтвердил новую очередь. Переключение не выполнено.",
                 )
     else:
@@ -1999,9 +2055,9 @@ def station_skip(
             queue_engine.rebuild_active_future(conn, settings, now, source.key)
             conn.commit()
             if request.app.state.station.desired(conn) == "playing" and not _sync(request, conn):
-                raise ApiError(
-                    502,
-                    "engine_sync_failed",
+                raise _engine_sync_error(
+                    request,
+                    conn,
                     "Движок не подтвердил новую цель повтора. Пропуск не выполнен.",
                 )
     request.app.state.station.skip(conn)

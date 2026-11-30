@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -28,6 +29,11 @@ AUTO_START_COOLDOWN = 10.0
 PLAYBACK_STALL_SECONDS = 60
 CURRENT_TRACK_GRACE_SECONDS = 5
 ENGINE_INSTANCE_TTL_SECONDS = 5.0
+# A cold-start unit becomes active before Liquidsoap creates its command
+# socket. The admin API may briefly wait for that socket instead of reporting a
+# false sync failure; the wait is bounded so no request is held for long.
+ENGINE_SOCKET_WAIT_SECONDS = 10.0
+ENGINE_SOCKET_POLL_SECONDS = 0.2
 # An active but hung engine is not restarted on the first suspicious tick.
 # Queue/sync correction runs first; a controlled restart needs a bounded
 # persistence threshold, a cooldown and the existing failure cap.
@@ -258,6 +264,54 @@ class StationController:
     def unit_info(self, now: datetime | None = None) -> tuple[bool, str]:
         state = self._unit_state(self.settings.engine_unit, sudo=True, now=now)
         return state in ("active", "activating", "reloading"), state
+
+    def command_socket(self) -> Path:
+        return Path(self.settings.engine_socket)
+
+    def engine_socket_pending(self, conn, now: datetime | None = None) -> bool:
+        """True when a playing, active unit has not created its socket yet."""
+
+        if self.desired(conn) != "playing":
+            return False
+        if self.command_socket().exists():
+            return False
+        unit_active, _ = self.unit_info(now or self.clock.now())
+        return unit_active
+
+    def wait_for_engine_socket(
+        self,
+        conn,
+        now: datetime | None = None,
+        *,
+        timeout: float = ENGINE_SOCKET_WAIT_SECONDS,
+        interval: float = ENGINE_SOCKET_POLL_SECONDS,
+    ) -> bool:
+        """Poll briefly for a starting engine's command socket.
+
+        Returns ``True`` only once the socket exists. It never waits when the
+        station is not meant to play or the unit is not active: those are real
+        faults, not a cold-start window.
+        """
+
+        path = self.command_socket()
+        if path.exists():
+            return True
+        if not self.engine_socket_pending(conn, now):
+            return False
+        timeout = max(0.0, float(timeout))
+        interval = max(0.01, float(interval))
+        deadline = time.monotonic() + timeout
+        # Poll count is a hard bound even when a test replaces sleep with a
+        # no-op: the total requested sleep never exceeds ``timeout``.
+        polls = max(1, int(timeout / interval))
+        for _ in range(polls):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(interval, remaining))
+            if path.exists():
+                return True
+        return path.exists()
 
     def unit_state_of(self, unit: str, now: datetime | None = None) -> str:
         return self._unit_state(unit, sudo=False, now=now)
