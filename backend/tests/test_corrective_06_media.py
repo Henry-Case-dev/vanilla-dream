@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from app import db, exports, media
+from app import db, exports, media, uploads
 from app.util import ApiError, LeasedFileResponse, parse_iso
 from tests.helpers import silent_mp3_bytes, upload_bytes, write_mp3
 
@@ -77,6 +77,13 @@ def _pending_files(env) -> list[Path]:
     if not pending_dir.is_dir():
         return []
     return [entry for entry in pending_dir.iterdir() if entry.is_file()]
+
+
+def _library_files(env) -> list[Path]:
+    """Every file under music_dir, including staging leftovers."""
+
+    root = _music_dir(env)
+    return [entry for entry in root.rglob("*") if entry.is_file()]
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +187,126 @@ def test_written_bytes_give_the_claim_back(env, monkeypatch):
     finally:
         writer.release()
     assert media.reserved_bytes(directory) == 0
+
+
+def test_library_copy_is_claimed_before_it_is_written(env, admin, monkeypatch):
+    """B1: the media-library copy must hold a claim for its own bytes."""
+
+    payload = silent_mp3_bytes(1.0)
+    _control_free(monkeypatch, 10_000_000)
+    claims: list[int] = []
+    original = uploads._stage_track_file
+
+    def probed(*args, **kwargs):
+        claims.append(media.reserved_bytes(_music_dir(env)))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(uploads, "_stage_track_file", probed)
+    response = upload_bytes(env.client, "claimed.mp3", payload, expect=201)
+    assert claims == [len(payload)], claims
+    assert response.json()["track"]["size"] == len(payload)
+    # The copy is real space now: the claim is gone, nothing keeps counting it.
+    assert media.reserved_bytes(_music_dir(env)) == 0
+
+
+def test_unique_upload_is_rejected_when_only_the_temp_chunk_fits(
+    env, admin, monkeypatch
+):
+    """B1: a chunk-by-chunk ingest must not smuggle in an unclaimed copy."""
+
+    payload = silent_mp3_bytes(1.0)
+    assert len(payload) > 1024
+    # Small chunks so the ingest claim passes while the whole file does not.
+    monkeypatch.setattr(media, "CHUNK_SIZE", 1024)
+    _control_free(monkeypatch, 3000)
+    blocker = media.reserve_space(_music_dir(env))
+    blocker.ensure(1000)
+    try:
+        assert media.available_bytes(_music_dir(env)) == 2000
+        assert media.available_bytes(_music_dir(env)) > 1024
+        assert media.available_bytes(_music_dir(env)) < len(payload)
+
+        response = upload_bytes(env.client, "half-space.mp3", payload, expect=None)
+        assert response.status_code == 507, response.text
+        assert response.json()["detail"]["code"] == "not_enough_space"
+        # Only the foreign blocker remains: the failed upload holds nothing.
+        assert media.reserved_bytes(_music_dir(env)) == 1000
+    finally:
+        blocker.release()
+
+    assert _library_files(env) == []
+    assert _pending_files(env) == []
+    conn = _conn(env)
+    try:
+        assert _count(conn, "SELECT COUNT(*) AS c FROM tracks") == 0
+    finally:
+        conn.close()
+
+
+def test_min_free_floor_cannot_be_pierced_by_the_library_copy(
+    env, admin, monkeypatch
+):
+    """B1: the copy may not eat the operational reserve (min_free_bytes)."""
+
+    payload = silent_mp3_bytes(1.0)
+    floor = 500_000
+    env.app.state.settings = dataclasses.replace(
+        env.app.state.settings, min_free_bytes=floor
+    )
+    # The temp chunk fits above the floor, but the whole file does not.
+    _control_free(monkeypatch, len(payload) + floor - 50_000)
+    response = upload_bytes(env.client, "floor.mp3", payload, expect=None)
+    assert response.status_code == 507, response.text
+    assert response.json()["detail"]["code"] == "not_enough_space"
+    assert _library_files(env) == []
+    conn = _conn(env)
+    try:
+        assert _count(conn, "SELECT COUNT(*) AS c FROM tracks") == 0
+    finally:
+        conn.close()
+
+
+def test_check_space_zero_really_validates_the_floor(env, monkeypatch):
+    """B1: `ensure(0)`/`check_space(..., 0, floor)` is a real floor check."""
+
+    directory = _music_dir(env)
+    state = {"free": 499}
+    monkeypatch.setattr(media, "disk_free_bytes", lambda path: state["free"])
+    with pytest.raises(ApiError) as caught:
+        media.check_space(directory, 0, floor_bytes=500)
+    assert caught.value.status_code == 507
+    with pytest.raises(ApiError):
+        media.check_space(directory, 1_000, floor_bytes=500)
+
+    state["free"] = 500
+    media.check_space(directory, 0, floor_bytes=500)
+
+    conn = _conn(env)
+    settings = dataclasses.replace(env.settings, min_free_bytes=500)
+    try:
+        state["free"] = 499
+        with pytest.raises(ApiError) as caught:
+            media._check_upload_limits(conn, settings, 1, already_written=True)
+        assert caught.value.code == "not_enough_space"
+        state["free"] = 500
+        media._check_upload_limits(conn, settings, 1, already_written=True)
+    finally:
+        conn.close()
+
+
+def test_upload_with_enough_space_still_succeeds_and_releases_the_claim(
+    env, admin, monkeypatch
+):
+    payload = silent_mp3_bytes(1.0)
+    floor = 200_000
+    env.app.state.settings = dataclasses.replace(
+        env.app.state.settings, min_free_bytes=floor
+    )
+    _control_free(monkeypatch, len(payload) + floor + 1_000_000)
+    response = upload_bytes(env.client, "fits.mp3", payload, expect=201)
+    assert response.json()["track"]["size"] == len(payload)
+    assert media.reserved_bytes(_music_dir(env)) == 0
+    assert len(_library_files(env)) == 1
 
 
 def test_upload_stops_at_controlled_free_space_and_leaves_no_temp(

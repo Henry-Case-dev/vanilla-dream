@@ -486,6 +486,11 @@ def _promote_staged_file(settings: Settings, staged: dict) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+        # Cross-device layout only (a correct install keeps staging on the music
+        # filesystem): the bytes are copied once more inside the DB transaction,
+        # so it is intentionally NOT claimed - holding a claim here would double
+        # count the already staged file and would block inside the write txn.
+        # Bounded by one file, and the fallback path is a deployment error.
         temp = settings.music_dir / f".upload-{uuid.uuid4().hex}{staged['ext']}"
         staged["temp_target"] = temp
         try:
@@ -552,6 +557,33 @@ def _stage_track_file(
         "ext": ext,
         "cover_name": cover_name,
     }
+
+
+def _stage_track_file_reserved(
+    settings: Settings,
+    source_path: Path,
+    ext: str,
+    cover_bytes: bytes | None,
+    size: int,
+) -> dict:
+    """Copy a file into the library while holding a claim for its full size.
+
+    The pending temp file is NOT library space: it was already paid for by the
+    ingest claim and lives in ``pending_dir``. Without this claim two parallel
+    unique uploads (or an upload plus an export/replace) promise the same free
+    bytes, and the copy can eat the operational floor that keeps the VPS and
+    Adminbot safe. The claim covers the whole copy and is released as soon as
+    the bytes are real (or on any error).
+    """
+
+    with media.reserve_space(
+        settings.music_dir,
+        floor_bytes=int(settings.min_free_bytes or 0),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для загрузки файла.",
+    ) as space:
+        space.ensure(int(size))
+        return _stage_track_file(settings, source_path, ext, cover_bytes)
 
 
 def _discard_staged_file(settings: Settings, staged: dict | None) -> None:
@@ -826,8 +858,11 @@ def receive_upload(
             cover_temp = stable_cover
 
         if pre_kind is None:
-            # Only a candidate-free upload needs the library copy.
-            staged = _stage_track_file(settings, stable_path, ext, cover_bytes)
+            # Only a candidate-free upload needs the library copy, and that
+            # copy takes its own claim: the ingest claim covered only the temp.
+            staged = _stage_track_file_reserved(
+                settings, stable_path, ext, cover_bytes, size
+            )
 
         result: tuple[str, object] | None = None
         attempt = 0
@@ -940,7 +975,9 @@ def receive_upload(
                 if result is not None:
                     break
                 if needs_stage:
-                    staged = _stage_track_file(settings, stable_path, ext, cover_bytes)
+                    staged = _stage_track_file_reserved(
+                        settings, stable_path, ext, cover_bytes, size
+                    )
                     attempt += 1
                     if attempt > 3:
                         raise ApiError(
@@ -1255,24 +1292,17 @@ def _decide_impl(
                 cover_bytes = cover_path.read_bytes()
             except OSError:
                 cover_bytes = None
-    with media.reserve_space(
-        settings.music_dir,
-        floor_bytes=int(settings.min_free_bytes or 0),
-        code="not_enough_space",
-        message="Недостаточно свободного места на диске для загрузки файла.",
-    ) as space:
-        try:
-            space.ensure(size)
-            staged = _stage_track_file(settings, temp_path, ext, cover_bytes)
-        except OSError as exc:
-            # A staging copy that cannot complete is reported as space
-            # pressure; the partial staged copy was already removed by
-            # _stage_track_file and the pending item stays retryable.
-            raise ApiError(
-                507,
-                "not_enough_space",
-                "Недостаточно свободного места на диске для сохранения трека.",
-            ) from exc
+    try:
+        staged = _stage_track_file_reserved(settings, temp_path, ext, cover_bytes, size)
+    except OSError as exc:
+        # A staging copy that cannot complete is reported as space pressure;
+        # the partial staged copy was already removed by _stage_track_file and
+        # the pending item stays retryable.
+        raise ApiError(
+            507,
+            "not_enough_space",
+            "Недостаточно свободного места на диске для сохранения трека.",
+        ) from exc
     used_staged = False
     try:
         # Re-decode the exact staged bytes before the track insert. A pending

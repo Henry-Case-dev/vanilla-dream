@@ -553,6 +553,14 @@ def _space_key(directory: Path | str) -> str:
 # disk. The backend runs one worker process (deploy/systemd unit), so this is
 # the authoritative view for concurrent uploads, replacements and exports; a
 # restart drops every claim together with the operations that owned them.
+#
+# Scope: audio bytes and archives take claims (ingest temp, library/staging
+# copy, tagged download, ZIP job). Re-encoded metadata files stay outside on
+# purpose: extracted/replacement covers (MAX_COVER_SIDE at quality 85),
+# playlist covers (<= PLAYLIST_COVER_MAX_BYTES input, 600x600 output) and the
+# export cover snapshots are single small files per operation (tens of KB,
+# hard-capped by the encoder) and cannot consume the multi-gigabyte
+# operational reserve that the ledger protects.
 SPACE_RESERVATION_LOCK = threading.Lock()
 _SPACE_RESERVATIONS: dict[str, tuple[str, int]] = {}
 
@@ -619,12 +627,22 @@ class SpaceReservation:
             return 0 if self._released else self._claim
 
     def ensure(self, needed: int) -> None:
+        """Verify that this claim is backed by real free space right now.
+
+        ``needed`` is how many bytes the operation still has to write. The
+        claim grows to ``needed`` and the availability check ALWAYS runs, even
+        when the claim does not grow: ``ensure(0)`` therefore validates the
+        operational floor (and every other live claim) while claiming nothing.
+        A claim that stops being backed - another operation consumed the
+        reserve after this one was granted - raises here instead of silently
+        overcommitting.
+        """
+
         needed = max(0, int(needed))
         with self._lock:
             if self._released:
                 raise RuntimeError("space reservation already released")
-            if needed <= self._claim:
-                return
+            target = max(needed, self._claim)
             with SPACE_RESERVATION_LOCK:
                 others = sum(
                     size
@@ -632,10 +650,10 @@ class SpaceReservation:
                     if owner == self._key and reservation_id != self.id
                 )
                 free = disk_free_bytes(self.directory)
-                if free - self.floor_bytes - others < needed:
+                if free - self.floor_bytes - others < target:
                     raise ApiError(507, self.code, self.message)
-                self._claim = needed
-                _SPACE_RESERVATIONS[self.id] = (self._key, needed)
+                self._claim = target
+                _SPACE_RESERVATIONS[self.id] = (self._key, target)
 
     def note_written(self, written: int) -> None:
         """Hand the claim back for bytes that are now really on disk."""
