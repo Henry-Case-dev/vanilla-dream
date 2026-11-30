@@ -1544,6 +1544,35 @@
   flex: none;
 }
 
+/* Маска сохранённого ключа: тот же размер и рамка, что у поля ввода. */
+.quantum-key--masked {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  letter-spacing: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.quantum-key--masked svg {
+  flex: none;
+  opacity: 0.55;
+}
+
+.quantum-key__dots {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quantum-key--masked:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
 .quantum-links {
   display: flex;
   align-items: center;

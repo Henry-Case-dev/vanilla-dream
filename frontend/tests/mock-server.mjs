@@ -277,6 +277,7 @@ const stateRandomness = {
   },
   secret: null,
   delayMs: 0,
+  checkCached: false,
   requests: [],
 };
 
@@ -316,6 +317,7 @@ function resetRandomness() {
   };
   stateRandomness.secret = null;
   stateRandomness.delayMs = 0;
+  stateRandomness.checkCached = false;
   stateRandomness.requests.length = 0;
 }
 
@@ -1093,6 +1095,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (params.has('delay_ms')) {
       stateRandomness.delayMs = Math.max(0, Number(params.get('delay_ms') || 0));
+    }
+    if (params.has('check_cached')) {
+      stateRandomness.checkCached = params.get('check_cached') === '1';
     }
     if (params.get('quota') === 'none') {
       stateRandomness.quota = null;
@@ -2357,7 +2362,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         ok: outcome.ok,
         category: outcome.category,
-        cached: false,
+        cached: stateRandomness.checkCached,
         retryable: randomnessRetryable(outcome.category),
         status: randomnessPayload(),
       });
