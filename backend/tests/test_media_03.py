@@ -739,11 +739,7 @@ def test_disk_guard_blocks_replace(env, admin, monkeypatch):
     pending = _pending(
         env, _replacement(env, "space-new", title="Место", artist="Автор", seconds=2.0)
     )
-    monkeypatch.setattr(
-        media,
-        "disk_state",
-        lambda settings: {"free_bytes": 0, "total_bytes": 0, "used_bytes": 0},
-    )
+    monkeypatch.setattr(media, "disk_free_bytes", lambda directory: 0)
     response = _decide(env, pending["id"])
     assert response.status_code == 507
     assert response.json()["detail"]["code"] == "not_enough_space"
