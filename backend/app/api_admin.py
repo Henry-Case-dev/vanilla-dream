@@ -253,18 +253,81 @@ def _flush_upload_membership(request: Request, conn, now) -> str:
     return "applied" if synced else "pending"
 
 
-def _track_in_cycle(conn, playlist_id: str, track_id: str) -> bool:
-    """Membership in the actual pass, not merely in the visible window."""
+def _cycle_state_includes(conn, key: str, track_id: str) -> bool:
+    """Membership in the composition of one actual pass."""
 
-    key = (
-        SYSTEM_PLAYLIST_ID
-        if playlist_id == SYSTEM_PLAYLIST_ID
-        else f"playlist:{playlist_id}"
-    )
     state = db.get_json_setting(conn, f"_cycle:{key}", None)
     if not isinstance(state, dict):
         return False
-    return track_id in {str(item) for item in state.get("order") or []}
+    return str(track_id) in {str(item) for item in state.get("order") or []}
+
+
+def _cycle_keys(conn, playlist_id: str, now) -> list[str]:
+    """Pass keys that can actually hold this playlist's current pass.
+
+    A playlist is programmed through its own key, or through a rotation /
+    schedule / override source that owns its own pass key. A playlist that is
+    neither on air nor armed has no current pass at all: its old state is not a
+    current cycle, so nothing may be reported as included.
+    """
+
+    keys: list[str] = []
+    diagnostic = queue_engine.source_diagnostic(conn, now)
+    source = diagnostic.get("source")
+    if source is not None and source.playlist_id == playlist_id:
+        keys.append(str(source.key))
+    pending = queue_engine.pending_source(conn)
+    if pending is not None and str(pending.get("playlist_id") or "") == playlist_id:
+        armed = (
+            SYSTEM_PLAYLIST_ID
+            if playlist_id == SYSTEM_PLAYLIST_ID
+            else f"playlist:{playlist_id}"
+        )
+        if armed not in keys:
+            keys.append(armed)
+    return keys
+
+
+def _track_in_cycle(conn, playlist_id: str, track_id: str, now) -> bool:
+    """Membership in the actual pass, not merely in the visible window."""
+
+    return any(
+        _cycle_state_includes(conn, key, track_id)
+        for key in _cycle_keys(conn, playlist_id, now)
+    )
+
+
+def _in_current_cycle(conn, playlist_id: str, track_ids, now) -> tuple[bool, list[dict]]:
+    """Per-track pass membership plus an aggregate that needs full success."""
+
+    keys = _cycle_keys(conn, playlist_id, now)
+    items = [
+        {
+            "track_id": str(track_id),
+            "in_current_cycle": any(
+                _cycle_state_includes(conn, key, track_id) for key in keys
+            ),
+        }
+        for track_id in track_ids
+    ]
+    aggregate = bool(items) and all(item["in_current_cycle"] for item in items)
+    return aggregate, items
+
+
+def _batch_saved_track_ids(batch) -> list[str]:
+    """Track ids reported by a batch payload, in batch order."""
+
+    ids: list[str] = []
+    for item in (batch or {}).get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("state") or "") not in ("added", "saved"):
+            continue
+        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        track_id = str(metadata.get("saved_track_id") or item.get("id") or "")
+        if track_id and track_id not in ids:
+            ids.append(track_id)
+    return ids
 
 
 def _replace_application(request: Request, conn, changed: bool) -> dict:
@@ -452,17 +515,14 @@ def upload_track(
             _clear_upload_membership(request, result["batch_id"])
             application = "saved"
         synced = application == "applied"
-        active_library = bool(
-            request.app.state.station.desired(conn) == "playing"
-            and queue_engine.program_playlist_id(conn, now) == SYSTEM_PLAYLIST_ID
-        )
         payload = {
             "status": "added",
             "track": track_payload(result["track"], settings, include_source=True),
             "batch_id": result["batch_id"],
             "application": application,
-            "in_current_cycle": active_library
-            and _track_in_cycle(conn, SYSTEM_PLAYLIST_ID, track_id),
+            "in_current_cycle": _track_in_cycle(
+                conn, SYSTEM_PLAYLIST_ID, track_id, now
+            ),
             "engine_synced": synced,
             "state_revision": queue_engine.state_revision(conn),
             "applied_revision": _applied_revision(request),
@@ -546,10 +606,22 @@ def decide_upload_batch(
         application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
-        result["in_current_cycle"] = bool(
-            request.app.state.station.desired(conn) == "playing"
-            and queue_engine.program_playlist_id(conn, _now(request)) == SYSTEM_PLAYLIST_ID
+        cycle_ids = _batch_saved_track_ids(result.get("batch"))
+        in_cycle, cycle_items = _in_current_cycle(
+            conn, SYSTEM_PLAYLIST_ID, cycle_ids, _now(request)
         )
+        flags = {item["track_id"]: item["in_current_cycle"] for item in cycle_items}
+        for entry in (result.get("batch") or {}).get("items") or []:
+            if not isinstance(entry, dict):
+                continue
+            metadata = (
+                entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+            )
+            track_id = str(metadata.get("saved_track_id") or entry.get("id") or "")
+            if track_id in flags:
+                entry["in_current_cycle"] = flags[track_id]
+        result["in_current_cycle"] = in_cycle
+        result["in_current_cycle_items"] = cycle_items
         result["state_revision"] = queue_engine.state_revision(conn)
         result["applied_revision"] = _applied_revision(request)
     elif action == "replace":
@@ -599,10 +671,23 @@ def decide_upload(
         application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
-        result["in_current_cycle"] = bool(
-            request.app.state.station.desired(conn) == "playing"
-            and queue_engine.program_playlist_id(conn, _now(request)) == SYSTEM_PLAYLIST_ID
+        saved = result.get("track") if isinstance(result.get("track"), dict) else None
+        pending_payload = (
+            result.get("pending") if isinstance(result.get("pending"), dict) else {}
         )
+        pending_metadata = (
+            pending_payload.get("metadata")
+            if isinstance(pending_payload.get("metadata"), dict)
+            else {}
+        )
+        saved_id = str(
+            (saved or {}).get("id") or pending_metadata.get("saved_track_id") or ""
+        )
+        in_cycle, cycle_items = _in_current_cycle(
+            conn, SYSTEM_PLAYLIST_ID, [saved_id] if saved_id else [], _now(request)
+        )
+        result["in_current_cycle"] = in_cycle
+        result["in_current_cycle_items"] = cycle_items
         result["state_revision"] = queue_engine.state_revision(conn)
         result["applied_revision"] = _applied_revision(request)
     elif action == "replace":
@@ -1178,9 +1263,18 @@ def add_playlist_tracks(
     ids = body.get("track_ids") if isinstance(body, dict) else None
     settings = _settings(request)
     now = _now(request)
+    before = set(queue_engine.playlist_track_ids(conn, playlist_id))
     result = playlists.add_tracks(
         conn, settings, playlist_id, ids or [], now
     )
+    added_ids: list[str] = []
+    if result.get("added"):
+        after = set(queue_engine.playlist_track_ids(conn, playlist_id))
+        for raw_id in ids or []:
+            track_id = str(raw_id or "").strip()
+            if track_id and track_id not in before and track_id in after:
+                if track_id not in added_ids:
+                    added_ids.append(track_id)
     application = "saved"
     synced = False
     if result.get("added"):
@@ -1205,10 +1299,12 @@ def add_playlist_tracks(
                 application = "saved"
     if result.get("added"):
         _prefetch_shuffle_source(request, conn, playlist_id)
+    in_cycle, cycle_items = _in_current_cycle(conn, playlist_id, added_ids, now)
     return {
         **result,
         "application": application,
-        "in_current_cycle": bool(result.get("added")) and application in ("applied", "pending"),
+        "in_current_cycle": in_cycle,
+        "in_current_cycle_items": cycle_items,
         "engine_synced": synced,
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
