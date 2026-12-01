@@ -41,7 +41,7 @@ import { InlineError } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useResource } from '../lib/hooks';
 import { useLive, effectiveControl } from '../lib/live';
-import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
+import { playlistAirMarker, playlistAirState, playlistRecoveryNotice } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { describeStationStatus } from '../lib/status';
@@ -194,6 +194,16 @@ export function PlaylistDetailPage() {
     try {
       const result = await api.admin.playlists.play(playlist.id, mode, restart);
       reloadLive();
+      // `already_active` больше не равно «всё хорошо»: сначала честный исход
+      // восстановления, иначе ограниченное восстановление выглядело бы успехом.
+      const recoveryNotice = playlistRecoveryNotice(result.recovery);
+      if (recoveryNotice) {
+        toast.notify(recoveryNotice.kind, recoveryNotice.message);
+        // Восстановление что-то изменило на сервере — берём его состояние,
+        // а не локальное предположение (перезапуск может ещё идти).
+        refresh();
+        return;
+      }
       if (result.status === 'already_active') {
         toast.notify('info', 'Плейлист уже является источником эфира');
         return;

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   playlistAirMarker,
   playlistAirState,
+  playlistRecoveryNotice,
   stationIsBroadcasting,
 } from '../../src/lib/playlist-air';
+import type { PlaylistRecovery } from '../../src/lib/api';
 import type { NowPlaying, StationState } from '../../src/lib/types';
 
 function stationState(patch: Partial<StationState> = {}): StationState {
@@ -165,5 +167,59 @@ describe('playlistAirState', () => {
       effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
     });
     expect(playlistAirState({ playlistId: 'p1', state: null, now })).toBe('live');
+  });
+});
+
+describe('playlistRecoveryNotice', () => {
+  function recovery(patch: Partial<PlaylistRecovery> = {}): PlaylistRecovery {
+    return {
+      attempted: true,
+      action: 'none',
+      reason: 'playback_stalled',
+      engineSynced: null,
+      blocked: null,
+      ...patch,
+    };
+  }
+
+  it('keeps the legacy informational answer when no recovery was needed', () => {
+    // Старый backend без поля recovery и здоровый источник — прежний info-тост.
+    expect(playlistRecoveryNotice(null)).toBeNull();
+    expect(playlistRecoveryNotice(undefined)).toBeNull();
+    expect(playlistRecoveryNotice(recovery({ attempted: false }))).toBeNull();
+    // `started` идёт существующим путём запуска, а не сообщением о восстановлении.
+    expect(playlistRecoveryNotice(recovery({ action: 'started' }))).toBeNull();
+  });
+
+  it('reports a performed recovery without claiming a confirmed air', () => {
+    expect(playlistRecoveryNotice(recovery({ action: 'restarted', engineSynced: false }))).toEqual({
+      kind: 'info',
+      message: 'Движок перезапущен — эфир восстанавливается',
+    });
+    expect(
+      playlistRecoveryNotice(
+        recovery({ action: 'reconciled', reason: 'engine_sync_failed', engineSynced: true }),
+      )?.message,
+    ).toContain('синхронизирован');
+  });
+
+  it('never shows a success message for a limited recovery', () => {
+    const pending = playlistRecoveryNotice(recovery({ action: 'pending', blocked: 'cooldown' }));
+    const blocked = playlistRecoveryNotice(recovery({ action: 'blocked', blocked: 'exhausted' }));
+
+    expect(pending).toEqual({
+      kind: 'info',
+      message: 'Ожидает восстановления: повтор ограничен',
+    });
+    expect(blocked?.kind).toBe('error');
+    expect(blocked?.message).toContain('Восстановление остановлено');
+    expect(pending?.message).not.toContain('уже является источником');
+    expect(blocked?.message).not.toContain('уже является источником');
+  });
+
+  it('turns a failed restart into an error', () => {
+    const failed = playlistRecoveryNotice(recovery({ action: 'failed' }));
+    expect(failed?.kind).toBe('error');
+    expect(failed?.message).toContain('Не удалось перезапустить движок');
   });
 });
