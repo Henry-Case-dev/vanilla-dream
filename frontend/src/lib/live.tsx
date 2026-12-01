@@ -297,13 +297,36 @@ export function useNowPlaying(): NowPlaying | null {
   return useLive().now;
 }
 
-/** Состояние управления с публичным fallback, когда endpoint ещё недоступен. */
+/**
+ * Состояние управления с публичным fallback, когда endpoint ещё недоступен.
+ *
+ * Помимо fallback этот селектор снимает отставание статуса: админский снимок
+ * обновляется только поллингом (раз в 15 с) или когда публичная ревизия
+ * перерастает его собственную, а переходы `starting → reconnecting → error`
+ * раньше не увеличивали ревизию. Публичный SSE-снимок тех же полей приходит
+ * без дополнительного запроса, поэтому при равной или большей ревизии он
+ * считается более свежим фактом. Поля, которых нет в публичном снимке
+ * (ожидающий источник, override, applied_revision, номер движка), остаются
+ * из админского состояния.
+ */
 export function effectiveControl(
   control: StationState | null,
   now: NowPlaying | null,
 ): StationState | null {
-  if (control) return control;
-  if (!now) return null;
+  if (!now) return control;
+  const publicState = now.station;
+  if (control) {
+    if (publicState.revision < control.revision) return control;
+    return {
+      ...control,
+      mode: publicState.mode,
+      effectiveSource: publicState.effectiveSource,
+      desired: publicState.desired,
+      status: publicState.status,
+      reason: publicState.reason,
+      revision: Math.max(control.revision, publicState.revision),
+    };
+  }
   return {
     mode: now.station.mode,
     selectedPlaylistId: now.station.programPlaylistId ?? now.station.effectiveSource?.playlistId ?? null,

@@ -166,6 +166,79 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   expect(playRequests).toHaveLength(1);
 });
 
+test('playlist page follows status transitions without reload and never claims live during technical silence', async ({
+  page,
+}) => {
+  await reset(page);
+  await page.goto('/admin/playlists/p1');
+  const primary = page.locator('.playlist-head__actions .playlist-air-btn');
+  await expect(primary).toHaveText(/^В эфире$/);
+  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+
+  // Метка в window доказывает, что страница обновляется без перезагрузки.
+  await page.evaluate(() => {
+    (window as unknown as { __vdProbe?: string }).__vdProbe = 'kept';
+  });
+  const probe = () =>
+    page.evaluate(
+      () => (window as unknown as { __vdProbe?: string }).__vdProbe ?? null,
+    );
+
+  // starting → reconnecting на той же ревизии: админский снимок ещё старый,
+  // страница обязана взять свежий публичный SSE-снимок.
+  await page.request.get(`${BASE}/api/mock/station?status=starting&reason=engine_starting`);
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Эфир запускается', {
+    timeout: 6000,
+  });
+  await page.request.get(`${BASE}/api/mock/station?status=reconnecting&reason=mount_missing`);
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Переподключение', {
+    timeout: 6000,
+  });
+  await expect(primary).toHaveText(/^Ожидает эфира$/);
+  await expect(primary).not.toHaveClass(/is-live/);
+  expect(await probe()).toBe('kept');
+
+  // Ошибка: красный маркер и доступное восстановление.
+  await page.request.get(
+    `${BASE}/api/mock/station?status=error&reason=engine_unavailable&bump=1`,
+  );
+  await expect(page.locator('.playlist-error-marker')).toContainText('Ошибка эфира', {
+    timeout: 6000,
+  });
+  await expect(primary).toHaveText(/^В эфир$/);
+  await expect(primary).toBeEnabled();
+  expect(await probe()).toBe('kept');
+
+  // Возврат в эфир.
+  await page.request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+  await expect(primary).toHaveText(/^В эфире$/, { timeout: 6000 });
+  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+
+  // Исчерпанный плейлист: станция вещает, но этот плейлист музыку не играет.
+  await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playlist_exhausted`);
+  await expect(primary).toHaveText(/^Запустить эфир$/, { timeout: 6000 });
+  await expect(primary).toBeEnabled();
+  await expect(primary).not.toHaveClass(/is-live/);
+  await expect(primary).not.toHaveClass(/btn--success/);
+  await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
+  await expect(page.locator('.playlist-selected-marker')).toContainText('Плейлист завершён');
+  // Станция продолжает вещать: нижняя панель показывает тот же статус.
+  await expect(page.locator('.player-bar .pb-air__text')).toHaveText('Плейлист завершён');
+  expect((await state(page)).desired).toBe('playing');
+
+  // Пустой плейлист: действие недоступно, но станция по-прежнему вещает.
+  await page.request.get(`${BASE}/api/mock/program?playlist=p2&mode=playlist`);
+  await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playlist_empty`);
+  await page.goto('/admin/playlists/p2');
+  await expect(primary).toHaveText(/^Запустить эфир$/);
+  await expect(primary).toBeDisabled();
+  await expect(primary).not.toHaveClass(/is-live/);
+  await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
+  await expect(page.locator('.playlist-selected-marker')).toContainText('Пустой плейлист');
+  await expect(page.locator('.player-bar .pb-air__text')).toHaveText('Пустой плейлист');
+  expect((await state(page)).desired).toBe('playing');
+});
+
 test('bottom shuffle/repeat share stored settings with cards/pages, survive rapid toggles and respect rotation', async ({
   page,
   context,

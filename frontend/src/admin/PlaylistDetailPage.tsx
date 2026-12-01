@@ -44,6 +44,7 @@ import { useLive, effectiveControl } from '../lib/live';
 import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
+import { describeStationStatus } from '../lib/status';
 import { api, errorMessage } from '../lib/api';
 import { formatDuration, formatLongDuration, repeatLabel, tracksLabel } from '../lib/format';
 import type { AddTracksResult, ExportComposition, Track } from '../lib/types';
@@ -472,6 +473,9 @@ export function PlaylistDetailPage() {
   });
   const marker = playlistAirMarker(air);
   const isLive = air === 'live';
+  // Станция вещает, но этот плейлист музыку не даёт (пуст/исчерпан):
+  // действие остаётся доступным, но это не подтверждённое воспроизведение.
+  const isSilent = air === 'silent';
   const isPending = air === 'pending';
   const isStarting = air === 'starting' || air === 'reconnecting';
   const isAwaiting = isPending || isStarting;
@@ -483,10 +487,10 @@ export function PlaylistDetailPage() {
     ? 'В эфире'
     : isAwaiting
       ? 'Ожидает эфира'
-      : isResume
+      : isResume || isSilent
         ? 'Запустить эфир'
         : 'В эфир';
-  const playVariant = isLive ? 'success' : isAwaiting ? 'secondary' : 'primary';
+  const playVariant = isLive ? 'success' : isAwaiting || isSilent ? 'secondary' : 'primary';
   const playClass = [
     'playlist-air-btn',
     isLive ? 'is-live' : '',
@@ -502,6 +506,10 @@ export function PlaylistDetailPage() {
       : isError
         ? 'playlist-error-marker'
         : 'playlist-selected-marker';
+  // При технической тишине маркер плейлиста берёт существующий нейтральный
+  // текст статуса станции («Пустой плейлист», «Плейлист завершён»), а не
+  // зелёное «Сейчас в эфире».
+  const markerText = marker ?? (isSilent ? describeStationStatus(state?.status, state?.reason).shortLabel : null);
   const playTitle = isEmpty
     ? 'В плейлисте нет доступных треков'
     : isLive
@@ -514,7 +522,7 @@ export function PlaylistDetailPage() {
             ? 'Поток переподключается — дождитесь подтверждения'
             : isError
               ? 'Восстановить эфир на этом плейлисте'
-              : isResume
+              : isResume || isSilent
                 ? 'Запустить эфир с выбранного плейлиста'
                 : !state
                   ? 'Состояние эфира ещё не получено'
@@ -562,7 +570,7 @@ export function PlaylistDetailPage() {
           <div className="playlist-head__eyebrow">
             <span className="eyebrow">Плейлист</span>
             {isSystem && <span className="playlist-system-label">Системный плейлист</span>}
-            {marker && <span className={markerClass}>{marker}</span>}
+            {markerText && <span className={markerClass}>{markerText}</span>}
           </div>
           <h1 className="playlist-head__name">{playlist.name}</h1>
           <p className="playlist-head__desc">{playlist.description || 'Без описания'}</p>

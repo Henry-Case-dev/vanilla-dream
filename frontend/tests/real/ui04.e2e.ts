@@ -302,7 +302,7 @@ test('UI-04 primary action follows the effective real source', async ({ page }) 
   expect(unexpectedConsoleErrors).toEqual([]);
 });
 
-test('technical silence is live, but no_music caused by engine_starting is not', async ({
+test('technical silence keeps the station broadcasting but never claims the playlist is playing', async ({
   page,
 }) => {
   await mount(page.request, true);
@@ -331,12 +331,22 @@ test('technical silence is live, but no_music caused by engine_starting is not',
   await waitStation(page.request, (value) => value.desired === 'playing');
   const silent = await waitStation(page.request, (value) => value.status === 'no_music');
   expect(silent.reason).toBe('playlist_empty');
+  // Станция подтверждённо вещает: владелец не останавливал эфир.
+  expect(silent.desired).toBe('playing');
   const now = await apiGet(page.request, '/api/public/now-playing');
   expect(now.track).toBeNull();
-  await expect(primary).toHaveText(/^В эфире$/, { timeout: 20_000 });
+  expect(now.station.status).toBe('no_music');
+  expect(now.station.desired).toBe('playing');
+
+  // Но этот плейлист музыку не воспроизводит: ни зелёной кнопки, ни «В эфире».
+  await expect(primary).toHaveText(/^Запустить эфир$/, { timeout: 20_000 });
   await expect(primary).toBeDisabled();
-  await expect(primary).toHaveClass(/is-live/);
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+  await expect(primary).not.toHaveClass(/is-live/);
+  await expect(primary).not.toHaveClass(/btn--success/);
+  await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
+  await expect(page.locator('.playlist-selected-marker')).toContainText('Пустой плейлист');
+  // Нижняя панель и страница согласованы: станция вещает, плейлист пуст.
+  await expect(page.locator('.player-bar .pb-air__text')).toHaveText('Пустой плейлист');
 });
 
 test('error exposes recovery and reconnecting never claims live', async ({ page }) => {
@@ -390,6 +400,124 @@ test('error exposes recovery and reconnecting never claims live', async ({ page 
   await expect(primary).toBeDisabled();
   await expect(primary).not.toHaveClass(/is-live/);
   await expect(page.locator('.playlist-awaiting-marker')).toContainText('Переподключение');
+  await mount(page.request, true);
+  await startHead(page);
+  await waitStation(page.request, (value) => value.status === 'on_air');
+});
+
+test('UI-07 silence and reconnecting states render consistently at three viewports', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  const shots = path.join(path.dirname(STATE_FILE), 'shots');
+  fs.mkdirSync(shots, { recursive: true });
+  const primary = page.locator('.playlist-head__actions .playlist-air-btn');
+  const widths: Record<string, Record<string, number>> = {};
+
+  const capture = async (name: string, viewport: string) => {
+    const overflow = await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth,
+      inner: window.innerWidth,
+    }));
+    expect(overflow.width, `${name}@${viewport} horizontal overflow`).toBeLessThanOrEqual(
+      overflow.inner + 1,
+    );
+    widths[viewport] = widths[viewport] ?? {};
+    widths[viewport][name] = (await primary.boundingBox())?.width ?? 0;
+    await page.screenshot({
+      path: path.join(shots, `${name}-${viewport}.png`),
+      fullPage: true,
+    });
+  };
+
+  // Пустой источник при вещающей станции: playlist_empty.
+  await mount(page.request, true);
+  const p4 = (await apiPost(page.request, '/api/admin/playlists', { name: 'UI-07 тишина' }))
+    .playlist.id;
+  await apiPost(page.request, `/api/admin/playlists/${p4}/tracks`, {
+    track_ids: [tracks[2]],
+  });
+  await apiPost(page.request, `/api/admin/playlists/${p4}/play`, { mode: 'now' });
+  await startHead(page);
+  await waitStation(
+    page.request,
+    (value) => value.status === 'on_air' && value.effective_source?.playlist_id === p4,
+  );
+  await apiPost(page.request, '/api/admin/station/stop');
+  await waitStation(page.request, (value) => value.desired === 'stopped');
+  const removed = await page.request.delete(
+    `/api/admin/playlists/${p4}/tracks/${tracks[2]}`,
+    { headers: authHeaders() },
+  );
+  expect(removed.ok(), removed.status().toString()).toBe(true);
+  await apiPost(page.request, '/api/admin/station/start');
+  await waitStation(
+    page.request,
+    (value) => value.status === 'no_music' && value.reason === 'playlist_empty',
+  );
+
+  for (const [width, height, label] of [
+    [1920, 1080, '1920x1080'],
+    [1366, 768, '1366x768'],
+    [390, 844, '390x844'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/admin/playlists/${p4}`);
+    await expect(primary).toHaveText(/^Запустить эфир$/);
+    await expect(primary).toBeDisabled();
+    await expect(primary).not.toHaveClass(/is-live/);
+    await expect(page.locator('.playlist-selected-marker')).toContainText('Пустой плейлист');
+    await capture('silence-empty', label);
+  }
+
+  // Переход в переподключение приходит из станции, а не по F5.
+  await apiPost(page.request, '/api/admin/station/stop');
+  await waitStation(page.request, (value) => value.desired === 'stopped');
+  await mount(page.request, false);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto(`/admin/playlists/${p2}`);
+  await expect(primary).toHaveText(/^В эфир$/);
+  await page.evaluate(() => {
+    (window as unknown as { __vdProbe?: string }).__vdProbe = 'kept';
+  });
+  await apiPost(page.request, `/api/admin/playlists/${p2}/play`, { mode: 'now' });
+  await waitStation(page.request, (value) => value.status === 'reconnecting');
+  await expect(primary).toHaveText(/^Ожидает эфира$/, { timeout: 25_000 });
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Переподключение');
+  const probe = await page.evaluate(
+    () => (window as unknown as { __vdProbe?: string }).__vdProbe ?? null,
+  );
+  expect(probe).toBe('kept');
+
+  for (const [width, height, label] of [
+    [1920, 1080, '1920x1080'],
+    [1366, 768, '1366x768'],
+    [390, 844, '390x844'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/admin/playlists/${p2}`);
+    await expect(primary).toHaveText(/^Ожидает эфира$/);
+    await expect(page.locator('.playlist-awaiting-marker')).toContainText('Переподключение');
+    await capture('reconnecting', label);
+  }
+
+  for (const [viewport, states] of Object.entries(widths)) {
+    const values = Object.values(states);
+    expect(values).toHaveLength(2);
+    expect(
+      Math.max(...values) - Math.min(...values),
+      `${viewport} width drift between states`,
+    ).toBeLessThan(2);
+  }
+  const unexpectedConsoleErrors = consoleErrors.filter(
+    (message) => !/ERR_FAILED|Failed to load resource/.test(message),
+  );
+  expect(unexpectedConsoleErrors).toEqual([]);
+
+  // Возвращаем подтверждённый эфир для последующих сценариев.
   await mount(page.request, true);
   await startHead(page);
   await waitStation(page.request, (value) => value.status === 'on_air');

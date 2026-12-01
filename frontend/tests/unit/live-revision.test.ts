@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeNowPlaying } from '../../src/lib/api';
-import { isStaleHttp, isStaleSnapshot } from '../../src/lib/live';
+import { effectiveControl, isStaleHttp, isStaleSnapshot } from '../../src/lib/live';
+import { playlistAirState } from '../../src/lib/playlist-air';
+import type { NowPlaying, StationState } from '../../src/lib/types';
 
 describe('live revision guard', () => {
   it('ignores an HTTP payload older than the SSE revision', () => {
@@ -94,5 +96,111 @@ describe('snapshot generation guard', () => {
     };
     expect(normalizeNowPlaying(payload).serverTime).toBe('2026-11-30T10:00:05+00:00');
     expect(normalizeNowPlaying({ ...payload, server_time: undefined }).serverTime).toBeNull();
+  });
+});
+
+function controlState(patch: Partial<StationState> = {}): StationState {
+  return {
+    mode: 'playlist',
+    selectedPlaylistId: 'p1',
+    programPlaylistId: 'p1',
+    effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+    pendingSource: null,
+    override: null,
+    desired: 'playing',
+    status: 'starting',
+    reason: 'engine_starting',
+    repeatGovernedBy: 'playlist',
+    engineInstance: 'engine-1',
+    revision: 5,
+    appliedRevision: 5,
+    notice: null,
+    diagnosticReason: null,
+    ...patch,
+  };
+}
+
+function publicNow(patch: Partial<NowPlaying['station']> = {}): NowPlaying {
+  return {
+    station: {
+      name: 'Station',
+      description: null,
+      status: 'reconnecting',
+      statusLabel: 'Переподключение',
+      reason: 'mount_missing',
+      desired: 'playing',
+      streamUrl: '',
+      m3uUrl: '',
+      plsUrl: '',
+      baseUrl: '',
+      bitrate: 128,
+      mode: 'playlist',
+      programPlaylistId: 'p1',
+      effectiveSource: { kind: 'playlist', playlistId: 'p1', name: 'P1', reason: null },
+      pendingSource: null,
+      override: null,
+      repeatGovernedBy: 'playlist',
+      revision: 5,
+      notice: null,
+      diagnosticReason: null,
+      ...patch,
+    },
+    track: null,
+    source: null,
+    listeners: { available: true, count: 0 },
+    nextTrack: null,
+    nextScheduleChange: null,
+    statsAvailable: true,
+    queueRevision: 1,
+    historyRevision: 1,
+    serverTime: '2026-11-30T10:00:05+00:00',
+  };
+}
+
+describe('effectiveControl freshness', () => {
+  it('takes a state transition from the SSE snapshot at the same revision', () => {
+    // backend ещё не увеличивает ревизию на переходе статуса: админский
+    // снимок «starting» устарел, публичный SSE уже «reconnecting».
+    const merged = effectiveControl(controlState(), publicNow());
+    expect(merged?.status).toBe('reconnecting');
+    expect(merged?.reason).toBe('mount_missing');
+    // Страница плейлиста использует этот же селектор: ожидание, а не live.
+    expect(playlistAirState({ playlistId: 'p1', state: merged, now: publicNow() })).toBe(
+      'reconnecting',
+    );
+  });
+
+  it('prefers a newer public revision over a stale admin snapshot', () => {
+    const merged = effectiveControl(
+      controlState({ status: 'on_air', reason: 'playing' }),
+      publicNow({ status: 'error', reason: 'engine_unavailable', revision: 6 }),
+    );
+    expect(merged?.status).toBe('error');
+    expect(merged?.revision).toBe(6);
+  });
+
+  it('keeps a newer admin snapshot over an older public one', () => {
+    const control = controlState({ status: 'on_air', reason: 'playing', revision: 7 });
+    const merged = effectiveControl(control, publicNow({ revision: 6 }));
+    expect(merged).toBe(control);
+    expect(merged?.status).toBe('on_air');
+  });
+
+  it('keeps admin-only fields (pending source, applied revision) while refreshing status', () => {
+    const control = controlState({
+      pendingSource: { playlistId: 'p2', mode: 'next', requestedAt: null },
+      appliedRevision: 4,
+    });
+    const merged = effectiveControl(control, publicNow());
+    expect(merged?.status).toBe('reconnecting');
+    expect(merged?.pendingSource?.playlistId).toBe('p2');
+    expect(merged?.appliedRevision).toBe(4);
+    expect(merged?.selectedPlaylistId).toBe('p1');
+  });
+
+  it('falls back to the public station before the admin endpoint answers', () => {
+    const merged = effectiveControl(null, publicNow({ status: 'on_air', reason: 'playing' }));
+    expect(merged?.status).toBe('on_air');
+    expect(merged?.appliedRevision).toBeNull();
   });
 });
