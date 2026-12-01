@@ -26,7 +26,12 @@ Slice=vanilla-dream-radio.slice
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio /opt/vanilla-dream-radio
+# The release tree and the frontend build are read-only for the service: the
+# backend only writes state, logs, music/covers, runtime files and the two
+# .liq files in /etc. Never re-open /opt/vanilla-dream-radio for writing here,
+# even if its on-disk mode is corrected, so ProtectSystem=strict stays a second
+# barrier against a regressed permission.
+ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio
 
 [Install]
 WantedBy=multi-user.target

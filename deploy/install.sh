@@ -8,6 +8,10 @@
 # Does not touch Adminbot, its units, configuration, ports or files.
 set -Eeuo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=permissions.sh
+. "$SCRIPT_DIR/permissions.sh"
+
 REPO_URL="${VDR_REPO_URL:-https://github.com/Henry-Case-dev/vanilla-dream.git}"
 APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
@@ -72,6 +76,11 @@ chmod 0770 "$ETC_DIR"
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
 install -d -o root -g root -m 0755 /etc/caddy/sites
 
+# An existing installation can carry legacy modes (a historical manual
+# `chmod -R 777` or a Windows-built frontend artifact). Bring the whole
+# application tree to the documented root:root policy before adding anything.
+vdr_harden_app_layout "$APP_DIR" || die "could not normalize application permissions"
+
 # ---------------------------------------------------------------- release
 log "Fetching release $SHA"
 REL="$APP_DIR/releases/$SHA"
@@ -87,7 +96,7 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
 [[ "$STAGED_SHA" == "$SHA" ]] \
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
-chown -R root:root "$REL"
+vdr_harden_tree "$REL" || die "could not harden release permissions"
 
 log "Activating release"
 ln -sfn "$REL" "$APP_DIR/current.tmp"
@@ -106,7 +115,7 @@ if [[ ! -x "$APP_DIR/venv/bin/python" ]]; then
 fi
 "$APP_DIR/venv/bin/pip" install --quiet --upgrade pip wheel
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/current/backend/requirements.txt"
-chown -R root:root "$APP_DIR/venv"
+vdr_harden_app_layout "$APP_DIR" || die "could not harden virtualenv permissions"
 
 # ---------------------------------------------------------------- secrets
 log "Configuration and secrets"
