@@ -1,3 +1,4 @@
+import type { PlaylistRecovery } from './api';
 import type { NowPlaying, StationState } from './types';
 
 /**
@@ -116,4 +117,39 @@ export function playlistAirMarker(air: PlaylistAirState): string | null {
   if (air === 'error') return 'Ошибка эфира';
   if (air === 'resume') return 'Выбран';
   return null;
+}
+
+/**
+ * Сообщение владельцу об исходе восстановления зависшего эфира.
+ *
+ * `already_active` сам по себе больше не доказывает здоровье станции: исход
+ * `recovery` говорит, требовалось ли восстановление и удалось ли оно. Возвращает
+ * `null`, когда отдельного сообщения нет (`none` — всё действительно активно,
+ * `started` и старый backend без поля `recovery` идут прежним путём).
+ */
+export interface PlaylistRecoveryNotice {
+  kind: 'info' | 'error';
+  message: string;
+}
+
+export function playlistRecoveryNotice(
+  recovery: PlaylistRecovery | null | undefined,
+): PlaylistRecoveryNotice | null {
+  switch (recovery?.action) {
+    case 'restarted':
+      return { kind: 'info', message: 'Движок перезапущен — эфир восстанавливается' };
+    case 'reconciled':
+      return { kind: 'info', message: 'Эфир синхронизирован с движком' };
+    case 'pending':
+      return { kind: 'info', message: 'Ожидает восстановления: повтор ограничен' };
+    case 'blocked':
+      return { kind: 'error', message: 'Восстановление остановлено: проверьте службу вещания.' };
+    case 'failed':
+      return {
+        kind: 'error',
+        message: 'Не удалось перезапустить движок. Проверьте службу и журнал.',
+      };
+    default:
+      return null;
+  }
 }

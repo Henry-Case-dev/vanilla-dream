@@ -1752,11 +1752,77 @@ async function playlistReorder(id: string, trackIds: string[]): Promise<void> {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Восстановление при повторном выборе действующего источника (AIR-01) */
+/* ------------------------------------------------------------------ */
+
+/** Что backend сделал (или не смог сделать), повторно выбирая источник. */
+export type PlaylistRecoveryAction =
+  | 'none'
+  | 'started'
+  | 'reconciled'
+  | 'restarted'
+  | 'pending'
+  | 'blocked'
+  | 'failed';
+
+/** Общий бюджет восстановления: пауза или исчерпанные попытки. */
+export type PlaylistRecoveryBlocked = 'cooldown' | 'exhausted';
+
+/**
+ * Аддитивный исход восстановления зависшего эфира. `already_active` больше не
+ * означает «всё хорошо»: `action` говорит, действительно ли ничего не
+ * требовалось или восстановление выполнено/ограничено.
+ */
+export interface PlaylistRecovery {
+  attempted: boolean;
+  action: PlaylistRecoveryAction;
+  reason: string | null;
+  engineSynced: boolean | null;
+  blocked: PlaylistRecoveryBlocked | null;
+}
+
+const RECOVERY_ACTIONS: readonly PlaylistRecoveryAction[] = [
+  'none',
+  'started',
+  'reconciled',
+  'restarted',
+  'pending',
+  'blocked',
+  'failed',
+];
+
+const RECOVERY_BLOCKED: readonly PlaylistRecoveryBlocked[] = ['cooldown', 'exhausted'];
+
+/**
+ * Ответ запуска плейлиста с исходом восстановления. `recovery` равен `null`
+ * для backend'а старой сборки, который этого поля ещё не присылает.
+ */
+export interface PlaylistPlayOutcome extends PlaylistPlayResult {
+  recovery: PlaylistRecovery | null;
+}
+
+function normalizePlaylistRecovery(raw: unknown): PlaylistRecovery | null {
+  if (!isObject(raw)) return null;
+  const actionRaw = asString(raw.action);
+  if (!RECOVERY_ACTIONS.includes(actionRaw as PlaylistRecoveryAction)) return null;
+  const blockedRaw = asString(raw.blocked);
+  return {
+    attempted: asBoolean(raw.attempted),
+    action: actionRaw as PlaylistRecoveryAction,
+    reason: asStringOrNull(raw.reason),
+    engineSynced: 'engine_synced' in raw ? asBoolean(raw.engine_synced) : null,
+    blocked: RECOVERY_BLOCKED.includes(blockedRaw as PlaylistRecoveryBlocked)
+      ? (blockedRaw as PlaylistRecoveryBlocked)
+      : null,
+  };
+}
+
 async function playlistPlay(
   id: string,
   mode: 'now' | 'next' = 'now',
   restart = false,
-): Promise<PlaylistPlayResult> {
+): Promise<PlaylistPlayOutcome> {
   const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/play`, {
     method: 'POST',
     body: { mode, restart },
@@ -1777,6 +1843,7 @@ async function playlistPlay(
     station: data.station ? normalizeStationState(data.station) : null,
     stateRevision: asNumber(data.state_revision),
     appliedRevision: asNumber(data.applied_revision),
+    recovery: normalizePlaylistRecovery(data.recovery),
   };
 }
 
