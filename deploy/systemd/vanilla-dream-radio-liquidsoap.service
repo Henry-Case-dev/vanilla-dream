@@ -19,7 +19,9 @@ Slice=vanilla-dream-radio.slice
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio /opt/vanilla-dream-radio
+# The engine reads the release, the music library and /etc, but only writes
+# runtime files, logs and the library. Keep /opt and /etc read-only for it.
+ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio
 
 # Deliberately not enabled: the backend starts the engine only when the owner
 # wants the station on air. A stopped station stays stopped after reboot.

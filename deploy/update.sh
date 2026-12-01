@@ -2,10 +2,17 @@
 # Vanilla Dream Radio — deploy a new release of an existing installation.
 #
 # Usage: sudo bash deploy/update.sh --sha <git-sha> [--frontend <tar.gz>]
+#        sudo bash deploy/update.sh --fix-permissions
 #
 # Keeps database, music, covers and settings. Rolls the symlink back when the
-# API does not come up healthy.
+# API does not come up healthy. --fix-permissions only normalizes the
+# application tree to the documented root:root policy and exits; it is the
+# manual repair path for an inherited world-writable installation.
 set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=permissions.sh
+. "$SCRIPT_DIR/permissions.sh"
 
 APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
@@ -21,6 +28,7 @@ ORIG_ARGS=("$@")
 SHA=""
 FRONTEND=""
 FRONTEND_REQUESTED=0
+FIX_PERMISSIONS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --sha) SHA="${2:-}"; shift 2 ;;
@@ -30,6 +38,7 @@ while [[ $# -gt 0 ]]; do
       FRONTEND_REQUESTED=1
       shift 2
       ;;
+    --fix-permissions) FIX_PERMISSIONS=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -536,6 +545,17 @@ stream_audio_state() {
 # END TESTABLE HELPERS
 
 [[ $EUID -eq 0 ]] || die "run as root"
+
+# Manual repair path: no release is staged, no service is restarted. This is
+# safe to run repeatedly and is also applied automatically at the start of
+# every normal deployment.
+if [[ "$FIX_PERMISSIONS" == "1" ]]; then
+  log "Normalizing application tree permissions under $APP_DIR"
+  vdr_harden_app_layout "$APP_DIR" || die "could not normalize application permissions"
+  log "Permissions normalized"
+  exit 0
+fi
+
 [[ -n "$SHA" ]] || die "--sha is required"
 
 # BEGIN STAGED RE-EXEC
@@ -547,6 +567,11 @@ if [[ -n "$SHA" && "${VDR_UPDATE_REEXEC:-0}" != "1" ]]; then
     || die "staged release script does not match $SHA"
 fi
 # END STAGED RE-EXEC
+
+# Repair an inherited tree before any new files are staged. This also runs for
+# backend-only releases, where the frontend build is not rewritten at all, and
+# removes legacy 0777 modes that a previous manual chmod may have left behind.
+vdr_harden_app_layout "$APP_DIR" || die "could not normalize application permissions"
 
 PREV="$(readlink -f "$APP_DIR/current" || true)"
 REL="$APP_DIR/releases/$SHA"
@@ -634,18 +659,22 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
 [[ "$STAGED_SHA" == "$SHA" ]] \
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
-chown -R root:root "$REL"
+vdr_harden_tree "$REL" || die "could not harden release permissions"
 
 if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
   frontend_artifact_ok "$FRONTEND" || die "invalid or missing --frontend artifact: $FRONTEND"
   FRONTEND_STAGE="$(mktemp -d "$APP_DIR/.frontend-stage.XXXXXX")"
-  tar -xzf "$FRONTEND" -C "$FRONTEND_STAGE"
+  # The artifact can be built on Windows, where bsdtar records 0777/0666 for
+  # every entry. As root GNU tar would restore those modes verbatim, so the
+  # archive permissions must not be trusted.
+  tar -xzf "$FRONTEND" -C "$FRONTEND_STAGE" --no-same-permissions --no-same-owner
   if [[ -d "$FRONTEND_STAGE/dist" ]]; then
     FRONTEND_ROOT="$FRONTEND_STAGE/dist"
   else
     FRONTEND_ROOT="$FRONTEND_STAGE"
   fi
   [[ -f "$FRONTEND_ROOT/index.html" ]] || die "frontend artifact has no index.html"
+  vdr_harden_tree "$FRONTEND_ROOT" || die "could not normalize frontend stage permissions"
 fi
 
 log "Staging and validating configuration"
@@ -800,7 +829,7 @@ if venv_requires_install "$APP_DIR" "$RELEASE_VENV"; then
 else
   log "Release virtualenv is already active for $SHA; dependency install skipped"
 fi
-chown -R root:root "$RELEASE_VENV"
+vdr_harden_tree "$RELEASE_VENV" || die "could not harden release virtualenv permissions"
 
 log "Applying validated configuration"
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0755 /srv/vanilla-dream-radio/covers/playlists
@@ -882,7 +911,9 @@ if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
     find "$APP_DIR/frontend-dist" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     cp -a "$FRONTEND_ROOT"/. "$APP_DIR/frontend-dist"/
   fi
-  chown -R root:root "$APP_DIR/frontend-dist"
+  # rsync -a / cp -a would carry any hostile archive mode from the artifact.
+  vdr_harden_tree "$APP_DIR/frontend-dist" \
+    || rollback_and_die "could not normalize frontend permissions"
 fi
 
 log "Starting API"

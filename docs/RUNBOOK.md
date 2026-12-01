@@ -161,6 +161,50 @@ allowed only when both are equal, or when no database exists yet. The database i
 **not** rolled back automatically; migrations are additive and idempotent, so new
 uploads and edits survive.
 
+### Application tree permissions
+
+`/opt/vanilla-dream-radio` is code, not user data. It is `root:root 0755` and the
+service user (`vdradio`) can read but never write it. The same policy covers the
+release checkouts, the per-release virtualenvs and the built frontend:
+
+| Path | Owner | Mode | Why |
+| --- | --- | --- | --- |
+| `/opt/vanilla-dream-radio` | `root:root` | `0755` | the service and Caddy must traverse it, nobody may replace `current` |
+| `/opt/vanilla-dream-radio/current` | `root:root` | symlink | points at the active `releases/<sha>`; the link lives in a root-owned directory |
+| `/opt/vanilla-dream-radio/releases/<sha>` | `root:root` | dirs `0755`, files `0644` | immutable source; `vdradio` reads and executes it |
+| `/opt/vanilla-dream-radio/venvs/<sha>` | `root:root` | dirs `0755`, executables keep `x` | virtualenv used by the units; entry points must stay executable |
+| `/opt/vanilla-dream-radio/frontend-dist` | `root:root` | dirs `0755`, files `0644` | Caddy serves it as an unprivileged user |
+
+Executable bits are preserved, so the venv keeps working; only group/other write
+bits are removed and read/traverse bits are added (`a+rX,go-w`). No recursive
+`chmod -R 777`/`chmod -R 755` is used: the latter would strip the virtualenv
+executables.
+
+`deploy/update.sh` applies this policy at the start of every deploy and again to
+the new frontend build and virtualenv, so it also repairs an inherited
+world-writable installation. `deploy/install.sh` applies the same policy. The
+frontend artifact is extracted with `--no-same-permissions` because a build made
+on Windows records every entry as `0777`/`0666` and GNU tar, when run as root,
+would otherwise restore those modes.
+
+To repair an existing installation without deploying a new release, run the
+newly staged release's script (an older `/opt/.../current` still lacks the flag):
+
+```bash
+sudo bash /opt/vanilla-dream-radio/releases/<sha>/deploy/update.sh --fix-permissions
+```
+
+It is idempotent, does not touch `/etc`, the database, music or backups, does not
+restart any service and exits after normalizing the tree. Verify:
+
+```bash
+stat -c '%a %U:%G %n' /opt/vanilla-dream-radio \
+  /opt/vanilla-dream-radio/releases /opt/vanilla-dream-radio/frontend-dist
+# expect 755 root:root for all three
+find /opt/vanilla-dream-radio/releases /opt/vanilla-dream-radio/frontend-dist \
+  -perm /022 -print -quit   # must print nothing
+```
+
 ### Rollback refused: the previous release does not match the database schema
 
 `update.sh` never starts a release that cannot handle the actual schema. If the
@@ -252,6 +296,11 @@ version hold, so short-term free space can be lower than the catalog size.
   status; `/etc/vanilla-dream-radio/env` and the database are not public. The
   database and its `-wal`/`-shm` files must stay `0600 vdradio:vdradio` in a `0750`
   directory; do not relax this to “make a script work”.
+- `/opt/vanilla-dream-radio` and everything below it is `root:root`, never
+  writable by `vdradio` or Caddy. Both the API and the engine units run with
+  `ProtectSystem=strict` and deliberately do not list the application tree in
+  `ReadWritePaths`; a regressed on-disk mode would still not allow a service to
+  modify the code or the frontend build.
 - The only sudo rights of `vdradio` are start/stop/restart/is-active of
   `vanilla-dream-radio-liquidsoap.service`.
 - `/etc/vanilla-dream-radio` is `0770 root:vdradio`: the backend must be able to
