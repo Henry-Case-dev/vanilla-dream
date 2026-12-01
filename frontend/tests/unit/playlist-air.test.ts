@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { playlistAirMarker, playlistAirState } from '../../src/lib/playlist-air';
+import {
+  playlistAirMarker,
+  playlistAirState,
+  stationIsBroadcasting,
+} from '../../src/lib/playlist-air';
 import type { NowPlaying, StationState } from '../../src/lib/types';
 
 function stationState(patch: Partial<StationState> = {}): StationState {
@@ -65,12 +69,20 @@ function nowPlaying(
 
 describe('playlistAirState', () => {
   it('marks the effective program source live on air', () => {
-    expect(playlistAirState({ playlistId: 'p1', state: stationState(), now: null })).toBe('live');
+    const state = stationState();
+    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('live');
+    expect(stationIsBroadcasting(state, null)).toBe(true);
   });
 
-  it('keeps technical silence as an active program, not a stopped station', () => {
-    const state = stationState({ status: 'no_music', reason: 'library_empty' });
-    expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('live');
+  it('keeps the station broadcasting but not this playlist playing during technical silence', () => {
+    for (const reason of ['playlist_empty', 'playlist_exhausted', 'library_empty']) {
+      const state = stationState({ status: 'no_music', reason });
+      expect(playlistAirState({ playlistId: 'p1', state, now: null })).toBe('silent');
+      // Станция продолжает вещать: владелец не останавливал эфир.
+      expect(stationIsBroadcasting(state, null)).toBe(true);
+    }
+    expect(playlistAirMarker('silent')).toBeNull();
+    expect(playlistAirMarker('silent')).not.toBe(playlistAirMarker('live'));
   });
 
   it('does not call engine_starting technical silence an active program', () => {

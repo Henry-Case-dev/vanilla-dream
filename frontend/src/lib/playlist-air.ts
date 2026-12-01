@@ -3,9 +3,11 @@ import type { NowPlaying, StationState } from './types';
 /**
  * Единственное состояние основного действия страницы плейлиста.
  *
- * `live`         — подтверждённое вещание: `on_air` либо техническая тишина,
- *                  не вызванная запуском/сбоем. Отсутствие композиции само по
- *                  себе не означает остановку.
+ * `live`         — плейлист подтверждённо играет музыку: `on_air`, и
+ *                  эффективный программный источник — этот плейлист.
+ * `silent`       — станция вещает, но этот плейлист музыку не даёт
+ *                  (техническая тишина: пустой или исчерпанный плейлист).
+ *                  Это не остановка станции и не «плейлист играет».
  * `pending`      — переключение уже запрошено, но ещё не применено.
  * `starting`     — станция запускается; «В эфире» ещё не подтверждено.
  * `reconnecting` — поток временно отсутствует; «В эфире» ещё не подтверждено.
@@ -23,6 +25,7 @@ import type { NowPlaying, StationState } from './types';
  */
 export type PlaylistAirState =
   | 'live'
+  | 'silent'
   | 'pending'
   | 'starting'
   | 'reconnecting'
@@ -43,13 +46,27 @@ export interface PlaylistAirInput {
   awaiting?: boolean;
 }
 
+/**
+ * Факт «станция вещает»: владелец запросил эфир, и станция не остановлена.
+ * Техническая тишина (`no_music`) этому факту не противоречит — движок и поток
+ * работают, просто источник не даёт музыки. Этот факт отдельный от того,
+ * играет ли конкретный плейлист.
+ */
+export function stationIsBroadcasting(
+  state: StationState | null,
+  now: NowPlaying | null,
+): boolean {
+  const desired = state?.desired ?? now?.station.desired ?? 'stopped';
+  const status = state?.status ?? now?.station.status ?? 'unknown';
+  return desired === 'playing' && status !== 'off' && status !== 'unknown';
+}
+
 export function playlistAirState({
   playlistId,
   state,
   now,
   awaiting = false,
 }: PlaylistAirInput): PlaylistAirState {
-  const desired = state?.desired ?? now?.station.desired ?? 'stopped';
   const status = state?.status ?? now?.station.status ?? 'unknown';
   const reason = state?.reason ?? now?.station.reason ?? null;
   const effectiveId =
@@ -63,8 +80,7 @@ export function playlistAirState({
     null;
   const selectionIsPlaylist =
     (state?.mode ?? now?.station.mode) === 'playlist' && selectedId === playlistId;
-  const activeRequest =
-    desired === 'playing' && status !== 'off' && status !== 'unknown';
+  const activeRequest = stationIsBroadcasting(state, now);
 
   if (activeRequest) {
     if (awaiting || pendingId === playlistId) return 'pending';
@@ -72,8 +88,9 @@ export function playlistAirState({
       if (status === 'on_air') return 'live';
       if (status === 'no_music') {
         // `engine_starting` — ещё не вещание, а ожидание первого трека.
-        // Остальные причины no_music — реальная техническая тишина.
-        return reason === 'engine_starting' ? 'starting' : 'live';
+        // Остальные причины no_music — техническая тишина: станция вещает,
+        // но именно этот плейлист музыку не воспроизводит.
+        return reason === 'engine_starting' ? 'starting' : 'silent';
       }
       if (status === 'starting') return 'starting';
       if (status === 'reconnecting') return 'reconnecting';
@@ -84,7 +101,13 @@ export function playlistAirState({
   return 'idle';
 }
 
-/** Маркер рядом с названием плейлиста согласован с основным действием. */
+/**
+ * Маркер рядом с названием плейлиста согласован с основным действием.
+ *
+ * Для `silent` отдельной подписи нет: страница показывает существующий
+ * нейтральный маркер со статусом станции («Пустой плейлист», «Плейлист
+ * завершён»), поэтому здесь возвращается `null`, а не зелёное «Сейчас в эфире».
+ */
 export function playlistAirMarker(air: PlaylistAirState): string | null {
   if (air === 'live') return 'Сейчас в эфире';
   if (air === 'pending') return 'Ожидает переключения';

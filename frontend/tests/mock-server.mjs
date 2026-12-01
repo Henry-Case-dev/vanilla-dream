@@ -1167,6 +1167,15 @@ const server = http.createServer(async (req, res) => {
       state.reason = desired === 'playing' ? 'playing' : 'stopped_by_owner';
       state.revision += 1;
     }
+    // Переходы статуса станции: по умолчанию ревизия не меняется, чтобы
+    // e2e доказывал потребление SSE-снимка, а не поллинга админского state.
+    const status = url.searchParams.get('status');
+    if (status) {
+      state.status = status;
+      const reason = url.searchParams.get('reason');
+      if (reason) state.reason = reason;
+      if (url.searchParams.get('bump') === '1') state.revision += 1;
+    }
     return json(res, 200, { state: stationStatePayload() });
   }
   if (route === '/api/mock/program') {
