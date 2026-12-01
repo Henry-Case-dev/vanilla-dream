@@ -17,6 +17,7 @@ from . import db, media, queue_engine
 from .config import UNIT_API, UNIT_ICECAST, Settings
 from .liquidsoap import LiquidsoapClient
 from .models import STATE_LABELS
+from .scheduler import PENDING_IMMEDIATE_SETTING
 from .util import ApiError, Clock, parse_iso, remove_queue_link, to_iso
 
 LOGGER = logging.getLogger("vdradio.station")
@@ -57,6 +58,20 @@ INTENTIONAL_SILENCE_REASONS = frozenset(
         "rotation_gap",
     }
 )
+# A re-selection of the current source may interrupt the engine only for these
+# proven faults. ``starting``/``engine_starting`` and an exhausted/empty source
+# are normal evolution or intentional silence.
+PROVEN_FAULT_REASONS = frozenset(
+    {
+        "playback_stalled",
+        "engine_sync_failed",
+        "engine_unavailable",
+        "mount_missing",
+    }
+)
+# Last observed station status triple. Real changes bump the existing
+# ``state_revision`` consumers already watch; repeated reads never do.
+STATUS_SNAPSHOT_KEY = "_station_status_snapshot"
 
 
 def compute_state(
@@ -596,6 +611,13 @@ class StationController:
             # still coming up. Do not flash an error during the start window.
             state = "starting"
             reason = "engine_starting"
+        # STATE-01: publish a real status change on the existing revision
+        # channel (SSE and the admin control already compare
+        # ``state_revision``). An unchanged status never bumps, so repeated
+        # reads and ticks cannot inflate the revision.
+        self.note_status_transition(
+            conn, {"desired": desired, "state": state, "reason": reason}
+        )
         conn.commit()
         state_payload = queue_engine.station_state(
             conn,
@@ -631,6 +653,72 @@ class StationController:
         }
 
     # -- commands ----------------------------------------------------------
+    def note_status_transition(self, conn, status: dict) -> bool:
+        """Publish a real status change on the existing revision channel.
+
+        Consumers (the SSE hub and the admin control) already compare
+        ``state_revision``; ``starting`` → ``reconnecting`` → ``error`` used to
+        change nothing there, so a playlist page waited for its 15 s fallback
+        poll. The observed ``(desired, state, reason)`` triple is persisted:
+        only a real change bumps the revision, so repeated reads and ticks with
+        an unchanged status never inflate it. A changed ``desired`` is already
+        bumped by ``_set_desired``, so it is recorded without a second bump.
+        """
+
+        current = {
+            "desired": str(status.get("desired") or ""),
+            "state": str(status.get("state") or ""),
+            "reason": str(status.get("reason") or ""),
+        }
+        previous = None
+        raw = db.get_setting(conn, STATUS_SNAPSHOT_KEY)
+        if raw:
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError):
+                value = None
+            if isinstance(value, dict):
+                previous = {
+                    "desired": str(value.get("desired") or ""),
+                    "state": str(value.get("state") or ""),
+                    "reason": str(value.get("reason") or ""),
+                }
+        if previous == current:
+            return False
+        db.set_json_setting(conn, STATUS_SNAPSHOT_KEY, current)
+        if previous is not None and previous["desired"] == current["desired"]:
+            queue_engine.bump_state_revision(conn)
+            self._rearm_immediate_transition(conn, queue_engine.state_revision(conn))
+            return True
+        return False
+
+    def _rearm_immediate_transition(self, conn, revision: int) -> None:
+        """Keep an armed schedule transition valid across a status change.
+
+        The scheduler arms a pending immediate transition against the exact
+        ``state_revision`` it observed. A station status transition is not a
+        superseding program change, so the armed payload is moved to the new
+        revision instead of being cancelled as stale.
+        """
+
+        raw = db.get_setting(conn, PENDING_IMMEDIATE_SETTING)
+        if not raw:
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        try:
+            armed = int(payload.get("state_revision"))
+        except (TypeError, ValueError):
+            return
+        if armed == revision:
+            return
+        payload["state_revision"] = revision
+        db.set_json_setting(conn, PENDING_IMMEDIATE_SETTING, payload)
+
     def _mark_engine_start(self, conn, now: datetime) -> None:
         db.set_setting(conn, "_engine_start_at", to_iso(now) or "")
         db.set_setting(conn, "_engine_start_synced", "0")
@@ -826,6 +914,189 @@ class StationController:
         if self.engine is None or not self.engine.skip():
             raise ApiError(503, "engine_unavailable", "Движок недоступен. Пропуск не выполнен.")
 
+    def _recovery_allowed(self, conn, now: datetime) -> tuple[bool, str]:
+        """Shared bounded-recovery budget: block flag, attempts/failures, cooldown."""
+
+        if db.get_setting(conn, "_engine_recovery_blocked") == "1":
+            return False, "exhausted"
+        attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0)
+        if attempts >= FAILURE_LIMIT or len(self._failures(conn, now)) >= FAILURE_LIMIT:
+            db.set_setting(conn, "_engine_recovery_blocked", "1")
+            conn.commit()
+            return False, "exhausted"
+        last_recovery = parse_iso(db.get_setting(conn, "_last_engine_recovery"))
+        if (
+            last_recovery is not None
+            and (now - last_recovery).total_seconds() < ENGINE_RECOVERY_COOLDOWN
+        ):
+            return False, "cooldown"
+        return True, ""
+
+    def _restart_engine(
+        self,
+        conn,
+        now: datetime,
+        *,
+        status: dict,
+        elapsed: float = 0.0,
+        audio: bool | None = None,
+    ) -> tuple[bool, bool]:
+        """One controlled restart of an active but faulty engine.
+
+        Shared by the scheduler's persistence path and by an explicit owner
+        request, so no second recovery mechanism exists and both obey the same
+        cooldown, attempt cap and failure cap. Returns ``(restarted, synced)``.
+        """
+
+        attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0) + 1
+        db.set_setting(conn, "_engine_recovery_attempts", str(attempts))
+        db.set_setting(conn, "_last_engine_recovery", to_iso(now) or "")
+        self._reset_prepared(conn)
+        self._forget_current(conn, now)
+        self._mark_engine_start(conn, now)
+        queue_engine.ensure_queue(conn, self.settings, now)
+        ok, output, _code = self._systemctl("restart")
+        self.invalidate_unit_cache(self.settings.engine_unit)
+        self._audio_cache = None
+        synced = False
+        if ok:
+            db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+            db.delete_setting(conn, "_engine_suspect_since")
+            db.log_event(
+                conn,
+                "warning",
+                "station",
+                "Движок перезапущен после зависания",
+                {
+                    "reason": status.get("reason"),
+                    "suspect_seconds": round(elapsed, 1),
+                    "audio": audio,
+                },
+                at=to_iso(now),
+            )
+            if self.engine is not None:
+                try:
+                    synced = bool(
+                        queue_engine.sync_engine(
+                            conn, self.settings, self.engine, now=now, force=True
+                        )
+                    )
+                except Exception:  # noqa: BLE001 - state reports the failure
+                    LOGGER.exception("post-recovery engine sync failed")
+        else:
+            count = self._record_failure(
+                conn, now, output or "Не удалось перезапустить зависший движок"
+            )
+            if count >= FAILURE_LIMIT:
+                db.set_setting(conn, "_engine_recovery_blocked", "1")
+            db.log_event(
+                conn,
+                "error",
+                "station",
+                "Не удалось перезапустить зависший движок",
+                {"output": output, "attempts": count},
+                at=to_iso(now),
+            )
+        conn.commit()
+        return ok, synced
+
+    def recover_playback(self, conn, now: datetime, status: dict) -> dict:
+        """Repair a re-selected current source instead of a silent no-op.
+
+        A repeated selection of the already-current playlist answered
+        ``already_active`` even when the station was provably not serving
+        audio. The healthy and still-starting cases stay untouched; a proven
+        fault is reconciled through the existing engine sync first and, only
+        when the engine still does not confirm (or the fault is a hang/no
+        mount), through the same controlled restart the scheduler uses.
+
+        Returns an additive record for the API: ``attempted``, ``action``
+        (``none``/``reconciled``/``restarted``/``pending``/``failed``),
+        ``reason`` and, when relevant, ``engine_synced``/``blocked``.
+        """
+
+        record: dict = {
+            "attempted": False,
+            "action": "none",
+            "reason": status.get("reason"),
+        }
+        reason = str(status.get("reason") or "")
+        state = str(status.get("state") or "")
+        if status.get("desired") != "playing":
+            return record
+        # Healthy, cold-starting and intentionally silent stations are left
+        # alone: a second click must never interrupt a working composition.
+        if state in ("on_air", "starting", "off") or reason == "engine_starting":
+            return record
+        if reason == "mount_missing" and not status.get("stats_available"):
+            # Icecast itself is unreachable; restarting Liquidsoap cannot
+            # create a mount and would only add another outage.
+            return record
+        if not status.get("unit_active"):
+            # The unit is down; the caller's start path is the existing
+            # mechanism that brings it back.
+            return record
+        if reason not in PROVEN_FAULT_REASONS:
+            return record
+
+        record["attempted"] = True
+        if reason in ("playback_stalled", "mount_missing"):
+            # Keep the scheduler's bounded persistence clock: a fault that
+            # survives this attempt still has its shared recovery budget.
+            if not db.get_setting(conn, "_engine_suspect_since"):
+                db.set_setting(conn, "_engine_suspect_since", to_iso(now) or "")
+        queue_engine.ensure_queue(conn, self.settings, now)
+        synced = False
+        if self.engine is not None:
+            try:
+                synced = bool(
+                    queue_engine.sync_engine(
+                        conn, self.settings, self.engine, now=now, force=True
+                    )
+                )
+            except Exception:  # noqa: BLE001 - the state reports the failure
+                LOGGER.exception("recovery engine sync failed")
+                synced = False
+        conn.commit()
+        if reason == "engine_sync_failed" and synced:
+            # The engine accepted the prepared window again: the reported sync
+            # failure was stale, and a restart would interrupt a healthy engine.
+            db.log_event(
+                conn,
+                "info",
+                "station",
+                "Синхронизация эфира восстановлена",
+                None,
+                at=to_iso(now),
+            )
+            conn.commit()
+            record.update({"action": "reconciled", "engine_synced": True})
+            return record
+
+        allowed, blocked = self._recovery_allowed(conn, now)
+        if not allowed:
+            record.update(
+                {
+                    "action": "pending" if blocked == "cooldown" else "blocked",
+                    "blocked": blocked,
+                }
+            )
+            return record
+        audio_state = db.get_setting(conn, "_engine_audio_state")
+        restarted, restarted_synced = self._restart_engine(
+            conn,
+            now,
+            status=status,
+            audio=None if audio_state in (None, "") else audio_state == "1",
+        )
+        record.update(
+            {
+                "action": "restarted" if restarted else "failed",
+                "engine_synced": bool(restarted and restarted_synced),
+            }
+        )
+        return record
+
     def auto_start_if_needed(self, conn, now: datetime, status: dict) -> bool:
         if db.get_setting(conn, "_stopping") == "1":
             return False
@@ -930,19 +1201,9 @@ class StationController:
             db.delete_setting(conn, "_engine_suspect_since")
             conn.commit()
             return False
-        if db.get_setting(conn, "_engine_recovery_blocked") == "1":
-            return False
-        attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0)
-        if attempts >= FAILURE_LIMIT or len(self._failures(conn, now)) >= FAILURE_LIMIT:
-            db.set_setting(conn, "_engine_recovery_blocked", "1")
+        allowed, _blocked = self._recovery_allowed(conn, now)
+        if not allowed:
             conn.commit()
-            return False
-
-        last_recovery = parse_iso(db.get_setting(conn, "_last_engine_recovery"))
-        if (
-            last_recovery is not None
-            and (now - last_recovery).total_seconds() < ENGINE_RECOVERY_COOLDOWN
-        ):
             return False
 
         suspect_since = parse_iso(db.get_setting(conn, "_engine_suspect_since"))
@@ -976,54 +1237,10 @@ class StationController:
             return False
 
         # Bounded, one controlled restart after proven soft-measure failure.
-        attempts += 1
-        db.set_setting(conn, "_engine_recovery_attempts", str(attempts))
-        db.set_setting(conn, "_last_engine_recovery", to_iso(now) or "")
-        self._reset_prepared(conn)
-        self._forget_current(conn, now)
-        self._mark_engine_start(conn, now)
-        queue_engine.ensure_queue(conn, self.settings, now)
-        ok, output, _code = self._systemctl("restart")
-        self.invalidate_unit_cache(self.settings.engine_unit)
-        self._audio_cache = None
-        if ok:
-            db.set_setting(conn, "engine_last_start", to_iso(now) or "")
-            db.delete_setting(conn, "_engine_suspect_since")
-            db.log_event(
-                conn,
-                "warning",
-                "station",
-                "Движок перезапущен после зависания",
-                {
-                    "reason": status.get("reason"),
-                    "suspect_seconds": round(elapsed, 1),
-                    "audio": audio,
-                },
-                at=to_iso(now),
-            )
-            if self.engine is not None:
-                try:
-                    queue_engine.sync_engine(
-                        conn, self.settings, self.engine, now=now, force=True
-                    )
-                except Exception:  # noqa: BLE001 - state reports the failure
-                    LOGGER.exception("post-recovery engine sync failed")
-        else:
-            count = self._record_failure(
-                conn, now, output or "Не удалось перезапустить зависший движок"
-            )
-            if count >= FAILURE_LIMIT:
-                db.set_setting(conn, "_engine_recovery_blocked", "1")
-            db.log_event(
-                conn,
-                "error",
-                "station",
-                "Не удалось перезапустить зависший движок",
-                {"output": output, "attempts": count},
-                at=to_iso(now),
-            )
-        conn.commit()
-        return ok
+        restarted, _synced = self._restart_engine(
+            conn, now, status=status, elapsed=elapsed, audio=audio
+        )
+        return restarted
 
     def services(self, conn) -> list[dict]:
         units = [

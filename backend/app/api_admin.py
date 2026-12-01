@@ -1441,6 +1441,7 @@ def play_playlist(
     data = body or {}
     mode = str(data.get("mode") or "now")
     restart = bool(data.get("restart"))
+    station = request.app.state.station
     result = queue_engine.select_playlist(
         conn, settings, playlist_id, mode, restart, now
     )
@@ -1448,12 +1449,22 @@ def play_playlist(
     synced = False
     sync_application = "pending"
     start_sync: dict | None = None
-    unit_active = bool(request.app.state.station.status(conn, now).get("unit_active"))
+    # Additive outcome of an explicit recovery attempt (AIR-01). Older clients
+    # keep using the fields below; the playlist panel can tell a real recovery
+    # from an idle "already active" answer.
+    recovery: dict = {"attempted": False, "action": "none", "reason": None}
+    before = station.status(conn, now)
+    unit_active = bool(before.get("unit_active"))
     start_needed = mode == "now" and (
-        request.app.state.station.desired(conn) != "playing" or not unit_active
+        station.desired(conn) != "playing" or not unit_active
     )
     if start_needed:
-        start_status = request.app.state.station.start(conn, now)
+        recovery = {
+            "attempted": True,
+            "action": "started",
+            "reason": before.get("reason"),
+        }
+        start_status = station.start(conn, now)
         started = True
         start_sync = dict(start_status.get("engine_sync") or {})
         # ``engine_synced`` means a full ACK of the prepared window, not merely
@@ -1461,14 +1472,14 @@ def play_playlist(
         synced = bool(start_sync.get("acknowledged"))
         sync_application = str(start_sync.get("application") or "pending")
     elif result["status"] != "already_active":
-        if request.app.state.station.desired(conn) == "playing":
+        if station.desired(conn) == "playing":
             if not result["pending"]:
                 queue_engine.ensure_queue(conn, settings, now)
                 conn.commit()
             synced = _sync(request, conn)
             sync_application = "applied" if synced else "pending"
             if not synced:
-                if request.app.state.station.engine_socket_pending(conn, now):
+                if station.engine_socket_pending(conn, now):
                     # A starting unit has already accepted/kept the applied
                     # intent. Do not cancel or rebuild it; the scheduler will
                     # confirm it once the socket appears.
@@ -1490,10 +1501,31 @@ def play_playlist(
                     "Движок не подтвердил новую очередь. Переключение не выполнено.",
                 )
     else:
-        sync_application = "already_active"
-    if result.get("skip") and not started and request.app.state.station.desired(conn) == "playing":
-        request.app.state.station.skip(conn)
-    status = request.app.state.station.status(conn, now)
+        # AIR-01: re-selecting the current source used to answer
+        # ``already_active`` even when the station was provably not serving
+        # audio (stalled engine, stale sync failure, missing mount). Use the
+        # existing bounded recovery instead of a silent no-op.
+        recovery = station.recover_playback(conn, now, before)
+        action = recovery.get("action")
+        if action in ("reconciled", "restarted"):
+            synced = bool(recovery.get("engine_synced"))
+            if synced:
+                sync_application = "applied"
+            elif db.get_setting(conn, "_engine_sync_error"):
+                sync_application = "error"
+            else:
+                sync_application = "pending"
+        elif action == "failed":
+            raise ApiError(
+                502,
+                "engine_restart_failed",
+                "Не удалось перезапустить движок. Проверьте службу и журнал.",
+            )
+        else:
+            sync_application = "already_active"
+    if result.get("skip") and not started and station.desired(conn) == "playing":
+        station.skip(conn)
+    status = station.status(conn, now)
     if started and start_sync is not None:
         # Keep the ACK outcome attached to the station payload returned with the
         # start operation; a later poll reports its own live state.
@@ -1507,17 +1539,26 @@ def play_playlist(
         # callback arrives. Only a full ACK plus a real current track is
         # "applied"; anything else is honestly still switching.
         response_status = "applied" if synced and status.get("has_current") else "switching"
+    elif recovery.get("action") == "restarted":
+        response_status = "switching"
+    elif recovery.get("action") == "reconciled":
+        response_status = "applied" if synced and status.get("has_current") else "switching"
     elif response_status == "applied" and not status.get("has_current"):
         response_status = "switching"
     # Повторный выбор уже действующего источника не должен запускать даже
     # упреждающую догрузку квантовой энтропии: это не новая операция shuffle.
-    if sync_application != "already_active":
+    if sync_application != "already_active" and recovery.get("action") not in (
+        "reconciled",
+        "restarted",
+        "failed",
+    ):
         _prefetch_shuffle_source(request, conn, playlist_id)
     return {
         "status": response_status,
         "started": started,
         "engine_synced": synced,
         "engine_application": sync_application,
+        "recovery": recovery,
         "station": status,
         "playlist": playlist_payload(
             conn, playlists.require_playlist(conn, playlist_id), settings, _now(request)
