@@ -1374,9 +1374,43 @@ input[type='checkbox'] {
 /* Ссылки и копирование                                                */
 /* ------------------------------------------------------------------ */
 
+.link-groups,
 .link-list {
   display: grid;
   gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.link-group__role,
+.link-group__origin,
+.link-group__title {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 560;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.link-group__role {
+  margin-right: 8px;
+  color: var(--text-secondary);
+}
+
+.link-groups__details,
+.domain-card__details {
+  border-top: 1px solid var(--border-soft);
+}
+
+.link-groups__details > summary,
+.domain-card__details > summary {
+  padding: 12px 0;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.link-group + .link-group {
+  margin-top: 12px;
 }
 
 .link-row {
@@ -1424,28 +1458,7 @@ input[type='checkbox'] {
 .link-row__url {
   grid-area: url;
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border: 0;
-  background: none;
-  padding: 0;
-  text-align: left;
-  cursor: pointer;
-  justify-self: start;
-  max-width: 100%;
-}
-
-.link-row__url:hover {
-  color: var(--accent-hover);
-}
-
-.link-row__url.is-expanded {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
+  font-size: 12px;
   overflow-wrap: anywhere;
   color: var(--text-secondary);
 }

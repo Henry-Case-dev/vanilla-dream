@@ -11,7 +11,7 @@ import { VolumeControl } from '../components/VolumeControl';
 import { useAudio } from '../lib/audio';
 import { useLive } from '../lib/live';
 import { useResource } from '../lib/hooks';
-import { api, publicLinksFromStation } from '../lib/api';
+import { api, linksByOrigin, publicLinksFromStation } from '../lib/api';
 import { formatDuration, formatTime, formatUntil, effectiveSourceName, pluralRu } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
 
@@ -20,13 +20,13 @@ import { describeStationStatus } from '../lib/status';
  * Локальное прослушивание не меняет эфир, очередь и службы станции.
  */
 export function PublicPlayerPage() {
-  const { now, loading, error, reload } = useLive();
+  const { now, loading, error, reload, publicOrigin } = useLive();
   const audio = useAudio();
 
   const station = now?.station ?? null;
   const track = now?.track ?? null;
   const historySignal = now?.historyRevision ?? track?.startedAt ?? null;
-  const history = useResource(() => api.public.history(6), [historySignal]);
+  const history = useResource((signal) => api.public.history(6, publicOrigin, signal), [historySignal, publicOrigin]);
   // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
   // только что выбранный/ожидающий источник, пока старый трек доигрывает.
   const sourceName = effectiveSourceName(now?.source);
@@ -158,6 +158,7 @@ export function PublicPlayerPage() {
               </div>
             )}
 
+            {error && <p role="status">Не удалось обновить данные эфира. Показаны последние сведения.</p>}
             <MetaRow className="public-hero__meta">
               {sourceName && <span className="meta-item">Источник: {sourceName}</span>}
               {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
@@ -233,8 +234,8 @@ export function PublicPlayerPage() {
           <div className="public-section__head">
             <h2 id="links-title">Прямые ссылки для интернет-радиоплееров и совместимых приложений</h2>
           </div>
-          {links.length > 0 ? (
-            <LinkList links={links} />
+          {links.length > 0 || station?.publicOrigins.length ? (
+            <LinkList links={links} groups={linksByOrigin(station?.publicOrigins ?? [])} />
           ) : (
             <EmptyState compact title="Ссылки недоступны" description="Сервер ещё не сообщил адреса трансляции." />
           )}
@@ -246,10 +247,11 @@ export function PublicPlayerPage() {
           </div>
           {history.loading && !history.data ? (
             <LoadingState label="Загружаем историю…" rows={2} />
-          ) : history.error ? (
+          ) : history.error && !history.data ? (
             <p className="public-section__hint">История временно недоступна.</p>
           ) : history.data && history.data.length > 0 ? (
             <ul className="public-history">
+              {history.error && <li>Не удалось обновить историю.</li>}
               {history.data.map((entry, index) => (
                 <li key={`${entry.trackId ?? entry.title}-${entry.startedAt ?? index}`} className="public-history__row">
                   <span className="public-history__time">{formatTime(entry.startedAt)}</span>

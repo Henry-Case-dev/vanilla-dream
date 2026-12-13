@@ -1,0 +1,304 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const local = 'http://127.0.0.1:4199';
+const primary = 'https://radio.example';
+const reserve = 'https://reserve.example';
+const extra = 'https://a-very-long-reserve-domain-for-a-small-screen.radio.example';
+const shots = process.env.VD_WEB_SHOTS;
+const origins = [primary, reserve, extra].map((origin) => ({
+  origin, id: new URL(origin).hostname, label: new URL(origin).hostname, primary: origin === primary,
+}));
+
+test.beforeEach(async ({ context, request }) => {
+  await request.get(`${local}/api/mock/reset`);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: local }]);
+});
+
+async function station(page: Page) {
+  const snapshot = await (await page.request.get(`${local}/api/public/now-playing`)).json();
+  snapshot.station.public_origins = origins;
+  snapshot.station.base_url = primary;
+  snapshot.station.stream_url = `${primary}/radio.mp3`;
+  snapshot.station.m3u_url = `${primary}/radio.m3u`;
+  snapshot.station.pls_url = `${primary}/radio.pls`;
+  return snapshot;
+}
+
+async function checkWidth(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+}
+
+for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
+  test(`links, manual DNS check, empty/error states and draft at ${width}`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.setViewportSize({ width, height });
+    const snapshot = await station(page);
+    await page.route('**/api/public/events', (route) => route.fulfill({
+      contentType: 'text/event-stream', body: ': connected\n\n',
+    }));
+    await page.route('**/api/public/now-playing', (route) => route.fulfill({ json: snapshot }));
+    for (const path of ['/', '/admin']) {
+      await page.goto(path);
+      const block = page.locator('.link-groups');
+      await expect(block.locator('.link-group__role')).toHaveText('Основной адрес');
+      const details = block.locator('details');
+      await expect(details.locator('.link-group').first()).toBeHidden();
+      await details.locator('summary').press('Enter');
+      await expect(details.locator('.link-group')).toHaveCount(2);
+      const paths = ['/radio.mp3', '/radio.m3u', '/radio.pls'];
+      for (const [index, base] of [primary, reserve, extra].entries()) {
+        const group = block.locator('.link-group').nth(index);
+        const urls = [...paths];
+        if (path === '/admin' || index > 0) urls.push('/');
+        if (path === '/admin') urls.push('/api/public/now-playing');
+        await expect(group.locator('.link-row')).toHaveCount(urls.length);
+        for (const suffix of urls) {
+          const row = group.locator('.link-row').filter({ has: page.getByText(base + suffix, { exact: true }) });
+          await expect(row.locator('a')).toHaveAttribute('href', base + suffix);
+          await expect(row.locator('a')).toHaveAttribute('target', '_blank');
+          await row.locator('button').click();
+          await expect(row.locator('button')).toHaveAttribute('aria-label', 'Скопировано');
+          expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(base + suffix);
+        }
+      }
+      await checkWidth(page);
+      if (shots) await block.screenshot({ path: `${shots}/${path === '/' ? 'public' : 'overview'}-${width}.png` });
+    }
+
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    let state = 'empty';
+    let posts = 0;
+    const adminStatus = (observed = false) => ({
+      config_only: true,
+      origins: state === 'empty'
+        ? []
+        : origins.map((entry, index) => ({
+            ...entry,
+            status: observed ? ['online', 'dns_error', 'degraded'][index] : 'unknown',
+            checked_at: observed ? new Date().toISOString() : null,
+            detail: observed
+              ? {
+                  A: { status: index === 1 ? 'offline' : 'online', addresses: index === 1 ? [] : ['192.0.2.15'] },
+                  https: index === 1 ? undefined : { http_status: 200 },
+                  AAAA: { status: index === 2 ? 'unknown' : 'offline', addresses: [] },
+                }
+              : null,
+          })),
+      registration: {
+        domain: 'radio.example',
+        expires_at: null,
+        never_expires: null,
+        auto_renew: false,
+        checked_at: null,
+        error: 'renewal_unsupported',
+      },
+      hidden_primary: observed ? { status: 'online', serial: '42', checked_at: new Date().toISOString() } : null,
+      providers: observed
+        ? [
+            {
+              name: 'Secondary A',
+              status: 'synchronized',
+              delegated: true,
+              servers: [
+                {
+                  name: 'ns1.example',
+                  status: 'online',
+                  serial: '42',
+                  checked_at: new Date().toISOString(),
+                  last_success_at: null,
+                  reason: null,
+                },
+              ],
+            },
+            { name: 'Pending provider', status: 'pending', delegated: null, servers: [] },
+          ]
+        : ['Secondary A', 'Secondary B', 'Secondary C'].map(name => ({ name, status: 'unknown', servers: [] })),
+      delegation: observed ? { status: 'synchronized', ns: ['ns1.example'], ds_present: false, checked_at: new Date().toISOString() } : null,
+    });
+    await page.route('**/api/admin/settings/origins', async (route) => {
+      await hold;
+      const data = adminStatus(state === 'stale');
+      if (state === 'stale') data.origins[0].status = 'stale';
+      await route.fulfill({ json: state === 'error' ? {} : data });
+    });
+    await page.route('**/api/admin/settings/origins/check', async (route) => {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().url()).toBe(`${local}/api/admin/settings/origins/check`);
+      posts++;
+      await route.fulfill({ json: adminStatus(true) });
+    });
+    await page.goto('/admin/settings');
+    const card = page.locator('.domains-card');
+    await expect(card).toContainText('Загружаем адреса');
+    if (shots) await card.screenshot({ path: `${shots}/loading-${width}.png` });
+    release();
+    await expect(card).toContainText('Адреса не настроены');
+    if (shots) await card.screenshot({ path: `${shots}/empty-${width}.png` });
+    const update = page.getByRole('button', { name: 'Обновить', exact: true }).first();
+    state = 'error';
+    await update.click();
+    await expect(card).toContainText('Не удалось обновить список');
+    if (shots) await card.screenshot({ path: `${shots}/error-${width}.png` });
+    state = 'ready';
+    await update.click();
+    await expect(card.locator('.domain-row')).toHaveCount(3);
+    const draft = page.getByLabel('Название станции');
+    await draft.fill('Черновик');
+    await expect(card.locator('.domain-card__summary')).toContainText('Не проверено');
+    await expect(card).not.toContainText('0 из 3');
+    await card.locator('.domain-card__details > summary').press('Enter');
+    await card.getByRole('button', { name: 'Проверить' }).click();
+    const rows = card.locator('.domain-row__status');
+    await expect(rows).toHaveText(['Доступен', 'Ошибка DNS', 'Доступность различается']);
+    expect(await rows.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color)))
+      .toEqual(['rgb(114, 203, 160)', 'rgb(229, 139, 158)', 'rgb(224, 190, 131)']);
+    await expect(card).toContainText('Проверено DNS-провайдеров: 1 из 2; готовы: 1');
+    await expect(card).toContainText('192.0.2.15');
+    await expect(card).toContainText('HTTPS: 200');
+    await expect(card).toContainText('Serial: 42');
+    await expect(card).toContainText('Проверено:');
+    await expect(card).toContainText('DNSHE');
+    await expect(card).toContainText('Автопродление не поддерживается.');
+    await card.locator('.domain-detail__provider summary').first().press('Enter');
+    await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
+    await expect(card.getByText(/Новые адреса/)).toBeVisible();
+    await expect(draft).toHaveValue('Черновик');
+    expect(posts).toBe(1);
+    await checkWidth(page);
+    if (shots) await card.screenshot({ path: `${shots}/domains-${width}.png` });
+    await card.locator('.domain-row').nth(1).locator('button').click();
+    await expect(page.getByText('Ссылка скопирована')).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reserve);
+    if (width === 1366) {
+      state = 'stale';
+      await draft.press('End');
+      await draft.press('ArrowLeft');
+      await expect(rows.first()).toHaveText('Нет свежих данных', { timeout: 35000 });
+      await expect(rows.nth(1)).toHaveText('Ошибка DNS');
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveValue('Черновик');
+      expect(await draft.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([7, 7]);
+      await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+test('expanded link groups remain open when live metadata advances in public player and admin overview', async ({ page }) => {
+  await page.request.get(`${local}/api/mock/origins`);
+  for (const path of ['/', '/admin']) {
+    await page.request.get(`${local}/api/mock/primary?host=radio.example`);
+    await page.goto(path);
+    const title = page.locator(path === '/' ? '.public-hero__title' : '.np-hero__title');
+    await expect(title).toHaveText(path === '/' ? 'Ночной трамвай' : 'Тихий сигнал');
+    const details = page.locator('.link-groups details').filter({
+      has: page.getByText('Резервные ссылки', { exact: true }),
+    });
+    await details.locator('summary').press('Enter');
+    await expect(details).toHaveAttribute('open', '');
+    await expect(details.locator('.link-group')).toHaveCount(1);
+    await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
+    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
+    await expect(page.locator('.link-groups section a').first()).toHaveAttribute('href', `${reserve}/radio.mp3`);
+    await expect(details).toHaveAttribute('open', '');
+    await page.request.get(`${local}/api/mock/advance`);
+    await expect(title).toHaveText(path === '/' ? 'Тихий сигнал' : 'Полночь на кухне');
+    await expect(details.locator('summary')).toBeFocused();
+    await expect(details).toHaveAttribute('open', '');
+    await expect(details.locator('.link-group')).toHaveCount(1);
+  }
+});
+
+test('open primary follows a primary change; reloaded previous primary is selected as reserve', async ({ page }) => {
+  await page.request.get(`${local}/api/mock/origins`);
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === '/api/public/events') {
+      const data = await (await page.request.get(`${local}/api/public/now-playing`)).json();
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(data)}\n\n` });
+    }
+    const response = await page.request.get(`${local}${url.pathname}${url.search}`);
+    await route.fulfill({ response });
+  });
+  for (const path of ['/', '/admin']) {
+    await page.request.get(`${local}/api/mock/primary?host=radio.example`);
+    await page.goto(`https://radio.example${path}`);
+    await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
+    await expect(page.locator('.link-group__role')).toHaveText('Основной адрес');
+    const details = page.locator('.link-groups details');
+    await details.locator('summary').press('Enter');
+    await expect(details).toHaveAttribute('open', '');
+    await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
+    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example', { timeout: 8000 });
+    await expect(page.locator('.link-group__role')).toHaveText('Основной адрес');
+    await expect(page.locator('.link-groups section a').first())
+      .toHaveAttribute('href', 'https://reserve.example/radio.mp3');
+    await expect(details).toHaveAttribute('open', '');
+    await expect(details.locator('.link-group__title')).toHaveText('radio.example');
+    await page.reload();
+    await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
+    await expect(page.locator('.link-group__role')).toHaveText('Резервный адрес');
+  }
+  if (shots) await page.screenshot({ path: `${shots}/primary-migration-reload.png`, fullPage: true });
+});
+
+for (const entry of [primary, reserve]) {
+  test(`real media playback on reserve from ${entry}`, async ({ page }) => {
+    const snapshot = await station(page);
+    const streams: string[] = [];
+    const unexpected: string[] = [];
+    // Silent MPEG-1 Layer III frames, 128 kbps, 44.1 kHz. No player API replacement.
+    const frame = Buffer.alloc(417);
+    frame.set([0xff, 0xfb, 0x90, 0x00]);
+    const audio = Buffer.concat(Array(950).fill(frame));
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      const cors = { 'access-control-allow-origin': entry };
+      if (url.pathname === '/radio.mp3') {
+        streams.push(url.origin);
+        if (url.origin === primary) return;
+        return route.fulfill({ contentType: 'audio/mpeg', body: audio, headers: cors });
+      }
+      if (url.pathname === '/api/public/events') {
+        return route.fulfill({ contentType: 'text/event-stream', body: ': connected\n\n' });
+      }
+      if (url.pathname === '/api/public/now-playing') {
+        return route.fulfill({ headers: cors, json: { ...snapshot, track: { ...snapshot.track, title: url.hostname } } });
+      }
+      if (url.pathname === '/api/public/history') {
+        return route.fulfill({ headers: cors, json: { items: [{ title: url.hostname }] } });
+      }
+      if (url.origin !== entry) unexpected.push(url.href);
+      const response = await page.request.get(local + url.pathname + url.search);
+      return route.fulfill({ response });
+    });
+    await page.goto(entry);
+    await expect(page.locator('.link-group__origin')).toHaveText(new URL(entry).hostname);
+    await page.locator('.volume__range').press('ArrowLeft');
+    await page.locator('.play-fab').click();
+    await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', { timeout: 18000 });
+    await expect(page.locator('.link-group__role')).toHaveText('Резервный адрес');
+    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
+    await expect(page.locator('.public-hero__title')).toHaveText('reserve.example');
+    await expect(page.locator('.public-history__title')).toHaveText('reserve.example');
+    await page.getByText('Основной адрес', { exact: true }).press('Enter');
+    await expect(page.locator('details .link-group__title').first()).toHaveText('radio.example');
+    snapshot.station.public_origins = origins.map(item => ({ ...item, primary: item.origin === extra }));
+    snapshot.station.base_url = extra;
+    snapshot.station.state_revision++;
+    await expect(page.locator('details .link-group__title').first()).toHaveText(new URL(extra).hostname);
+    await expect(page.locator('details .link-group__title').first()).toBeVisible();
+    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
+    await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир');
+    expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.volume)).toBeCloseTo(0.79);
+    expect(streams).toEqual(entry === primary ? [primary, reserve] : [reserve]);
+    expect(unexpected).toEqual([]);
+    await page.locator('.play-fab').click();
+    await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушать эфир');
+    expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.hasAttribute('src'))).toBe(false);
+  });
+}

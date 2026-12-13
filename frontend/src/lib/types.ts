@@ -86,7 +86,70 @@ export interface NowSource {
   name: string | null;
 }
 
+export interface PublicOrigin {
+  id: string;
+  label: string;
+  origin: string;
+  primary: boolean;
+  status: 'online' | 'dns_error' | 'https_error' | 'degraded' | 'offline' | 'stale' | 'unknown';
+  checkedAt: string | null;
+  records: { name: string; status: string; addresses: string[] }[];
+  observers: { records: { name: string; status: string; addresses: string[] }[] }[];
+  httpsChecked: boolean;
+  httpsStatusCode: number | null;
+}
+
+export interface DomainRegistration {
+  domain: string | null;
+  expiresAt: string | null;
+  neverExpires: boolean | null;
+  autoRenew: boolean | null;
+  checkedAt: string | null;
+  lastSuccessAt: string | null;
+  error: string | null;
+}
+
+export interface HiddenPrimaryStatus {
+  status: string | null;
+  serial: string | null;
+  checkedAt: string | null;
+}
+
+export interface AuthoritativeDnsServer {
+  name: string | null;
+  status: string | null;
+  serial: string | null;
+  checkedAt: string | null;
+  lastSuccessAt: string | null;
+  reason: string | null;
+}
+
+export interface AuthoritativeDnsProvider {
+  name: string | null;
+  status: 'synchronized' | 'pending' | 'lagging' | 'partial' | 'undelegated' | 'offline' | 'unknown' | null;
+  delegated: boolean | null;
+  servers: AuthoritativeDnsServer[];
+}
+
+export interface DomainDelegation {
+  status: string | null;
+  ns: string[];
+  dsPresent: boolean | null;
+  checkedAt: string | null;
+}
+
+export interface AdminOriginsStatus {
+  primaryId: string | null;
+  configOnly: boolean | null;
+  origins: PublicOrigin[];
+  registration: DomainRegistration | null;
+  hiddenPrimary: HiddenPrimaryStatus | null;
+  providers: AuthoritativeDnsProvider[] | null;
+  delegation: DomainDelegation | null;
+}
+
 export interface NowStation {
+  publicOrigins: PublicOrigin[];
   name: string;
   description: string | null;
   status: StationStatus;
@@ -493,6 +556,16 @@ export interface RadioLink {
   url: string;
   description: string | null;
   primary: boolean;
+}
+
+export interface RadioLinkGroup {
+  origin: PublicOrigin;
+  links: RadioLink[];
+}
+
+export interface AdminLinks {
+  links: RadioLink[];
+  origins: RadioLinkGroup[];
 }
 
 export interface HistoryEntry {

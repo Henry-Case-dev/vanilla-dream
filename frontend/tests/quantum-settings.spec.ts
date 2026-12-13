@@ -89,6 +89,7 @@ test('not configured: password draft, show/hide, single connect request and no k
   expect(headings).toEqual([
     'Вещание',
     'Расписание',
+    'Домены и доступность',
     'Квантовое перемешивание',
     'Хранилище',
     'Службы',

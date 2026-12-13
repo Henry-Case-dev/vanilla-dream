@@ -42,6 +42,7 @@ function nowPlaying(
       reason: 'playing',
       desired: 'playing',
       streamUrl: '',
+      publicOrigins: [],
       m3uUrl: '',
       plsUrl: '',
       baseUrl: '',

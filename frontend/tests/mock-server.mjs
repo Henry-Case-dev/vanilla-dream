@@ -8,6 +8,16 @@ const DIST = path.join(ROOT, 'dist');
 const PORT = Number(process.env.PORT || 4199);
 const BASE = `http://127.0.0.1:${PORT}`;
 const COVER = '/mock-cover.svg';
+const demoOrigins = ['radio.example', 'reserve.example'].map((id, i) => ({
+  id, label: id, origin: `https://${id}`, primary: i === 0,
+}));
+
+function currentDemoOrigins() {
+  if (!state.demoOrigins) return [];
+  return [...demoOrigins]
+    .sort((a, b) => Number(b.id === state.demoPrimary) - Number(a.id === state.demoPrimary))
+    .map((entry) => ({ ...entry, primary: entry.id === state.demoPrimary }));
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -68,6 +78,7 @@ const tracks = Array.from({ length: 120 }, (_, index) => {
 });
 
 const state = {
+  demoPrimary: 'radio.example',
   desired: 'playing',
   status: 'on_air',
   reason: 'playing',
@@ -176,6 +187,9 @@ const initialPlaylists = JSON.stringify(
 );
 
 function resetMock() {
+  state.demoOrigins = process.env.VD_MOCK_ORIGINS === '1';
+  state.demoPrimary = 'radio.example';
+  state.dnsStamp = null;
   tracks.splice(0, tracks.length, ...JSON.parse(initialTracks));
   byId.clear();
   tracks.forEach((track) => byId.set(track.id, track));
@@ -680,6 +694,7 @@ function stationStatePayload() {
 }
 
 function nowPlaying(req) {
+  const base = currentDemoOrigins()[0]?.origin ?? BASE;
   const stoppedHeader = req.headers['x-mock-stopped'] === '1';
   const desired = stoppedHeader ? 'stopped' : state.desired;
   const playing = desired === 'playing';
@@ -691,15 +706,16 @@ function nowPlaying(req) {
   return {
     station: {
       name: state.settings.station_name,
+      public_origins: currentDemoOrigins(),
       description: state.settings.station_description,
       status,
       status_label: status === 'on_air' ? 'В эфире' : status === 'off' ? 'Остановлено' : status,
       reason,
       desired,
-      stream_url: `${BASE}/radio.mp3`,
-      m3u_url: `${BASE}/radio.m3u`,
-      pls_url: `${BASE}/radio.pls`,
-      base_url: BASE,
+      stream_url: `${base}/radio.mp3`,
+      m3u_url: `${base}/radio.m3u`,
+      pls_url: `${base}/radio.pls`,
+      base_url: base,
       bitrate: state.settings.bitrate,
       mode: state.mode,
       program_playlist_id: state.programPlaylistId,
@@ -890,6 +906,10 @@ function randomnessRequest(method, route, hasKey) {
 
 function linksPayload() {
   return {
+    origins: currentDemoOrigins().map(({ origin, ...entry }) => ({
+      ...entry, origin, urls: { stream: `${origin}/radio.mp3`, m3u: `${origin}/radio.m3u`,
+        pls: `${origin}/radio.pls`, player: `${origin}/`, metadata: `${origin}/api/public/now-playing` },
+    })),
     links: [
       {
         key: 'mp3',
@@ -1211,6 +1231,20 @@ const server = http.createServer(async (req, res) => {
     state.appliedRevision = state.revision;
     state.queueRevision += 1;
     return json(res, 200, { state: stationStatePayload() });
+  }
+  if (route === '/api/mock/origins') {
+    state.demoOrigins = true;
+    return json(res, 200, { origins: currentDemoOrigins() });
+  }
+  if (route === '/api/mock/primary') {
+    const hostname = url.searchParams.get('host');
+    if (!demoOrigins.some((entry) => new URL(entry.origin).hostname === hostname)) {
+      return json(res, 400, { error: 'unknown_origin' });
+    }
+    state.demoOrigins = true;
+    state.demoPrimary = hostname;
+    state.revision += 1;
+    return json(res, 200, { origins: currentDemoOrigins() });
   }
   if (route === '/api/mock/advance') {
     const next = state.queue.shift();
@@ -2458,6 +2492,28 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/admin/storage') return json(res, 200, storagePayload());
     if (route === '/api/admin/services') return json(res, 200, servicesPayload());
     if (route === '/api/admin/links') return json(res, 200, linksPayload());
+    if (state.demoOrigins && (route === '/api/admin/settings/origins' || route === '/api/admin/settings/origins/check')) {
+      if (route.endsWith('/check') && req.method === 'POST') state.dnsStamp = nowIso();
+      const checked_at = state.dnsStamp;
+      const serial = checked_at ? '42' : null;
+      const status = checked_at ? 'online' : null;
+      return json(res, 200, {
+        config_only: true, primary_id: state.demoPrimary,
+        origins: currentDemoOrigins().map(entry => ({ ...entry, checked_at,
+          status: checked_at ? entry.primary ? 'online' : 'https_error' : 'unknown',
+          detail: checked_at ? { A: { status, addresses: ['192.0.2.12'] }, AAAA: { status: 'offline', addresses: [] },
+            https: { http_status: entry.primary ? 200 : 503 } } : {},
+        })),
+        registration: { domain: 'radio.example', auto_renew: false, error: 'renewal_unsupported' },
+        hidden_primary: { checked_at, serial, status },
+        delegation: { checked_at, status: checked_at ? 'synchronized' : 'unknown', ns: checked_at ? ['ns.example'] : [], ds_present: checked_at ? false : null },
+        providers: [{ name: 'Secondary', status: checked_at ? 'synchronized' : 'unknown', delegated: checked_at ? true : null,
+          servers: [{ name: 'ns.example', checked_at, status, serial, last_success_at: checked_at }] }],
+      });
+    }
+    if (route === '/api/admin/settings/origins' && req.method === 'GET') {
+      return json(res, 200, { config_only: true, origins: [] });
+    }
     if (route === '/api/admin/station/status') {
       return json(res, 200, stationRuntimePayload(req));
     }

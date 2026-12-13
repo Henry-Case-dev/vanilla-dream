@@ -57,17 +57,18 @@ interface CopyButtonProps {
   label?: string;
   className?: string;
   showLabel?: boolean;
+  onCopied?: () => void;
 }
 
 /** Кнопка копирования с обратной связью «Скопировано». */
-export function CopyButton({ value, label = 'Копировать', className = '', showLabel = true }: CopyButtonProps) {
+export function CopyButton({ value, label = 'Копировать', className = '', showLabel = true, onCopied }: CopyButtonProps) {
   const { copied, copy } = useCopy();
   return (
     <button
       type="button"
       className={`copy-btn ${copied ? 'is-copied' : ''} ${showLabel ? '' : 'copy-btn--icon'} ${className}`.trim()}
       onClick={() => {
-        void copy(value);
+        void copy(value).then((ok) => { if (ok) onCopied?.(); });
       }}
       aria-label={copied ? 'Скопировано' : label}
       title={copied ? 'Скопировано' : label}

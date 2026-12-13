@@ -52,8 +52,12 @@ const IDLE_SNAPSHOT: PlaybackSnapshot = {
 };
 
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now } = useLive();
-  const streamUrl = now?.station.streamUrl ?? '';
+  const { now, setPlaybackOrigin } = useLive();
+  const origins = now?.station.publicOrigins ?? [];
+  const preferred = origins.find((item) => item.origin === window.location.origin) ?? origins[0];
+  const legacyStream = now?.station.streamUrl;
+  const streamUrl = preferred ? `${preferred.origin}/radio.mp3`
+    : legacyStream ? new URL(legacyStream, window.location.href).href : '';
   const desired = now?.station.desired ?? 'stopped';
   const status = now?.station.status ?? 'unknown';
   const unavailableReason = !streamUrl
@@ -66,15 +70,17 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot>(IDLE_SNAPSHOT);
   const [volume, setVolumeState] = useState(readVolume);
   const volumeRef = useRef(volume);
-  const streamRef = useRef(streamUrl);
-  const desiredRef = useRef(desired);
-  const statusRef = useRef(status);
+  const station = { desired, status, streamUrl, alternatives: origins
+    .filter((item) => item !== preferred).map((item) => `${item.origin}/radio.mp3`) };
+  const stationRef = useRef(station);
   const controllerRef = useRef<PlaybackController | null>(null);
 
   volumeRef.current = volume;
-  streamRef.current = streamUrl;
-  desiredRef.current = desired;
-  statusRef.current = status;
+  stationRef.current = station;
+  useEffect(() => {
+    const confirmed = snapshot.confirmedUrl;
+    setPlaybackOrigin(confirmed ? new URL(confirmed, window.location.href).origin : '');
+  }, [snapshot.confirmedUrl, setPlaybackOrigin]);
 
   useEffect(() => {
     const element = audioRef.current;
@@ -106,19 +112,12 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
     const controller = new PlaybackController({
       adapter,
-      getStation: () => ({
-        desired: desiredRef.current,
-        status: statusRef.current,
-        streamUrl: streamRef.current,
-      }),
+      getStation: () => stationRef.current,
+      resolveSourceUrl: (url) => new URL(url, window.location.href).href,
       onChange: setSnapshot,
     });
     controllerRef.current = controller;
-    controller.setStation({
-      desired: desiredRef.current,
-      status: statusRef.current,
-      streamUrl: streamRef.current,
-    });
+    controller.setStation(stationRef.current);
     controller.start();
 
     const onOnline = () => controller.accelerate();
@@ -132,11 +131,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    controllerRef.current?.setStation({
-      desired,
-      status,
-      streamUrl,
-    });
+    controllerRef.current?.setStation(stationRef.current);
   }, [desired, status, streamUrl]);
 
   const play = useCallback(async () => {
@@ -213,15 +208,15 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         ref={audioRef}
         data-local-audio="1"
         preload="none"
-        onPlaying={() => controllerRef.current?.notify('playing')}
-        onPause={() => controllerRef.current?.notify('pause')}
-        onEnded={() => controllerRef.current?.notify('ended')}
-        onWaiting={() => controllerRef.current?.notify('waiting')}
-        onStalled={() => controllerRef.current?.notify('stalled')}
-        onError={() => controllerRef.current?.notify('error')}
-        onAbort={() => controllerRef.current?.notify('abort')}
-        onEmptied={() => controllerRef.current?.notify('emptied')}
-        onTimeUpdate={() => controllerRef.current?.notify('timeupdate')}
+        onPlaying={(event) => controllerRef.current?.notify('playing', event.currentTarget.currentSrc)}
+        onPause={(event) => controllerRef.current?.notify('pause', event.currentTarget.currentSrc)}
+        onEnded={(event) => controllerRef.current?.notify('ended', event.currentTarget.currentSrc)}
+        onWaiting={(event) => controllerRef.current?.notify('waiting', event.currentTarget.currentSrc)}
+        onStalled={(event) => controllerRef.current?.notify('stalled', event.currentTarget.currentSrc)}
+        onError={(event) => controllerRef.current?.notify('error', event.currentTarget.currentSrc)}
+        onAbort={(event) => controllerRef.current?.notify('abort', event.currentTarget.currentSrc)}
+        onEmptied={(event) => controllerRef.current?.notify('emptied', event.currentTarget.currentSrc)}
+        onTimeUpdate={(event) => controllerRef.current?.notify('timeupdate', event.currentTarget.currentSrc)}
       />
     </AudioContext.Provider>
   );

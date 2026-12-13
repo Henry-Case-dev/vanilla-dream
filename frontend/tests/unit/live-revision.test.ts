@@ -130,6 +130,7 @@ function publicNow(patch: Partial<NowPlaying['station']> = {}): NowPlaying {
       reason: 'mount_missing',
       desired: 'playing',
       streamUrl: '',
+      publicOrigins: [],
       m3uUrl: '',
       plsUrl: '',
       baseUrl: '',

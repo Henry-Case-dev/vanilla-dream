@@ -108,7 +108,7 @@ function station(overrides: Partial<StationSignal> = {}): StationSignal {
   return { desired: 'playing', status: 'on_air', streamUrl: '/radio.mp3', ...overrides };
 }
 
-function setup(initial: StationSignal = station()) {
+function setup(initial: StationSignal = station(), resolveSourceUrl?: (url: string) => string) {
   const clock = new Clock();
   const adapter = new FakeAdapter();
   let current = initial;
@@ -116,6 +116,7 @@ function setup(initial: StationSignal = station()) {
   const controller = new PlaybackController({
     adapter,
     getStation: () => current,
+    resolveSourceUrl,
     onChange: (next) => {
       snapshot = next;
     },
@@ -147,6 +148,56 @@ async function flush(): Promise<void> {
 }
 
 describe('local player intent', () => {
+  it('rotates after a stalled connection and only promotes a confirmed replacement', async () => {
+    const primary = 'https://one.example/radio.mp3';
+    const reserve = 'https://two.example/radio.mp3';
+    const ctx = setup(station({ streamUrl: primary, alternatives: [reserve] }));
+    let rejectLate!: (reason: Error) => void;
+    ctx.adapter.playImpl = () => new Promise((_, reject) => { rejectLate = reject; });
+    ctx.controller.play();
+    ctx.adapter.playImpl = () => new Promise(() => undefined);
+    ctx.clock.advance(CONNECT_WATCHDOG_MS + 1000);
+    expect(ctx.adapter.sources).toEqual([primary, `${reserve}?t=10000`]);
+    ctx.controller.notify('playing', primary);
+    expect(ctx.snapshot.confirmedUrl).toBeUndefined();
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing', ctx.adapter.sources[1]);
+    rejectLate(new Error('late'));
+    await flush();
+    ctx.setStation(station({ streamUrl: primary, alternatives: [reserve] }));
+    ctx.controller.accelerate();
+    expect(ctx.snapshot.confirmedUrl).toBe(reserve);
+    expect(ctx.adapter.sources).toHaveLength(2);
+    ctx.clock.advance(500);
+    ctx.controller.notify('error', ctx.adapter.sources[1]);
+    ctx.clock.advance(1000);
+    expect(ctx.adapter.sources[2]).toBe(`${primary}?t=11500`);
+    expect(ctx.snapshot.confirmedUrl).toBe(reserve);
+    ctx.controller.cancel();
+    ctx.clock.advance(60000);
+    expect(ctx.adapter.sources).toHaveLength(3);
+  });
+
+  it('keeps backoff across multiple unavailable origins and stops on browser policy denial', async () => {
+    const urls = ['one', 'two', 'three'].map((host) => `https://${host}.example/radio.mp3`);
+    const ctx = setup(station({ streamUrl: urls[0], alternatives: urls.slice(1) }));
+    ctx.adapter.playImpl = () => Promise.reject(new Error('down'));
+    ctx.controller.play();
+    await flush();
+    for (const delay of [1000, 2000, 4000]) {
+      ctx.clock.advance(delay);
+      await flush();
+    }
+    expect(ctx.adapter.sources.map((url) => url.split('?')[0])).toEqual([...urls, urls[0]]);
+    ctx.adapter.playImpl = () => Promise.reject({ name: 'NotAllowedError' });
+    ctx.clock.advance(8000);
+    await flush();
+    ctx.controller.accelerate();
+    ctx.clock.advance(60_000);
+    expect(ctx.snapshot.state).toBe('blocked');
+    expect(ctx.adapter.sources).toHaveLength(5);
+  });
+
   it('keeps user intent when the browser pauses, ends or errors', async () => {
     const ctx = setup();
     ctx.controller.play();
@@ -202,6 +253,45 @@ describe('local player intent', () => {
     ctx.clock.advance(1);
     expect(ctx.adapter.sources).toHaveLength(2);
     expect(ctx.adapter.sources[1]).toMatch(/^\/radio\.mp3\?t=\d+$/);
+  });
+
+  it('rotates to the configured reserve after a failed primary and ignores callbacks from the old URL', async () => {
+    const ctx = setup(station({
+      alternatives: ['https://reserve.radio.example/radio.mp3'],
+    }));
+    ctx.adapter.playImpl = () => Promise.reject(new Error('primary down'));
+
+    ctx.controller.play();
+    await flush();
+    expect(ctx.adapter.sources[0]).toBe('/radio.mp3');
+    expect(ctx.snapshot.intent).not.toBe('idle');
+
+    ctx.adapter.playImpl = () => new Promise<void>(() => undefined);
+    ctx.clock.advance(1000);
+    expect(ctx.adapter.sources[1]).toMatch(/^https:\/\/reserve\.radio\.example\/radio\.mp3\?t=/);
+
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing', 'https://primary.radio.example/radio.mp3');
+    expect(ctx.snapshot.state).toBe('reconnecting');
+    ctx.controller.notify('playing', 'https://reserve.radio.example/radio.mp3?t=1000');
+    expect(ctx.snapshot.state).toBe('playing');
+    expect(ctx.snapshot.confirmedUrl).toBe('https://reserve.radio.example/radio.mp3');
+  });
+
+  it('keeps rotating across configured addresses when a reserve attempt hangs', async () => {
+    const ctx = setup(station({
+      alternatives: ['https://reserve.radio.example/radio.mp3'],
+    }));
+    ctx.adapter.playImpl = () => new Promise<void>(() => undefined);
+    ctx.controller.play();
+    await flush();
+
+    ctx.clock.advance(CONNECT_WATCHDOG_MS + 1000);
+    expect(ctx.adapter.sources[1]).toMatch(/^https:\/\/reserve\.radio\.example\/radio\.mp3\?t=/);
+    expect(ctx.snapshot.intent).not.toBe('idle');
+    ctx.controller.stop();
+    ctx.clock.advance(60_000);
+    expect(ctx.adapter.sources).toHaveLength(2);
   });
 
   it('treats an unexpected ended as a reconnect, not as a stop', async () => {
@@ -292,6 +382,21 @@ describe('local player intent', () => {
     ctx.clock.advance(1000);
     expect(ctx.adapter.sources).toHaveLength(2);
     expect(ctx.adapter.sources[1]).toMatch(/^\/radio\.mp3\?t=\d+$/);
+  });
+
+  it('resolves legacy relative URLs before filtering stale browser audio events', () => {
+    const primary = 'https://primary.example/radio.mp3';
+    const ctx = setup(station({ streamUrl: '/radio.mp3' }),
+      (url) => new URL(url, primary).href);
+    ctx.controller.play();
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing', primary);
+    expect(ctx.snapshot.state).toBe('playing');
+    ctx.clock.advance(300);
+    ctx.controller.notify('error', 'https://old.example/radio.mp3');
+    expect(ctx.snapshot.state).toBe('playing');
+    ctx.controller.notify('error', primary);
+    expect(ctx.snapshot.state).toBe('reconnecting');
   });
 
   it('cancels the connect watchdog as soon as the stream makes progress', async () => {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, api, errorMessage, normalizeNowPlaying } from './api';
+import { ApiError, api, errorMessage, normalizeNowPlaying, remapPublicCoverUrl } from './api';
 import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
 import type { NowPlaying, StationState } from './types';
@@ -8,6 +8,10 @@ import type { NowPlaying, StationState } from './types';
 export type FeedState = 'connecting' | 'live' | 'polling';
 
 interface LiveContextValue {
+  reserveEntry: string | null;
+  playbackOrigin: string;
+  setPlaybackOrigin: (origin: string) => void;
+  publicOrigin: string;
   now: NowPlaying | null;
   control: StationState | null;
   loading: boolean;
@@ -65,6 +69,19 @@ export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp)
 export function LiveProvider({ children }: { children: ReactNode }) {
   const { state: authState } = useAuth();
   const [now, setNow] = useState<NowPlaying | null>(null);
+  const [playbackOrigin, setPlayback] = useState('');
+  const [reserveEntry, setReserveEntry] = useState<string | null>(null);
+  const [dataOrigin, setDataOrigin] = useState('');
+  const allowedOrigins = useRef<string[]>([]);
+  const publicOrigin = dataOrigin !== window.location.origin &&
+    now?.station.publicOrigins.some((item) => item.origin === dataOrigin) ? dataOrigin : '';
+  const setPlaybackOrigin = useCallback((origin: string) => {
+    setPlayback(origin);
+    if (origin && origin !== window.location.origin && allowedOrigins.current.includes(origin)) {
+      setDataOrigin(origin);
+    }
+  }, []);
+  const pending = useRef<AbortController | null>(null);
   const [control, setControl] = useState<StationState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +94,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const controlRef = useRef<StationState | null>(null);
   const mountedControlRequest = useRef(0);
 
-  const applySnapshot = useCallback((parsed: NowPlaying): boolean => {
+  const applySnapshot = useCallback((parsed: NowPlaying, source = ''): boolean => {
     if (
       isStaleSnapshot(
         { revision: revisionRef.current, serverTime: serverTimeRef.current },
@@ -102,6 +119,16 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     }
     revisionRef.current = parsed.station.revision;
     serverTimeRef.current = parsed.serverTime;
+    allowedOrigins.current = parsed.station.publicOrigins.map((item) => item.origin);
+    // Роль входа сохраняется до перезагрузки, в том числе при переходах внутри панели.
+    if (parsed.station.publicOrigins.length) {
+      const entry = parsed.station.publicOrigins.find((item) => item.origin === window.location.origin);
+      setReserveEntry((previous) => previous ?? (entry && !entry.primary ? entry.origin : ''));
+    }
+    if (parsed.track) {
+      parsed.track.coverUrl = remapPublicCoverUrl(parsed.track.coverUrl, parsed.station.baseUrl,
+        parsed.station.publicOrigins, source || window.location.origin);
+    }
     setNow(parsed);
     setError(null);
     setLoading(false);
@@ -116,17 +143,30 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   );
 
   const loadOnce = useCallback(async () => {
-    try {
-      const data = await api.public.nowPlaying();
-      if (disposed.current) return;
-      // api returns already-normalized data; the raw route is only used by SSE.
-      applySnapshot(data);
-    } catch (caught) {
-      if (disposed.current) return;
-      setError((previous) => previous ?? errorMessage(caught));
-      setLoading(false);
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const candidates = new Set([publicOrigin, '', ...allowedOrigins.current.filter((origin) => origin !== window.location.origin)]);
+    let lastError: unknown;
+    let latestAccepted = false;
+    for (const origin of candidates) {
+      try {
+        const data = await api.public.nowPlaying(origin, controller.signal);
+        if (disposed.current || controller.signal.aborted) return;
+        if (!applySnapshot(data, origin)) continue;
+        latestAccepted = true;
+        setDataOrigin(origin);
+      } catch (caught) {
+        if (disposed.current || controller.signal.aborted) return;
+        lastError = caught;
+      }
+      if (latestAccepted) return;
     }
-  }, [applySnapshot]);
+    if (disposed.current || controller.signal.aborted) return;
+    if (lastError === undefined) return;
+    setError((previous) => previous ?? errorMessage(lastError));
+    setLoading(false);
+  }, [applySnapshot, publicOrigin]);
 
   const reloadControl = useCallback(async () => {
     if (authState !== 'authenticated') return;
@@ -178,6 +218,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
     const connect = () => {
       if (disposed.current) return;
+      if (publicOrigin) {
+        setFeed('polling');
+        startPolling();
+        return;
+      }
       let next: EventSource;
       try {
         next = new EventSource('/api/public/events');
@@ -189,14 +234,14 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       source = next;
 
       next.onopen = () => {
-        if (disposed.current) return;
+        if (disposed.current || source !== next) return;
         attempts = 0;
         setFeed('live');
         stopPolling();
       };
 
       next.onmessage = (event) => {
-        if (!event.data || disposed.current) return;
+        if (!event.data || disposed.current || source !== next) return;
         try {
           applyNow(JSON.parse(event.data) as unknown);
           setFeed('live');
@@ -207,6 +252,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       };
 
       next.onerror = () => {
+        if (source !== next) return;
         next.close();
         if (source === next) source = null;
         if (disposed.current) return;
@@ -232,12 +278,14 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed.current = true;
+      pending.current?.abort();
       document.removeEventListener('visibilitychange', onVisibility);
       if (source) source.close();
+      source = null;
       stopPolling();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
-  }, [applyNow, loadOnce]);
+  }, [applyNow, loadOnce, publicOrigin]);
 
   // Админское состояние (режим, pending, реальный override) — только в панели.
   useEffect(() => {
@@ -269,6 +317,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<LiveContextValue>(
     () => ({
+      reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin,
       now,
       control,
       loading,
@@ -281,7 +330,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       reload,
       reloadControl: () => void reloadControl(),
     }),
-    [now, control, loading, error, controlError, feed, reload, reloadControl],
+    [now, control, loading, error, controlError, feed, reload, reloadControl, reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin],
   );
 
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;

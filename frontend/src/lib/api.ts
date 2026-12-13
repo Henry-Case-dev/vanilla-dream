@@ -7,6 +7,13 @@ import type {
   DecisionAction,
   DeleteMode,
   DeleteTrackResult,
+  AdminLinks,
+  AdminOriginsStatus,
+  AuthoritativeDnsProvider,
+  AuthoritativeDnsServer,
+  DomainDelegation,
+  DomainRegistration,
+  HiddenPrimaryStatus,
   DuplicateKind,
   EffectiveSource,
   OverrideInfo,
@@ -33,9 +40,11 @@ import type {
   Playlist,
   PlaylistDetail,
   PlaylistPlayResult,
+  PublicOrigin,
   QueueItem,
   QueueSnapshot,
   RadioLink,
+  RadioLinkGroup,
   RandomnessLastError,
   RandomnessLastUsed,
   RandomnessQuota,
@@ -261,6 +270,7 @@ async function toApiError(response: Response): Promise<ApiError> {
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 interface RequestOptions {
+  publicOrigin?: string;
   method?: Method;
   body?: unknown;
   signal?: AbortSignal;
@@ -293,11 +303,12 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   let response: Response;
   try {
-    response = await fetch(`${path}${queryString(options.query)}`, {
+    response = await fetch(`${options.publicOrigin ?? ''}${path}${queryString(options.query)}`, {
       method,
       headers,
       body,
-      credentials: 'include',
+      credentials: options.publicOrigin ? 'omit' : 'include',
+      redirect: options.publicOrigin ? 'error' : 'follow',
       signal: options.signal,
     });
   } catch (error) {
@@ -305,7 +316,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение и повторите попытку.', 'network');
   }
 
-  if (response.status === 401 && !path.startsWith('/api/auth/login')) {
+  if (!options.publicOrigin && response.status === 401 && !path.startsWith('/api/auth/login')) {
     unauthorizedHandler?.();
   }
 
@@ -495,6 +506,165 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
   };
 }
 
+export function normalizeOrigins(raw: unknown): PublicOrigin[] {
+  const entries = new Map<string, PublicOrigin>();
+  for (const item of requireArray(raw, 'адреса станции')) {
+    const data = requireObject(item, 'адрес станции');
+    const origin = requireString(data.origin, 'адрес станции');
+    let parsed: URL;
+    try { parsed = new URL(origin); } catch { throw contractError('адрес станции'); }
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.port ||
+        !parsed.hostname.includes('.') || /^[\d.]+$/.test(parsed.hostname) ||
+        typeof data.primary !== 'boolean' || entries.has(origin)) {
+      throw contractError('адрес станции');
+    }
+    const detail = isObject(data.detail) ? data.detail : {};
+    const records = ['A', 'AAAA'].map((key) => {
+      const record = detail[key];
+      const status = isObject(record) ? record.status : null;
+      const addresses = isObject(record) ? asArray(record.addresses) : [];
+      return {
+        name: key, status: asString(status),
+        addresses: addresses.filter((value): value is string => typeof value === 'string' && /^[a-f\d:.]+$/i.test(value)),
+      };
+    });
+    const observers = asArray(detail.observers).map((rawObserver) => {
+      const observer = isObject(rawObserver) ? rawObserver : {};
+      return {
+        records: ['A', 'AAAA'].map((key) => {
+          const answer = observer[key];
+          const addresses = isObject(answer) ? asArray(answer.addresses) : [];
+          return {
+            name: key,
+            status: isObject(answer) ? asString(answer.status) : 'unknown',
+            addresses: addresses.filter((value): value is string =>
+              typeof value === 'string' && /^[a-f\d:.]+$/i.test(value)),
+          };
+        }),
+      };
+    });
+    const https = isObject(detail.https) ? detail.https : {};
+    const status = data.status;
+    const originStatus: PublicOrigin['status'] =
+      status === 'online' || status === 'dns_error' || status === 'https_error' ||
+      status === 'degraded' || status === 'offline' || status === 'stale'
+        ? status
+        : 'unknown';
+    entries.set(origin, {
+      id: asString(data.id) || parsed.hostname, label: parsed.hostname,
+      origin, primary: data.primary, status: originStatus,
+      checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
+      httpsChecked: isObject(detail.https), httpsStatusCode: asNumber(https.http_status),
+    });
+  }
+  const list = [...entries.values()];
+  if (list.length && list.filter((item) => item.primary).length !== 1) {
+    throw contractError('основной адрес');
+  }
+  return list.sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+
+function nullableBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function utcTimestamp(value: unknown, field: string): string | null {
+  const timestamp = asStringOrNull(value);
+  if (timestamp === null) return null;
+  if (!/(?:Z|\+00:00)$/i.test(timestamp) || !Number.isFinite(Date.parse(timestamp))) {
+    throw contractError(field);
+  }
+  return timestamp;
+}
+
+function normalizeRegistration(raw: unknown): DomainRegistration | null {
+  if (!isObject(raw)) return null;
+  return {
+    domain: asStringOrNull(raw.domain),
+    expiresAt: utcTimestamp(raw.expires_at, 'срок регистрации домена'),
+    neverExpires: nullableBoolean(raw.never_expires),
+    autoRenew: nullableBoolean(raw.auto_renew),
+    checkedAt: utcTimestamp(raw.checked_at, 'дата проверки регистрации'),
+    lastSuccessAt: utcTimestamp(raw.last_success_at, 'последняя успешная проверка регистрации'),
+    error: asStringOrNull(raw.error),
+  };
+}
+
+function normalizeHiddenPrimary(raw: unknown): HiddenPrimaryStatus | null {
+  if (!isObject(raw)) return null;
+  return {
+    status: asStringOrNull(raw.status),
+    serial: asStringOrNull(raw.serial),
+    checkedAt: utcTimestamp(raw.checked_at, 'дата проверки исходной зоны'),
+  };
+}
+
+const PROVIDER_STATES: readonly NonNullable<AuthoritativeDnsProvider['status']>[] = [
+  'synchronized', 'pending', 'lagging', 'partial', 'undelegated', 'offline', 'unknown',
+];
+
+function normalizeProviderServer(raw: unknown): AuthoritativeDnsServer {
+  const server = requireObject(raw, 'авторитетный DNS-сервер');
+  return {
+    name: asStringOrNull(server.name),
+    status: asStringOrNull(server.status),
+    serial: asStringOrNull(server.serial),
+    checkedAt: utcTimestamp(server.checked_at, 'дата проверки DNS-сервера'),
+    lastSuccessAt: utcTimestamp(server.last_success_at, 'последняя успешная проверка DNS-сервера'),
+    reason: asStringOrNull(server.reason),
+  };
+}
+
+function normalizeProvider(raw: unknown): AuthoritativeDnsProvider {
+  const provider = requireObject(raw, 'DNS-провайдер');
+  const delegated = nullableBoolean(provider.delegated);
+  const rawStatus = provider.status;
+  let status = PROVIDER_STATES.find((value) => value === rawStatus) ?? 'unknown';
+  const servers = requireArray(provider.servers ?? [], 'DNS-серверы провайдера').map(normalizeProviderServer);
+  // A green provider needs both an explicit healthy observation and delegation.
+  if (status === 'synchronized') {
+    if (delegated === false) {
+      status = 'undelegated';
+    } else if (delegated !== true || servers.length === 0 || servers.some((server) =>
+      server.status !== 'online' || !server.checkedAt || !server.serial)) {
+      status = 'unknown';
+    }
+  }
+  return {
+    name: asStringOrNull(provider.name),
+    status,
+    delegated,
+    servers,
+  };
+}
+
+function normalizeDelegation(raw: unknown): DomainDelegation | null {
+  if (!isObject(raw)) return null;
+  return {
+    status: asStringOrNull(raw.status),
+    ns: requireArray(raw.ns ?? [], 'NS родительского делегирования')
+      .filter((value): value is string => typeof value === 'string'),
+    dsPresent: nullableBoolean(raw.ds_present),
+    checkedAt: utcTimestamp(raw.checked_at, 'дата проверки делегирования'),
+  };
+}
+
+export function normalizeAdminOriginsStatus(raw: unknown): AdminOriginsStatus {
+  const data = requireObject(raw, 'статус доменов');
+  const providers = data.providers == null
+    ? null
+    : requireArray(data.providers, 'DNS-провайдеры').map(normalizeProvider);
+  return {
+    primaryId: asStringOrNull(data.primary_id),
+    configOnly: nullableBoolean(data.config_only),
+    origins: normalizeOrigins(data.origins),
+    registration: normalizeRegistration(data.registration),
+    hiddenPrimary: normalizeHiddenPrimary(data.hidden_primary),
+    providers,
+    delegation: normalizeDelegation(data.delegation),
+  };
+}
+
 function normalizeNowStation(raw: unknown): NowStation {
   const station = requireObject(raw, 'станция в now-playing');
   const status = normalizeStatus(station.status);
@@ -510,10 +680,11 @@ function normalizeNowStation(raw: unknown): NowStation {
     statusLabel: asStringOrNull(station.status_label),
     reason: asStringOrNull(station.reason),
     desired,
+    publicOrigins: normalizeOrigins(station.public_origins ?? []),
     streamUrl: asString(station.stream_url),
     m3uUrl: asString(station.m3u_url),
     plsUrl: asString(station.pls_url),
-    baseUrl: asString(station.base_url) || window.location.origin,
+    baseUrl: asString(station.base_url),
     bitrate: asNumber(station.bitrate),
     mode: normalizePlaybackMode(station.mode ?? station.playback_mode),
     programPlaylistId: asStringOrNull(station.program_playlist_id),
@@ -565,6 +736,25 @@ export function normalizeNowPlaying(raw: unknown): NowPlaying {
     historyRevision: asNumber(data.history_revision),
     serverTime: asStringOrNull(data.server_time),
   };
+}
+
+export function remapPublicCoverUrl(
+  value: string | null,
+  baseUrl: string,
+  publicOrigins: PublicOrigin[],
+  targetOrigin: string,
+): string | null {
+  if (!value || !publicOrigins.some((origin) => origin.origin === targetOrigin)) return value;
+  try {
+    const url = new URL(value, baseUrl || targetOrigin);
+    const allowed = publicOrigins.some((origin) => origin.origin === url.origin);
+    const publicCover = url.pathname.startsWith('/api/public/cover/') ||
+      url.pathname.startsWith('/api/public/playlist-cover/');
+    if (!allowed || !publicCover) return value;
+    return targetOrigin + url.pathname + url.search;
+  } catch {
+    return value;
+  }
 }
 
 export const SYSTEM_PLAYLIST_ID = 'library';
@@ -1280,6 +1470,7 @@ export function normalizeAnuCheckResult(raw: unknown): AnuCheckResult {
 /* ------------------------------------------------------------------ */
 
 const LINK_LABELS: Record<string, string> = {
+  admin: 'Панель управления',
   mp3: 'Прямой MP3',
   http_mp3: 'HTTP MP3',
   player: 'Веб-плеер',
@@ -1342,6 +1533,30 @@ export function publicLinksFromStation(station: NowStation): RadioLink[] {
   return links;
 }
 
+const PUBLIC_PATHS: Record<string, string> = {
+  mp3: '/radio.mp3',
+  m3u: '/radio.m3u',
+  pls: '/radio.pls',
+  player: '/',
+  metadata: '/api/public/now-playing',
+  admin: '/admin/',
+};
+
+export function linksByOrigin(origins: PublicOrigin[], availableLinks?: RadioLink[]): RadioLinkGroup[] {
+  return origins.map((origin) => {
+    const keys = availableLinks
+      ? availableLinks.flatMap((link) => link.key === 'http_mp3' ? [] : [link.key])
+      : origin.primary ? ['mp3', 'm3u', 'pls'] : ['mp3', 'm3u', 'pls', 'player'];
+    const links = [...new Set(keys)].flatMap((key) => {
+      const path = PUBLIC_PATHS[key];
+      if (typeof path !== 'string') return [];
+      return [{ key, label: LINK_LABELS[key] ?? key, url: origin.origin + path,
+        description: null, primary: key === 'mp3' }];
+    });
+    return { origin, links };
+  });
+}
+
 function normalizeHistoryEntry(raw: unknown): HistoryEntry | null {
   if (!isObject(raw)) return null;
   const title = asString(raw.title);
@@ -1388,12 +1603,12 @@ export function normalizeSettings(raw: unknown): Settings {
 /* Публичные методы                                                    */
 /* ------------------------------------------------------------------ */
 
-async function publicNowPlaying(): Promise<NowPlaying> {
-  return normalizeNowPlaying(await request<unknown>('/api/public/now-playing'));
+async function publicNowPlaying(publicOrigin = '', signal?: AbortSignal): Promise<NowPlaying> {
+  return normalizeNowPlaying(await request<unknown>('/api/public/now-playing', { publicOrigin, signal }));
 }
 
-async function publicHistory(limit = 10): Promise<HistoryEntry[]> {
-  const raw = await request<unknown>('/api/public/history', { query: { limit } });
+async function publicHistory(limit = 10, publicOrigin = '', signal?: AbortSignal): Promise<HistoryEntry[]> {
+  const raw = await request<unknown>('/api/public/history', { query: { limit }, publicOrigin, signal });
   return pickArray(raw, 'items')
     .map(normalizeHistoryEntry)
     .filter((entry): entry is HistoryEntry => entry !== null);
@@ -2124,8 +2339,44 @@ async function servicesGet(): Promise<ServiceInfo[]> {
   return normalizeServices(await request<unknown>('/api/admin/services'));
 }
 
-async function linksGet(): Promise<RadioLink[]> {
-  return normalizeLinks(await request<unknown>('/api/admin/links'));
+async function linksGet(signal: AbortSignal): Promise<AdminLinks> {
+  const data = requireObject(await request<unknown>('/api/admin/links', { signal }), 'ссылки на трансляцию');
+  const rawGroups = requireArray(data.origins ?? [], 'ссылки по адресам');
+  const groupsData = rawGroups.map((value) => requireObject(value, 'адрес ссылок'));
+  const origins = normalizeOrigins(groupsData.map((group) => ({
+    ...group,
+    status: 'unknown',
+    checked_at: null,
+  })));
+  const groupsByOrigin = new Map(groupsData.map((group) => [asString(group.origin), group]));
+  const linkGroups: RadioLinkGroup[] = origins.map((origin) => {
+    const source = groupsByOrigin.get(origin.origin);
+    if (!source) throw contractError('группа адреса');
+    const urls = requireObject(source.urls, 'URL адреса ссылок');
+    const links = Object.entries({ stream: 'mp3', m3u: 'm3u', pls: 'pls', player: 'player', metadata: 'metadata' })
+      .map(([sourceKey, key]) => {
+        const path = PUBLIC_PATHS[key];
+        const value = urls[sourceKey];
+        if (!path || typeof value !== 'string' || value !== `${origin.origin}${path}`) {
+          throw contractError(`URL ${sourceKey} адреса ссылок`);
+        }
+        return {
+          key,
+          label: LINK_LABELS[key] ?? key,
+          url: value,
+          description: null,
+          primary: key === 'mp3',
+        };
+      });
+    return { origin, links };
+  });
+  return { links: normalizeLinks(data), origins: linkGroups };
+}
+
+async function originsGet(check: boolean, signal: AbortSignal): Promise<AdminOriginsStatus> {
+  const raw = await request<unknown>(check ? '/api/admin/settings/origins/check' : '/api/admin/settings/origins',
+    { method: check ? 'POST' : 'GET', signal });
+  return normalizeAdminOriginsStatus(raw);
 }
 
 async function adminHistory(limit = 20): Promise<HistoryEntry[]> {
@@ -2232,6 +2483,7 @@ export const api = {
     storage: storageGet,
     services: servicesGet,
     links: linksGet,
+    origins: originsGet,
     history: adminHistory,
     randomness: {
       get: randomnessGet,

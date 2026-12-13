@@ -36,6 +36,7 @@ import { api, errorMessage } from '../lib/api';
 import { StatusPill } from '../components/StatusPill';
 import { notifyDataChanged, useDataChanged } from '../lib/refresh';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
+import { DomainsCard } from './DomainsCard';
 import {
   formatBytes,
   formatCount,
@@ -427,6 +428,7 @@ export function SettingsPage() {
           )}
         </Panel>
 
+        <DomainsCard refreshToken={quantumRefresh} />
         <QuantumSettingsCard refreshToken={quantumRefresh} />
 
         <Panel className="settings-panel">

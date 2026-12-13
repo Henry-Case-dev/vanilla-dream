@@ -4,7 +4,7 @@
  * Намерение пользователя (intent) живёт само по себе: события браузера
  * (pause/ended/error/abort/emptied) не выключают прослушивание, пока
  * пользователь явно не нажал Stop. Переподключение всегда создаёт новое
- * соединение с тем же URL (cache-busting только на reconnect), повторные
+ * соединение (cache-busting только на reconnect), повторные
  * попытки идут по 1/2/4/8/15/30 с, а устаревшие ответы отбрасываются по
  * attempt id.
  */
@@ -33,6 +33,7 @@ export type AudioEvent =
   | 'timeupdate';
 
 export interface PlaybackSnapshot {
+  confirmedUrl?: string;
   intent: PlaybackIntent;
   state: PlaybackState;
   error: string | null;
@@ -53,11 +54,13 @@ export interface StationSignal {
   desired: 'playing' | 'stopped';
   status: string;
   streamUrl: string;
+  alternatives?: string[];
 }
 
 export interface PlaybackControllerOptions {
   adapter: PlaybackAdapter;
   getStation: () => StationSignal;
+  resolveSourceUrl?: (url: string) => string;
   onChange?: (snapshot: PlaybackSnapshot) => void;
   now?: () => number;
   setTimeout?: (handler: () => void, delay: number) => number;
@@ -94,6 +97,7 @@ function isNotAllowed(error: unknown): boolean {
 export class PlaybackController {
   private readonly adapter: PlaybackAdapter;
   private readonly getStation: () => StationSignal;
+  private readonly resolveSourceUrl: (url: string) => string;
   private readonly onChange: (snapshot: PlaybackSnapshot) => void;
   private readonly now: () => number;
   private readonly scheduleTimeout: (handler: () => void, delay: number) => number;
@@ -108,6 +112,9 @@ export class PlaybackController {
   private watchdogTimer: number | null = null;
   private attemptId = 0;
   private retryIndex = 0;
+  private currentUrl = '';
+  private activeSourceUrl = '';
+  private acceptSourceEvents = false;
   private lastProgressAt = 0;
   private lastCurrentTime = -1;
   private intentionalUntil = 0;
@@ -117,6 +124,7 @@ export class PlaybackController {
   constructor(options: PlaybackControllerOptions) {
     this.adapter = options.adapter;
     this.getStation = options.getStation;
+    this.resolveSourceUrl = options.resolveSourceUrl ?? ((url) => url);
     this.onChange = options.onChange ?? (() => undefined);
     this.now = options.now ?? (() => Date.now());
     this.scheduleTimeout =
@@ -235,12 +243,15 @@ export class PlaybackController {
       this.markPlaying();
       return;
     }
+    this.currentUrl = '';
     this.emit({ intent: 'wants', state: 'connecting', error: null, attempts: 0 });
     this.connect(false);
   }
 
   /** Повторная попытка после длительной ошибки. */
   reconnect(): void {
+    if (this.snapshot.state !== 'blocked') this.currentUrl = '';
+    this.clearSlow();
     this.retryIndex = 0;
     this.clearRetry();
     this.clearWatchdog();
@@ -258,6 +269,7 @@ export class PlaybackController {
   }
 
   stop(): void {
+    this.currentUrl = '';
     this.attemptId += 1;
     this.clearRetry();
     this.clearSlow();
@@ -266,7 +278,7 @@ export class PlaybackController {
     this.intentional();
     this.adapter.pause();
     this.adapter.reset();
-    this.emit({ intent: 'idle', state: 'idle', error: null, attempts: 0 });
+    this.emit({ intent: 'idle', state: 'idle', error: null, attempts: 0, confirmedUrl: undefined });
   }
 
   /** Новое состояние станции; не трогает трек/очередь/SSE. */
@@ -274,7 +286,7 @@ export class PlaybackController {
     const previous = this.lastStation;
     this.lastStation = next;
     const intent = this.snapshot.intent;
-    if (intent === 'idle') return;
+    if (intent === 'idle' || this.snapshot.state === 'blocked') return;
     if (next.desired === 'stopped') {
       this.attemptId += 1;
       this.clearRetry();
@@ -331,7 +343,10 @@ export class PlaybackController {
     this.connect(true);
   }
 
-  notify(event: AudioEvent): void {
+  notify(event: AudioEvent, sourceUrl?: string): void {
+    if (!this.started || this.snapshot.state === 'blocked' || this.snapshot.state === 'station_off' || this.retryTimer !== null) return;
+    if (sourceUrl !== undefined && (!sourceUrl || !this.acceptSourceEvents ||
+        this.resolveSourceUrl(sourceUrl) !== this.activeSourceUrl)) return;
     switch (event) {
       case 'playing':
         if (this.snapshot.intent === 'idle') {
@@ -405,12 +420,13 @@ export class PlaybackController {
     this.retryIndex = 0;
     this.lastProgressAt = this.now();
     this.lastCurrentTime = this.adapter.currentTime();
-    this.emit({ intent: 'playing', state: 'playing', error: null, attempts: 0 });
+    this.emit({ intent: 'playing', state: 'playing', error: null, attempts: 0, confirmedUrl: this.currentUrl });
   }
 
   private fail(message: string): void {
     if (this.snapshot.intent === 'idle' || this.snapshot.state === 'blocked') return;
     this.clearWatchdog();
+    this.acceptSourceEvents = false;
     this.emit({
       intent: this.snapshot.intent === 'playing' ? 'reconnecting' : this.snapshot.intent,
       state: 'reconnecting',
@@ -424,11 +440,13 @@ export class PlaybackController {
     this.clearWatchdog();
     this.attemptId += 1;
     this.emit({ intent: 'reconnecting', state: 'reconnecting', error: null });
-    this.connect(true);
+    this.connect(true, true);
   }
 
   private scheduleRetry(delay?: number): void {
     if (this.retryTimer !== null) return;
+    this.attemptId += 1;
+    this.acceptSourceEvents = false;
     if (this.snapshot.intent === 'idle' || this.snapshot.state === 'blocked') return;
     this.clearWatchdog();
     if (!this.stationAllowsPlay()) {
@@ -448,7 +466,7 @@ export class PlaybackController {
         this.scheduleSlowCheck();
         return;
       }
-      this.connect(true);
+      this.connect(true, true);
     }, wait);
   }
 
@@ -467,16 +485,22 @@ export class PlaybackController {
     }, SLOW_CHECK_MS);
   }
 
-  private connect(cacheBust: boolean): void {
+  private connect(cacheBust: boolean, rotate = false): void {
     this.clearWatchdog();
     const station = this.getStation();
     if (!station.streamUrl || station.desired !== 'playing') return;
     const id = ++this.attemptId;
     this.lastProgressAt = this.now();
     this.lastCurrentTime = -1;
+    const sources = [station.streamUrl, ...(station.alternatives ?? [])];
+    const previous = sources.indexOf(this.currentUrl);
+    const index = previous < 0 ? 0 : rotate ? (previous + 1) % sources.length : previous;
+    this.currentUrl = sources[index];
     const url = cacheBust
-      ? `${station.streamUrl}${station.streamUrl.includes('?') ? '&' : '?'}t=${this.now()}`
-      : station.streamUrl;
+      ? `${this.currentUrl}${this.currentUrl.includes('?') ? '&' : '?'}t=${this.now()}`
+      : this.currentUrl;
+    this.activeSourceUrl = this.resolveSourceUrl(url);
+    this.acceptSourceEvents = true;
     this.intentional();
     this.adapter.setSource(url);
     const attemptState = this.retryIndex > 0 || this.snapshot.intent === 'reconnecting' ? 'reconnecting' : 'connecting';
@@ -504,9 +528,11 @@ export class PlaybackController {
         this.clearWatchdog();
         if (isNotAllowed(caught)) {
           this.clearRetry();
+          this.acceptSourceEvents = false;
           this.emit({ state: 'blocked', error: BLOCKED_MESSAGE });
           return;
         }
+        this.acceptSourceEvents = false;
         const exhausted = this.retryIndex >= RETRY_DELAYS.length;
         this.emit({
           intent: this.snapshot.intent === 'playing' ? 'reconnecting' : this.snapshot.intent,

@@ -13,7 +13,7 @@ export interface Resource<T> {
  * При изменении deps запрос выполняется заново, устаревшие ответы отбрасываются.
  */
 export function useResource<T>(
-  loader: () => Promise<T>,
+  loader: (signal: AbortSignal) => Promise<T>,
   deps: unknown[] = [],
   options: { pollMs?: number } = {},
 ): Resource<T> {
@@ -24,12 +24,14 @@ export function useResource<T>(
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const requestId = useRef(0);
+  const active = useRef<AbortController | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      active.current?.abort();
     };
   }, []);
 
@@ -38,7 +40,9 @@ export function useResource<T>(
     const id = ++requestId.current;
     if (!silent) setLoading(true);
     try {
-      const result = await loaderRef.current();
+      active.current?.abort();
+      active.current = new AbortController();
+      const result = await loaderRef.current(active.current.signal);
       if (id !== requestId.current || !mounted.current) return;
       setData(result);
       setError(null);

@@ -3,6 +3,9 @@ import {
   PayloadError,
   normalizeAddTracksResult,
   normalizeLinks,
+  normalizeOrigins,
+  linksByOrigin,
+  remapPublicCoverUrl,
   normalizePassRemainder,
   normalizePlaylist,
   normalizePlaylistDetail,
@@ -316,6 +319,24 @@ describe('bulk add and ids', () => {
 });
 
 describe('links normalizer', () => {
+  it('validates the complete configured list and builds only public routes for visitors', () => {
+    const primary = { origin: 'https://one.example', primary: true };
+    const reserve = { origin: 'https://two.example', primary: false };
+    const groups = linksByOrigin(normalizeOrigins([reserve, primary]));
+    expect(groups[0].links.map((link) => link.url)).toEqual([
+      'https://one.example/radio.mp3', 'https://one.example/radio.m3u', 'https://one.example/radio.pls',
+    ]);
+    expect(groups[1].links.map((link) => link.url)).toEqual([
+      'https://two.example/radio.mp3', 'https://two.example/radio.m3u', 'https://two.example/radio.pls', 'https://two.example/',
+    ]);
+    for (const invalid of ['http://two.example', 'https://user@two.example', 'https://two.example/a',
+      'https://two.example:444', 'https://two.example?foo', 'https://two.example#x', 'https://127.0.0.1']) {
+      expect(() => normalizeOrigins([primary, { ...reserve, origin: invalid }])).toThrow(PayloadError);
+    }
+    expect(() => normalizeOrigins([reserve])).toThrow(PayloadError);
+    expect(() => normalizeOrigins([primary, reserve, reserve])).toThrow(PayloadError);
+    expect(() => normalizeOrigins([primary, { ...reserve, primary: true }])).toThrow(PayloadError);
+  });
   const linksPayload = {
     links: [
       {
@@ -346,6 +367,52 @@ describe('links normalizer', () => {
     expect(() => normalizeLinks({ world_radio: 'https://radio.example/radio.mp3' })).toThrow(
       PayloadError,
     );
+  });
+});
+
+describe('configured public origins', () => {
+  const primary = {
+    id: 'radio.example', label: 'radio.example', origin: 'https://radio.example', primary: true,
+    status: 'online', checked_at: '2026-12-13T20:00:00Z',
+    detail: { A: { status: 'online', addresses: ['192.0.2.8'] }, AAAA: { status: 'offline', addresses: [] } },
+  };
+  const reserve = {
+    id: 'reserve.example', label: 'reserve.example', origin: 'https://reserve.example', primary: false,
+    status: 'unknown', checked_at: null,
+  };
+
+  it('preserves configured reserve order and only shows the observed DNS status', () => {
+    const origins = normalizeOrigins([primary, reserve]);
+    expect(origins.map(({ origin }) => origin)).toEqual([primary.origin, reserve.origin]);
+    expect(origins[0]?.records[0]).toEqual({ name: 'A', status: 'online', addresses: ['192.0.2.8'] });
+    expect(origins[1]?.checkedAt).toBeNull();
+    expect(linksByOrigin(origins).map(({ links }) => links.map(({ url }) => url))).toEqual([
+      ['https://radio.example/radio.mp3', 'https://radio.example/radio.m3u', 'https://radio.example/radio.pls'],
+      ['https://reserve.example/radio.mp3', 'https://reserve.example/radio.m3u',
+        'https://reserve.example/radio.pls', 'https://reserve.example/'],
+    ]);
+  });
+
+  it('moves allowlisted public cover paths to the metadata origin, not arbitrary URLs', () => {
+    const configured = normalizeOrigins([primary, reserve]);
+    expect(remapPublicCoverUrl(
+      'https://radio.example/api/public/cover/t1?v=2', primary.origin, configured, reserve.origin,
+    )).toBe('https://reserve.example/api/public/cover/t1?v=2');
+    expect(remapPublicCoverUrl(
+      'https://external.example/private', primary.origin, configured, reserve.origin,
+    )).toBe('https://external.example/private');
+    expect(remapPublicCoverUrl(
+      'https://radio.example/api/admin/settings', primary.origin, configured, reserve.origin,
+    )).toBe('https://radio.example/api/admin/settings');
+  });
+
+  it.each([
+    'http://radio.example',
+    'https://radio.example/admin',
+    'https://user:secret@radio.example',
+    'https://192.0.2.8',
+  ])('rejects an unconfigured or non-origin address: %s', (origin) => {
+    expect(() => normalizeOrigins([{ ...reserve, origin, primary: true }])).toThrow(PayloadError);
   });
 });
 

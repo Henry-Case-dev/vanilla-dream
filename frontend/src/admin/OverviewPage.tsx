@@ -25,7 +25,7 @@ import { useToast } from '../components/Toasts';
 import { useLive, effectiveControl } from '../lib/live';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useResource, useTick } from '../lib/hooks';
-import { api, ApiError, errorMessage } from '../lib/api';
+import { api, ApiError, errorMessage, linksByOrigin } from '../lib/api';
 import {
   formatBytes,
   formatCount,
@@ -39,7 +39,7 @@ import {
 import { describeStationStatus } from '../lib/status';
 import { useDataChanged } from '../lib/refresh';
 import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
-import type { HistoryEntry, PassRemainderItem, QueueItem, StationStatus } from '../lib/types';
+import type { HistoryEntry, PassRemainderItem, PublicOrigin, QueueItem, StationStatus } from '../lib/types';
 
 function Metric({
   icon: Icon,
@@ -262,7 +262,7 @@ export function OverviewPage() {
 
   const queue = useResource(() => api.admin.queue.get(), [], { pollMs: 30000 });
   const runtime = useResource(() => api.admin.station.status(), [], { pollMs: 15000 });
-  const links = useResource(() => api.admin.links(), []);
+  const links = useResource(api.admin.links, []);
   const history = useResource(() => api.admin.history(8), [], { pollMs: 60000 });
   const library = useResource(() => api.admin.tracks.list({ limit: 1 }), [], { pollMs: 60000 });
   const settings = useResource(() => api.admin.settings.get(), []);
@@ -484,7 +484,13 @@ export function OverviewPage() {
     return null;
   }, [track]);
 
-  const radioLinks = links.data ?? [];
+  const radioLinks = links.data?.links ?? [];
+  const origins: PublicOrigin[] = station?.publicOrigins ?? [];
+  const adminGroups = links.data?.origins ?? [];
+  const groups = origins.length ? linksByOrigin(origins, radioLinks).map((group) => {
+    const saved = adminGroups.find(({ origin }) => origin.origin === group.origin.origin);
+    return saved ? { origin: group.origin, links: saved.links } : group;
+  }) : adminGroups;
   const queueItems = queue.data?.items ?? [];
   const hasManual = queueItems.some((item) => item.manual);
   const shuffleableQueue =
@@ -935,15 +941,14 @@ export function OverviewPage() {
               <h2 className="panel-title">
                 <Link2 size={16} aria-hidden="true" /> Ссылки на трансляцию
               </h2>
-              <p className="panel-subtitle">Основная ссылка — прямой MP3 для плееров и приложений</p>
             </div>
           </div>
           {links.loading && !links.data ? (
             <LoadingState label="Загружаем ссылки…" rows={2} />
           ) : links.error && !links.data ? (
             <ErrorState message={links.error} onRetry={() => void links.reload()} />
-          ) : radioLinks.length > 0 ? (
-            <LinkList links={radioLinks} />
+          ) : radioLinks.length > 0 || groups.length > 0 ? (
+            <LinkList links={radioLinks} groups={groups} />
           ) : (
             <EmptyState compact icon={Link2} title="Ссылки недоступны" description="Сервер ещё не сообщил адреса трансляции." />
           )}
