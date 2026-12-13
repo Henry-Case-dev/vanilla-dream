@@ -15,16 +15,23 @@ const file = name => fs.readFileSync(path.join(process.env.HOME, name));
 const calls = [], streams = [], active = new Set(), faults = new Map();
 let holdHistory, offlineEvents = false, audio = file('music/Alpha.mp3');
 
-function stream(host, res) {
+const expectedErrors = [];
+function stream(host, res, url) {
   streams.push({host, time: Date.now()});
-  if (faults.get(host) === 'error') return res.writeHead(503).end();
+  if (faults.get(host) === 'error') {
+    expectedErrors.push({url, status:503});
+    return res.writeHead(503).end();
+  }
   res.writeHead(200, {'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store'});
   res.flushHeaders();
   active.add(res);
   let offset = 0;
   const timer = setInterval(() => {
     if (faults.get(host) === 'stall' || res.writableNeedDrain) return;
-    if (faults.get(host) === 'error') return res.destroy();
+    if (faults.get(host) === 'error') {
+      expectedErrors.push({url, status:'net::ERR_INCOMPLETE_CHUNKED_ENCODING'});
+      return res.destroy();
+    }
     res.write(audio.subarray(offset, offset + 1600));
     offset = (offset + 1600 >= audio.length) ? 0 : offset + 1600;
   }, 100);
@@ -36,12 +43,20 @@ function serve(req, res) {
   if (!hosts.includes(host) || req.socket.servername !== host) return res.writeHead(421).end();
   const route = req.url.split('?')[0];
   calls.push({host, route, method: req.method, cookie: Boolean(req.headers.cookie)});
-  if (route === '/radio.mp3') return stream(host, res);
-  if (offlineEvents && route === '/api/public/events') return res.writeHead(503).end();
+  const url = origin(host) + req.url;
+  if (route === '/radio.mp3') return stream(host, res, url);
+  if (offlineEvents && route === '/api/public/events') {
+    expectedErrors.push({url, status:503});
+    return res.writeHead(503).end();
+  }
   if (route.startsWith('/api/') || ['/radio.m3u', '/radio.pls'].includes(route)) {
     // Forward original Host, Origin, cookies and response headers. Stream SSE immediately.
     const upstream = http.request({host:'127.0.0.1', port, path:req.url, method:req.method,
       headers:req.headers}, response => {
+      if ((route === '/api/auth/me' && !req.headers.cookie && response.statusCode === 401) ||
+          (route === '/api/admin/settings' && req.method === 'PUT' && !req.headers['x-csrf-token'] && response.statusCode === 403)) {
+        expectedErrors.push({url, status:response.statusCode});
+      }
       const send = () => {
         if (!res.destroyed) response.pipe(res.writeHead(response.statusCode, response.headers));
       };
@@ -121,7 +136,16 @@ async function copyAndOpen(page, row, url, preferred) {
   }
 }
 
-async function settingsLinks(admin, host, preferred) {
+async function screenshots(page, phase) {
+  for (const [width,height] of [[1920,1080],[1366,768],[390,844]]) {
+    await page.setViewportSize({width,height});
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${phase} overflow at ${width}px`);
+    if (shots) await page.screenshot({path:path.join(shots, `${phase}-${width}x${height}.png`), fullPage:true});
+  }
+  await page.setViewportSize({width:1366,height:768});
+}
+
+async function settingsLinks(admin, host, preferred, phase) {
   await admin.bringToFront();
   await admin.goto(origin(host) + '/admin/settings');
   const rows = admin.locator('.domain-row');
@@ -133,11 +157,11 @@ async function settingsLinks(admin, host, preferred) {
     await copyAndOpen(admin, row, origin(candidate), preferred);
   }
   await expect(admin).toHaveURL(origin(host) + '/admin/settings');
-  if (shots) await admin.locator('.domains-card').screenshot({path:path.join(shots, `settings-${host}-${preferred}.png`)});
+  await screenshots(admin, `${phase}-settings-${host}-${preferred}`);
   console.log('PASS settings copy and open', host, preferred);
 }
 
-async function links(page, first, preferred, admin = false) {
+async function links(page, first, preferred, phase, admin = false) {
   await page.bringToFront();
   const block = page.locator('.link-groups');
   await expect(block.locator('.link-group__origin')).toHaveText(first);
@@ -165,12 +189,7 @@ async function links(page, first, preferred, admin = false) {
       await copyAndOpen(page, row, url, preferred);
     }
   }
-  for (const [width,height] of [[1920,1080],[1366,768],[390,844]]) {
-    await page.setViewportSize({width,height});
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${first} overflow at ${width}px`);
-    if (shots) await page.screenshot({path:path.join(shots, `${admin?'admin':'public'}-${first}-${preferred}-${width}.png`), fullPage:true});
-  }
-  await page.setViewportSize({width:1366,height:768});
+  await screenshots(page, `${phase}-${admin?'admin':'public'}-${first}-${preferred}`);
   console.log('PASS copy and open MP3, downloaded PLS/M3U and player' + (admin ? ', metadata' : ''), page.url(), first, preferred);
 }
 
@@ -211,10 +230,10 @@ async function exercise(context, password) {
       return [response.status, (await response.json()).detail?.code];
     }, origin(extra));
     assert.deepEqual(denied, [403, 'csrf_failed']);
-    await settingsLinks(admin, host, primary);
+    await settingsLinks(admin, host, primary, 'initial');
     await admin.goto(base + '/admin');
-    await links(admin, host, primary, true);
-    await links(page, host, primary);
+    await links(admin, host, primary, 'initial', true);
+    await links(page, host, primary, 'initial');
     console.log('PASS playlists, cover, deep link, login, clipboard and link groups', host);
     const start = streams.length;
     await button.click();
@@ -277,9 +296,31 @@ async function exercise(context, password) {
   await expect.poll(() => active.size).toBe(1);
   await playing(page, reserve);
   assert.deepEqual(streams.slice(-2).map(s => s.host), [primary, reserve]);
-  await button.click();
-  await expect.poll(() => active.size).toBe(0);
+  // Drop the working fallback without Stop, which resets the confirmed origin.
+  const block = page.locator('.link-groups');
+  await expect(block.locator('.link-group__origin')).toHaveText(reserve);
+  const outage = streams.length;
   for (const host of hosts) faults.set(host, 'error');
+  await expect.poll(() => active.size).toBe(0);
+  await expect.poll(() => new Set(streams.slice(outage).map(s => s.host)), {timeout:25000}).toEqual(new Set(hosts));
+  await expect(page.locator('.public-hero__controls-title')).toHaveText('Переподключение…');
+  await expect(block.locator('.link-group__origin')).toHaveText(reserve);
+  await expect(block.locator('.link-group__role')).toHaveText('Резервный адрес');
+  for (const [label, host] of [['Основной адрес', primary], ['Резервные ссылки', extra]]) {
+    const detail = block.locator('details').filter({has:page.getByText(label, {exact:true})});
+    await detail.locator('summary').click();
+    await expect(detail.locator('.link-group__title')).toHaveText(host);
+  }
+  await expect(block.locator('.link-group')).toHaveCount(hosts.length);
+  for (const host of hosts) {
+    const url = origin(host) + '/radio.mp3';
+    const group = host === reserve ? block.locator('section') : block.locator('details').filter({has:page.getByText(host, {exact:true})});
+    await expect(group.getByText(url, {exact:true})).toBeVisible();
+    await expect(group.locator(`a[href="${url}"]`)).toBeVisible();
+  }
+  await screenshots(page, 'total-failure-after-fallback');
+  await page.getByRole('button', {name:'Отменить подключение'}).first().click();
+  console.log('PASS confirmed reserve and other links retained during total failure');
   const retry = streams.length;
   await button.click();
   await expect.poll(() => streams.length, {timeout:10000}).toBe(retry + 3);
@@ -336,7 +377,7 @@ async function exercise(context, password) {
       assert.equal(new URL(view.url()).hostname, view === openReserve ? reserve : primary);
       assert.equal(await view.evaluate(() => performance.timeOrigin), opened[index]);
     } finally {
-      if (shots) await view.screenshot({path:path.join(shots, `live-${['admin','primary','reserve','active-fallback'][index]}.png`), fullPage:true});
+      if (shots) await screenshots(view, `live-${['admin','primary','reserve','active-fallback'][index]}`);
     }
   }));
   await playing(page, reserve);
@@ -344,7 +385,7 @@ async function exercise(context, password) {
   await button.click();
   await expect.poll(() => active.size).toBe(0);
   for (const [index, view] of [admin, livePrimary].entries()) {
-    if (live[index].status === 'fulfilled') await links(view, extra, extra, view === admin);
+    if (live[index].status === 'fulfilled') await links(view, extra, extra, 'live-expanded', view === admin);
   }
   await openReserve.close();
   await livePrimary.close();
@@ -352,16 +393,16 @@ async function exercise(context, password) {
   for (const view of [page,admin]) {
     await view.reload();
     // The former primary hostname now behaves as a reserve entry on a fresh load.
-    await links(view, primary, extra, view === admin);
+    await links(view, primary, extra, 'reload', view === admin);
     await view.goto(origin(reserve) + (view === admin ? '/admin' : '/'));
-    await links(view, reserve, extra, view === admin);
+    await links(view, reserve, extra, 'navigation', view === admin);
     if (view === page) {
       await view.goto(origin(extra));
-      await links(view, extra, extra);
+      await links(view, extra, extra, 'navigation');
     }
   }
   console.log('PASS persisted primary and clipboard after navigation');
-  await settingsLinks(admin, reserve, extra);
+  await settingsLinks(admin, reserve, extra, 'migrated');
   const failures = live.filter(result => result.status === 'rejected');
   if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Live primary migration failed');
   console.log('PASS authenticated primary migration, live roles and persisted links');
@@ -381,9 +422,20 @@ async function run() {
     const context = await browser.newContext({permissions:['clipboard-read','clipboard-write'], viewport:{width:1366,height:768}});
     const errors = [];
     context.on('page', p => p.on('pageerror', e => errors.push(e.message)));
+    context.on('console', message => {
+      if (message.type() !== 'error') return;
+      const {url} = message.location();
+      const text = message.text();
+      const match = /^Failed to load resource: (?:the server responded with a status of (\d{3})|([\w:]+))(?: \([^)]*\))?$/.exec(text);
+      const index = match ? expectedErrors.findIndex(e => e.url === url && String(e.status) === (match[1] || match[2])) : -1;
+      if (index >= 0) expectedErrors.splice(index, 1);
+      else errors.push({url, text});
+      console.log(index >= 0 ? 'EXPECTED console error' : 'UNEXPECTED console error', url, text);
+    });
     await context.route('**/*', route => hosts.map(origin).includes(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
     await exercise(context, password.toString().trim());
+    await context.close();
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
