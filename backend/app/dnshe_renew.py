@@ -60,7 +60,7 @@ def _retry_after(value, now):
         return now + timedelta(days=1)
 
 
-def _request(policy, action, now, cursor=0):
+def _request(policy, action, clock, cursor=0, *, expiry=None):
     # HTTPSConnection has no automatic redirects, proxy discovery or write replay.
     connection = http.client.HTTPSConnection(HOST, timeout=8)
     try:
@@ -73,15 +73,17 @@ def _request(policy, action, now, cursor=0):
         elif action == "list":
             prefix, _, root = policy.domain.partition(".")
             connection.request("GET", ROUTE + f"list&search={prefix}&rootdomain={root}&cursor_id={cursor}"
-                               "&fields=id,subdomain,rootdomain,full_domain,status,expires_at,never_expires", headers=headers)
+                               "&fields=all", headers=headers)
         elif action == "renew":
+            if not _due(policy, expiry, clock()):
+                raise Failure("window")
             connection.request("POST", ROUTE + "renew", json.dumps({"subdomain_id": policy.domain_id}), headers)
         else:
             raise ValueError
         with connection.getresponse() as response:
             status = response.status
             if status == 429:
-                raise Failure("limited", _retry_after(response.getheader("Retry-After"), now))
+                raise Failure("limited", _retry_after(response.getheader("Retry-After"), clock()))
             try:
                 payload = json.loads(response.read(65536), parse_float=Decimal)
             except (ValueError, RecursionError):
@@ -117,10 +119,13 @@ def _zero(value):
         return False
 
 
-def _listed(policy, now):
+def _listed(policy, clock):
     cursor = 0
     while True:
-        page = _request(policy, "list", now, cursor)
+        page = _request(policy, "list", clock, cursor)
+        # Even a page before the matching row may contradict a free quote.
+        # Page-level amounts alone cannot establish this domain's price.
+        _check_prices(page)
         rows = page.get("subdomains")
         if not isinstance(rows, list):
             raise Failure("unverified")
@@ -138,7 +143,7 @@ def _listed(policy, now):
                     full_domain = derived
                 if full_domain != policy.domain:
                     raise Failure("domain_mismatch")
-                return {**row, "full_domain": full_domain}
+                return row
         pagination = page.get("pagination")
         if not isinstance(pagination, dict) or pagination.get("has_more") is not True:
             raise Failure("domain_mismatch")
@@ -148,27 +153,54 @@ def _listed(policy, now):
         cursor = following
 
 
-def _observe(policy, now, state):
-    domain = _request(policy, "get", now).get("subdomain")
+def _due(policy, expiry, now):
+    if not policy.valid(now):
+        raise Failure("policy")
+    remaining = expiry - now
+    if remaining <= timedelta(days=1):
+        raise Failure("state")
+    return remaining <= timedelta(days=min(90, policy.free_days))
+
+
+def _check_prices(*sources):
+    # A past zero charge is not a quote for the next renewal. A conflicting
+    # or malformed amount in any source vetoes the write.
+    quoted = False
+    for source in sources:
+        for key in ("renewal_price", "renewal_cost", "charged_amount"):
+            if key in source:
+                if not _zero(source[key]):
+                    raise Failure("paid")
+                if key != "charged_amount":
+                    quoted = True
+    return quoted
+
+
+def _observe(policy, clock, state):
+    payload = _request(policy, "get", clock)
+    domain = payload.get("subdomain")
     if (not isinstance(domain, dict) or str(domain.get("id")) != str(policy.domain_id)
             or domain.get("full_domain") != policy.domain):
         raise Failure("domain_mismatch")
-    if "never_expires" not in domain or (domain["never_expires"] in (0, "0") and "expires_at" not in domain):
-        listed = _listed(policy, now)
+    sources = [domain]
+    missing_term = "never_expires" not in domain or (domain["never_expires"] in (0, "0") and "expires_at" not in domain)
+    if missing_term:
+        listed = _listed(policy, clock)
+        sources.append(listed)
         if any(domain[k] != listed.get(k) for k in ("status", "never_expires", "expires_at") if k in domain):
             raise Failure("unverified")
-        domain = {**listed, **domain}
+        domain = listed
     permanent = domain.get("never_expires")
     if permanent not in (0, 1, "0", "1"):
         raise Failure("unverified")
     permanent = permanent in (1, "1")
     expiry = None if permanent else _date(domain.get("expires_at"), policy)
-    state.update(expires_at=to_iso(expiry), never_expires=permanent, last_success_at=to_iso(now))
+    stamp = to_iso(clock())
+    state.update(expires_at=to_iso(expiry), never_expires=permanent, last_success_at=stamp, checked_at=stamp)
     if domain.get("status") not in ("Registered", "active"):
         raise Failure("state")
-    if any(not _zero(domain[k]) for k in ("renewal_price", "renewal_cost", "charged_amount") if k in domain):
-        raise Failure("paid")
-    return expiry
+    quoted = _check_prices(payload, *sources)
+    return expiry, domain, missing_term, quoted
 
 
 def _save(path, state):
@@ -193,8 +225,8 @@ def _reconcile(state, expiry):
     state.update(action="renewed", charged_amount=0, renewed_until=to_iso(expiry))
 
 
-def _check(path, policy, now, state):
-    expiry = _observe(policy, now, state)
+def _check(path, policy, clock, state):
+    expiry, domain, used_list, quoted = _observe(policy, clock, state)
     if state.get("pending"):
         return _reconcile(state, expiry)
     if expiry is None:
@@ -202,26 +234,28 @@ def _check(path, policy, now, state):
         return
     # Only normal, unexpired renewals are documented as free. Require a
     # deployment-confirmed account window and policy expiry, never redemption.
-    if not policy.valid(now):
-        raise Failure("policy")
     # A price rejection invalidates the previous free-policy confirmation.
-    if state.get("paid_policy_until") == to_iso(policy.verified_until):
+    if policy.verified_until and state.get("paid_policy_until") == to_iso(policy.verified_until):
         raise Failure("paid")
     if state.get("renewed_until") and expiry < parse_iso(state["renewed_until"]):
         raise Failure("ambiguous")
-    remaining = expiry - now
-    if remaining <= timedelta(days=1):
-        raise Failure("state")
-    if remaining > timedelta(days=min(90, policy.free_days)):
+    if not _due(policy, expiry, clock()):
         state["action"] = "not_due"
         return
+    if not used_list:
+        listed = _listed(policy, clock)
+        if any(domain[k] != listed.get(k) for k in ("status", "never_expires", "expires_at")):
+            raise Failure("unverified")
+        quoted = _check_prices(listed) or quoted
+    if not quoted:
+        raise Failure("policy")
     state.update(action="renew_requested", pending={"previous": to_iso(expiry)}, auto_renew=None,
                  charged_amount=None)
     _save(path, state)
     try:
-        response = _request(policy, "renew", now)
+        response = _request(policy, "renew", clock, expiry=expiry)
     except Failure as exc:
-        if exc.code in ("limited", "window", "credentials", "paid", "domain_mismatch", "state"):
+        if exc.code in ("limited", "window", "credentials", "paid", "domain_mismatch", "state", "policy"):
             state.pop("pending")
             raise
         # A write may have completed even when its response was lost.
@@ -239,10 +273,11 @@ def _check(path, policy, now, state):
                 if before == expiry and after > before and response.get("status") in ("active", "Registered"):
                     state["pending"]["confirmed_expiry"] = to_iso(after)
         _save(path, state)
-    _reconcile(state, _observe(policy, now, state))
+    expiry, *_ = _observe(policy, clock, state)
+    _reconcile(state, expiry)
 
 
-def run(path, policy, now, timer_active):
+def run(path, policy, clock, timer_active):
     """One read/decision cycle. The durable pending marker precedes every POST."""
     if policy.domain_id <= 0 or normalize_origin("https://" + policy.domain) != "https://" + policy.domain:
         raise ValueError("Invalid DNSHE registration")
@@ -255,20 +290,22 @@ def run(path, policy, now, timer_active):
         if (not isinstance(state, dict) or state.get("version") != 1 or state.get("domain") != policy.domain
                 or state.get("domain_id") != policy.domain_id):
             raise ValueError("Unexpected registration state")
+        now = clock()
         retry_at = parse_iso(state.get("retry_at")) if isinstance(state.get("retry_at"), str) else None
         if retry_at is not None and retry_at > now:
             return state
         state.update(checked_at=to_iso(now), error_code=None, retry_at=None, auto_renew=None,
                      policy_until=to_iso(policy.verified_until))
         try:
-            _check(path, policy, now, state)
+            _check(path, policy, clock, state)
         except Failure as exc:
+            now = clock()
             if exc.code == "paid":
                 state["paid_policy_until"] = to_iso(policy.verified_until)
             state.update(error_code=exc.code, retry_at=to_iso(max(exc.retry or now, now + timedelta(hours=1))))
         else:
             if not state["never_expires"]:
-                state["auto_renew"] = timer_active if policy.valid(now) else None
+                state["auto_renew"] = timer_active if policy.valid(clock()) else None
         _save(path, state)
         return state
 
@@ -282,7 +319,7 @@ def main():
         path = Path(env.get("VD_DNS_REGISTRATION_FILE", "/var/lib/vanilla-dream-dns/registration.json"))
         active = subprocess.run(["systemctl", "is-active", "--quiet", TIMER], timeout=3,
                                 capture_output=True, check=False).returncode == 0
-        state = run(path, policy, utcnow(), active)
+        state = run(path, policy, utcnow, active)
     except (OSError, ValueError, TypeError, KeyError, ZoneInfoNotFoundError, subprocess.TimeoutExpired):
         print("Проверьте настройки и доступ службы продления DNSHE.", file=sys.stderr)
         return 1

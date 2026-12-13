@@ -140,7 +140,9 @@ def test_topology_keeps_healthy_provider_when_peer_ns_times_out(settings, monkey
     result = dns_status._safe_topology(result, settings, clock.now())
     assert result["delegation"]["ds_present"] is None
     assert result["hidden_primary"]["status"] == "online"
-    assert [provider["status"] for provider in result["providers"]] == ["synchronized", "offline"]
+    assert result['delegation']['status'] == 'unknown'
+    assert [provider["status"] for provider in result["providers"]] == ["partial", "offline"]
+    assert result['providers'][0]['servers'][0]['status'] == 'online'
     assert result["providers"][1]["delegated"] is True
     assert result["providers"][0]["servers"][0]["last_success_at"] == to_iso(clock.now())
 
@@ -273,7 +275,7 @@ def test_dns_collect_fake_topology_preserves_provider_contract(settings, tmp_pat
     async def fake_origin(origin, configured, semaphore):
         return {"status": "online", "detail": {"https": {"http_status": 200}}}
 
-    async def fake_topology(configured, now, semaphore):
+    async def fake_topology(configured, now, semaphore, *, observations):
         stamp = now.isoformat()
         return {
             "hidden_primary": {"status": "unknown", "serial": None, "checked_at": stamp},
@@ -330,7 +332,7 @@ def test_provider_synchronization_requires_complete_delegation_and_primary_seria
         "profile": profile, "checked_at": stamp,
         "origins": {},
         "hidden_primary": {"status": "unknown", "serial": None, "checked_at": stamp},
-        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example", "ns2.secondary.example"], "ds_present": False, "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "ds_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example", "ns2.secondary.example"], "ds_present": False, "checked_at": stamp},
         "providers": providers,
     }))
     result = dns_status.snapshot(settings, entries, clock.now())
@@ -431,7 +433,7 @@ def test_two_healthy_providers_keep_ready_when_third_is_down(settings, clock):
     path.write_text(json.dumps({
         "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
         "hidden_primary": {"status": "online", "serial": "22", "checked_at": stamp},
-        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": names, "ds_present": False, "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "ds_consensus": True, "status": "synchronized", "ns": names, "ds_present": False, "checked_at": stamp},
         "providers": [
             {"name": "Provider 1", "servers": [{"name": names[0], "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}]},
             {"name": "Provider 2", "servers": [{"name": names[1], "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}]},
@@ -458,7 +460,7 @@ def test_pending_provider_is_not_part_of_required_delegation(settings, clock):
     path.write_text(json.dumps({
         "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
         "hidden_primary": {"status": "online", "serial": "22", "checked_at": stamp},
-        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example"], "ds_present": False, "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "ds_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example"], "ds_present": False, "checked_at": stamp},
         "providers": [{"name": "Ready provider", "servers": [
             {"name": "ns1.secondary.example", "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}
         ]}],
@@ -489,16 +491,19 @@ def test_stale_dns_snapshot_does_not_report_online(settings, clock):
     assert result["delegation"]["status"] == "unknown"
 
 
-def test_collect_independent_authorities_and_history(settings, clock, monkeypatch):
+def test_collect_independent_authorities_and_history(env, admin, clock, monkeypatch):
     from dataclasses import replace
 
+    settings = env.settings
     servers = dict(zip(('one.example', 'two.example', 'three.example'), ('1.1.1.1', '8.8.8.8', '9.9.9.9')))
     settings = replace(settings, dns_domain='radio.example.test', dns_ipv4='8.8.4.4',
-                       dns_parent_servers=('1.0.0.1',), dns_primary_address='127.0.0.1',
+                       dns_parent_servers=('1.0.0.1', '8.8.4.4'), dns_primary_address='127.0.0.1',
                        dns_providers=tuple({'name': name, 'servers': [{'name': name, 'address': ip}]}
                                            for name, ip in servers.items()))
     down = set()
     extra = []
+    ds = {ip: [] for ip in settings.dns_parent_servers}
+    monkeypatch.setattr(env.app.state, 'settings', settings)
 
     def query(zone, kind, address, recursive):
         assert not recursive
@@ -511,7 +516,12 @@ def test_collect_independent_authorities_and_history(settings, clock, monkeypatc
             answer['aa'] = not referral
             answer['authority' if referral else 'answers'] = [dict(question, data=name) for name in servers]
         elif kind == 'DS':
-            answer['authority'] = [dict(question, name='example.test', type='SOA', serial=7)]
+            if ds[address] is None:
+                raise TimeoutError
+            if ds[address]:
+                answer['answers'] = [dict(question, data=data) for data in ds[address]]
+            else:
+                answer['authority'] = [dict(question, name='example.test', type='SOA', serial=7)]
         elif kind == 'SOA':
             answer['answers'] = [dict(question, serial=12)]
         elif kind == 'A':
@@ -528,10 +538,17 @@ def test_collect_independent_authorities_and_history(settings, clock, monkeypatc
     monkeypatch.setattr(dns_probes, '_zone_valid', lambda *_: True)
     monkeypatch.setattr(dns_probes, '_unit_active', lambda *_: True)
 
+    start = clock.now()
     def observe(minutes):
-        now = clock.now() + timedelta(minutes=minutes)
-        asyncio.run(dns_status.collect(settings, now))
-        return dns_status.snapshot(settings, [], now)
+        clock.set(start + timedelta(minutes=minutes))
+        url = '/api/admin/settings/origins'
+        response = env.client.post(url + '/check')
+        assert response.status_code == 200
+        snapshot = dns_status.snapshot(settings, [], clock.now())
+        cached = env.client.get(url).json()
+        for key in ('delegation', 'providers', 'hidden_primary'):
+            assert response.json()[key] == cached[key] == snapshot[key]
+        return snapshot
 
     first = observe(0)
     assert first['delegation']['ds_present'] is False
@@ -539,7 +556,7 @@ def test_collect_independent_authorities_and_history(settings, clock, monkeypatc
     down.add('9.9.9.9')
     second = observe(2)['providers']
     assert [p['status'] for p in second] == ['synchronized', 'synchronized', 'offline']
-    assert second[2]['servers'][0]['last_success_at'] == to_iso(clock.now())
+    assert second[2]['servers'][0]['last_success_at'] == to_iso(start)
     down.clear()
     extra.append('192.0.2.10')
     assert observe(4)['providers'][1]['status'] == 'partial'
@@ -553,6 +570,53 @@ def test_collect_independent_authorities_and_history(settings, clock, monkeypatc
     assert all(p['status'] == 'unknown' and p['servers'][0]['status'] == 'online' for p in copies)
     monkeypatch.setattr(dns_probes, '_unit_active', lambda *_: False)
     assert observe(8)['hidden_primary']['status'] == 'offline'
+    down.clear()
+    monkeypatch.setattr(dns_probes, '_unit_active', lambda *_: True)
+    a = dict(key_tag=42, algorithm=8, digest_type=2, digest='ab' * 32)
+    b = dict(a, key_tag=43)
+    left, right = settings.dns_parent_servers
+    ds[left], ds[right] = [a, b], [b, dict(a, digest='AB' * 32)]
+    matching = observe(10)
+    assert matching['delegation']['ds_present'] is True
+    assert matching['delegation']['status'] == 'synchronized'
+    for minute, records in enumerate(([a], [a, dict(b, algorithm=13)], [a, dict(b, digest='cd'*32)],
+                                      [a, dict(b, digest_type=3)], [], None, [a, dict(b, digest='')]), 11):
+        ds[right] = records
+        result = observe(minute)
+        assert result['delegation']['status'] != 'synchronized'
+        assert result['delegation']['ds_present'] is None
+        assert all(p['status'] != 'synchronized' for p in result['providers'])
+
+    ds[right] = [a, b]
+    original = dns_probes._query
+    stalled = {'9.9.9.9'}
+    async def stall(zone, kind, server, semaphore, recursive=False):
+        if server in stalled:
+            await asyncio.Event().wait()
+        return await original(zone, kind, server, semaphore, recursive)
+
+    monkeypatch.setattr(dns_probes, '_query', stall)
+    monkeypatch.setattr(dns_status, 'CHECK_TIMEOUT', 0.25)
+    latest = observe(18)['providers']
+    assert [p['status'] for p in latest] == ['synchronized', 'synchronized', 'unknown']
+    assert latest[0]['servers'][0]['last_success_at'] == to_iso(clock.now())
+    pending = latest[2]['servers'][0]
+    assert pending['reason'] == 'check_timeout' and pending['serial'] is None
+    assert pending['last_success_at'] == to_iso(start + timedelta(minutes=17))
+    clock.advance(901)
+    stale = env.client.get('/api/admin/settings/origins').json()
+    assert stale['delegation']['status'] == 'unknown'
+    assert all(p['status'] == 'unknown' for p in stale['providers'])
+    assert stale['providers'][0]['servers'][0]['last_success_at'] == to_iso(start + timedelta(minutes=18))
+    stalled.clear()
+    stalled.add(right)
+    incomplete = observe(35)
+    assert incomplete['delegation']['status'] == 'unknown'
+    assert incomplete['delegation']['ns'] == sorted(servers)
+    assert all(p['status'] == 'partial' and p['servers'][0]['status'] == 'online'
+               for p in incomplete['providers'])
+    stalled.clear()
+    assert all(p['status'] == 'synchronized' for p in observe(36)['providers'])
 
 
 def test_https_stopped_station_and_short_stream(monkeypatch):

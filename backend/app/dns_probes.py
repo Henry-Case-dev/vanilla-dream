@@ -359,16 +359,29 @@ def _parent_ns(response: dict, zone: str) -> set[str] | None:
     return targets or None
 
 
-def _parent_ds(response: dict, zone: str) -> bool | None:
+def _parent_ds(response: dict, zone: str) -> frozenset | None:
     if not _validate_response(response, zone, "DS", authoritative=True):
         return None
     records = _owner_rrs(response, "answers", zone, "DS")
     if records:
-        return True
+        values = set()
+        for record in records:
+            data = record.get('data')
+            if not isinstance(data, dict):
+                return None
+            tag, algorithm, kind, digest = (data.get(k) for k in ('key_tag', 'algorithm', 'digest_type', 'digest'))
+            if (type(tag) is not int or not 0 <= tag <= 65535
+                    or type(algorithm) is not int or not 1 <= algorithm <= 255
+                    or type(kind) is not int or not isinstance(digest, str)
+                    or len(digest) != {1: 40, 2: 64, 3: 64, 4: 96}.get(kind)
+                    or not re.fullmatch('[0-9a-fA-F]+', digest)):
+                return None
+            values.add((tag, algorithm, kind, digest.lower()))
+        return frozenset(values)
     # An authoritative NODATA/negative answer establishes no DS. A referral
     # or SERVFAIL cannot be reported as DS absence.
-    if _owner_rrs(response, "authority", zone.partition(".")[2], "SOA"):
-        return False
+    if not response.get('answers') and _owner_rrs(response, "authority", zone.partition(".")[2], "SOA"):
+        return frozenset()
     return None
 
 
@@ -512,9 +525,10 @@ async def _direct_server(zone: str, server: dict, expected_serial: int | None,
             "reason": reason}
 
 
-async def topology(settings, now, semaphore):
+async def topology(settings, now, semaphore, *, observations=None):
     """Observe each origin/provider independently; pending providers are excluded."""
-    result = {"hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+    result = observations if observations is not None else {
+              "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
               "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
               "providers": []}
     zone = settings.dns_domain
@@ -566,37 +580,45 @@ async def topology(settings, now, semaphore):
         except (OSError, ValueError, asyncio.TimeoutError):
             return None
 
-    parents = await asyncio.gather(*(
-        asyncio.gather(parent_query(server, "NS", _parent_ns), parent_query(server, "DS", _parent_ds))
-        for server in settings.dns_parent_servers
-    ))
-    parent_responses = [names for names, _ in parents if names]
-    if parents:
+    parents = {server: {'NS': None, 'DS': None} for server in settings.dns_parent_servers}
+
+    async def observe_parent(server, kind, extract):
+        parents[server][kind] = await parent_query(server, kind, extract)
+        parent_responses = [p['NS'] for p in parents.values() if p['NS']]
         ns_sets = {frozenset(names) for names in parent_responses}
         ns_names = set().union(*parent_responses)
-        ds_values = {ds for _, ds in parents}
-        ds_present = next(iter(ds_values)) if len(ds_values) == 1 and None not in ds_values else None
+        ds_values = {p['DS'] for p in parents.values()}
+        ds_consensus = len(ds_values) == 1 and None not in ds_values
+        ds_present = bool(next(iter(ds_values))) if ds_consensus else None
         parent_complete = (
-            bool(settings.dns_parent_servers)
-            and len(parent_responses) == len(settings.dns_parent_servers)
+            len(parent_responses) == len(parents)
             and len(ns_sets) == 1
         )
         result["delegation"] = {
             "ns": sorted(ns_names), "ds_present": ds_present, "checked_at": stamp,
             "parent_consensus": parent_complete,
-            "disagreement": len(ns_sets) > 1,
+            "ds_consensus": ds_consensus,
+            "disagreement": len(ns_sets) > 1 or len(ds_values - {None}) > 1,
         }
 
     # Readiness and history are computed once by dns_status from these facts.
-    async def observe_provider(provider):
-        servers = await asyncio.gather(*(
-            _direct_server(zone, server, int(serial) if serial is not None else None,
-                           expected_ns, semaphore, settings.dns_ipv4 or None, now)
-            for server in provider["servers"]
-        ))
-        return {"name": provider["name"], "servers": servers}
+    # Publish each completed server to the pass-local buffer before waiting
+    # for siblings. Cancellation leaves unfinished slots explicitly unknown.
+    async def observe_server(server, slot):
+        slot.update(await _direct_server(zone, server, int(serial) if serial is not None else None,
+                                         expected_ns, semaphore, settings.dns_ipv4 or None, now))
 
-    result["providers"] = await asyncio.gather(*(observe_provider(p) for p in active_providers))
+    result['providers'] = []
+    jobs = [observe_parent(server, kind, extract) for server in parents
+            for kind, extract in (("NS", _parent_ns), ("DS", _parent_ds))]
+    for provider in active_providers:
+        slots = []
+        result['providers'].append({'name': provider['name'], 'servers': slots})
+        for server in provider['servers']:
+            slot = {'name': server['name'], 'status': 'unknown', 'checked_at': stamp, 'reason': 'check_timeout'}
+            slots.append(slot)
+            jobs.append(observe_server(server, slot))
+    await asyncio.gather(*jobs)
     return result
 
 

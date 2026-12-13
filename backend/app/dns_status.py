@@ -116,9 +116,12 @@ def _safe_topology(data, settings, now) -> dict:
     # every configured parent observer returned the same exact-owner RRset;
     # it does not mean that RRset contains every configured secondary.
     parent_consensus = raw_delegation.get("parent_consensus") is True
-    if delegation_stamp and raw_delegation.get("disagreement") is True:
+    ds_known = (raw_delegation.get('ds_consensus') is True
+                and isinstance(raw_delegation.get('ds_present'), bool))
+    disagreement = raw_delegation.get("disagreement") is True
+    if delegation_stamp and disagreement:
         delegation_status = "partial"
-    elif not delegation_stamp or not parent_consensus:
+    elif not delegation_stamp or not parent_consensus or not ds_known:
         delegation_status = "unknown"
     elif not ns:
         delegation_status = "offline"
@@ -133,7 +136,7 @@ def _safe_topology(data, settings, now) -> dict:
     fallback["delegation"] = {
         "status": delegation_status if delegation_stamp else "unknown",
         "ns": ns if delegation_stamp else [],
-        "ds_present": raw_delegation.get("ds_present") if delegation_stamp and isinstance(raw_delegation.get("ds_present"), bool) else None,
+        "ds_present": raw_delegation.get("ds_present") if delegation_stamp and ds_known else None,
         "checked_at": delegation_stamp,
     }
 
@@ -191,7 +194,7 @@ def _safe_topology(data, settings, now) -> dict:
             status = "partial" if overlap else "unknown"
         elif states == {"lagging"}:
             status = "lagging"
-        elif states == {"online"} and all(
+        elif ds_known and not disagreement and states == {"online"} and all(
             s["serial"] == primary_serial and not s["reason"] for s in safe_servers
         ):
             status = "synchronized"
@@ -337,8 +340,9 @@ async def collect(settings, now) -> None:
             origin: asyncio.create_task(_check_origin(origin, settings, semaphore))
             for origin in origins
         }
+        topology = _empty_topology(settings)
         jobs["_topology"] = asyncio.create_task(
-            dns_probes.topology(settings, now, semaphore)
+            dns_probes.topology(settings, now, semaphore, observations=topology)
         )
         try:
             await asyncio.wait(jobs.values(), timeout=CHECK_TIMEOUT)
@@ -348,30 +352,21 @@ async def collect(settings, now) -> None:
                     task.cancel()
             await asyncio.gather(*jobs.values(), return_exceptions=True)
         results = {}
-        topology = _empty_topology(settings)
         for key, task in jobs.items():
+            if key == '_topology':
+                if not task.cancelled() and task.exception() is None:
+                    topology = task.result()
+                continue
             if task.cancelled():
-                result = (
-                    _empty_topology(settings)
-                    if key == "_topology"
-                    else {"status": "unknown", "detail": {"reason": "check_timeout"}}
-                )
+                result = {"status": "unknown", "detail": {"reason": "check_timeout"}}
             else:
                 try:
                     result = task.result()
                 except Exception:  # noqa: BLE001 - never advertise a failed probe as healthy.
-                    result = (
-                        _empty_topology(settings)
-                        if key == "_topology"
-                        else {"status": "unknown", "detail": {"reason": "check_failed"}}
-                    )
-            if key == "_topology":
-                if not task.cancelled():
-                    topology = result
-            else:
-                old = previous.get("origins", {}).get(key, {})
-                last = to_iso(now) if result["status"] == "online" else _historical_timestamp(old.get("last_success_at"), now)
-                results[key] = {**result, "checked_at": to_iso(now), "last_success_at": last}
+                    result = {"status": "unknown", "detail": {"reason": "check_failed"}}
+            old = previous.get("origins", {}).get(key, {})
+            last = to_iso(now) if result["status"] == "online" else _historical_timestamp(old.get("last_success_at"), now)
+            results[key] = {**result, "checked_at": to_iso(now), "last_success_at": last}
         # Preserve history only. Never reuse a previous success as a fresh probe.
         previous_providers = {item["name"]: item for item in _safe_topology(previous, settings, now)["providers"]}
         for provider in topology.get("providers", []):

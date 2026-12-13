@@ -21,13 +21,17 @@ def registrar(tmp_path, monkeypatch):
         path = tmp_path / 'registration.json'
         calls = []
         domain = dict(id=42, full_domain=POLICY.domain, status='active', never_expires=0,
-                      expires_at='2027-03-02 00:00:00')
+                      expires_at='2027-03-02 00:00:00', renewal_price='0.00')
         http_status = 200
         write_status = 200
         charge = '0.00'
         lost = False
         paginated = False
         listed = None
+        elapsed = timedelta()
+        response_delay = timedelta()
+        get_fields = {}
+        list_fields = {}
 
         def request(self, method, url, body=None, headers=None):
             assert headers['X-API-Key'] and headers['X-API-Secret']
@@ -49,17 +53,20 @@ def registrar(tmp_path, monkeypatch):
                                  previous_expires_at=previous, new_expires_at=self.domain['expires_at'],
                                  charged_amount=self.charge)
             elif '&action=list&' in url:
-                more = 'cursor_id=0&' in url
+                more = self.paginated and 'cursor_id=0&' in url
                 self.data = dict(success=True, subdomains=[] if more else [self.listed or self.domain],
                                  pagination=dict(has_more=more, next_cursor_id=14))
+                self.data.update(self.list_fields)
             else:
                 assert url.endswith('&action=get&subdomain_id=42')
                 fields = self.domain.copy()
                 if self.paginated:
                     fields.pop('expires_at')
                 self.data = dict(success=True, subdomain=fields, message='private upstream message')
+                self.data.update(self.get_fields)
 
         def getresponse(self):
+            self.elapsed += self.response_delay
             if self.lost and self.calls[-1] == 'POST':
                 raise TimeoutError
             self.status = self.write_status if self.calls[-1] == 'POST' else self.http_status
@@ -82,7 +89,7 @@ def registrar(tmp_path, monkeypatch):
             pass
 
         def run(self, now=NOW, policy=POLICY):
-            return worker.run(self.path, policy, now, True)
+            return worker.run(self.path, policy, lambda: now + self.elapsed, True)
 
     fake = Transport()
     monkeypatch.setenv('DNSHE_API_KEY', 'synthetic')
@@ -124,6 +131,19 @@ def test_no_verified_window_no_write(registrar):
     assert registrar.calls == ['GET']
 
 
+def test_missing_policy_keeps_registration_visible_in_admin(registrar, env, admin, clock, monkeypatch):
+    monkeypatch.setattr(env.app.state, 'settings', replace(env.settings, dns_domain=POLICY.domain,
+                                                         dns_registration_file=registrar.path))
+    assert registrar.run(clock.now(), replace(POLICY, verified_until=None))['error_code'] == 'policy'
+    response = env.client.get('/api/admin/settings/origins')
+    assert response.status_code == 200
+    registration = response.json()['registration']
+    assert registration['auto_renew'] is None
+    assert registration['error'] == 'Условия бесплатного продления не подтверждены.'
+    assert registration['expires_at'] == '2027-03-02T00:00:00.000Z'
+    assert registrar.calls == ['GET']
+
+
 def test_list_identity_requires_consistent_fields(registrar):
     registrar.paginated = True
     registrar.listed = dict(registrar.domain, subdomain='other', rootdomain='example.test')
@@ -139,9 +159,9 @@ def test_unconfirmed_cost_never_replays(registrar, lost, charge, code):
     registrar.lost, registrar.charge = lost, charge
     state = registrar.run()
     assert state['error_code'] == code and state['expires_at'].startswith('2028-03-02')
-    assert registrar.calls == ['GET', 'POST', 'GET']
+    assert registrar.calls == ['GET', 'GET', 'POST', 'GET']
     assert registrar.run(NOW + timedelta(days=1))['error_code'] == code
-    assert registrar.calls == ['GET', 'POST', 'GET', 'GET']
+    assert registrar.calls == ['GET', 'GET', 'POST', 'GET', 'GET']
 
 
 def test_retry_after_survives_restart(registrar):
@@ -162,8 +182,58 @@ def test_renewal_refusal_preserves_term_and_reason(registrar, status, reason):
     assert dto['expires_at'] == '2027-03-02T00:00:00.000Z'
     assert dto['auto_renew'] is None and dto['error'] and 'private' not in dto['error']
     registrar.run(NOW + timedelta(minutes=30))
-    assert registrar.calls == ['GET', 'POST']
+    assert registrar.calls == ['GET', 'GET', 'POST']
     if status == 402:
         registrar.write_status = 200
         assert registrar.run(NOW + timedelta(days=1))['error_code'] == 'paid'
-        assert registrar.calls == ['GET', 'POST', 'GET']
+        assert registrar.calls == ['GET', 'GET', 'POST', 'GET']
+
+
+@pytest.mark.parametrize('source', ['domain', 'listed', 'get_fields', 'list_fields'])
+@pytest.mark.parametrize('field', ['renewal_price', 'renewal_cost', 'charged_amount'])
+def test_cost_conflicts_in_each_response_block_post(registrar, source, field):
+    registrar.paginated = True
+    registrar.domain[field] = 0
+    registrar.listed = registrar.domain.copy()
+    getattr(registrar, source)[field] = '0.01'
+    assert registrar.run()['error_code'] == 'paid'
+    assert 'POST' not in registrar.calls
+
+
+def test_complete_get_does_not_hide_list_cost(registrar):
+    registrar.listed = dict(registrar.domain, renewal_price='unknown')
+    assert registrar.run()['error_code']
+    assert registrar.calls == ['GET', 'GET']
+
+
+def test_no_quote_despite_previous_zero_charge(registrar):
+    registrar.domain.pop('renewal_price')
+    registrar.domain['charged_amount'] = 0
+    assert registrar.run()['error_code'] == 'policy'
+    assert registrar.calls == ['GET', 'GET']
+
+
+@pytest.mark.parametrize('reason', ['state', 'policy', 'window'])
+def test_revalidate_after_pending_saved(registrar, monkeypatch, reason):
+    save = worker._save
+    def delayed(path, state):
+        save(path, state)
+        if state.get('pending'):
+            registrar.elapsed = timedelta(seconds=-1 if reason == 'window' else 2)
+
+    monkeypatch.setattr(worker, '_save', delayed)
+    if reason == 'state':
+        registrar.domain['expires_at'] = '2027-01-02 00:00:02'
+    policy = replace(POLICY, verified_until=NOW + timedelta(seconds=2)) if reason == 'policy' else POLICY
+    result = registrar.run(policy=policy)
+    assert result['error_code'] == reason and 'pending' not in result
+    assert registrar.calls == ['GET', 'GET']
+
+
+def test_retry_after_starts_at_receipt(registrar):
+    registrar.response_delay = timedelta(seconds=5)
+    registrar.write_status = 429
+    assert registrar.run()['retry_at'] == '2027-01-03T00:00:15.000Z'
+    registrar.elapsed = timedelta()
+    registrar.run(NOW + timedelta(days=2, seconds=14))
+    assert registrar.calls == ['GET', 'GET', 'POST']
