@@ -129,6 +129,12 @@ async function exercise(context, password) {
     await admin.getByRole('button', {name:'Войти'}).click();
     await expect(admin).toHaveURL(base + '/admin/library');
     assert((await context.cookies(base)).some(c => c.domain === host && c.secure && c.httpOnly));
+    const denied = await admin.evaluate(async candidate => {
+      const response = await fetch('/api/admin/settings', {method:'PUT',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({public_base_url:candidate})});
+      return [response.status, (await response.json()).detail?.code];
+    }, origin(extra));
+    assert.deepEqual(denied, [403, 'csrf_failed']);
     await admin.goto(base + '/admin');
     await links(admin, host, primary, true);
     await links(page, host, primary);
@@ -142,8 +148,23 @@ async function exercise(context, password) {
   }
   console.log('PASS normal MP3 playback from each page origin');
 
+  // Isolate a browser policy refusal. All other paths use native play().
+  const beforeBlocked = streams.length;
+  await page.locator('audio[data-local-audio]').evaluate(a => {
+    a.play = () => Promise.reject(new DOMException('Policy refusal', 'NotAllowedError'));
+  });
+  await button.click();
+  await expect(page.locator('.public-hero__controls-title')).toContainText('Нажмите Play');
+  await delay(2200);
+  assert(streams.slice(beforeBlocked).every(s => s.host === primary));
+  assert(streams.length <= beforeBlocked + 1);
+  await expect(page.locator('.link-group__origin')).toHaveText(primary);
+  await expect(page.locator('audio[data-local-audio]')).toHaveJSProperty('paused', true);
+  console.log('PASS simulated autoplay refusal stays local');
+
   holdHistory = [];
   await page.reload();
+  await expect.poll(() => active.size).toBe(0);
   await expect.poll(() => holdHistory.length).toBeGreaterThan(0);
   await page.getByRole('slider').press('ArrowLeft');
   const volume = await page.locator('audio[data-local-audio]').evaluate(a => a.volume);
