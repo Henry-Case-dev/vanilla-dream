@@ -124,9 +124,21 @@ function copyFor(status: StationStatus, reason: string | null): ReasonCopy {
   }
 }
 
+// На странице слушателя нет управления вещанием, даже если открыт сеанс администратора.
+const LISTENER_DETAILS: Record<StationStatus, string> = {
+  off: 'Когда вещание возобновится, кнопка «Слушать эфир» станет доступна.',
+  starting: 'Станция готовится к вещанию.',
+  reconnecting: 'Соединение с потоком восстанавливается.',
+  no_music: 'Сейчас музыка не играет.',
+  error: 'Сейчас послушать эфир не получится. Попробуйте позже.',
+  on_air: 'Станция вещает.',
+  unknown: 'Пока нет данных об эфире.',
+};
+
 export function describeStationStatus(
   status: StationStatus | null | undefined,
   reason?: string | null,
+  surface: 'admin' | 'public' = 'admin',
 ): StatusPresentation {
   const normalizedStatus: StationStatus = status ?? 'unknown';
   const normalizedReason = reason && reason.trim() ? reason : null;
@@ -142,7 +154,7 @@ export function describeStationStatus(
   return {
     label: copy.label,
     shortLabel: copy.shortLabel,
-    detail: copy.detail,
+    detail: surface === 'public' ? LISTENER_DETAILS[normalizedStatus] : copy.detail,
     tone,
     isLive: normalizedStatus === 'on_air',
     isProblem: normalizedStatus === 'error' || normalizedStatus === 'no_music',

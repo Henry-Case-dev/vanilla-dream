@@ -30,7 +30,7 @@ export function PublicPlayerPage() {
   // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
   // только что выбранный/ожидающий источник, пока старый трек доигрывает.
   const sourceName = effectiveSourceName(now?.source);
-  const statusView = describeStationStatus(station?.status, station?.reason);
+  const statusView = describeStationStatus(station?.status, station?.reason, 'public');
 
   const links = useMemo(() => {
     if (!station) return [];
@@ -66,7 +66,7 @@ export function PublicPlayerPage() {
                   ? 'Слушаете эфир'
                   : audio.canPlay
                     ? 'Слушать эфир'
-                    : audio.unavailableReason ?? 'Прослушивание недоступно';
+                    : 'Прослушивание недоступно';
 
   const localClick = () => {
     if (localBusy) {
@@ -128,7 +128,7 @@ export function PublicPlayerPage() {
       <header className="public__top">
         <Logo />
         <div className="public__top-right">
-          {station && <StatusPill status={station.status} reason={station.reason} />}
+          {station && <StatusPill surface="public" status={station.status} reason={station.reason} />}
         </div>
       </header>
 
@@ -220,12 +220,8 @@ export function PublicPlayerPage() {
             {audio.state === 'reconnecting' && !audio.error && (
               <p className="public-hero__hint">Переподключаемся к потоку…</p>
             )}
-            {!audio.canPlay && audio.intent === 'idle' && (
-              <p className="public-hero__hint">
-                {audio.unavailableReason === 'Сначала запустите эфир'
-                  ? 'Локальное прослушивание включается после старта эфира.'
-                  : audio.unavailableReason}
-              </p>
+            {!audio.canPlay && audio.intent === 'idle' && station?.desired === 'playing' && (
+              <p className="public-hero__hint">{audio.unavailableReason}</p>
             )}
           </div>
         </section>

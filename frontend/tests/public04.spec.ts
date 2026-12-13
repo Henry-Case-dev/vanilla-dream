@@ -102,6 +102,47 @@ test('history updates on a real track start without reloading the page', async (
   await context.close();
 });
 
+test('stopped station gives listeners playback guidance and keeps broadcast controls in admin', async ({ page, context, request }) => {
+  await request.get(`${BASE}/api/mock/reset`);
+  await request.get(`${BASE}/api/mock/station?desired=stopped`);
+  await context.clearCookies();
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.goto(`${BASE}/`);
+  const message = 'Когда вещание возобновится, кнопка «Слушать эфир» станет доступна.';
+  const shots = process.env.VD_WEB_SHOTS;
+  const play = page.locator('.play-fab');
+  for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('h1')).toHaveText('Эфир остановлен');
+    await expect(page.locator('.public-hero__artist')).toHaveText(message);
+    await expect(page.locator('.status-pill')).toHaveAttribute('title', message);
+    await expect(play).toBeDisabled();
+    await expect(play).toHaveAttribute('title', 'Прослушивание недоступно');
+    await expect(page.locator('body')).not.toContainText(/запустите эфир|нижней панели/i);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (shots) await page.screenshot({ path: `${shots}/anonymous-stopped-${width}.png`, fullPage: true });
+  }
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  await page.reload();
+  await expect(page.locator('.public-hero__artist')).toHaveText(message);
+  await page.goto(`${BASE}/admin`);
+  await expect(page.locator('.np-hero__artist')).toContainText('Запустите эфир кнопкой в нижней панели');
+  const start = page.getByRole('button', { name: 'Запустить эфир для всех слушателей' });
+  await expect(start).toBeEnabled();
+  if (shots) await page.screenshot({ path: `${shots}/admin-stopped.png` });
+  await start.click();
+  await expect(page.locator('.np-hero__title')).toHaveText('Ночной трамвай');
+  await context.clearCookies();
+  await page.goto(`${BASE}/`);
+  await expect(play).toBeEnabled();
+  await expect(play).toHaveAttribute('title', 'Слушать эфир');
+  expect(errors).toEqual([]);
+});
+
 test('public page drops local-playback wording and the top admin link', async ({ page, context, request }) => {
   await request.get(`${BASE}/api/mock/reset`);
   await context.clearCookies();
