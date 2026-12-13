@@ -149,6 +149,11 @@ def settings(tmp_path: Path) -> Settings:
         station_file=tmp_path / "etc" / "station.liq",
         internal_token=INTERNAL_TOKEN,
         public_base_url="https://vanilladream.duckdns.org",
+        public_origins=(
+            "https://radio.example.test",
+            "https://reserve.example.test",
+            "https://vanilladream.duckdns.org",
+        ),
         backend_url="http://127.0.0.1:8100",
         icecast_stats_url="http://127.0.0.1:8101/status-json.xsl",
         icecast_admin_user="admin",

@@ -7,6 +7,7 @@ import dataclasses
 import logging
 import os
 import signal
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -16,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_admin, api_internal, api_public, auth, db, exports, media, queue_engine, randomness, uploads
 from .config import Settings
+from .public_origins import OriginPolicy
 from .icecast import IcecastClient
 from .liquidsoap import LiquidsoapClient
 from .scheduler import SchedulerLoop
@@ -99,9 +101,9 @@ async def lifespan(app: FastAPI):
             randomness.activate_anu_key(settings, effective_key)
         else:
             randomness.deactivate_anu_key()
-        base = db.get_setting(conn, "public_base_url")
-        if base and base.rstrip("/") != settings.public_base_url:
-            settings = dataclasses.replace(settings, public_base_url=base.rstrip("/"))
+        base = api_public.public_base(conn, settings)
+        if base != settings.public_base_url:
+            settings = dataclasses.replace(settings, public_base_url=base)
             app.state.settings = settings
             app.state.station.settings = settings
             app.state.scheduler.settings = settings
@@ -249,9 +251,12 @@ def create_app(
     app.state.now_playing_changed = asyncio.Event()
     app.state.shutdown_event = asyncio.Event()
     app.state.sync_state = {}
+    app.state.settings_lock = threading.Lock()
     app.state.scheduler = SchedulerLoop(
         app.state, settings, clock, station, engine, icecast
     )
+
+    app.add_middleware(OriginPolicy, error=_error)
 
     app.include_router(api_public.router)
     app.include_router(auth.router)

@@ -19,6 +19,10 @@ from .models import (
     public_cover_url,
     source_payload,
 )
+from .public_origins import (
+    origin_entries,
+    safe_public_base,
+)
 from .util import ApiError, clamp, is_relative_to, parse_iso
 
 router = APIRouter(tags=["public"])
@@ -111,6 +115,7 @@ def _read_revisions(app):
             queue_engine.state_revision(conn),
             queue_engine.queue_revision(conn),
             queue_engine.history_revision(conn),
+            db.get_setting(conn, "public_base_url"),
         )
     except Exception:  # noqa: BLE001 - a transient DB issue must not kill SSE
         return None
@@ -238,7 +243,14 @@ def _hub_for(app) -> _SseHub:
 
 def public_base(conn: sqlite3.Connection, settings) -> str:
     value = db.get_setting(conn, "public_base_url") or settings.public_base_url
-    return value.rstrip("/")
+    return safe_public_base(value, settings.public_base_url, settings.public_origins)
+
+
+def request_public_base(request: Request, conn: sqlite3.Connection, settings) -> str:
+    """Choose a playlist URL only for this request's explicitly allowed Host."""
+
+    origin = request.state.trusted_origin
+    return origin if origin in settings.public_origins else public_base(conn, settings)
 
 
 def _public_track(track: sqlite3.Row, settings, base: str) -> dict:
@@ -280,6 +292,7 @@ def build_now_playing(
     clock = app.state.clock
     now = now or clock.now()
     base = public_base(conn, settings)
+    _, public_origins = origin_entries(settings.public_origins, base)
     if generation is None:
         generation = scheduler.peek_data_generation(conn)
     status = getattr(app.state, "station_status", None)
@@ -360,6 +373,7 @@ def build_now_playing(
             "m3u_url": f"{base}/radio.m3u",
             "pls_url": f"{base}/radio.pls",
             "base_url": base,
+            "public_origins": public_origins,
             "bitrate": bitrate,
         },
         "track": track_payload,
@@ -579,22 +593,22 @@ def playlist_cover(
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": COVER_CACHE})
 
 
-def _stream_links(conn: sqlite3.Connection, settings) -> tuple[str, str]:
-    base = public_base(conn, settings)
+def _stream_links(request: Request, conn: sqlite3.Connection, settings) -> tuple[str, str]:
+    base = request_public_base(request, conn, settings)
     name = db.get_setting(conn, "station_name") or "Vanilla Dream Radio"
-    return base, name
+    return base, " ".join(name.splitlines())
 
 
 @router.get("/radio.m3u")
 def m3u(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    base, name = _stream_links(conn, request.app.state.settings)
+    base, name = _stream_links(request, conn, request.app.state.settings)
     body = f"#EXTM3U\n#EXTINF:-1,{name}\n{base}/radio.mp3\n"
     return PlainTextResponse(body, media_type="audio/x-mpegurl")
 
 
 @router.get("/radio.pls")
 def pls(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    base, name = _stream_links(conn, request.app.state.settings)
+    base, name = _stream_links(request, conn, request.app.state.settings)
     body = (
         "[playlist]\n"
         "NumberOfEntries=1\n"

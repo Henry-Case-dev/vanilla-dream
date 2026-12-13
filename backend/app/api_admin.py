@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -10,13 +11,12 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from . import db, exports, media, playlists, queue_engine, randomness, scheduler, uploads
+from . import db, dns_status, exports, media, playlists, queue_engine, randomness, scheduler, uploads
 from .auth import get_conn, require_csrf, require_session
 from .config import SUPPORTED_BITRATES, SYSTEM_PLAYLIST_ID, Settings
 from .models import (
@@ -32,6 +32,12 @@ from .models import (
     source_payload,
     track_payload,
 )
+from .public_origins import (
+    normalize_origin,
+    origin_entries,
+    safe_public_base,
+)
+from .api_public import public_base, request_public_base
 from .util import ApiError, atomic_write_text, escape_liq_string, is_relative_to, parse_iso, to_iso
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_session)])
@@ -2391,7 +2397,7 @@ WRITABLE_SETTINGS = {
 READONLY_SETTINGS = {"admin_password_set", "engine_last_start", "engine_last_error", "last_schedule_change"}
 
 
-def _validate_settings(conn, body: dict, now: datetime) -> dict:
+def _validate_settings(conn, body: dict, now: datetime, public_origins: tuple[str, ...]) -> dict:
     if not isinstance(body, dict):
         raise ApiError(422, "invalid_body", "Некорректный запрос.")
     unknown = [key for key in body if key not in WRITABLE_SETTINGS and key not in READONLY_SETTINGS]
@@ -2485,11 +2491,10 @@ def _validate_settings(conn, body: dict, now: datetime) -> dict:
             raise ApiError(422, "invalid_max_library", "Лимит медиатеки должен быть от 0 до 10000 ГБ.")
         values["max_library_gb"] = str(limit)
     if "public_base_url" in body:
-        url = str(body["public_base_url"] or "").strip().rstrip("/")
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ApiError(422, "invalid_public_url", "Укажите полный адрес вида https://example.com.", {"public_base_url": "Некорректный адрес."})
-        values["public_base_url"] = url
+        origin = normalize_origin(body["public_base_url"])
+        if origin not in public_origins:
+            raise ApiError(422, "invalid_public_url", "Выберите HTTPS-адрес из списка доменов станции.", {"public_base_url": "Адрес не настроен на сервере."})
+        values["public_base_url"] = origin
     if "desired_state" in body:
         desired = str(body["desired_state"] or "")
         if desired not in ("playing", "stopped"):
@@ -2501,6 +2506,11 @@ def _validate_settings(conn, body: dict, now: datetime) -> dict:
 @router.get("/settings")
 def get_settings(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     settings_map = db.all_settings(conn)
+    settings_map["public_base_url"] = safe_public_base(
+        settings_map.get("public_base_url") or _settings(request).public_base_url,
+        _settings(request).public_base_url,
+        _settings(request).public_origins,
+    )
     return {
         **settings_map,
         "settings": settings_map,
@@ -2524,7 +2534,7 @@ def put_settings(
     now = _now(request)
     if isinstance(body, dict) and isinstance(body.get("settings"), dict):
         body = body["settings"]
-    values = _validate_settings(conn, body, now)
+    values = _validate_settings(conn, body, now, settings.public_origins)
     previous = db.all_settings(conn)
     engine_values = {
         key: values.get(key, previous.get(key, "")) for key in ENGINE_SETTING_KEYS
@@ -2545,17 +2555,16 @@ def put_settings(
                 "Не удалось записать конфигурацию движка. Изменения не сохранены.",
             )
     desired_change = values.pop("desired_state", None)
-    for key, value in values.items():
-        db.set_setting(conn, key, value)
-    if "public_base_url" in values:
-        import dataclasses
-
-        request.app.state.settings = dataclasses.replace(
-            settings, public_base_url=values["public_base_url"]
-        )
-        request.app.state.station.settings = request.app.state.settings
-        request.app.state.scheduler.settings = request.app.state.settings
-    conn.commit()
+    state = request.app.state
+    with state.settings_lock:
+        updated = state.settings
+        if "public_base_url" in values:
+            updated = dataclasses.replace(updated, public_base_url=values["public_base_url"])
+        with db.transaction(conn):
+            for key, value in values.items():
+                db.set_setting(conn, key, value)
+        if updated is not state.settings:
+            state.settings = state.station.settings = state.scheduler.settings = updated
     if changed_engine_fields:
         engine_restarted = request.app.state.station.restart_for_settings(conn, now)
     if desired_change is not None:
@@ -2563,14 +2572,24 @@ def put_settings(
             request.app.state.station.start(conn, now)
         else:
             request.app.state.station.stop(conn, now)
-    queue_engine.ensure_queue(conn, request.app.state.settings, now)
-    _sync(request, conn)
-    request.app.state.scheduler.wake()
-    if desired_change == "playing":
-        _prefetch_shuffle_source(request, conn)
-    status = request.app.state.station.status(conn, now)
-    request.app.state.station_status = status
+    public_base_only = "public_base_url" in values and desired_change is None and all(
+        key == "public_base_url" or previous.get(key) == value for key, value in values.items()
+    )
+    status = state.station_status
+    if not public_base_only:
+        queue_engine.ensure_queue(conn, request.app.state.settings, now)
+        _sync(request, conn)
+        request.app.state.scheduler.wake()
+        if desired_change == "playing":
+            _prefetch_shuffle_source(request, conn)
+        status = state.station.status(conn, now)
+        state.station_status = status
     settings_map = db.all_settings(conn)
+    settings_map["public_base_url"] = safe_public_base(
+        settings_map.get("public_base_url") or request.app.state.settings.public_base_url,
+        request.app.state.settings.public_base_url,
+        request.app.state.settings.public_origins,
+    )
     return {
         **settings_map,
         "settings": settings_map,
@@ -2580,13 +2599,38 @@ def put_settings(
     }
 
 
-def _apply_anu_key(request: Request, key: str) -> None:
-    import dataclasses
+def _origin_status_payload(request: Request, conn: sqlite3.Connection) -> dict:
+    settings = _settings(request)
+    base = public_base(conn, settings)
+    primary_id, entries = origin_entries(settings.public_origins, base)
+    return {"primary_id": primary_id, "config_only": True,
+            **dns_status.snapshot(settings, entries, _now(request))}
 
-    settings = dataclasses.replace(request.app.state.settings, anu_api_key=str(key or ""))
-    request.app.state.settings = settings
-    request.app.state.station.settings = settings
-    request.app.state.scheduler.settings = settings
+
+@router.get("/settings/origins")
+def get_public_origins(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    """Return configured origins and the latest explicit DNS observation."""
+
+    return _origin_status_payload(request, conn)
+
+
+@router.post("/settings/origins/check")
+async def check_public_origins(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_csrf),
+):
+    """Check DNS via the system resolver without changing provider state."""
+
+    await dns_status.collect(_settings(request), _now(request))
+    return _origin_status_payload(request, conn)
+
+
+def _apply_anu_key(request: Request, key: str) -> None:
+    state = request.app.state
+    with state.settings_lock:
+        settings = dataclasses.replace(state.settings, anu_api_key=str(key or ""))
+        state.settings = state.station.settings = state.scheduler.settings = settings
     if key:
         randomness.activate_anu_key(settings, key)
     else:
@@ -2751,7 +2795,7 @@ def admin_history(
         (limit,),
     ).fetchall()
     settings = _settings(request)
-    base = db.get_setting(conn, "public_base_url") or settings.public_base_url
+    base = request_public_base(request, conn, settings)
     items = []
     for row in rows:
         items.append(
@@ -2787,7 +2831,7 @@ def admin_history(
 @router.get("/links")
 def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     settings = _settings(request)
-    base = (db.get_setting(conn, "public_base_url") or settings.public_base_url).rstrip("/")
+    base = request_public_base(request, conn, settings)
     stream = f"{base}/radio.mp3"
     items = [
         {
@@ -2835,4 +2879,24 @@ def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
             },
         ]
     )
-    return {"links": items}
+    primary = public_base(conn, settings)
+    _primary_id, origin_list = origin_entries(settings.public_origins, primary)
+    per_origin = []
+    for entry in origin_list:
+        origin_base = str(entry["origin"])
+        per_origin.append(
+            {
+                "id": entry["id"],
+                "origin": entry["origin"],
+                "label": entry["label"],
+                "primary": entry["primary"],
+                "urls": {
+                    "stream": f"{origin_base}/radio.mp3",
+                    "m3u": f"{origin_base}/radio.m3u",
+                    "pls": f"{origin_base}/radio.pls",
+                    "player": f"{origin_base}/",
+                    "metadata": f"{origin_base}/api/public/now-playing",
+                },
+            }
+        )
+    return {"links": items, "origins": per_origin}

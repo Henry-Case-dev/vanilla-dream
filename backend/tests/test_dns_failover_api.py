@@ -1,0 +1,596 @@
+"""Focused regression tests for trusted radio origins and DNS DTO freshness."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+
+from app import api_admin, db, dns_probes, dns_status
+from app.public_origins import configured_origins, normalize_origin
+from app.util import to_iso
+
+
+def test_origin_normalization_and_allowlist_reject_url_components(settings):
+    assert normalize_origin("HTTPS://Radio.Example.Test:443/") == "https://radio.example.test"
+    for invalid in (
+        "http://radio.example.test",
+        "https://user@radio.example.test",
+        "https://radio.example.test/path",
+        "https://radio.example.test/?token=x",
+        "https://192.0.2.1",
+    ):
+        assert normalize_origin(invalid) is None
+    assert "https://vanilladream.duckdns.org" in configured_origins(settings.public_origins)
+
+
+def test_dns_answer_owner_filter_rejects_glue_and_unrelated_rrs():
+    records = [
+        {"name": "ns1.authority.example", "type": "A", "class": 1, "data": "203.0.113.9"},
+        {"name": "radio.example.test", "type": "A", "class": 1, "data": "192.0.2.10"},
+        {"name": "radio.example.test", "type": "A", "class": 3, "data": "192.0.2.11"},
+    ]
+    assert dns_probes._answer_owner(records, "radio.example.test", "A") == ["192.0.2.10"]
+
+
+def test_dns_authoritative_rr_filter_rejects_referral_and_wrong_owner():
+    response = {
+        "aa": False,
+        "rcode": 0,
+        "questions": [{"name": "radio.example.test", "type": "NS", "class": 1}],
+        "answers": [],
+        "authority": [{"name": "other.example", "type": "NS", "class": 1, "data": "ns.example"}],
+        "additional": [],
+    }
+    assert dns_probes._parent_ns(response, "radio.example.test") is None
+
+
+def test_recursive_address_results_ignore_unrelated_answers_and_conflicting_cnames():
+    response = {
+        "answers": [
+            {"name": "outside.example", "type": "A", "class": 1, "data": "192.0.2.20"},
+            {"name": "radio.example.test", "type": "CNAME", "class": 1, "data": "alias.example.test"},
+            {"name": "alias.example.test", "type": "A", "class": 1, "data": "192.0.2.21"},
+        ]
+    }
+    assert dns_probes.answer_addresses(response, "radio.example.test", "A") == ["192.0.2.21"]
+    response["answers"].append({"name": "radio.example.test", "type": "CNAME", "class": 1,
+                                "data": "other.example.test"})
+    import pytest
+    with pytest.raises(ValueError, match="conflicting"):
+        dns_probes.answer_addresses(response, "radio.example.test", "A")
+
+
+def test_https_probe_checks_site_and_only_reads_stream_when_on_air(monkeypatch):
+    requests = []
+
+    def fake_fetch(host, address, path, limit):
+        requests.append(path)
+        if path == "/api/public/now-playing":
+            state = {"desired": "stopped", "status": "off"}
+            return 200, "application/json", json.dumps({"station": state}).encode(), "2027-12-01T00:00:00Z"
+        if path == "/":
+            return 200, "text/html", b'<!doctype html><html><div id="root"></div></html>', None
+        raise AssertionError("stopped station must not open the stream")
+
+    monkeypatch.setattr(dns_probes, "_fetch", fake_fetch)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(2)))
+    assert status == "online" and detail["stream_ok"] is None
+    assert requests == ["/api/public/now-playing", "/"]
+
+    requests.clear()
+    def live_fetch(host, address, path, limit):
+        requests.append(path)
+        if path == "/api/public/now-playing":
+            return 200, "application/json", b'{"station":{"desired":"playing","status":"on_air"}}', "2027-12-01T00:00:00Z"
+        if path == "/":
+            return 200, "text/html", b'<html><div id="root"></div></html>', None
+        return 200, "audio/mpeg", b"\xff\xfb\x90\x00" + bytes(413), None
+
+    monkeypatch.setattr(dns_probes, "_fetch", live_fetch)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(2)))
+    assert status == "online" and detail["stream_ok"] is True
+    assert requests == ["/api/public/now-playing", "/", "/radio.mp3"]
+
+
+def test_topology_keeps_healthy_provider_when_peer_ns_times_out(settings, monkeypatch, clock):
+    from dataclasses import replace
+
+    from app.dns_probes import topology
+
+    zone = "radio.example.test"
+    names = {"ns1.good.example", "ns1.down.example"}
+    settings = replace(settings, dns_domain=zone, dns_primary_address="8.8.8.8",
+                       dns_primary_unit="radio-dns.service", dns_zone_file=None,
+                       dns_parent_servers=("1.1.1.1",), dns_ipv4="8.8.4.4",
+                       dns_providers=(
+                           {"name": "Good", "servers": [{"name": "ns1.good.example", "address": "8.8.8.8"}]},
+                           {"name": "Down", "servers": [{"name": "ns1.down.example", "address": "9.9.9.9"}]},
+                       ))
+
+    def response(name, kind, *, aa=True, answers=(), authority=(), rcode=0):
+        return {"questions": [{"name": name, "type": kind, "class": 1}], "rcode": rcode,
+                "aa": aa, "truncated": False, "answers": list(answers),
+                "authority": list(authority), "additional": []}
+
+    serial = {"name": zone, "type": "SOA", "class": 1, "serial": 22}
+    ns_records = [
+        {"name": zone, "type": "NS", "class": 1, "data": name}
+        for name in names
+    ]
+    apex = {"name": zone, "type": "A", "class": 1, "data": "8.8.4.4"}
+
+    async def fake_query(name, kind, server, _semaphore, recursive=False):
+        if server == "8.8.8.8" and name == zone and kind == "SOA":
+            return response(name, kind, answers=[serial])
+        if server == "1.1.1.1" and kind == "NS":
+            return response(name, kind, aa=False, authority=ns_records)
+        if server == "1.1.1.1" and kind == "DS":
+            raise TimeoutError
+        if server == "8.8.8.8":
+            records = {"SOA": [serial], "NS": ns_records, "A": [apex]}[kind]
+            return response(name, kind, answers=records)
+        raise OSError("secondary NS did not answer")
+
+    monkeypatch.setattr(dns_probes, "_query", fake_query)
+    monkeypatch.setattr(dns_probes, "_unit_active", lambda unit: True)
+    monkeypatch.setattr(dns_probes, "_zone_valid", lambda zone, path: True)
+    result = asyncio.run(topology(settings, clock.now(), asyncio.Semaphore(8)))
+    assert result["delegation"]["parent_consensus"] is True
+    result = dns_status._safe_topology(result, settings, clock.now())
+    assert result["delegation"]["ds_present"] is None
+    assert result["hidden_primary"]["status"] == "online"
+    assert [provider["status"] for provider in result["providers"]] == ["synchronized", "offline"]
+    assert result["providers"][1]["delegated"] is True
+    assert result["providers"][0]["servers"][0]["last_success_at"] == to_iso(clock.now())
+
+
+def test_untrusted_host_and_origin_are_rejected(env):
+    bad_host = env.client.get("/radio.m3u", headers={"Host": "attacker.example.test"})
+    assert bad_host.status_code == 421
+    env.client.cookies.clear()
+    env.client.headers.pop("X-CSRF-Token", None)
+    bad_origin = env.client.get(
+        "/api/public/now-playing",
+        headers={"Host": "reserve.example.test", "Origin": "https://attacker.example.test"},
+    )
+    assert bad_origin.status_code == 403
+    assert bad_origin.json()["detail"]["code"] == "untrusted_origin"
+
+
+def test_public_cross_origin_read_has_narrow_cors_without_credentials(env):
+    env.client.cookies.clear()
+    env.client.headers.pop("X-CSRF-Token", None)
+    response = env.client.get(
+        "/api/public/now-playing",
+        headers={"Host": "reserve.example.test", "Origin": "https://radio.example.test"},
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "https://radio.example.test"
+    assert "access-control-allow-credentials" not in response.headers
+    assert len(response.json()["station"]["public_origins"]) == 3
+
+    denied = env.client.post(
+        "/api/auth/logout",
+        headers={"Host": "reserve.example.test", "Origin": "https://radio.example.test"},
+    )
+    assert denied.status_code == 403
+
+
+def test_link_files_use_the_trusted_request_host(env):
+    for path, marker in (("/radio.m3u", "https://reserve.example.test/radio.mp3"),
+                         ("/radio.pls", "File1=https://reserve.example.test/radio.mp3")):
+        response = env.client.get(path, headers={"Host": "reserve.example.test"})
+        assert response.status_code == 200
+        assert marker in response.text
+
+    # Host input cannot inject a different origin into either file.
+    rejected = env.client.get("/radio.pls", headers={"Host": "evil.example.test"})
+    assert rejected.status_code == 421
+
+
+def test_primary_url_update_has_no_queue_or_engine_side_effects(env, admin, monkeypatch):
+    before_syncs = env.engine.sync_calls
+    before_queue_revision = env.client.get("/api/public/now-playing").json()["queue_revision"]
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("primary URL update touched queue or engine")
+
+    monkeypatch.setattr(api_admin.queue_engine, "ensure_queue", unexpected)
+    monkeypatch.setattr(api_admin, "_sync", unexpected)
+    response = env.client.put(
+        "/api/admin/settings", json={"public_base_url": "https://radio.example.test"}
+    )
+    assert response.status_code == 200, response.text
+    assert env.engine.sync_calls == before_syncs
+    assert env.client.get("/api/public/now-playing").json()["queue_revision"] == before_queue_revision
+    assert env.app.state.settings.public_base_url == "https://radio.example.test"
+
+
+def test_unknown_primary_is_rejected_before_database_or_runtime_change(env, admin):
+    original = env.app.state.settings.public_base_url
+    response = env.client.put(
+        "/api/admin/settings", json={"public_base_url": "https://not-configured.example.test"}
+    )
+    assert response.status_code == 422
+    assert env.app.state.settings.public_base_url == original
+    conn = db.open_db(env.settings)
+    try:
+        assert db.get_setting(conn, "public_base_url") == original
+    finally:
+        conn.close()
+
+
+def test_origins_diagnostics_are_unknown_until_a_fake_check(env, admin, monkeypatch):
+    initial = env.client.get("/api/admin/settings/origins")
+    assert initial.status_code == 200
+    body = initial.json()
+    assert {key for key in ("origins", "registration", "hidden_primary", "providers", "delegation")} <= body.keys()
+    assert all(origin["status"] == "unknown" for origin in body["origins"])
+    assert body["registration"]["auto_renew"] is False
+    assert body["registration"]["expires_at"] is None
+    assert all(provider["status"] in {"pending", "unknown"} for provider in body["providers"])
+
+    async def fake_collect(_settings, now):
+        path = _settings.db_path.parent / "dns-observations.json"
+        path.write_text(json.dumps({
+            "profile": dns_status._profile(_settings),
+            "checked_at": now.isoformat(),
+            "origins": {
+                "https://vanilladream.duckdns.org": {
+                    "status": "online", "checked_at": now.isoformat(), "detail": {}
+                }
+            },
+            "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+            "providers": [],
+            "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+        }))
+
+    monkeypatch.setattr(api_admin.dns_status, "collect", fake_collect)
+    no_csrf = env.client.post("/api/admin/settings/origins/check", headers={"X-CSRF-Token": "wrong"})
+    assert no_csrf.status_code == 403
+    env.client.headers["X-CSRF-Token"] = admin
+    checked = env.client.post("/api/admin/settings/origins/check")
+    assert checked.status_code == 200, checked.text
+    primary = next(item for item in checked.json()["origins"] if item["primary"])
+    assert primary["status"] == "online"
+    assert checked.json()["registration"]["auto_renew"] is False
+
+
+def test_dns_collect_fake_topology_preserves_provider_contract(settings, tmp_path, monkeypatch, clock):
+    from dataclasses import replace
+
+    settings = replace(
+        settings,
+        dns_domain="radio.example.test",
+        dns_primary_address="1.1.1.1",
+        dns_parent_servers=("8.8.8.8",),
+        dns_providers=({"name": "Test secondary", "servers": [
+            {"name": "ns1.secondary.example", "address": "9.9.9.9"}
+        ]},),
+    )
+    # The fake query path is local to dns_probes; no socket or provider calls.
+    async def fake_origin(origin, configured, semaphore):
+        return {"status": "online", "detail": {"https": {"http_status": 200}}}
+
+    async def fake_topology(configured, now, semaphore):
+        stamp = now.isoformat()
+        return {
+            "hidden_primary": {"status": "unknown", "serial": None, "checked_at": stamp},
+            "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example"], "ds_present": False, "checked_at": stamp},
+            "providers": [{"name": "Test secondary", "status": "synchronized", "delegated": True,
+                           "servers": [{"name": "ns1.secondary.example", "status": "online", "serial": "12",
+                                        "checked_at": stamp, "last_success_at": stamp, "reason": None}]}],
+        }
+
+    monkeypatch.setattr(dns_status, "_check_origin", fake_origin)
+    monkeypatch.setattr(dns_probes, "topology", fake_topology)
+    asyncio.run(dns_status.collect(settings, clock.now()))
+    conn = db.open_db(settings)
+    try:
+        from app.public_origins import origin_entries
+        _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    finally:
+        conn.close()
+    result = dns_status.snapshot(settings, entries, clock.now())
+    # The directly observed copy is available; sync is unknown without a
+    # current primary serial. Its prior successful service observation remains.
+    assert result["providers"][0]["status"] == "unknown"
+    assert result["providers"][0]["delegated"] is True
+    assert result["providers"][0]["servers"][0]["serial"] == "12"
+    assert result["providers"][0]["servers"][0]["last_success_at"] == to_iso(clock.now())
+
+
+def test_provider_synchronization_requires_complete_delegation_and_primary_serial(
+    settings, clock
+):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(
+        settings,
+        dns_domain="radio.example.test",
+        dns_providers=(
+            {"name": "First", "servers": [{"name": "ns1.secondary.example", "address": "9.9.9.9"}]},
+            {"name": "Second", "servers": [{"name": "ns2.secondary.example", "address": "1.1.1.1"}]},
+        ),
+    )
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    providers = [
+        {"name": name, "status": "synchronized", "delegated": True,
+         "servers": [{"name": ns, "status": "online", "serial": "12",
+                      "checked_at": stamp, "last_success_at": stamp, "reason": None}]}
+        for name, ns in (("First", "ns1.secondary.example"),
+                         ("Second", "ns2.secondary.example"))
+    ]
+    path = settings.db_path.parent / "dns-observations.json"
+    profile = dns_status._profile(settings)
+    path.write_text(json.dumps({
+        "profile": profile, "checked_at": stamp,
+        "origins": {},
+        "hidden_primary": {"status": "unknown", "serial": None, "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example", "ns2.secondary.example"], "ds_present": False, "checked_at": stamp},
+        "providers": providers,
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert [provider["status"] for provider in result["providers"]] == ["unknown", "unknown"]
+
+    # A matching primary serial must not prevent retaining a healthy provider
+    # when an independent configured NS is absent from the observed delegation.
+    cache = json.loads(path.read_text())
+    cache["hidden_primary"] = {"status": "online", "serial": "12", "checked_at": stamp}
+    cache["delegation"]["ns"] = ["ns1.secondary.example"]
+    path.write_text(json.dumps(cache))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert [provider["status"] for provider in result["providers"]] == ["synchronized", "undelegated"]
+    assert result["providers"][1]["delegated"] is False
+
+
+def test_all_direct_ns_online_without_primary_serial_stays_unknown(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(
+        settings,
+        dns_domain="radio.example.test",
+        dns_providers=({"name": "Complete secondary", "servers": [
+            {"name": "ns1.secondary.example", "address": "9.9.9.9"},
+            {"name": "ns2.secondary.example", "address": "1.1.1.1"},
+        ]},),
+    )
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
+        "hidden_primary": {"status": "unknown", "serial": None, "checked_at": stamp},
+        "delegation": {
+            "parent_consensus": True,
+            "status": "synchronized",
+            "ns": ["ns1.secondary.example", "ns2.secondary.example"],
+            "ds_present": False,
+            "checked_at": stamp,
+        },
+        "providers": [{
+            "name": "Complete secondary", "status": "synchronized", "delegated": True,
+            "servers": [
+                {"name": name, "status": "online", "serial": "12", "checked_at": stamp,
+                 "last_success_at": stamp, "reason": None}
+                for name in ("ns1.secondary.example", "ns2.secondary.example")
+            ],
+        }],
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    provider = result["providers"][0]
+    assert [server["status"] for server in provider["servers"]] == ["online", "online"]
+    assert provider["delegated"] is True
+    assert provider["status"] == "unknown"
+
+
+def test_provider_status_preserves_partial_when_one_verified_ns_is_offline(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(settings, dns_domain="radio.example.test", dns_providers=(
+        {"name": "Shared secondary", "servers": [
+            {"name": "ns1.secondary.example", "address": "9.9.9.9"},
+            {"name": "ns2.secondary.example", "address": "1.1.1.1"},
+        ]},
+    ))
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
+        "hidden_primary": {"status": "online", "serial": "12", "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example", "ns2.secondary.example"], "ds_present": False, "checked_at": stamp},
+        "providers": [{"name": "Shared secondary", "status": "partial", "delegated": True,
+                       "servers": [
+                           {"name": "ns1.secondary.example", "status": "online", "serial": "12", "checked_at": stamp, "last_success_at": stamp, "reason": None},
+                           {"name": "ns2.secondary.example", "status": "offline", "serial": None, "checked_at": stamp, "last_success_at": None, "reason": "query_failed"},
+                       ]}],
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert result["providers"][0]["status"] == "partial"
+    assert result["providers"][0]["servers"][1]["status"] == "offline"
+
+
+def test_two_healthy_providers_keep_ready_when_third_is_down(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    names = ["ns1.secondary.example", "ns2.secondary.example", "ns3.secondary.example"]
+    settings = replace(settings, dns_domain="radio.example.test", dns_providers=tuple(
+        {"name": f"Provider {index}", "servers": [{"name": name, "address": address}]}
+        for index, (name, address) in enumerate(zip(names, ("9.9.9.9", "1.1.1.1", "8.8.8.8")), 1)
+    ))
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
+        "hidden_primary": {"status": "online", "serial": "22", "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": names, "ds_present": False, "checked_at": stamp},
+        "providers": [
+            {"name": "Provider 1", "servers": [{"name": names[0], "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}]},
+            {"name": "Provider 2", "servers": [{"name": names[1], "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}]},
+            {"name": "Provider 3", "servers": [{"name": names[2], "status": "offline", "serial": None, "checked_at": stamp, "last_success_at": None, "reason": "query_failed"}]},
+        ],
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert [provider["status"] for provider in result["providers"]] == [
+        "synchronized", "synchronized", "offline"
+    ]
+
+
+def test_pending_provider_is_not_part_of_required_delegation(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(settings, dns_domain="radio.example.test", dns_providers=(
+        {"name": "Ready provider", "servers": [{"name": "ns1.secondary.example", "address": "9.9.9.9"}]},
+        {"name": "Pending provider", "pending": True, "servers": []},
+    ))
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings), "checked_at": stamp, "origins": {},
+        "hidden_primary": {"status": "online", "serial": "22", "checked_at": stamp},
+        "delegation": {"parent_consensus": True, "status": "synchronized", "ns": ["ns1.secondary.example"], "ds_present": False, "checked_at": stamp},
+        "providers": [{"name": "Ready provider", "servers": [
+            {"name": "ns1.secondary.example", "status": "online", "serial": "22", "checked_at": stamp, "last_success_at": stamp, "reason": None}
+        ]}],
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert result["providers"][0]["status"] == "synchronized"
+    assert result["providers"][1]["status"] == "pending"
+
+
+def test_stale_dns_snapshot_does_not_report_online(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(settings, dns_domain="radio.example.test")
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    cache_path = settings.db_path.parent / "dns-observations.json"
+    cache_path.write_text(json.dumps({
+        "profile": dns_status._profile(settings),
+        "checked_at": (clock.now() - timedelta(hours=1)).isoformat(),
+        "origins": {entries[0]["origin"]: {"status": "online", "checked_at": (clock.now() - timedelta(hours=1)).isoformat()}},
+        "hidden_primary": {"status": "online", "serial": "1", "checked_at": (clock.now() - timedelta(hours=1)).isoformat()},
+        "providers": [],
+        "delegation": {"status": "synchronized", "ns": [], "ds_present": False, "checked_at": (clock.now() - timedelta(hours=1)).isoformat()},
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert result["origins"][0]["status"] == "stale"
+    assert result["hidden_primary"]["status"] is None
+    assert result["delegation"]["status"] == "unknown"
+
+
+def test_collect_independent_authorities_and_history(settings, clock, monkeypatch):
+    from dataclasses import replace
+
+    servers = dict(zip(('one.example', 'two.example', 'three.example'), ('1.1.1.1', '8.8.8.8', '9.9.9.9')))
+    settings = replace(settings, dns_domain='radio.example.test', dns_ipv4='8.8.4.4',
+                       dns_parent_servers=('1.0.0.1',), dns_primary_address='127.0.0.1',
+                       dns_providers=tuple({'name': name, 'servers': [{'name': name, 'address': ip}]}
+                                           for name, ip in servers.items()))
+    down = set()
+    extra = []
+
+    def query(zone, kind, address, recursive):
+        assert not recursive
+        if address in down:
+            raise TimeoutError
+        question = {'name': zone, 'type': kind, 'class': 1}
+        answer = dict(questions=[question], rcode=0, aa=True, authority=[], answers=[])
+        if kind == 'NS':
+            referral = address in settings.dns_parent_servers
+            answer['aa'] = not referral
+            answer['authority' if referral else 'answers'] = [dict(question, data=name) for name in servers]
+        elif kind == 'DS':
+            answer['authority'] = [dict(question, name='example.test', type='SOA', serial=7)]
+        elif kind == 'SOA':
+            answer['answers'] = [dict(question, serial=12)]
+        elif kind == 'A':
+            answer['answers'] = [dict(question, data=settings.dns_ipv4)]
+            if address == '8.8.8.8':
+                answer['answers'].extend(dict(question, data=ip) for ip in extra)
+        return answer
+
+    async def addresses(*args):
+        return {'A': {'addresses': [], 'status': 'unknown'}}
+
+    monkeypatch.setattr(dns_probes, 'addresses', addresses)
+    monkeypatch.setattr(dns_probes, 'query', query)
+    monkeypatch.setattr(dns_probes, '_zone_valid', lambda *_: True)
+    monkeypatch.setattr(dns_probes, '_unit_active', lambda *_: True)
+
+    def observe(minutes):
+        now = clock.now() + timedelta(minutes=minutes)
+        asyncio.run(dns_status.collect(settings, now))
+        return dns_status.snapshot(settings, [], now)
+
+    first = observe(0)
+    assert first['delegation']['ds_present'] is False
+    assert all(p['status'] == 'synchronized' for p in first['providers'])
+    down.add('9.9.9.9')
+    second = observe(2)['providers']
+    assert [p['status'] for p in second] == ['synchronized', 'synchronized', 'offline']
+    assert second[2]['servers'][0]['last_success_at'] == to_iso(clock.now())
+    down.clear()
+    extra.append('192.0.2.10')
+    assert observe(4)['providers'][1]['status'] == 'partial'
+    extra.clear()
+    down.add('127.0.0.1')
+    missing = observe(6)
+    assert missing['hidden_primary']['service_active'] is True
+    assert missing['hidden_primary']['zone_valid'] is True
+    assert missing['hidden_primary']['serial'] is None
+    copies = missing['providers']
+    assert all(p['status'] == 'unknown' and p['servers'][0]['status'] == 'online' for p in copies)
+    monkeypatch.setattr(dns_probes, '_unit_active', lambda *_: False)
+    assert observe(8)['hidden_primary']['status'] == 'offline'
+
+
+def test_https_stopped_station_and_short_stream(monkeypatch):
+    station = {'desired': 'stopped', 'status': 'off'}
+    paths = []
+    audio = b'html error'
+
+    def fetch(host, ip, path, limit):
+        assert host == 'radio.example.test' and ip == '8.8.4.4'
+        paths.append(path)
+        mime, body = {
+            '/api/public/now-playing': ('application/json', json.dumps({'station': station}).encode()),
+            '/': ('text/html', b'<html><div id="root"></div></html>'),
+            '/radio.mp3': ('audio/mpeg', audio),
+        }[path]
+        if path == '/radio.mp3':
+            assert limit <= 4096
+        return 200, mime, body, '2030-01-01T00:00:00.000Z'
+
+    monkeypatch.setattr(dns_probes, '_fetch', fetch)
+
+    def probe():
+        return asyncio.run(dns_probes.website('radio.example.test', '8.8.4.4', asyncio.Semaphore(1)))
+
+    status, detail = probe()
+    assert status == 'online' and detail['stream_ok'] is None and '/radio.mp3' not in paths
+    assert detail['certificate_expires_at'] == '2030-01-01T00:00:00.000Z'
+    station.update(desired='playing', status='on_air')
+    assert probe()[0] == 'degraded'
+    audio = b'\xff\xfb\x90\x00' + bytes(413)
+    assert probe()[1]['stream_ok'] is True
+
+
+def test_dns_peer_and_question_match():
+    import pytest
+
+    assert not dns_probes._peer_matches('192.0.2.10', ('192.0.2.11', 53))
+    assert not dns_probes._peer_matches('192.0.2.10', ('192.0.2.10', 123))
+    with pytest.raises(ValueError):
+        dns_probes._validate_question({'questions': [{'name': 'other.example', 'type': 'A', 'class': 1}]},
+                                      'radio.example.test', 'A')
