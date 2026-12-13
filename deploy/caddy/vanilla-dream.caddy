@@ -40,6 +40,10 @@ __HTTPS_HOSTS__ {
 	}
 
 	# Static frontend build (public player and admin panel SPA).
+	handle /assets/* {
+		root * /opt/vanilla-dream-radio/frontend-dist
+		file_server
+	}
 	handle {
 		root * /opt/vanilla-dream-radio/frontend-dist
 		try_files {path} /index.html

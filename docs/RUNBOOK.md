@@ -114,8 +114,7 @@ A QRNG outage never changes the station state or interrupts playback.
 ### Database backup
 
 ```bash
-sudo -u vdradio env $(cat /etc/vanilla-dream-radio/env | xargs) \
-  /opt/vanilla-dream-radio/venv/bin/python -m app.cli backup --dest /var/backups/vanilla-dream-radio
+sudo systemctl start vanilla-dream-radio-backup.service
 ls -la /var/backups/vanilla-dream-radio
 ```
 
@@ -303,12 +302,15 @@ version hold, so short-term free space can be lower than the catalog size.
   modify the code or the frontend build.
 - The only sudo rights of `vdradio` are start/stop/restart/is-active of
   `vanilla-dream-radio-liquidsoap.service`.
-- `/etc/vanilla-dream-radio` is `0770 root:vdradio`: the backend must be able to
-  replace `encoder.liq`/`station.liq` atomically, which requires a writable
-  directory. The service user can therefore also replace the other files in that
-  directory, but it already reads all of them and no process gains privileges
-  from it (all radio processes run as `vdradio`, sudo is limited to the engine
-  unit). `deploy/update.sh` re-installs the supervisor-owned units, sudoers,
+- `/etc/vanilla-dream-radio` is `0750 root:vdradio`. Only `encoder.liq` and
+  `station.liq` are group writable (`0660`). The backend updates these two
+  pre-existing files in place. The API unit grants write access to these files
+  individually. The environment and Icecast configuration are `0640 root:vdradio`.
+  Use single-line `VD_NAME=value` assignments. Quote JSON arrays with single
+  quotes. Shell expressions are never evaluated. Check legacy configuration
+  against a trusted snapshot before upgrading, especially on hosts that allowed
+  group writes to the directory. Both scripts reject links to other files.
+  `deploy/update.sh` re-installs the supervisor-owned units, sudoers,
   logrotate and tmpfiles from the release on every deploy, validates and reloads
   Caddy, so a stale or tampered copy of those files is corrected on the next
   update. Both scripts render the radio site from the verified release and reload

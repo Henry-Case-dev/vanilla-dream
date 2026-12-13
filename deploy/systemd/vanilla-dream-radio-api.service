@@ -31,7 +31,7 @@ ProtectHome=yes
 # .liq files in /etc. Never re-open /opt/vanilla-dream-radio for writing here,
 # even if its on-disk mode is corrected, so ProtectSystem=strict stays a second
 # barrier against a regressed permission.
-ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio
+ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio/encoder.liq /etc/vanilla-dream-radio/station.liq
 
 [Install]
 WantedBy=multi-user.target

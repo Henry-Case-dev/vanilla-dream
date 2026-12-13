@@ -18,18 +18,9 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from app.public_origins import DEFAULT_PUBLIC_ORIGINS, configured_origins, normalize_origin
 
-values = {}
-with open(sys.argv[2], encoding="utf-8") as stream:
-    for line in stream:
-        name, sep, value = line.rstrip("\r\n").partition("=")
-        if not sep or name not in {"VD_PUBLIC_BASE_URL", "VD_PUBLIC_ORIGINS"}:
-            continue
-        if name in values:
-            raise SystemExit("duplicate public-origin setting")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        values[name] = value
+sys.path.insert(0, sys.argv[1] + '/../deploy')
+from radio_env import load
+values = load(sys.argv[2])
 
 base = values.get("VD_PUBLIC_BASE_URL", DEFAULT_PUBLIC_ORIGINS) or DEFAULT_PUBLIC_ORIGINS
 primary = normalize_origin(base)
@@ -82,14 +73,24 @@ radio_caddy_http_body() {
 }
 
 radio_public_asset_ok() {
-  local host="$1" index matches asset
+  local host="$1" index matches asset response mime bundle
   index="$(radio_caddy_http_body "https://$host/" "$host")" || return 1
-  matches="$(printf '%s' "$index" | grep -oE '/assets/[^"[:space:]]+\.(js|css)' || true)"
+  matches="$(printf '%s' "$index" | grep -oE '<script[^>]*[[:space:]]src="/assets/[A-Za-z0-9_.-]+\.js"' || true)"
   asset="$(head -n1 <<<"$matches")"
   [[ -n "$asset" ]] || return 1
-  [[ "$(curl -q --silent --show-error --noproxy '*' --max-redirs 0 --max-time 8 \
-    --output /dev/null --write-out '%{http_code}' --resolve "$host:443:127.0.0.1" \
-    "https://$host$asset")" == 200 ]]
+  asset=${asset##*src=\"}; asset=${asset%\"}
+  [[ -s "$APP_DIR/frontend-dist$asset" && ! -L "$APP_DIR/frontend-dist$asset" ]] || return 1
+  bundle="$(mktemp)" || return 1
+  response="$(curl -q --silent --show-error --noproxy '*' --max-time 8 \
+    --output "$bundle" --write-out '%{http_code} %{content_type}' --resolve "$host:443:127.0.0.1" \
+    "https://$host$asset")" || { rm -f "$bundle"; return 1; }
+  mime=${response%%;*}
+  if [[ "$mime" != '200 application/javascript' && "$mime" != '200 text/javascript' ]] ||
+    ! cmp -s "$bundle" "$APP_DIR/frontend-dist$asset" || grep -Eiq '^[[:space:]]*<(!doctype|html|head|body)' "$bundle"; then
+    rm -f "$bundle"
+    return 1
+  fi
+  rm -f "$bundle"
 }
 
 radio_primary_url() {
@@ -123,13 +124,37 @@ radio_check_origins() {
       [[ "$ext" != pls ]] || expected="File1=$expected"
       grep -Fxq "$expected" <<<"$body" || return 1
     done
-    if [[ "$action" == update ]]; then radio_public_asset_ok "$host" || return 1; fi
+    if [[ "$action" == update || -f "$APP_DIR/frontend-dist/index.html" ]]; then radio_public_asset_ok "$host" || return 1; fi
   done
 }
 
 radio_adminbot_health_ok() {
   radio_caddy_http_body http://127.0.0.1:8000/healthz 127.0.0.1 >/dev/null
 }
+
+radio_restored_site_ok() (
+  local site="$1" action="$2" header host
+  local -a previous=()
+  header="$(awk '/^[[:alnum:]]/ && /\{$/ {print; exit}' "$site")" || return 1
+  header=${header%\{}; header=${header//,/ }
+  read -ra previous <<< "$header"
+  ((${#previous[@]})) || return 1
+  RADIO_HOSTS=(vanilladream.duckdns.org)
+  for host in "${previous[@]}"; do
+    host=${host#https://}
+    [[ "$host" =~ ^[a-z0-9.-]+[a-z]$ ]] || return 1
+    [[ "$host" == vanilladream.duckdns.org ]] || RADIO_HOSTS+=("$host")
+  done
+  local failed=0 body
+  for host in "${RADIO_HOSTS[@]}"; do
+    body="$(radio_caddy_http_body "https://$host/api/public/now-playing" "$host")" &&
+      radio_primary_url "$body" >/dev/null || failed=1
+    if [[ "$action" == update || -f "$APP_DIR/frontend-dist/index.html" ]]; then
+      radio_public_asset_ok "$host" || failed=1
+    fi
+  done
+  return "$failed"
+)
 
 # Stable caller API: (Caddy root, release root, env file, install|update).
 # This transaction snapshots/restores only the radio site, never Caddyfile.
@@ -151,18 +176,19 @@ radio_apply_site() (
     trap - EXIT INT TERM HUP
     if ((code != 0 && changed)); then
       if ((absent)); then
-        rm -f "$site" || exit 1
+        rm -f "$site" || { echo 'ERROR: Caddy rollback incomplete. Remove the failed radio fragment.' >&2; exit 2; }
       elif [[ -f "$work/previous" ]]; then
-        mv -Tf "$work/previous" "$site" || { echo "ERROR: restore radio site from $work/previous" >&2; exit 1; }
+        mv -Tf "$work/previous" "$site" || { echo "ERROR: Caddy rollback incomplete. Restore $work/previous" >&2; exit 2; }
+      else
+        echo 'ERROR: Caddy rollback incomplete. The previous radio fragment is missing.' >&2
+        exit 2
       fi
       if ((reload)); then
-        if caddy validate --config "$config" >/dev/null 2>&1 \
-          && systemctl reload caddy \
-          && radio_adminbot_health_ok \
-          && radio_caddy_http_body http://127.0.0.1:8100/api/public/now-playing 127.0.0.1 >/dev/null; then
-          :
-        else
-          echo 'ERROR: verify Caddy, Adminbot and radio after restoring the site.' >&2
+        caddy validate --config "$config" >/dev/null 2>&1 && systemctl reload caddy || code=2
+        radio_adminbot_health_ok || code=2
+        ((absent)) || radio_restored_site_ok "$site" "$action" || code=2
+        if ((code == 2)); then
+          echo 'ERROR: Caddy rollback incomplete. Check Adminbot and the previous HTTPS radio hosts including DuckDNS.' >&2
         fi
       fi
     fi

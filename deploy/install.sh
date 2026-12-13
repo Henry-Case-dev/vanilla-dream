@@ -69,10 +69,9 @@ install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0755 "$MUSIC_DIR" "$COVER_DIR" 
 # traversable only by the service user/group; root always retains access.
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR" "$STATE_DIR/exports" "$BACKUP_DIR"
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$MUSIC_DIR/.pending"
-install -d -o root -g "$RADIO_GROUP" -m 0770 "$ETC_DIR"
-# The backend rewrites encoder.liq / station.liq atomically, which needs a
-# writable directory; an existing installation may still have 0750.
-chmod 0770 "$ETC_DIR"
+[[ ! -L "$ETC_DIR" ]] || die 'Check the radio configuration directory.'
+install -d -o root -g "$RADIO_GROUP" -m 0750 "$ETC_DIR"
+vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
 
 # An existing installation can carry legacy modes (a historical manual
@@ -96,7 +95,7 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
-git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd || die 'Modified deployment files.'
+git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd deploy/radio_env.py || die 'Modified deployment files.'
 . "$REL/deploy/caddy/site.sh"
 . "$REL/deploy/dns/timers.sh"
 prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
@@ -157,36 +156,13 @@ EOF
 fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/env"
 chmod 0640 "$ETC_DIR/env"
-set -a
-# shellcheck disable=SC1090
-source "$ETC_DIR/env"
-set +a
-
-if [[ ! -f "$ETC_DIR/icecast.xml" ]]; then
-  source_pw="$(gen 20)"
-  relay_pw="$(gen 20)"
-  sed -e "s|__SOURCE_PASSWORD__|$source_pw|" \
-      -e "s|__RELAY_PASSWORD__|$relay_pw|" \
-      -e "s|__ADMIN_PASSWORD__|$VD_ICECAST_ADMIN_PASSWORD|" \
-      "$APP_DIR/current/radio/icecast.xml.template" > "$ETC_DIR/icecast.xml"
-  printf '%s\n' "$source_pw" > "$ETC_DIR/icecast-source-password"
-fi
-chown "$RADIO_USER":"$RADIO_GROUP" "$ETC_DIR/icecast.xml"
+python3 -IB "$REL/deploy/radio_env.py" "$ETC_DIR/env" install \
+  "$REL/radio/icecast.xml.template" "$RUN_DIR" || die 'Check the radio environment.'
+chown root:"$RADIO_GROUP" "$ETC_DIR/icecast.xml"
 chmod 0640 "$ETC_DIR/icecast.xml"
 chown root:"$RADIO_GROUP" "$ETC_DIR/icecast-source-password"
 chmod 0640 "$ETC_DIR/icecast-source-password"
 
-if [[ ! -f "$ETC_DIR/liquidsoap.env.liq" ]]; then
-  cat > "$ETC_DIR/liquidsoap.env.liq" <<EOF
-radio_runtime_dir = "$RUN_DIR"
-radio_queue_file = "$RUN_DIR/engine-queue.txt"
-radio_internal_url = "http://127.0.0.1:8100/api/internal/engine/track-start"
-radio_internal_token = "$VD_INTERNAL_TOKEN"
-radio_icecast_source_password = "$(cat "$ETC_DIR/icecast-source-password")"
-radio_mount = "/radio.mp3"
-radio_public_url = "$VD_PUBLIC_BASE_URL"
-EOF
-fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/liquidsoap.env.liq"
 chmod 0640 "$ETC_DIR/liquidsoap.env.liq"
 
@@ -227,7 +203,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/vanilla-dream-radio.conf
 systemctl daemon-reload
 
 run_as_radio() {
-  sudo -u "$RADIO_USER" bash -c "set -a; . '$ETC_DIR/env'; set +a; cd '$APP_DIR/current/backend' && exec \"\$@\"" -- "$@"
+  (cd "$REL/backend" && sudo -u "$RADIO_USER" "$APP_DIR/venv/bin/python" -IB "$REL/deploy/radio_env.py" "$ETC_DIR/env" cli "$@")
 }
 
 # The settings table stores the ANU API key. Apply the same idempotent policy
@@ -246,7 +222,7 @@ harden_database_permissions() {
 # ---------------------------------------------------------------- database
 log "Database"
 harden_database_permissions
-run_as_radio "$APP_DIR/venv/bin/python" -m app.cli init-db || die "database initialisation failed"
+run_as_radio init-db || die "database initialisation failed"
 harden_database_permissions
 find "$BACKUP_DIR" -maxdepth 1 -type f -name 'app-*.db' -exec chmod 0600 {} + 2>/dev/null || true
 
@@ -287,14 +263,20 @@ for tag, value in values.items():
 with open(cfg_path, "w", encoding="utf-8") as fh:
     fh.write(text)
 print("icecast metadata:", values["stream-name"])
+desired = setting('desired_state')
+if desired in ('playing', 'stopped'):
+    print(f'Saved station setting: desired_state={desired}. Check live playback in the panel.')
+else:
+    print('Saved station setting unavailable. Check playback in the panel.')
 PY
 
 if [[ -n "$ADMIN_PASSWORD_FILE" && -f "$ADMIN_PASSWORD_FILE" ]]; then
-  if run_as_radio "$APP_DIR/venv/bin/python" -m app.cli password-is-set 2>/dev/null | grep -q '^set$'; then
+  password_state="$(run_as_radio password-is-set)" || die 'Could not check the existing admin password.'
+  if [[ "$password_state" == set ]]; then
     log "Admin password already set — keeping the existing one"
   else
     log "Setting the admin password"
-    run_as_radio "$APP_DIR/venv/bin/python" -m app.cli set-password < "$ADMIN_PASSWORD_FILE" \
+    run_as_radio set-password < "$ADMIN_PASSWORD_FILE" \
       || die "could not set the admin password"
   fi
 fi
@@ -342,7 +324,6 @@ cat <<EOF
   the directory and 600 vdradio:vdradio for app.db, app.db-wal, app.db-shm):
     stat -c '%a %U:%G %n' $STATE_DIR $STATE_DIR/app.db*
 
-  The engine is deliberately not started: the station stays stopped until the
-  owner starts it from the panel (desired_state=stopped).
+  The backend follows the saved station setting shown above.
 
 EOF

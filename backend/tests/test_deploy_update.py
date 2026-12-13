@@ -370,11 +370,24 @@ def test_config_stage_group_reader_can_traverse_and_open():
         shutil.rmtree(stage_root, ignore_errors=True)
 
 
+def _asset_program(tmp_path, bash, name='app.js'):
+    dist = tmp_path / 'frontend-dist' / 'assets'
+    dist.mkdir(parents=True)
+    (dist / name).write_text('alert(1)')
+    return f'APP_DIR={_posix(bash, tmp_path)!r}\n. {_posix(bash, SCRIPT.parent / "caddy/site.sh")!r}\n' + r'''
+serve_js() {
+  while [[ $1 != --output ]]; do shift; done
+  printf 'alert(1)' > "$2"
+  printf '200 text/javascript; charset=utf-8'
+}
+'''
+
+
 def test_caddy_public_asset_ok_under_pipefail_many_matches(tmp_path):
     bash = _bash()
     if bash is None:
         pytest.skip("bash is not available")
-    function = _function("caddy_public_asset_ok")
+    function = _asset_program(tmp_path, bash, 'app-00001.js')
     log = tmp_path / "curl.log"
     program = "set -euo pipefail\n" + function + f"""
 curl() {{
@@ -385,12 +398,13 @@ curl() {{
     for i in $(seq 1 20000); do
       printf '<script src="/assets/app-%05d.js"></script>\\n' "$i"
     done
+    printf '200'
     return 0
   fi
   printf '%s\\n' "$*" >> {_posix(bash, log)!r}
-  return 0
+  serve_js "$@"
 }}
-caddy_public_asset_ok "https://example.com"
+radio_public_asset_ok example.com
 printf 'caddy-ok\\n'
 grep -F '/assets/app-00001.js' {_posix(bash, log)!r} >/dev/null
 """
@@ -405,20 +419,20 @@ def test_caddy_public_asset_ok_single_asset(tmp_path):
     bash = _bash()
     if bash is None:
         pytest.skip("bash is not available")
-    function = _function("caddy_public_asset_ok")
+    function = _asset_program(tmp_path, bash)
     log = tmp_path / "curl.log"
     program = "set -euo pipefail\n" + function + f"""
 curl() {{
   local last
   for last in "$@"; do :; done
   if [[ "$last" == "https://example.com/" ]]; then
-    printf '<script src="/assets/app.js"></script>\\n'
+    printf '<script src="/assets/app.js"></script>\\n200'
     return 0
   fi
   printf '%s\\n' "$*" >> {_posix(bash, log)!r}
-  return 0
+  serve_js "$@"
 }}
-caddy_public_asset_ok "https://example.com"
+radio_public_asset_ok example.com
 grep -F '/assets/app.js' {_posix(bash, log)!r} >/dev/null
 """
     result = subprocess.run(
@@ -517,7 +531,8 @@ rollback_and_die "tmpfiles apply failed"
     assert env.read_text(encoding="utf-8") == "OLD=1\n"
 
 
-def test_rollback_stops_api_before_restore_and_starts_after(tmp_path):
+@pytest.mark.parametrize('site_status', [0, 1])
+def test_rollback_stops_api_before_restore_and_starts_after(tmp_path, site_status):
     bash = _bash()
     if bash is None:
         pytest.skip("bash is not available")
@@ -549,16 +564,23 @@ DB_PATH={_posix(bash, tmp_path / 'app.db')!r}
 BACKUP_FILE=""
 API_WAS_ACTIVE_BEFORE=1
 API_STARTED=0
+RADIO_SITE_CHECK=1
+radio_adminbot_health_ok() {{ return 0; }}
+radio_restored_site_ok() {{ echo site-check >> {_posix(bash, log)!r}; return {site_status}; }}
 rollback_release "rollback test"
 """
     result = subprocess.run([bash, "-s"], input=program, capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.returncode == site_status, (result.stdout, result.stderr)
+    assert ('rollback restored' in result.stdout) == (site_status == 0)
+    if site_status:
+        assert 'Rollback incomplete' in result.stderr
+        print(result.stderr)
     lines = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
     indexed = {line: index for index, line in enumerate(lines)}
     stop = next(line for line in lines if line.startswith("stop vanilla-dream-radio-api.service"))
     restore = lines.index("restore-config")
     start = next(line for line in lines if line.startswith("start vanilla-dream-radio-api.service"))
-    assert indexed[stop] < restore < indexed[start]
+    assert indexed[stop] < restore < indexed[start] < indexed['site-check']
     assert not any("restart vanilla-dream-radio-api.service" in line for line in lines)
 
 
@@ -994,16 +1016,16 @@ def test_caddy_asset_probe_uses_sni_and_adminbot_baseline_helpers(tmp_path):
         pytest.skip("bash is not available")
     helpers = _helpers(SCRIPT.read_text(encoding="utf-8"))
     log = tmp_path / "curl.log"
-    program = helpers + f"""
+    program = helpers + '\n' + _asset_program(tmp_path, bash) + f"""
 curl() {{
   printf '%s\\n' "$*" >> {_posix(bash, log)!r}
   case "$*" in
-    *"--resolve example.com:443:127.0.0.1"*"https://example.com/"*) printf '<script src="/assets/app.js"></script>' ;;
-    *"/assets/app.js"*) return 0 ;;
+    *"--resolve example.com:443:127.0.0.1"*"https://example.com/") printf '<script src="/assets/app.js"></script>\\n200' ;;
+    *"/assets/app.js") serve_js "$@" ;;
     *) return 1 ;;
   esac
 }}
-caddy_public_asset_ok "https://example.com" || exit 11
+radio_public_asset_ok example.com || exit 11
 [ "$(adminbot_compare_states 1 0)" = regressed ] || exit 12
 [ "$(adminbot_compare_states 0 0)" = preexisting ] || exit 13
 [ "$(adminbot_compare_states 0 1)" = recovered ] || exit 14
@@ -1671,7 +1693,8 @@ def test_rollback_gate_is_wired_before_restore_and_keeps_backup_contract():
 
 @pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
 @pytest.mark.parametrize('mode', ['install', 'update', 'missing', 'validate', 'reload', 'health',
-                                  'tls', 'redirect', 'metadata', 'playlist', 'asset', 'invalid'])
+                                  'tls', 'redirect', 'metadata', 'playlist', 'asset', 'invalid',
+                                  'html', 'wrongjs', 'wrongmime', 'partial', 'css_only'])
 def test_radio_site_transaction(tmp_path, mode):
     action = 'install' if mode in ('install', 'missing') else 'update'
     script = (SCRIPT.parent / (action + '.sh')).read_text().replace('\\\n', ' ')
@@ -1687,8 +1710,14 @@ def test_radio_site_transaction(tmp_path, mode):
     sibling = sites / 'other.caddy'
     sibling.write_text('unchanged')
     site = sites / 'vanilla-dream.caddy'
+    previous = 'vanilladream.duckdns.org {\n}\n'
+    if mode == 'partial':
+        previous = 'old.radio.test, ' + previous
     if action == 'update':
-        site.write_text('old')
+        site.write_text(previous)
+    assets = tmp_path / 'frontend-dist/assets'
+    assets.mkdir(parents=True)
+    (assets / 'app.js').write_text('alert(1)')
     env = 'VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org\n'
     if action == 'update':
         env += 'VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd\n'
@@ -1696,11 +1725,12 @@ def test_radio_site_transaction(tmp_path, mode):
         env = 'VD_PUBLIC_BASE_URL=https://bad.test/path\n'
     (tmp_path / 'env').write_text(env)
     program = r'''set -Eeuo pipefail
-ETC_DIR=$PWD; STAGE=$PWD
+ETC_DIR=$PWD; STAGE=$PWD; APP_DIR=$PWD
 sleep() { :; }
 caddy() { echo validate >> calls; [[ $1 == validate && $MODE != validate ]]; }
 systemctl() {
   echo "$*" >> calls
+  if [[ $1 == reload && $(grep -c '^reload caddy' calls) == 2 ]]; then touch restoring; fi
   if [[ $MODE == reload && $1 == reload && ! -f failed ]]; then touch failed; return 1; fi
   return 0
 }
@@ -1708,6 +1738,11 @@ curl() {
   local url=${!#} host primary=vanilla-dream.cc.cd status=200
   echo "$url" >> calls
   host=${url#*://}; host=${host%%/*}
+  if [[ -f restoring ]]; then
+    [[ $MODE != partial || $url != https://vanilladream.duckdns.org/* ]] || return 60
+    primary=vanilladream.duckdns.org
+    MODE=restored
+  fi
   [[ $MODE != install ]] || primary=vanilladream.duckdns.org
   if [[ $host == vanilladream.duckdns.org ]]; then
     [[ $MODE != tls || $url != https:* ]] || return 60
@@ -1720,14 +1755,24 @@ curl() {
     */now-playing) printf '{"station":{"base_url":"https://%s","stream_url":"https://%s/radio.mp3"}}' "$primary" "$primary" ;;
     */radio.m3u) printf '#EXTM3U\nhttps://%s/radio.mp3' "$host" ;;
     */radio.pls) printf '[playlist]\nFile1=https://%s/radio.mp3' "$host" ;;
-    */assets/app.js) [[ $MODE != asset ]] || status=404 ;;
-    */) printf '<script src="/assets/app.js"></script>' ;;
+    */assets/app.js)
+      while [[ $1 != --output ]]; do shift; done
+      printf 'alert(1)' > "$2"
+      case $MODE in
+        asset|partial) printf '404 text/html' ;;
+        html) printf '<html>SPA</html>' > "$2"; printf '200 text/html' ;;
+        wrongjs) printf 'alert(2)' > "$2"; printf '200 application/javascript' ;;
+        wrongmime) printf '200 text/html' ;;
+        *) printf '200 application/javascript' ;;
+      esac
+      return 0 ;;
+    */) printf '<link href="/assets/app.css">'; [[ $MODE == css_only ]] || printf '<script src="/assets/app.js"></script>' ;;
     *) return 1 ;;
   esac
   [[ "$*" == *'--output /dev/null'* ]] || printf '\n'
   printf '%s' "$status"
 }
-''' + source + '\n' + call + ' || exit 23\n'
+''' + source + '\n' + call + ' || exit $?\n'
     result = subprocess.run(['bash', '-s'], input=program, cwd=tmp_path, text=True,
                             capture_output=True, timeout=30, env=dict(os.environ, MODE=mode,
                             REL=str(SCRIPT.parents[1]), RELEASE_VENV=sys.prefix))
@@ -1735,7 +1780,7 @@ curl() {
     assert not list(sites.glob('.vdradio.*'))
     calls = (tmp_path / 'calls').read_text().splitlines() if (tmp_path / 'calls').exists() else []
     if mode in ('missing', 'invalid'):
-        assert result.returncode == 23 and not calls
+        assert result.returncode == 1 and not calls
         return
     if mode in ('install', 'update'):
         assert result.returncode == 0, result.stderr
@@ -1745,7 +1790,17 @@ curl() {
         assert 'https://vanilladream.duckdns.org/radio.pls' in calls
         assert calls[:2] == ['validate', 'reload caddy']
     else:
-        assert result.returncode == 23 and site.read_text() == 'old', result.stderr
+        assert result.returncode == (2 if mode == 'partial' else 1), result.stderr
+        assert site.read_text() == previous
+        assert ('rollback incomplete' in result.stderr) == (mode == 'partial'), result.stderr
+        if mode != 'validate':
+            after = calls[len(calls) - calls[::-1].index('reload caddy'):]
+            assert 'https://vanilladream.duckdns.org/api/public/now-playing' in after
+            if mode == 'partial':
+                assert 'https://old.radio.test/api/public/now-playing' in after
+                assert 'https://old.radio.test/assets/app.js' in after
+        if mode in ('partial', 'html'):
+            print(mode, 'exit', result.returncode, result.stderr)
         assert calls.count('reload caddy') == (0 if mode == 'validate' else 2)
         for index, entry in enumerate(calls):
             if entry == 'reload caddy':

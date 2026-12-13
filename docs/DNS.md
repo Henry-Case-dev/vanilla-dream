@@ -67,7 +67,11 @@ verify fresh observations and the registration snapshot. Preserve pending writes
 
 * Caddy failure restores only `/etc/caddy/sites/vanilla-dream.caddy` or its
   previous absence. After a reload attempt validate and reload the restored
-  configuration and verify Adminbot health and radio. Never restore shared files.
+  configuration and verify Adminbot health and each previous HTTPS radio site,
+  including DuckDNS. Check that the JS response has the correct media type and
+  matches the installed bundle byte for byte. A failed HTTPS check means recovery
+  is incomplete. Check the previous site, certificates and frontend before retrying.
+  Never restore shared files.
 * For application rollback follow the schema gate in RUNBOOK.md. Restore matching
   frontend, venv, units and radio env, including any pre-edit origin settings.
   Select DuckDNS before withdrawing another primary. Preserve renewal state and

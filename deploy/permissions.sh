@@ -29,6 +29,20 @@
 
 VDR_DEFAULT_APP_DIR=/opt/vanilla-dream-radio
 
+vdr_secure_config() {
+  local dir="$1" group="$2" file mode
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  chown "root:$group" "$dir" && chmod 0750 "$dir" || return 1
+  for file in env icecast.xml liquidsoap.liq liquidsoap.env.liq icecast-source-password encoder.liq station.liq; do
+    [[ ! -L "$dir/$file" ]] || return 1
+    [[ -e "$dir/$file" ]] || continue
+    [[ -f "$dir/$file" && $(stat -c %h "$dir/$file") == 1 ]] || return 1
+    mode=0640
+    case "$file" in encoder.liq|station.liq) mode=0660 ;; esac
+    chown "root:$group" "$dir/$file" && chmod "$mode" "$dir/$file" || return 1
+  done
+}
+
 # Normalize one code tree. The root is included, symlinks are not followed and
 # only real files/directories are touched.
 vdr_harden_tree() {

@@ -14,8 +14,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,93 @@ DEPLOY = ROOT / "deploy"
 INSTALL = DEPLOY / "install.sh"
 UPDATE = DEPLOY / "update.sh"
 PERMISSIONS = DEPLOY / "permissions.sh"
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+def test_radio_config_migration_and_engine_writes(tmp_path):
+    from app.util import atomic_write_text
+
+    for script in (INSTALL, UPDATE):
+        text = script.read_text()
+        assert 'vdr_secure_config "$ETC_DIR" "$RADIO_GROUP"' in text
+        assert 'radio_env.py' in text and 'set -a' not in text
+    unit = (DEPLOY / 'systemd/vanilla-dream-radio-api.service').read_text()
+    writable = next(line for line in unit.splitlines() if line.startswith('ReadWritePaths=')).split()
+    assert {path for path in writable if path.startswith('/etc/')} == {
+        '/etc/vanilla-dream-radio/encoder.liq', '/etc/vanilla-dream-radio/station.liq'}
+    # The harness runs unprivileged. Check the requested owner and real mode changes separately.
+    script = '''source "$1"
+chown() { [[ $1 == root:vdradio ]]; }
+vdr_secure_config "$2" vdradio
+'''
+    def apply():
+        return subprocess.run(['bash', '-c', script, '_', PERMISSIONS, tmp_path]).returncode
+
+    tmp_path.chmod(0o770)
+    for name in ('env', 'icecast.xml', 'station.liq', 'encoder.liq'):
+        (tmp_path / name).write_text('original')
+    assert apply() == apply() == 0
+    assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o750
+    for file in tmp_path.iterdir():
+        assert file.read_text() == 'original'
+        assert stat.S_IMODE(file.stat().st_mode) == (0o660 if file.suffix == '.liq' else 0o640)
+    tmp_path.chmod(0o550)
+    try:
+        for file in tmp_path.glob('*.liq'):
+            atomic_write_text(file, 'updated')
+            assert file.read_text() == 'updated'
+    finally:
+        tmp_path.chmod(0o750)
+    (tmp_path / 'env').unlink()
+    (tmp_path / 'env').symlink_to('encoder.liq')
+    assert apply() != 0
+    (tmp_path / 'env').unlink()
+    os.link(tmp_path / 'encoder.liq', tmp_path / 'env')
+    assert apply() != 0
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+def test_reinstall_preserves_station_and_reads_environment_as_data(tmp_path):
+    env = tmp_path / 'env'
+    marker = tmp_path / 'executed'
+    db = tmp_path / 'app.db'
+    env.write_text(f'''VD_DB_PATH={db}
+VD_INTERNAL_TOKEN=sample
+VD_ICECAST_ADMIN_PASSWORD="a&$(touch {marker})"
+VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org
+VD_DNS_PROVIDERS='[{{"name":"Example DNS", "servers":[]}}]'
+VD_MUSIC_DIR={tmp_path}/music
+VD_COVER_DIR={tmp_path}/covers
+VD_ENGINE_DIR={tmp_path}/run
+VD_LOG_DIR={tmp_path}/log
+VD_EXPORT_DIR={tmp_path}/exports
+VD_PLAYLIST_COVER_DIR={tmp_path}/playlists
+VD_PENDING_DIR={tmp_path}/pending
+''')
+    helper = [sys.executable, '-IB', DEPLOY / 'radio_env.py', env]
+    provision = helper + ['install', ROOT / 'radio/icecast.xml.template', tmp_path / 'run']
+    subprocess.run(provision, check=True)
+    xml = tmp_path / 'icecast.xml'
+    assert 'a&amp;$(touch ' in xml.read_text()
+    snapshot = [path.read_bytes() for path in (xml, tmp_path / 'liquidsoap.env.liq')]
+    subprocess.run(provision, check=True)
+    assert snapshot == [path.read_bytes() for path in (xml, tmp_path / 'liquidsoap.env.liq')]
+    metadata = INSTALL.read_text().split("<<'PY'\n")[-1].split('\nPY\n')[0]
+    for expected in ('stopped', 'playing'):
+        subprocess.run(helper + ['cli', 'init-db'], cwd=ROOT / 'backend', check=True)
+        result = subprocess.run([sys.executable, '-', db, xml], input=metadata, text=True,
+                                check=True, capture_output=True)
+        print(result.stdout)
+        assert f'desired_state={expected}' in result.stdout
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone() == (expected,)
+            conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
+        conn.close()
+    env.write_text(f'touch {marker}\n')
+    bad = subprocess.run(helper, capture_output=True, text=True)
+    print(bad.stderr)
+    assert bad.returncode and 'line 1' in bad.stderr and str(marker) not in bad.stderr
+    assert not marker.exists()
 
 
 def _bash() -> str | None:

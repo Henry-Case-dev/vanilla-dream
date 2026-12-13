@@ -349,24 +349,6 @@ backup_timer_ok() {
   systemctl is-active --quiet vanilla-dream-radio-backup.timer
 }
 
-caddy_public_asset_ok() {
-  local base="${1:-}" authority sni index asset matches
-  [[ -n "$base" ]] || return 1
-  authority="${base#*://}"
-  authority="${authority%%/*}"
-  [[ -n "$authority" ]] || return 1
-  sni="${authority%%:*}"
-  index="$(curl -qfsSL --max-redirs 0 --noproxy '*' --max-time 8 --resolve "${sni}:443:127.0.0.1" \
-    "https://${authority}/" 2>/dev/null)" || return 1
-  # Capture the complete match list first; piping grep into head would make
-  # grep receive SIGPIPE when an index has many asset references (pipefail).
-  matches="$(printf '%s' "$index" | grep -oE '/assets/[^"[:space:]]+\.(js|css)' || true)"
-  asset="$(head -n1 <<<"$matches")"
-  [[ -n "$asset" ]] || return 1
-  curl -qfsSL --max-redirs 0 --noproxy '*' --max-time 8 --resolve "${sni}:443:127.0.0.1" \
-    "https://${authority}${asset}" >/dev/null 2>&1
-}
-
 rollback_release() {
   local reason="$1" restore_errors=0 api_stop_failed=0
   trap - ERR
@@ -437,6 +419,13 @@ rollback_release() {
     || restore_errors=1
   if systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
     systemctl kill -s HUP vanilla-dream-radio-icecast.service || restore_errors=1
+  fi
+  if [[ "${RADIO_SITE_CHECK:-0}" == 1 ]]; then
+    radio_adminbot_health_ok || restore_errors=1
+    if ! radio_restored_site_ok /etc/caddy/sites/vanilla-dream.caddy update || [[ ${SITE_ROLLBACK_FAILED:-0} == 1 ]]; then
+      echo 'ERROR: Rollback incomplete. Check Adminbot and the previous HTTPS radio hosts including DuckDNS.' >&2
+      restore_errors=1
+    fi
   fi
   if [[ $restore_errors -ne 0 ]]; then
     ok=0
@@ -575,6 +564,7 @@ fi
 # removes legacy 0777 modes that a previous manual chmod may have left behind.
 vdr_harden_app_layout "$APP_DIR" || die "could not normalize application permissions"
 
+vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
 PREV="$(readlink -f "$APP_DIR/current" || true)"
 REL="$APP_DIR/releases/$SHA"
 ENGINE_UNIT_FILE=/etc/systemd/system/vanilla-dream-radio-liquidsoap.service
@@ -660,7 +650,7 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
-git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd || die 'Modified deployment files.'
+git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd deploy/radio_env.py || die 'Modified deployment files.'
 . "$REL/deploy/caddy/site.sh"
 . "$REL/deploy/dns/timers.sh"
 prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
@@ -670,6 +660,7 @@ for unit in "${DNS_UNITS[@]}"; do
 done
 snapshot_config || die "could not snapshot current configuration"
 radio_site_boundary /etc/caddy || die 'Check the existing Caddy sites/*.caddy import and radio site path.'
+RADIO_SITE_CHECK=1
 
 if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
   frontend_artifact_ok "$FRONTEND" || die "invalid or missing --frontend artifact: $FRONTEND"
@@ -711,7 +702,7 @@ for line in \
   key="${line%%=*}"
   grep -q "^${key}=" "$STAGE/env" || printf '%s\n' "$line" >> "$STAGE/env"
 done
-bash -c 'set -a; . "$1"; set +a' _ "$STAGE/env" || die "invalid environment file in release"
+python3 -IB "$REL/deploy/radio_env.py" "$STAGE/env" || die 'Check the radio environment.'
 install -o root -g root -m 0644 "$REL/radio/liquidsoap.liq" "$STAGE/liquidsoap.liq"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio.slice" "$STAGE/vanilla-dream-radio.slice"
 for unit in api liquidsoap icecast backup; do
@@ -871,7 +862,7 @@ install -o root -g root -m 0644 "$STAGE/logrotate" /etc/logrotate.d/vanilla-drea
 install -o root -g root -m 0644 "$STAGE/tmpfiles" /etc/tmpfiles.d/vanilla-dream-radio.conf
 if [[ -f "$STAGE/icecast.xml" ]]; then
   before_ice="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
-  install -o "$RADIO_USER" -g "$RADIO_USER" -m 0640 "$STAGE/icecast.xml" "$ETC_DIR/icecast.xml"
+  install -o root -g "$RADIO_GROUP" -m 0640 "$STAGE/icecast.xml" "$ETC_DIR/icecast.xml"
   after_ice="$(sha256sum "$ETC_DIR/icecast.xml" | cut -d' ' -f1)"
   if [[ "$before_ice" != "$after_ice" ]] && systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
     if ! systemctl kill -s HUP vanilla-dream-radio-icecast.service; then
@@ -941,7 +932,7 @@ done
 if [[ $ok -ne 1 ]]; then
   journalctl -u vanilla-dream-radio-api.service -n 40 --no-pager || true
   rollback_release "API/migration health check failed"
-  die "new release is not healthy — previous backend and frontend restored"
+  die "New release failed its API check. See rollback status above."
 fi
 
 # The engine only restarts when it was running before this deploy and the
@@ -952,7 +943,7 @@ if engine_restart_needed "$ENGINE_WAS_ACTIVE" "$SCRIPT_CHANGED" "$UNIT_CHANGED";
   ENGINE_PROCESS_UPDATED=1
   if ! systemctl restart vanilla-dream-radio-liquidsoap.service; then
     rollback_release "engine did not restart with the new configuration"
-    die "engine restart failed — previous release restored"
+    die "Engine restart failed. See rollback status above."
   fi
   engine_ok=0
   for _ in $(seq 1 20); do
@@ -983,13 +974,13 @@ if [[ "$ENGINE_WAS_ACTIVE" == "1" ]]; then
     done
     if [[ $mount_ok -ne 1 ]]; then
       rollback_release "Icecast mount /radio.mp3 is missing"
-      die "stream mount is missing — previous release restored"
+      die "Stream mount missing. See rollback status above."
     fi
     audio_state="$(stream_audio_state)"
     log "Audio probe: $audio_state"
     if [[ "$audio_state" == "no" ]]; then
       rollback_release "mounted stream carries digital silence"
-      die "stream is silent — previous release restored"
+      die "Stream is silent. See rollback status above."
     fi
   fi
 fi
@@ -997,7 +988,7 @@ fi
 log "Checking Caddy, Adminbot, Icecast and backup"
 systemctl is-active --quiet vanilla-dream-radio-icecast.service || {
   rollback_release "Icecast is not active"
-  die "Icecast is not active — previous release restored"
+  die "Icecast is inactive. See rollback status above."
 }
 
 ADMINBOT_HEALTHY_AFTER=0
@@ -1020,7 +1011,10 @@ activate_dns_timers || rollback_and_die 'Check radio DNS timers.'
 # Last fallible step. The site transaction restores its own file before the
 # application rollback (even when schema compatibility prevents that rollback).
 radio_apply_site /etc/caddy "$REL" "$STAGE/env" update \
-  || rollback_and_die 'Radio site validation, reload or health check failed.'
+  || {
+    if [[ $? == 2 ]]; then SITE_ROLLBACK_FAILED=1; fi
+    rollback_and_die 'Radio site validation, reload or health check failed.'
+  }
 trap - ERR
 
 # Cleanup is non-fatal after a successful health check. Keep venvs tied to
