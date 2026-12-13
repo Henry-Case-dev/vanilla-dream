@@ -9,10 +9,11 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { chromium, expect } = require('../../frontend/node_modules/@playwright/test');
 const [port, primary, reserve, extra, shots] = process.argv.slice(2);
 const hosts = [primary, reserve, extra];
+const downloadsPath = fs.mkdtempSync(path.join(process.env.HOME, 'downloads-'));
 const origin = host => `https://${host}`;
 const file = name => fs.readFileSync(path.join(process.env.HOME, name));
 const calls = [], streams = [], active = new Set(), faults = new Map();
-let holdHistory, audio = file('music/Alpha.mp3');
+let holdHistory, offlineEvents = false, audio = file('music/Alpha.mp3');
 
 function stream(host, res) {
   streams.push({host, time: Date.now()});
@@ -36,6 +37,7 @@ function serve(req, res) {
   const route = req.url.split('?')[0];
   calls.push({host, route, method: req.method, cookie: Boolean(req.headers.cookie)});
   if (route === '/radio.mp3') return stream(host, res);
+  if (offlineEvents && route === '/api/public/events') return res.writeHead(503).end();
   if (route.startsWith('/api/') || ['/radio.m3u', '/radio.pls'].includes(route)) {
     // Forward original Host, Origin, cookies and response headers. Stream SSE immediately.
     const upstream = http.request({host:'127.0.0.1', port, path:req.url, method:req.method,
@@ -58,6 +60,83 @@ function serve(req, res) {
   res.writeHead(200, {'Content-Type':mime[path.extname(asset)]}).end(file('dist' + asset));
 }
 
+function playlist(text, ext, base) {
+  const lines = text.trim().split(/\r?\n/);
+  assert.equal(lines[0], ext === 'm3u' ? '#EXTM3U' : '[playlist]');
+  if (ext === 'pls') assert(lines.includes('NumberOfEntries=1'));
+  assert.deepEqual(lines.filter(s => ext === 'm3u' ? !s.startsWith('#') : /^File\d+=/i.test(s)),
+    [(ext === 'pls' ? 'File1=' : '') + base + '/radio.mp3']);
+}
+
+async function copyAndOpen(page, row, url, preferred) {
+  const link = row.locator('a');
+  await expect(link).toHaveAttribute('href', url);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await row.locator('button').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+  const target = new URL(url);
+  const ext = target.pathname.split('.').pop();
+  if (ext === 'm3u' || ext === 'pls') {
+    // A noopener child can disappear before Playwright associates a download
+    // with a page. Match the browser request and the single new completed file.
+    const before = new Set(fs.readdirSync(downloadsPath));
+    const files = () => fs.readdirSync(downloadsPath).filter(name => !before.has(name) && !name.endsWith('.crdownload'));
+    if (ext === 'm3u') {
+      // Chromium opens audio/x-mpegurl inline. Also use its Save link gesture.
+      const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+      try {
+        await expect(popup).toHaveURL(url);
+        assert.equal(await popup.evaluate(() => document.contentType), 'audio/x-mpegurl');
+      } finally {
+        await popup.close();
+      }
+      await link.click({modifiers:['Alt']});
+    } else {
+      await Promise.all([page.context().waitForEvent('request', {
+        predicate: request => request.url() === url && request.isNavigationRequest(), timeout:8000,
+      }), link.click()]);
+    }
+    await expect.poll(files, {message:`Downloaded ${url}`}).toHaveLength(1);
+    playlist(fs.readFileSync(path.join(downloadsPath, files()[0]), 'utf8'), ext, target.origin);
+    return;
+  }
+  const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+  try {
+    await expect(popup).toHaveURL(target.href);
+    if (target.pathname === '/') {
+      await expect(popup.locator('.link-group__origin')).toHaveText(target.hostname);
+      await expect(popup.locator('#now-title')).toHaveText(preferred === primary ? 'Alpha' : 'Bravo');
+    } else if (ext === 'mp3') {
+      await popup.waitForFunction(expected => {
+        const media = document.querySelector('audio, video');
+        return media?.currentSrc === expected && media.readyState >= 2 && !media.error;
+      }, url, {timeout:10000});
+    } else {
+      const metadata = JSON.parse(await popup.locator('pre').innerText());
+      assert.equal(metadata.station.stream_url, origin(preferred) + '/radio.mp3');
+      assert.equal(metadata.track.title, preferred === primary ? 'Alpha' : 'Bravo');
+    }
+  } finally {
+    await popup.close();
+  }
+}
+
+async function settingsLinks(admin, host, preferred) {
+  await admin.bringToFront();
+  await admin.goto(origin(host) + '/admin/settings');
+  const rows = admin.locator('.domain-row');
+  await expect(rows).toHaveCount(hosts.length);
+  for (const candidate of hosts) {
+    const row = rows.filter({has:admin.getByText(candidate, {exact:true})});
+    await expect(row.locator('strong')).toBeVisible();
+    await expect(row.locator('.domain-row__name span')).toHaveText(candidate === preferred ? 'Основной адрес' : 'Резервный адрес');
+    await copyAndOpen(admin, row, origin(candidate), preferred);
+  }
+  await expect(admin).toHaveURL(origin(host) + '/admin/settings');
+  if (shots) await admin.locator('.domains-card').screenshot({path:path.join(shots, `settings-${host}-${preferred}.png`)});
+  console.log('PASS settings copy and open', host, preferred);
+}
+
 async function links(page, first, preferred, admin = false) {
   await page.bringToFront();
   const block = page.locator('.link-groups');
@@ -67,6 +146,11 @@ async function links(page, first, preferred, admin = false) {
   await expect(groups).toHaveCount(hosts.length);
   for (const detail of await block.locator('details').all()) {
     if (await detail.getAttribute('open') === null) await detail.locator('summary').click();
+  }
+  if (first !== preferred) {
+    const main = block.locator('details').filter({has:page.getByText('Основной адрес', {exact:true})});
+    await expect(main.locator('.link-group__title')).toHaveText(preferred);
+    await expect(main.locator('.link-group__title')).toBeVisible();
   }
   for (const host of hosts) {
     const group = host === first ? groups.first() : groups.filter({has:page.getByText(host, {exact:true})});
@@ -78,15 +162,7 @@ async function links(page, first, preferred, admin = false) {
       const url = origin(host) + suffix;
       const row = group.locator('.link-row').filter({has:page.getByText(url, {exact:true})});
       await expect(row.locator('.link-row__url')).toBeVisible();
-      await expect(row.locator('a')).toHaveAttribute('href', url);
-      await page.evaluate(() => navigator.clipboard.writeText(''));
-      await row.locator('button').click();
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
-      if (suffix === '/') {
-        const [popup] = await Promise.all([page.waitForEvent('popup'), row.locator('a').click()]);
-        await expect(popup).toHaveURL(url);
-        await popup.close();
-      }
+      await copyAndOpen(page, row, url, preferred);
     }
   }
   for (const [width,height] of [[1920,1080],[1366,768],[390,844]]) {
@@ -95,6 +171,7 @@ async function links(page, first, preferred, admin = false) {
     if (shots) await page.screenshot({path:path.join(shots, `${admin?'admin':'public'}-${first}-${preferred}-${width}.png`), fullPage:true});
   }
   await page.setViewportSize({width:1366,height:768});
+  console.log('PASS copy and open MP3, downloaded PLS/M3U and player' + (admin ? ', metadata' : ''), page.url(), first, preferred);
 }
 
 async function playing(page, host) {
@@ -120,8 +197,7 @@ async function exercise(context, password) {
         return [r.headers.get('content-type'), await r.text()];
       }, ext);
       assert(type.startsWith(ext === 'm3u' ? 'audio/x-mpegurl' : 'audio/x-scpls'));
-      assert.deepEqual(text.trim().split(/\r?\n/).filter(s => /^(File\d+=|https?:)/.test(s)),
-        [(ext === 'pls' ? 'File1=' : '') + base + '/radio.mp3']);
+      playlist(text, ext, base);
     }
     assert.equal((await context.cookies(base)).length, 0);
     await admin.goto(base + '/admin/library');
@@ -135,6 +211,7 @@ async function exercise(context, password) {
       return [response.status, (await response.json()).detail?.code];
     }, origin(extra));
     assert.deepEqual(denied, [403, 'csrf_failed']);
+    await settingsLinks(admin, host, primary);
     await admin.goto(base + '/admin');
     await links(admin, host, primary, true);
     await links(page, host, primary);
@@ -216,23 +293,77 @@ async function exercise(context, password) {
   assert.equal(active.size, 0);
   console.log('PASS stalled primary disconnect, all unavailable, backoff and cancel');
 
+  // Exercise the application's GET polling path while SSE is unavailable.
+  // Keep reserve.test a reserve throughout, including for the active fallback.
+  offlineEvents = true;
+  await admin.reload();
+  await page.reload();
+  const openReserve = await context.newPage();
+  const livePrimary = await context.newPage();
+  await livePrimary.goto(origin(primary));
+  await openReserve.goto(origin(reserve));
+  await expect(page.locator('.link-group__origin')).toHaveText(primary);
+  await expect(admin.locator('.link-group__origin')).toHaveText(primary);
+  await expect(livePrimary.locator('.link-group__origin')).toHaveText(primary);
+  await expect(openReserve.locator('.link-group__origin')).toHaveText(reserve);
+  faults.set(primary, 'error');
+  await page.locator('.play-fab').click();
+  await playing(page, reserve);
+  faults.clear();
+  await expect(page.locator('.link-group__origin')).toHaveText(reserve);
+  const connected = streams.length;
+  const views = [admin, livePrimary, openReserve, page];
+  const opened = await Promise.all(views.map(view => view.evaluate(() => performance.timeOrigin)));
   const status = await admin.evaluate(async base => {
     const {csrf_token} = await (await fetch('/api/auth/me')).json();
     return (await fetch('/api/admin/settings', {method:'PUT', headers:{'Content-Type':'application/json',
       'X-CSRF-Token':csrf_token}, body:JSON.stringify({public_base_url:base})})).status;
-  }, origin(reserve));
+  }, origin(extra));
   assert.equal(status, 200);
-  const live = await Promise.allSettled([page, admin].map(async view => {
-    await expect(view.locator('.link-group__origin')).toHaveText(reserve, {timeout:16000});
-    assert.equal(new URL(view.url()).hostname, primary);
+  const live = await Promise.allSettled(views.map(async (view, index) => {
+    const keepReserve = view === openReserve || view === page;
+    try {
+      await view.waitForResponse(async response => new URL(response.url()).pathname === '/api/public/now-playing'
+        && response.status() === 200 && (await response.json()).station.base_url === origin(extra), {timeout:16000});
+      await expect(view.locator('.link-group__origin')).toHaveText(keepReserve ? reserve : extra);
+      await expect(view.locator('.link-group__role')).toHaveText(keepReserve ? 'Резервный адрес' : 'Основной адрес');
+      if (keepReserve) {
+        const main = view.locator('details').filter({has:view.getByText('Основной адрес', {exact:true})});
+        await main.locator('summary').click();
+        await expect(main.locator('.link-group__title')).toHaveText(extra);
+        await expect(main.locator('.link-group__title')).toBeVisible();
+      }
+      assert.equal(new URL(view.url()).hostname, view === openReserve ? reserve : primary);
+      assert.equal(await view.evaluate(() => performance.timeOrigin), opened[index]);
+    } finally {
+      if (shots) await view.screenshot({path:path.join(shots, `live-${['admin','primary','reserve','active-fallback'][index]}.png`), fullPage:true});
+    }
   }));
-  for (const [index, view] of [page,admin].entries()) {
-    console.log('Live migration', view.url(), live[index].status, await view.locator('.link-group__role').innerText());
+  await playing(page, reserve);
+  assert.equal(streams.length, connected);
+  await button.click();
+  await expect.poll(() => active.size).toBe(0);
+  for (const [index, view] of [admin, livePrimary].entries()) {
+    if (live[index].status === 'fulfilled') await links(view, extra, extra, view === admin);
+  }
+  await openReserve.close();
+  await livePrimary.close();
+  offlineEvents = false;
+  for (const view of [page,admin]) {
+    await view.reload();
+    // The former primary hostname now behaves as a reserve entry on a fresh load.
+    await links(view, primary, extra, view === admin);
     await view.goto(origin(reserve) + (view === admin ? '/admin' : '/'));
-    await links(view, reserve, reserve, view === admin);
+    await links(view, reserve, extra, view === admin);
+    if (view === page) {
+      await view.goto(origin(extra));
+      await links(view, extra, extra);
+    }
   }
   console.log('PASS persisted primary and clipboard after navigation');
-  for (const result of live) if (result.status === 'rejected') throw result.reason;
+  await settingsLinks(admin, reserve, extra);
+  const failures = live.filter(result => result.status === 'rejected');
+  if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Live primary migration failed');
   console.log('PASS authenticated primary migration, live roles and persisted links');
 }
 
@@ -245,7 +376,7 @@ async function run() {
   let browser;
   try {
     const rules = hosts.map(h => `MAP ${h} 127.0.0.1:${server.address().port}`);
-    browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--no-proxy-server',
+    browser = await chromium.launch({downloadsPath, executablePath:'/usr/bin/chromium', args:['--no-proxy-server',
       `--host-resolver-rules=${rules.join(',')},MAP * ~NOTFOUND`]});
     const context = await browser.newContext({permissions:['clipboard-read','clipboard-write'], viewport:{width:1366,height:768}});
     const errors = [];
