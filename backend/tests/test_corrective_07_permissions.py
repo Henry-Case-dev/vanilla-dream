@@ -118,7 +118,7 @@ def test_update_repairs_existing_tree_before_staging_and_after_frontend_copy():
     assert text.index('vdr_harden_tree "$RELEASE_VENV"') < text.index(
         'log "Applying validated configuration"'
     )
-    assert text.index('rsync -a --delete "$FRONTEND_ROOT"/') < text.index(
+    assert text.index('rsync -a --checksum --delete "$FRONTEND_ROOT"/ "$APP_DIR/frontend-dist"/') < text.index(
         'vdr_harden_tree "$APP_DIR/frontend-dist"'
     )
     assert text.index('vdr_harden_tree "$APP_DIR/frontend-dist"') < text.index(

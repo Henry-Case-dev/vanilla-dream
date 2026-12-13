@@ -1,0 +1,19 @@
+[Unit]
+Description=Check free DNSHE renewal for Vanilla Dream Radio
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/vanilla-dream-dns/renew.env
+
+[Service]
+Type=oneshot
+User=vdrenew
+EnvironmentFile=/etc/vanilla-dream-dns/renew.env
+WorkingDirectory=/opt/vanilla-dream-radio/current/backend
+ExecStart=/opt/vanilla-dream-radio/venv/bin/python -B -m app.dnshe_renew
+TimeoutStartSec=3min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vanilla-dream-dns
+UMask=0027

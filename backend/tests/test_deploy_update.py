@@ -1076,6 +1076,8 @@ def test_frontend_restore_replaces_mixed_release(tmp_path):
     (backup / "index.html").write_text("old", encoding="utf-8")
     (target / "index.html").write_text("new", encoding="utf-8")
     (target / "extra.js").write_text("new-only", encoding="utf-8")
+    for directory in (target, backup):
+        os.utime(directory / "index.html", (1000, 1000))
 
     def posix(path: Path) -> str:
         converted = subprocess.run(
@@ -1665,3 +1667,142 @@ def test_rollback_gate_is_wired_before_restore_and_keeps_backup_contract():
     assert 'cp -a "$BACKUP_FILE"' not in text
     assert 'mv -Tf "$BACKUP_FILE"' not in text
     assert "PRAGMA user_version" not in body
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+@pytest.mark.parametrize('mode', ['install', 'update', 'missing', 'validate', 'reload', 'health',
+                                  'tls', 'redirect', 'metadata', 'playlist', 'asset', 'invalid'])
+def test_radio_site_transaction(tmp_path, mode):
+    action = 'install' if mode in ('install', 'missing') else 'update'
+    script = (SCRIPT.parent / (action + '.sh')).read_text().replace('\\\n', ' ')
+    source = '. "$REL/deploy/caddy/site.sh"'
+    assert script.index('[[ "$STAGED_SHA" == "$SHA" ]]') < script.index(source)
+    call = next(line for line in script.splitlines() if line.startswith('radio_apply_site '))
+    call = call.split('||')[0].replace('/etc/caddy', '"$PWD"')
+    sites = tmp_path / 'sites'
+    sites.mkdir()
+    config = tmp_path / 'Caddyfile'
+    shared = '# unrelated\n' if mode == 'missing' else 'import sites/*.caddy\n'
+    config.write_text(shared)
+    sibling = sites / 'other.caddy'
+    sibling.write_text('unchanged')
+    site = sites / 'vanilla-dream.caddy'
+    if action == 'update':
+        site.write_text('old')
+    env = 'VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org\n'
+    if action == 'update':
+        env += 'VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd\n'
+    if mode == 'invalid':
+        env = 'VD_PUBLIC_BASE_URL=https://bad.test/path\n'
+    (tmp_path / 'env').write_text(env)
+    program = r'''set -Eeuo pipefail
+ETC_DIR=$PWD; STAGE=$PWD
+sleep() { :; }
+caddy() { echo validate >> calls; [[ $1 == validate && $MODE != validate ]]; }
+systemctl() {
+  echo "$*" >> calls
+  if [[ $MODE == reload && $1 == reload && ! -f failed ]]; then touch failed; return 1; fi
+  return 0
+}
+curl() {
+  local url=${!#} host primary=vanilla-dream.cc.cd status=200
+  echo "$url" >> calls
+  host=${url#*://}; host=${host%%/*}
+  [[ $MODE != install ]] || primary=vanilladream.duckdns.org
+  if [[ $host == vanilladream.duckdns.org ]]; then
+    [[ $MODE != tls || $url != https:* ]] || return 60
+    [[ $MODE != redirect ]] || status=302
+    [[ $MODE != metadata ]] || primary=$host
+    [[ $MODE != playlist ]] || host=$primary
+  fi
+  case "$url" in
+    */healthz) [[ $MODE != health ]] || status=503 ;;
+    */now-playing) printf '{"station":{"base_url":"https://%s","stream_url":"https://%s/radio.mp3"}}' "$primary" "$primary" ;;
+    */radio.m3u) printf '#EXTM3U\nhttps://%s/radio.mp3' "$host" ;;
+    */radio.pls) printf '[playlist]\nFile1=https://%s/radio.mp3' "$host" ;;
+    */assets/app.js) [[ $MODE != asset ]] || status=404 ;;
+    */) printf '<script src="/assets/app.js"></script>' ;;
+    *) return 1 ;;
+  esac
+  [[ "$*" == *'--output /dev/null'* ]] || printf '\n'
+  printf '%s' "$status"
+}
+''' + source + '\n' + call + ' || exit 23\n'
+    result = subprocess.run(['bash', '-s'], input=program, cwd=tmp_path, text=True,
+                            capture_output=True, timeout=30, env=dict(os.environ, MODE=mode,
+                            REL=str(SCRIPT.parents[1]), RELEASE_VENV=sys.prefix))
+    assert config.read_text() == shared and sibling.read_text() == 'unchanged'
+    assert not list(sites.glob('.vdradio.*'))
+    calls = (tmp_path / 'calls').read_text().splitlines() if (tmp_path / 'calls').exists() else []
+    if mode in ('missing', 'invalid'):
+        assert result.returncode == 23 and not calls
+        return
+    if mode in ('install', 'update'):
+        assert result.returncode == 0, result.stderr
+        rendered = site.read_text()
+        assert '__' not in rendered and 'vanilladream.duckdns.org {' in rendered
+        assert ('vanilla-dream.cc.cd' in rendered) == (mode == 'update')
+        assert 'https://vanilladream.duckdns.org/radio.pls' in calls
+        assert calls[:2] == ['validate', 'reload caddy']
+    else:
+        assert result.returncode == 23 and site.read_text() == 'old', result.stderr
+        assert calls.count('reload caddy') == (0 if mode == 'validate' else 2)
+        for index, entry in enumerate(calls):
+            if entry == 'reload caddy':
+                assert calls[index - 1] == 'validate'
+
+
+def test_hidden_primary_and_serial_rollback(tmp_path):
+    def stage(name, serial, address, *extra):
+        return subprocess.run([sys.executable, SCRIPT.parent / 'dns/prepare.py', tmp_path / name,
+            '--zone', 'radio.test', '--serial', str(serial), '--primary', '192.0.2.10',
+            '--origin', address, '--rname', 'admin.owner.test',
+            '--peer', 'ns1.provider.test', '192.0.2.11', '192.0.2.12', 'key.test',
+            '--peer', 'ns2.other.test', '192.0.2.13', '-', '-', *extra],
+            text=True, capture_output=True, timeout=30)
+    first = tmp_path / 'first'
+    assert stage('first', 15, '192.0.2.20').returncode == 0
+    zone = (first / 'radio.zone').read_text()
+    assert 'SOA hidden-primary.radio.test. admin.owner.test.' in zone
+    assert 'hidden-primary.radio.test. IN A 192.0.2.10' in zone
+    assert 'NS hidden-primary' not in zone and 'CNAME' not in zone
+    options = (first / 'primary.options.conf').read_text()
+    assert 'recursion no;' in options and 'allow-transfer { none; };' in options
+    rules = (first / 'primary.zones.conf').read_text()
+    assert 'allow-query { any; };' in rules and 'allow-update { none; };' in rules
+    assert 'allow-transfer { { !{ !192.0.2.11; any; }; key "key.test"; }; 192.0.2.13; };' in rules
+    assert 'also-notify { 192.0.2.12 key "key.test"; };' in rules
+    assert stage('first', 15, '192.0.2.20', '--check').returncode != 0  # no TSIG include
+    assert stage('bad', 15, '192.0.2.21', '--previous', first / 'radio.zone').returncode != 0
+    assert stage('second', 16, '192.0.2.21', '--previous', first / 'radio.zone').returncode == 0
+    assert stage('rollback', 17, '192.0.2.20', '--previous', tmp_path / 'second/radio.zone').returncode == 0
+    assert (tmp_path / 'rollback/radio.zone').read_text() == zone.replace('( 15 ', '( 17 ')
+    assert stage('bad', 16, '192.0.2.20', '--peer', '-', '192.0.2.11', '-', '-').returncode != 0
+
+
+def test_dns_timer_rollback_preserves_existing_monitor(tmp_path):
+    program = r'''set -euo pipefail
+. "$1/dns/timers.sh"
+renew=vanilla-dream-radio-dnshe-renew.timer
+DNS_TIMERS+=("$renew")
+systemctl() {
+  case "$1" in
+    is-active|is-enabled) [[ "$3" != "$renew" ]] || test -f "$1" ;;
+    enable) touch is-enabled ;;
+    start) touch is-active ;;
+    stop) rm is-active ;;
+    disable) rm is-enabled ;;
+    *) return 1 ;;
+  esac || return 1
+  echo "$*" >> calls
+}
+activate_dns_timers
+activate_dns_timers
+restore_dns_timers
+'''
+    subprocess.run(['bash', '-s', '--', SCRIPT.parent], input=program, cwd=tmp_path,
+                   text=True, timeout=10, check=True)
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert [line for line in calls if not line.startswith('is-')] == [
+        f'{verb} vanilla-dream-radio-dnshe-renew.timer' for verb in ('enable', 'start', 'stop', 'disable')]
+    assert not (tmp_path / 'is-enabled').exists() and not (tmp_path / 'is-active').exists()

@@ -74,7 +74,6 @@ install -d -o root -g "$RADIO_GROUP" -m 0770 "$ETC_DIR"
 # writable directory; an existing installation may still have 0750.
 chmod 0770 "$ETC_DIR"
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
-install -d -o root -g root -m 0755 /etc/caddy/sites
 
 # An existing installation can carry legacy modes (a historical manual
 # `chmod -R 777` or a Windows-built frontend artifact). Bring the whole
@@ -97,6 +96,11 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
+git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd || die 'Modified deployment files.'
+. "$REL/deploy/caddy/site.sh"
+. "$REL/deploy/dns/timers.sh"
+prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
+radio_site_boundary /etc/caddy || die 'Check the existing Caddy sites/*.caddy import and radio site path.'
 
 log "Activating release"
 ln -sfn "$REL" "$APP_DIR/current.tmp"
@@ -153,7 +157,6 @@ EOF
 fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/env"
 chmod 0640 "$ETC_DIR/env"
-
 set -a
 # shellcheck disable=SC1090
 source "$ETC_DIR/env"
@@ -210,6 +213,7 @@ fi
 
 # ---------------------------------------------------------------- units
 log "Installing systemd units, sudoers, logrotate, tmpfiles"
+copy_dns_units "$REL/deploy/systemd" /etc/systemd/system
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio.slice" /etc/systemd/system/vanilla-dream-radio.slice
 for unit in api liquidsoap icecast backup; do
   install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-$unit.service" "/etc/systemd/system/vanilla-dream-radio-$unit.service"
@@ -319,20 +323,10 @@ systemctl start vanilla-dream-radio-backup.timer
 
 # ---------------------------------------------------------------- caddy
 log "Caddy virtual host"
-install -o root -g root -m 0644 "$APP_DIR/current/deploy/caddy/vanilla-dream.caddy" /etc/caddy/sites/vanilla-dream.caddy
-if ! grep -qE '^\s*import\s+/etc/caddy/sites/\*\.caddy' /etc/caddy/Caddyfile; then
-  backup="/etc/caddy/Caddyfile.vdr-backup.$(date +%Y%m%d%H%M%S)"
-  cp /etc/caddy/Caddyfile "$backup"
-  printf '\n# Vanilla Dream Radio sites\nimport /etc/caddy/sites/*.caddy\n' >> /etc/caddy/Caddyfile
-fi
-if ! caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-  [[ -n "${backup:-}" && -f "$backup" ]] && cp "$backup" /etc/caddy/Caddyfile
-  die "caddy configuration is invalid — previous Caddyfile restored"
-fi
-systemctl reload caddy
-sleep 2
-curl -fsS --max-time 5 http://127.0.0.1:8000/healthz >/dev/null || die "Adminbot health check failed after caddy reload"
+radio_apply_site /etc/caddy "$REL" \
+  "$ETC_DIR/env" install || die 'Radio site installation failed. Check Caddy and configured origins.'
 
+activate_dns_timers || { restore_dns_timers || true; die 'Check radio DNS timers.'; }
 log "Installation finished"
 cat <<EOF
 

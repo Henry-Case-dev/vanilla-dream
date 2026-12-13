@@ -1,0 +1,19 @@
+[Unit]
+Description=Check Vanilla Dream Radio DNS and HTTPS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vdradio
+Group=vdradio
+EnvironmentFile=/etc/vanilla-dream-radio/env
+WorkingDirectory=/opt/vanilla-dream-radio/current/backend
+ExecStart=/opt/vanilla-dream-radio/venv/bin/python -B -m app.dns_status
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vanilla-dream-radio
+UMask=0077

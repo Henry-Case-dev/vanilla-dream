@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily DNSHE registration check
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

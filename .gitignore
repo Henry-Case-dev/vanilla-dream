@@ -1,4 +1,8 @@
 # Secrets and local configuration
+/dns-credentials.txt
+/deploy-credentials.txt
+*.tsig
+**/keys/*.conf
 .env
 .env.*
 !.env.example

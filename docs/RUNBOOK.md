@@ -311,5 +311,5 @@ version hold, so short-term free space can be lower than the catalog size.
   unit). `deploy/update.sh` re-installs the supervisor-owned units, sudoers,
   logrotate and tmpfiles from the release on every deploy, validates and reloads
   Caddy, so a stale or tampered copy of those files is corrected on the next
-  update. The Caddy site file itself is installed by `deploy/install.sh`; a
-  release that changes `deploy/caddy/vanilla-dream.caddy` needs the install path.
+  update. Both scripts render the radio site from the verified release and reload
+  Caddy only on change. See [DNS and origin rollout](DNS.md) for prerequisites and rollback.

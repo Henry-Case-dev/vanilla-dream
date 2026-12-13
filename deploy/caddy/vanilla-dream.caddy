@@ -2,11 +2,11 @@
 # Installed as /etc/caddy/sites/vanilla-dream.caddy and imported from /etc/caddy/Caddyfile.
 # Adminbot keeps its own virtual host untouched.
 
-vanilladream.duckdns.org {
+__HTTPS_HOSTS__ {
 	encode zstd gzip
 
 	# Direct MP3 stream: no buffering, long-lived connections, no caching.
-	handle /radio.mp3* {
+	handle /radio.mp3 {
 		reverse_proxy 127.0.0.1:8101 {
 			flush_interval -1
 			header_up Host {host}
@@ -26,8 +26,17 @@ vanilladream.duckdns.org {
 	}
 
 	# Public metadata and API (admin routes are authenticated by the backend).
-	handle /api/* {
+	handle /api/public/* {
 		reverse_proxy 127.0.0.1:8100
+	}
+	handle /api/admin/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /api/auth/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /api/* {
+		respond 404
 	}
 
 	# Static frontend build (public player and admin panel SPA).
@@ -47,8 +56,8 @@ vanilladream.duckdns.org {
 # Plain HTTP: only the direct MP3 route for players that require HTTP without TLS
 # (Minecraft World Radio). Everything else redirects to HTTPS; the admin panel is
 # never served over plain HTTP.
-http://vanilladream.duckdns.org {
-	handle /radio.mp3* {
+__HTTP_HOSTS__ {
+	handle /radio.mp3 {
 		reverse_proxy 127.0.0.1:8101 {
 			flush_interval -1
 		}

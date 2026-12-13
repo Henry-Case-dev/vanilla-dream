@@ -356,14 +356,14 @@ caddy_public_asset_ok() {
   authority="${authority%%/*}"
   [[ -n "$authority" ]] || return 1
   sni="${authority%%:*}"
-  index="$(curl -kfsSL --max-time 8 --resolve "${sni}:443:127.0.0.1" \
+  index="$(curl -qfsSL --max-redirs 0 --noproxy '*' --max-time 8 --resolve "${sni}:443:127.0.0.1" \
     "https://${authority}/" 2>/dev/null)" || return 1
   # Capture the complete match list first; piping grep into head would make
   # grep receive SIGPIPE when an index has many asset references (pipefail).
   matches="$(printf '%s' "$index" | grep -oE '/assets/[^"[:space:]]+\.(js|css)' || true)"
   asset="$(head -n1 <<<"$matches")"
   [[ -n "$asset" ]] || return 1
-  curl -kfsSL --max-time 8 --resolve "${sni}:443:127.0.0.1" \
+  curl -qfsSL --max-redirs 0 --noproxy '*' --max-time 8 --resolve "${sni}:443:127.0.0.1" \
     "https://${authority}${asset}" >/dev/null 2>&1
 }
 
@@ -402,6 +402,7 @@ rollback_release() {
     return 1
   fi
   log "Rollback schema check: $schema_detail"
+  if [[ "${DNS_TIMERS_TOUCHED:-0}" == 1 ]]; then restore_dns_timers || restore_errors=1; fi
   restore_config || restore_errors=1
   if [[ -n "$PREV" && -d "$PREV" ]]; then
     ln -sfn "$PREV" "$APP_DIR/current.tmp" || restore_errors=1
@@ -470,7 +471,7 @@ restore_frontend() {
   local backup="$1" target="$2"
   [[ -n "$backup" && -d "$backup" ]] || return 0
   if command -v rsync >/dev/null 2>&1; then
-    rsync -a --delete "$backup"/ "$target"/
+    rsync -a --checksum --delete "$backup"/ "$target"/
   else
     # Last-resort restore for installations without rsync. The staged
     # production path uses rsync, but rollback must never leave a mixed build.
@@ -568,6 +569,7 @@ if [[ -n "$SHA" && "${VDR_UPDATE_REEXEC:-0}" != "1" ]]; then
 fi
 # END STAGED RE-EXEC
 
+
 # Repair an inherited tree before any new files are staged. This also runs for
 # backend-only releases, where the frontend build is not rewritten at all, and
 # removes legacy 0777 modes that a previous manual chmod may have left behind.
@@ -626,8 +628,6 @@ CONFIG_PATHS=(
   /etc/tmpfiles.d/vanilla-dream-radio.conf
 )
 
-snapshot_config || die "could not snapshot current configuration"
-
 on_error() {
   local code=$?
   if [[ "$SWITCHED" == "1" || "$CONFIG_APPLIED" == "1" ]]; then
@@ -660,6 +660,16 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
+git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd || die 'Modified deployment files.'
+. "$REL/deploy/caddy/site.sh"
+. "$REL/deploy/dns/timers.sh"
+prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
+for unit in "${DNS_UNITS[@]}"; do
+  CONFIG_NAMES+=("$unit")
+  CONFIG_PATHS+=("/etc/systemd/system/vanilla-dream-radio-$unit")
+done
+snapshot_config || die "could not snapshot current configuration"
+radio_site_boundary /etc/caddy || die 'Check the existing Caddy sites/*.caddy import and radio site path.'
 
 if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
   frontend_artifact_ok "$FRONTEND" || die "invalid or missing --frontend artifact: $FRONTEND"
@@ -684,7 +694,9 @@ STAGE="$(mktemp -d "$APP_DIR/.config-stage.XXXXXX")"
 # non-writable for the service user. The staged files themselves stay 0644.
 chown "root:$RADIO_GROUP" "$STAGE" || die "could not set config stage ownership"
 chmod 0750 "$STAGE" || die "could not set config stage permissions"
-cp -a "$ETC_DIR/env" "$STAGE/env" 2>/dev/null || : > "$STAGE/env"
+copy_dns_units "$REL/deploy/systemd" "$STAGE"
+[[ -f "$ETC_DIR/env" && ! -L "$ETC_DIR/env" ]] || die 'Check the radio environment file.'
+cp -a "$ETC_DIR/env" "$STAGE/env"
 if ! grep -q '^VD_PLAYLIST_COVER_DIR=' "$STAGE/env"; then
   printf 'VD_PLAYLIST_COVER_DIR=/srv/vanilla-dream-radio/covers/playlists\n' >> "$STAGE/env"
 fi
@@ -831,6 +843,7 @@ else
 fi
 vdr_harden_tree "$RELEASE_VENV" || die "could not harden release virtualenv permissions"
 
+radio_render_site "$REL" "$STAGE/env" >/dev/null || die 'Invalid radio origins.'
 log "Applying validated configuration"
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0755 /srv/vanilla-dream-radio/covers/playlists
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /srv/vanilla-dream-radio/music/.pending
@@ -844,6 +857,7 @@ for db_file in /var/lib/vanilla-dream-radio/app.db /var/lib/vanilla-dream-radio/
   chmod 0600 "$db_file" || die "could not secure database permissions: $db_file"
 done
 CONFIG_APPLIED=1
+copy_dns_units "$STAGE" /etc/systemd/system
 install -o root -g "$RADIO_USER" -m 0640 "$STAGE/env" "$ETC_DIR/env"
 install -o root -g root -m 0644 "$STAGE/liquidsoap.liq" "$ETC_DIR/liquidsoap.liq"
 ENGINE_SCRIPT_APPLIED=1
@@ -906,7 +920,7 @@ SWITCHED=1
 if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
   log "Updating frontend build"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -a --delete "$FRONTEND_ROOT"/ "$APP_DIR/frontend-dist"/
+    rsync -a --checksum --delete "$FRONTEND_ROOT"/ "$APP_DIR/frontend-dist"/
   else
     find "$APP_DIR/frontend-dist" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     cp -a "$FRONTEND_ROOT"/. "$APP_DIR/frontend-dist"/
@@ -981,36 +995,10 @@ if [[ "$ENGINE_WAS_ACTIVE" == "1" ]]; then
 fi
 
 log "Checking Caddy, Adminbot, Icecast and backup"
-caddy validate --config /etc/caddy/Caddyfile >/dev/null || {
-  rollback_release "invalid Caddy configuration"
-  die "invalid Caddy configuration — previous release restored"
-}
-if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
-  if ! systemctl reload caddy; then
-    rollback_release "Caddy reload failed"
-    die "Caddy reload failed — previous release restored"
-  fi
-fi
-systemctl is-active --quiet caddy || {
-  rollback_release "Caddy is not active"
-  die "Caddy is not active — previous release restored"
-}
 systemctl is-active --quiet vanilla-dream-radio-icecast.service || {
   rollback_release "Icecast is not active"
   die "Icecast is not active — previous release restored"
 }
-PUBLIC_BASE="$("$APP_DIR/venv/bin/python" - <<'PY'
-import sqlite3
-conn = sqlite3.connect("file:/var/lib/vanilla-dream-radio/app.db?mode=ro", uri=True)
-row = conn.execute("SELECT value FROM settings WHERE key = 'public_base_url'").fetchone()
-print((row[0] if row and row[0] else "").rstrip("/"))
-PY
-)"
-if [[ -z "$PUBLIC_BASE" ]]; then
-  log "WARNING: public_base_url is not configured; public asset probe skipped"
-elif ! caddy_public_asset_ok "$PUBLIC_BASE"; then
-  rollback_and_die "public Caddy asset check failed"
-fi
 
 ADMINBOT_HEALTHY_AFTER=0
 if curl -fsS --max-time 5 http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
@@ -1026,6 +1014,15 @@ if ! systemctl enable --now vanilla-dream-radio-backup.timer >/dev/null 2>&1 \
   rollback_and_die "backup timer is not active"
 fi
 
+DNS_TIMERS_TOUCHED=1
+activate_dns_timers || rollback_and_die 'Check radio DNS timers.'
+
+# Last fallible step. The site transaction restores its own file before the
+# application rollback (even when schema compatibility prevents that rollback).
+radio_apply_site /etc/caddy "$REL" "$STAGE/env" update \
+  || rollback_and_die 'Radio site validation, reload or health check failed.'
+trap - ERR
+
 # Cleanup is non-fatal after a successful health check. Keep venvs tied to
 # the release dirs that remain, plus current/previous/live-process venvs.
 if [[ -n "${RELEASE_VENV:-}" ]]; then
@@ -1035,7 +1032,7 @@ ls -1dt "$APP_DIR"/releases/* 2>/dev/null | tail -n +4 | while read -r old; do
   if [[ "$(readlink -f "$APP_DIR/current")" != "$(readlink -f "$old")" ]]; then
     rm -rf "$old" || log "WARNING: could not remove old release $old"
   fi
-done
+done || log 'WARNING: could not list old releases'
 RETAINED_RELEASES=()
 while IFS= read -r release; do
   RETAINED_RELEASES+=("$(basename "$release")")
@@ -1047,7 +1044,6 @@ cleanup_old_venvs "$VENV_ROOT" "$RELEASE_VENV_TARGET" "$PREV_VENV_TARGET" \
 cleanup_old_legacy_venvs "$APP_DIR" "$PREV_VENV_DIR" \
   || log "WARNING: could not clean old legacy venvs"
 
-trap - ERR
 if [[ -n "$FRONTEND_BACKUP" ]]; then
   rm -rf "$FRONTEND_BACKUP" || log "WARNING: could not remove frontend backup"
 fi
