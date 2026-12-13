@@ -63,7 +63,18 @@ VD_DNSHE_FREE_POLICY_UNTIL. Keep the policy unset until free terms are confirmed
 Check both timers with `systemctl list-timers 'vanilla-dream-radio-dns*'` and
 verify fresh observations and the registration snapshot. Preserve pending writes.
 
+With renewal configured, install and update set `/var/lib/vanilla-dream-dns` to
+`2750 vdrenew:vdradio`. They grant the API group read access to the worker's
+existing `registration.json` (`0640`), preserving its contents. Keep credentials
+in the root-only `renew.env`. If renewal holds `registration.lock`, retry after
+it finishes. For a persistent failure check ownership and links on both files.
+
 ## Rollback
+
+* Update restores the prior enabled and active states of the DNS timers even
+  when API shutdown fails or schema compatibility prevents application rollback.
+  If a timer operation fails, check `systemctl list-timers --all` and
+  `systemctl is-enabled` for both radio DNS timers.
 
 * Caddy failure restores only `/etc/caddy/sites/vanilla-dream.caddy` or its
   previous absence. After a reload attempt validate and reload the restored

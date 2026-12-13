@@ -1861,3 +1861,109 @@ restore_dns_timers
     assert [line for line in calls if not line.startswith('is-')] == [
         f'{verb} vanilla-dream-radio-dnshe-renew.timer' for verb in ('enable', 'start', 'stop', 'disable')]
     assert not (tmp_path / 'is-enabled').exists() and not (tmp_path / 'is-active').exists()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+@pytest.mark.parametrize('failure', ['schema', 'stop-api', 'stop-timer'])
+def test_early_rollback_restores_dns_timers(tmp_path, failure):
+    prev = _schema_release(tmp_path / 'prev', 6)
+    db = _schema_db(tmp_path / 'app.db', 7)
+    before = db.read_bytes()
+    helpers = _helpers(SCRIPT.read_text())
+    program, app, _, snapshot, _ = _schema_rollback_program('bash', helpers, tmp_path, prev, db)
+    program = program.split('rollback_release "health check failed"')[0] + r'''
+set -eu
+. "$1/dns/timers.sh"
+failure=$2
+monitor=${DNS_TIMERS[0]}
+renew=vanilla-dream-radio-dnshe-renew.timer
+DNS_TIMERS+=("$renew")
+touch "$monitor.enabled"
+systemctl() {
+  echo "$*"
+  case $1 in
+    is-active) test -f "$3.active" ;;
+    is-enabled) test -f "$3.enabled" ;;
+    enable) touch "$2.enabled" ;;
+    start) touch "$2.active" ;;
+    stop)
+      if [[ $2 == vanilla-dream-radio-api.service ]]; then [[ $failure != stop-api ]]; return; fi
+      if [[ $2 == "$monitor" && $failure == stop-timer ]]; then return 1; fi
+      rm "$2.active" ;;
+    disable) rm "$2.enabled" ;;
+    *) return 99 ;;
+  esac
+}
+DNS_TIMERS_TOUCHED=1
+activate_dns_timers
+test -f "$renew.enabled" && test -f "$renew.active" || exit 10
+rollback_release "health check failed" || exit $?
+'''
+    result = subprocess.run(['bash', '-s', '--', SCRIPT.parent, failure], cwd=tmp_path,
+                            input=program, capture_output=True, text=True, timeout=10)
+    print(result.stdout, result.stderr, 'rollback exit', result.returncode)
+    assert result.returncode == 1
+    assert ('could not stop API' if failure == 'stop-api' else 'rollback refused') in result.stderr
+    assert ('DNS timer rollback incomplete' in result.stderr) == (failure == 'stop-timer')
+    assert 'start vanilla-dream-radio-api.service' not in result.stdout
+    assert not (app / 'current').is_symlink() and snapshot.exists() and db.read_bytes() == before
+    assert [p.name for p in tmp_path.glob('*.enabled')] == ['vanilla-dream-radio-dns-monitor.timer.enabled']
+    assert [p.name for p in tmp_path.glob('*.active')] == (
+        ['vanilla-dream-radio-dns-monitor.timer.active'] if failure == 'stop-timer' else [])
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+def test_registration_status_access_migration(tmp_path):
+    import fcntl
+    from app import dnshe, dnshe_renew
+    from app.util import utcnow, to_iso
+
+    # Use the current uid/gid for the worker and verify the requested production identity.
+    def migrate(success=True):
+        program = r'''set -eu
+. "$1/dns/timers.sh"
+sudo() {
+  [[ "$1 $2 $3 $4" == '-u vdrenew -g vdradio' ]] || return 90
+  shift 4
+  "$@"
+}
+prepare_registration_status "$PWD"
+'''
+        result = subprocess.run(['bash', '-s', '--', SCRIPT.parent], input=program, text=True,
+                                cwd=tmp_path, capture_output=True, timeout=10)
+        print('registration migration exit', result.returncode, result.stderr)
+        assert result.returncode == (0 if success else 1)
+
+    tmp_path.chmod(0o2750)
+    status = tmp_path / 'registration.json'
+    private = tmp_path / 'private'
+    private.write_text('private')
+    private.chmod(0o600)
+    migrate()
+    assert not status.exists()
+    lock = tmp_path / 'registration.lock'
+    now = utcnow()
+    state = dict(domain='radio.test', checked_at=to_iso(now), last_success_at=to_iso(now), never_expires=True)
+    dnshe_renew._save(status, state)
+    status.chmod(0o600)
+    before = status.read_bytes()
+    with lock.open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        migrate(False)
+        assert stat.S_IMODE(status.stat().st_mode) == 0o600
+    for _ in range(2):
+        migrate()
+        assert status.read_bytes() == before
+        dnshe_renew._save(status, state)
+        assert stat.S_IMODE(status.stat().st_mode) == 0o640
+        assert status.stat().st_gid == tmp_path.stat().st_gid
+        assert dnshe.registration('radio.test', status, now)['error'] is None
+    print('registration mode', oct(stat.S_IMODE(status.stat().st_mode)), 'group matches directory')
+    status.unlink()
+    status.symlink_to(private)
+    migrate(False)
+    status.unlink()
+    os.link(private, status)
+    migrate(False)
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in (private, lock))
+    assert private.read_text() == 'private'

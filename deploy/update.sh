@@ -353,6 +353,11 @@ rollback_release() {
   local reason="$1" restore_errors=0 api_stop_failed=0
   trap - ERR
   log "Rolling back release: $reason"
+  # Timer activation is independent of API shutdown and database compatibility.
+  if [[ "${DNS_TIMERS_TOUCHED:-0}" == 1 ]] && ! restore_dns_timers; then
+    echo 'ERROR: DNS timer rollback incomplete. Check the radio DNS timers with systemctl list-timers --all.' >&2
+    restore_errors=1
+  fi
   if [[ "${API_WAS_ACTIVE_BEFORE:-0}" == "1" || "${API_STARTED:-0}" == "1" ]]; then
     if ! systemctl stop vanilla-dream-radio-api.service; then
       api_stop_failed=1
@@ -384,7 +389,6 @@ rollback_release() {
     return 1
   fi
   log "Rollback schema check: $schema_detail"
-  if [[ "${DNS_TIMERS_TOUCHED:-0}" == 1 ]]; then restore_dns_timers || restore_errors=1; fi
   restore_config || restore_errors=1
   if [[ -n "$PREV" && -d "$PREV" ]]; then
     ln -sfn "$PREV" "$APP_DIR/current.tmp" || restore_errors=1
