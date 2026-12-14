@@ -42,6 +42,20 @@ jobs:
       - name: Run deterministic pytest suite
         working-directory: backend
         run: python -m pytest -q
+      - name: Report failed tests
+        if: failure()
+        working-directory: backend
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          cache = pathlib.Path('.pytest_cache/v/cache/lastfailed')
+          if cache.exists():
+              for node in json.loads(cache.read_text(encoding='utf-8')):
+                  print(f'::error::FAILED {node}')
+          else:
+              print('::error::pytest failed before writing lastfailed')
+          PY
 
   frontend:
     name: Frontend typecheck, unit tests and build
