@@ -87,6 +87,21 @@ _PLATFORM_SECRET_FILE = "platform.secret"
 _SECRET_PREFIX = "v1:"
 
 
+def _chown_platform_file(path: Path) -> None:
+    """The gateway runs as vdradio; root-run migration must not leave root-owned DB files."""
+    if os.geteuid() != 0:
+        return
+    try:
+        import grp
+        import pwd
+
+        uid = pwd.getpwnam("vdradio").pw_uid
+        gid = grp.getgrnam("vdradio").gr_gid
+        os.chown(path, uid, gid)
+    except KeyError:
+        pass
+
+
 def _load_or_create_platform_secret(platform_db: Path) -> bytes:
     path = platform_db.parent / _PLATFORM_SECRET_FILE
     if path.is_symlink():
@@ -1098,10 +1113,12 @@ def migrate(
         finally:
             conn.close()
         os.chmod(paths.platform_db, 0o600)
+        _chown_platform_file(paths.platform_db)
         for suffix in ("-wal", "-shm"):
             sidecar = Path(f"{paths.platform_db}{suffix}")
             if sidecar.exists() and not sidecar.is_symlink():
                 os.chmod(sidecar, 0o600)
+                _chown_platform_file(sidecar)
 
         # Station runtime files, isolated directory ownership and Icecast mount.
         result = station_provision.ensure_station(
@@ -1471,6 +1488,7 @@ def init_fresh(
     finally:
         conn.close()
     os.chmod(platform_db, 0o600)
+    _chown_platform_file(platform_db)
     _load_or_create_platform_secret(platform_db)
     return {
         "status": "initialized",
