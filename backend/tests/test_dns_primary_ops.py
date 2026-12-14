@@ -130,6 +130,23 @@ def _rewrite(archive: Path, target: Path, *, current: str | None = None, extra: 
     sidecar.chmod(0o600)
 
 
+def _manifest_variant(archive: Path, target: Path, mutate) -> None:
+    """Rewrite MANIFEST.sha256 only, keeping every file in place."""
+    work = target.parent / (target.name + ".dir")
+    with tarfile.open(archive, "r:gz") as source:
+        source.extractall(work, filter="data")
+    manifest = work / "MANIFEST.sha256"
+    lines = mutate(manifest.read_text(encoding="ascii").splitlines())
+    manifest.write_text("\n".join(lines) + "\n", encoding="ascii")
+    with tarfile.open(target, "w:gz") as output:
+        for path in sorted(work.rglob("*")):
+            output.add(path, arcname=str(path.relative_to(work)), recursive=False)
+    target.chmod(0o600)
+    sidecar = target.with_name(target.name + ".sha256")
+    sidecar.write_text(f"{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n", encoding="ascii")
+    sidecar.chmod(0o600)
+
+
 def _restore(tmp_path: Path, archive: Path, root: str = "restored", *extra: str):
     return subprocess.run(
         [str(INSTALL), "--prefix", str(tmp_path / root), "--restore", str(archive), *extra],
@@ -254,3 +271,115 @@ def test_restore_state_refuses_symlink_and_keeps_other_state(tmp_path):
     assert result.returncode == 1 and "refusing to restore over the symlink" in result.stderr
     assert not root.joinpath("etc/vanilla-dream-dns/renew.env").exists()
     assert not root.joinpath("var/lib/vanilla-dream-dns/registration.json").exists()
+
+
+def test_restore_rejects_manifest_path_traversal(tmp_path):
+    env = _env(tmp_path)
+    _generate(tmp_path, _stage(tmp_path), env=env)
+    archive = _backup(tmp_path, env)
+    payloads = [
+        "etc/bind/vanilla-dream/v1/../../../../etc/passwd",
+        "/etc/passwd",
+        "etc/../etc/passwd",
+        "etc/bind/vanilla-dream/v1/keys/../../../../x",
+        "./etc/passwd",
+        "etc/bind/vanilla-dream/v1/..\\..\\etc\\passwd",
+    ]
+    for index, payload in enumerate(payloads):
+        target = tmp_path / f"traversal-{index}.tar.gz"
+        _manifest_variant(
+            archive, target,
+            lambda lines, payload=payload: lines + [f"{'a' * 64}  {payload}"],
+        )
+        result = _restore(tmp_path, target)
+        assert result.returncode == 1, payload
+        assert "unsafe path in MANIFEST.sha256" in result.stderr or "not allowed" in result.stderr, result.stderr
+        assert not (tmp_path / "restored/etc/bind/vanilla-dream/current").exists()
+
+
+def test_restore_requires_manifest_txt_in_checksum_list(tmp_path):
+    env = _env(tmp_path)
+    _generate(tmp_path, _stage(tmp_path), env=env)
+    archive = _backup(tmp_path, env)
+    _manifest_variant(
+        archive, tmp_path / "no-manifest-txt.tar.gz",
+        lambda lines: [line for line in lines if not line.endswith("  MANIFEST.txt")],
+    )
+    result = _restore(tmp_path, tmp_path / "no-manifest-txt.tar.gz")
+    assert result.returncode == 1 and "MANIFEST.txt is not covered" in result.stderr
+
+
+@pytest.mark.parametrize("path", [
+    "etc/systemd/system/vanilla-dream-radio-dns-primary.service",
+    "etc/vanilla-dream-radio/env",
+    "etc/vanilla-dream-dns/renew.env",
+    "var/lib/vanilla-dream-dns/registration.json",
+])
+def test_restore_rejects_unlisted_archive_files(tmp_path, path):
+    env = _env(tmp_path)
+    _state_files(tmp_path)
+    _generate(tmp_path, _stage(tmp_path), env=env)
+    archive = _backup(tmp_path, env)
+    target = tmp_path / "uncovered.tar.gz"
+    _manifest_variant(
+        archive, target,
+        lambda lines: [line for line in lines if not line.endswith("  " + path)],
+    )
+    result = _restore(tmp_path, target)
+    assert result.returncode == 1 and "not covered by MANIFEST.sha256" in result.stderr, result.stderr
+
+
+def test_restore_rejects_uncovered_other_version(tmp_path):
+    env = _env(tmp_path)
+    _generate(tmp_path, _stage(tmp_path), env=env)
+    shutil.copytree(tmp_path / "root/etc/bind/vanilla-dream/v1", tmp_path / "root/etc/bind/vanilla-dream/v2")
+    archive = _backup(tmp_path, env)
+    target = tmp_path / "uncovered-version.tar.gz"
+    _manifest_variant(
+        archive, target,
+        lambda lines: [line for line in lines if not line.endswith("  etc/bind/vanilla-dream/v2/primary.conf")],
+    )
+    result = _restore(tmp_path, target)
+    assert result.returncode == 1 and "not covered by MANIFEST.sha256" in result.stderr
+
+
+def test_ipv6_secondary_names_are_accepted(tmp_path):
+    env = _env(tmp_path)
+    stage = tmp_path / "root/etc/bind/vanilla-dream/v6"
+    stage.joinpath("keys").mkdir(parents=True, mode=0o750)
+    stage.joinpath(f"keys/{KEY}.conf").write_text(
+        f'key "{KEY}" {{\n    algorithm hmac-sha256;\n    secret "{SECRET}";\n}};\n', encoding="ascii"
+    )
+    stage.joinpath(f"keys/{KEY}.conf").chmod(0o600)
+    subprocess.run(
+        [
+            str(INSTALL), "--prefix", str(tmp_path / "root"), "--stage", str(stage),
+            "--zone", "radio6.test", "--serial", "1",
+            "--primary", "2001:db8::10", "--origin", "192.0.2.10", "--rname", "admin.owner.test",
+            "--peer", "ns1.provider.test", "2001:db8::11", "2001:db8::12", KEY,
+            "--peer", "ns2.other.test", "2001:db8::13", "-", "-",
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert stage.joinpath("check-secondary-2001:db8::11.conf").is_file()
+    archive = _backup(tmp_path, env)
+    with tarfile.open(archive, "r:gz") as source:
+        names = source.getnames()
+    assert "etc/bind/vanilla-dream/v6/check-secondary-2001:db8::11.conf" in names
+    result = _restore(tmp_path, archive, "ipv6-restored")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "ipv6-restored/etc/bind/vanilla-dream/v6/check-secondary-2001:db8::11.conf").is_file()
+
+
+def test_restore_state_rejects_hard_linked_target(tmp_path):
+    env = _env(tmp_path)
+    _state_files(tmp_path)
+    _generate(tmp_path, _stage(tmp_path), env=env)
+    archive = _backup(tmp_path, env)
+    root = tmp_path / "restored"
+    root.joinpath("etc/vanilla-dream-radio").mkdir(parents=True, mode=0o750)
+    other = root / "other"
+    other.write_bytes((tmp_path / "root/etc/vanilla-dream-radio/env").read_bytes())
+    os.link(other, root / "etc/vanilla-dream-radio/env")
+    result = _restore(tmp_path, archive, "restored", "--restore-state")
+    assert result.returncode == 1 and "multiple hard links" in result.stderr

@@ -175,11 +175,14 @@ rm /root/dns-backup.tar.gz                         # do not leave it on the host
 ```
 
 The `.sha256` next to the archive is required: without it the restore stops. The
-archive is parsed strictly (regular files and directories only, known paths only,
-every file covered by the manifest), so symlinks, foreign paths and unlisted
-files are refused. `--restore-state` runs after the configuration is active and
-writes `renew.env`, `registration.json` and the radio env only when they are
-absent or identical; a symlink or a differing live file stops it before any state
+archive is parsed strictly (regular files and directories only, known paths only)
+and every manifest path is re-validated, so symlinks, `..`, absolute paths,
+duplicates, foreign paths and files not covered by the manifest are refused
+before any write. The manifest must cover the whole archive, including
+`MANIFEST.txt`, the unit and every version; archives made before this rule are
+history only. `--restore-state` runs after the configuration is active and writes
+`renew.env`, `registration.json` and the radio env only when they are absent or
+identical; symlinks, hard links or a differing live file stop it before any state
 is written. Compare and merge it by hand, then re-run. `--check-only` never
 touches state.
 

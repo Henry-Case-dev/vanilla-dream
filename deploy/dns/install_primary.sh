@@ -108,6 +108,19 @@ version_name() {
   [[ $1 != current && $1 != . && $1 != .. ]]
 }
 
+safe_relative() {
+  local value=$1 part
+  local -a parts=()
+  [[ -n $value && $value != /* && $value != *\\* ]] || return 1
+  local IFS=/
+  read -r -a parts <<<"$value"
+  ((${#parts[@]})) || return 1
+  for part in "${parts[@]}"; do
+    [[ -n $part && $part != . && $part != .. ]] || return 1
+  done
+  [[ $value != */ && $value != *//* ]]
+}
+
 zone_of() {
   # shellcheck disable=SC2016  # the sed program, not the shell, reads $ORIGIN
   sed -n '1s/^\$ORIGIN \(.*\)\.$/\1/p' "$1"
@@ -136,6 +149,7 @@ check_path_components() {
   while [[ -n $rest ]]; do
     part=${rest%%/*}
     if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=; fi
+    [[ $part == . || $part == .. ]] && die "refusing an unsafe path component: $path"
     acc+=/$part
     [[ -L $acc ]] && die "refusing a symlinked path component: $acc"
     [[ -e $acc && ! -d $acc ]] && die "$acc is not a directory"
@@ -394,18 +408,23 @@ manifest_value() {
 }
 
 # The archive is read by this parser, not by tar: only regular files and
-# directories inside the expected layout are accepted, so a symlink, hardlink,
-# device, fifo or foreign path can never redirect a write performed as root.
-extract_archive() {
-  local file=$1 dest=$2
-  "$PYTHON" -B - "$file" "$dest" <<'PY'
+# directories inside the expected layout are accepted, then every path listed in
+# MANIFEST.sha256 is validated against the same allowlist before anything is
+# copied. State files are restored with O_NOFOLLOW and fd-based permissions, so a
+# planted symlink or a crafted manifest line can never redirect a root write.
+restore_helper() {
+  local mode=$1
+  shift
+  "$PYTHON" -B - "$mode" "$@" <<'PY'
+import grp
 import os
+import pwd
 import re
 import shutil
+import stat
 import sys
 import tarfile
 
-archive, dest = sys.argv[1], sys.argv[2]
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 EXACT = {
     'MANIFEST.txt',
@@ -421,7 +440,7 @@ FILES = {
     'primary.zones.conf',
     'radio.zone',
 }
-CHECK = re.compile(r'^check-[A-Za-z0-9._-]+\.conf$')
+CHECK = re.compile(r'^check-[A-Za-z0-9._:-]+\.conf$')
 SECONDARY = re.compile(r'^secondary-[A-Za-z0-9._:-]+\.conf$')
 KEYFILE = re.compile(r'^[A-Za-z0-9._-]+\.conf$')
 DIRS = {
@@ -436,6 +455,16 @@ DIRS = {
     'var/lib',
     'var/lib/vanilla-dream-dns',
 }
+STATE = (
+    ('etc/vanilla-dream-dns/renew.env', 'etc/vanilla-dream-dns', 'renew.env', 0o600, 0o700, 'root', 'root'),
+    ('etc/vanilla-dream-radio/env', 'etc/vanilla-dream-radio', 'env', 0o640, 0o750, 'root', 'vdradio'),
+    ('var/lib/vanilla-dream-dns/registration.json', 'var/lib/vanilla-dream-dns',
+     'registration.json', 0o640, 0o2750, 'vrenew', 'vdradio'),
+)
+
+
+def fail(message):
+    sys.exit('ERROR: ' + message)
 
 
 def allowed(name, is_dir):
@@ -454,8 +483,8 @@ def allowed(name, is_dir):
     if len(parts) == 5:
         if is_dir:
             return parts[4] == 'keys'
-        name = parts[4]
-        return name in FILES or bool(CHECK.match(name)) or bool(SECONDARY.match(name))
+        filename = parts[4]
+        return filename in FILES or bool(CHECK.match(filename)) or bool(SECONDARY.match(filename))
     return len(parts) == 6 and parts[4] == 'keys' and not is_dir and bool(KEYFILE.match(parts[5]))
 
 
@@ -467,52 +496,306 @@ def safe(name):
 
 def directory(path):
     if os.path.islink(path):
-        sys.exit('refusing a symlinked directory: %s' % path)
+        fail('refusing a symlinked directory: %s' % path)
     if os.path.lexists(path) and not os.path.isdir(path):
-        sys.exit('not a directory: %s' % path)
+        fail('not a directory: %s' % path)
     os.makedirs(path, mode=0o750, exist_ok=True)
 
 
-entries = []
-seen = set()
-with tarfile.open(archive, 'r:gz') as source:
-    for member in source:
-        name = member.name.rstrip('/')
-        if not safe(name):
-            sys.exit('unsafe archive member: %r' % member.name)
-        if name in seen:
-            sys.exit('duplicate archive member: %r' % member.name)
-        seen.add(name)
-        if member.isdir():
-            if not allowed(name, True):
-                sys.exit('unexpected archive member: %r' % member.name)
-            entries.append(('dir', name))
-        elif member.isfile():
-            if not allowed(name, False):
-                sys.exit('unexpected archive member: %r' % member.name)
-            entries.append(('file', name))
-        else:
-            sys.exit('unsupported archive member type: %r' % member.name)
-if 'MANIFEST.sha256' not in seen or 'MANIFEST.txt' not in seen:
-    sys.exit('the archive has no manifest')
-
-for kind, name in entries:
-    target = os.path.join(dest, name)
-    directory(os.path.dirname(target))
-    if kind == 'dir':
-        directory(target)
-
-with tarfile.open(archive, 'r:gz') as source:
+def extract(archive, dest):
+    entries = []
+    seen = set()
+    with tarfile.open(archive, 'r:gz') as source:
+        for member in source:
+            name = member.name.rstrip('/')
+            if not safe(name):
+                fail('unsafe archive member: %r' % member.name)
+            if name in seen:
+                fail('duplicate archive member: %r' % member.name)
+            seen.add(name)
+            if member.isdir():
+                if not allowed(name, True):
+                    fail('unexpected archive member: %r' % member.name)
+                entries.append(('dir', name))
+            elif member.isfile():
+                if not allowed(name, False):
+                    fail('unexpected archive member: %r' % member.name)
+                entries.append(('file', name))
+            else:
+                fail('unsupported archive member type: %r' % member.name)
+    if 'MANIFEST.sha256' not in seen or 'MANIFEST.txt' not in seen:
+        fail('the archive has no manifest')
     for kind, name in entries:
-        if kind != 'file':
-            continue
         target = os.path.join(dest, name)
-        extracted = source.extractfile(name)
-        if extracted is None:
-            sys.exit('cannot read archive member: %r' % name)
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'wb') as output:
-            shutil.copyfileobj(extracted, output)
+        directory(os.path.dirname(target))
+        if kind == 'dir':
+            directory(target)
+    with tarfile.open(archive, 'r:gz') as source:
+        for kind, name in entries:
+            if kind != 'file':
+                continue
+            target = os.path.join(dest, name)
+            extracted = source.extractfile(name)
+            if extracted is None:
+                fail('cannot read archive member: %r' % name)
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(descriptor, 'wb') as output:
+                shutil.copyfileobj(extracted, output)
+
+
+def validate_manifest(tree, mapfile):
+    manifest = os.path.join(tree, 'MANIFEST.sha256')
+    info = os.lstat(manifest) if os.path.lexists(manifest) else None
+    if info is None or not stat.S_ISREG(info.st_mode):
+        fail('the archive has no MANIFEST.sha256')
+    listed = {}
+    with open(manifest, 'r', encoding='ascii') as handle:
+        for number, line in enumerate(handle, 1):
+            line = line.rstrip('\n')
+            if not line or '  ' not in line:
+                fail('malformed MANIFEST.sha256 line %d' % number)
+            digest, name = line.split('  ', 1)
+            if not re.fullmatch(r'[0-9a-f]{64}', digest):
+                fail('malformed MANIFEST.sha256 line %d' % number)
+            if not safe(name) or name.endswith('/'):
+                fail('unsafe path in MANIFEST.sha256: %r' % name)
+            if not allowed(name, False):
+                fail('path in MANIFEST.sha256 is not allowed: %r' % name)
+            if name in listed:
+                fail('duplicate path in MANIFEST.sha256: %r' % name)
+            listed[name] = digest
+    if 'MANIFEST.txt' not in listed:
+        fail('MANIFEST.txt is not covered by MANIFEST.sha256')
+    actual = set()
+    for dirpath, dirnames, filenames in os.walk(tree):
+        for entry in dirnames:
+            full = os.path.join(dirpath, entry)
+            if os.path.islink(full):
+                fail('refusing a symlinked directory: %s' % full)
+        for entry in filenames:
+            full = os.path.join(dirpath, entry)
+            mode = os.lstat(full).st_mode
+            if stat.S_ISLNK(mode):
+                fail('refusing a symlinked archive file: %s' % full)
+            if not stat.S_ISREG(mode):
+                fail('archive member is not a regular file: %s' % full)
+            rel = os.path.relpath(full, tree).replace(os.sep, '/')
+            if rel == 'MANIFEST.sha256':
+                continue
+            actual.add(rel)
+    unlisted = sorted(actual - set(listed))
+    if unlisted:
+        fail('archive file is not covered by MANIFEST.sha256: %s' % unlisted[0])
+    missing = sorted(set(listed) - actual)
+    if missing:
+        fail('MANIFEST.sha256 lists a missing file: %s' % missing[0])
+    with open(mapfile, 'w', encoding='ascii') as output:
+        for name in sorted(listed):
+            output.write('%s\t%s\n' % (name, listed[name]))
+
+
+def read_fd(fd):
+    chunks = []
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b''.join(chunks)
+
+
+def open_nofollow(path, flags, mode=0o600):
+    try:
+        return os.open(path, flags | os.O_NOFOLLOW, mode)
+    except OSError as error:
+        fail('cannot open %s safely: %s' % (path, error.strerror))
+
+
+def read_nofollow(path):
+    descriptor = open_nofollow(path, os.O_RDONLY)
+    try:
+        return read_fd(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def lookup_user(name):
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def lookup_group(name):
+    try:
+        return grp.getgrnam(name).gr_gid
+    except KeyError:
+        return None
+
+
+def owners(user, group, label):
+    uid = lookup_user(user)
+    gid = lookup_group(group)
+    if uid is None or gid is None:
+        sys.stderr.write('WARNING: user %s or group %s is missing; restoring %s as root\n' % (user, group, label))
+        return 0, 0
+    return uid, gid
+
+
+def apply_owner(fd, uid, gid):
+    if os.geteuid() == 0:
+        os.fchown(fd, uid, gid)
+
+
+def check_chain(prefix, path):
+    prefix = os.path.abspath(prefix)
+    info = os.lstat(prefix) if os.path.lexists(prefix) else None
+    if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        fail('the restore prefix is not a plain directory: %s' % prefix)
+    path = os.path.abspath(path)
+    rel = os.path.relpath(path, prefix)
+    if rel == '.':
+        return
+    if rel.startswith('..'):
+        fail('refusing a state path outside the prefix: %s' % path)
+    current = prefix
+    for part in rel.split(os.sep):
+        if not safe(part):
+            fail('unsafe state path component: %s' % path)
+        current = os.path.join(current, part)
+        if os.path.lexists(current):
+            mode = os.lstat(current).st_mode
+            if stat.S_ISLNK(mode):
+                fail('refusing a symlinked path component: %s' % current)
+            if not stat.S_ISDIR(mode):
+                fail('%s is not a directory' % current)
+
+
+def ensure_dir(prefix, path, leaf_mode, uid, gid):
+    prefix = os.path.abspath(prefix)
+    rel = os.path.relpath(os.path.abspath(path), prefix)
+    current = prefix
+    parts = [] if rel == '.' else rel.split(os.sep)
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if os.path.lexists(current):
+            mode = os.lstat(current).st_mode
+            if stat.S_ISLNK(mode):
+                fail('refusing a symlinked path component: %s' % current)
+            if not stat.S_ISDIR(mode):
+                fail('%s is not a directory' % current)
+        else:
+            os.mkdir(current, 0o755)
+        if index == len(parts) - 1:
+            descriptor = os.open(current, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                    fail('%s is not a directory' % current)
+                os.fchmod(descriptor, leaf_mode)
+                apply_owner(descriptor, uid, gid)
+            finally:
+                os.close(descriptor)
+
+
+def restore_state(tree, prefix):
+    plans = []
+    for source_rel, dir_rel, name, file_mode, dir_mode, user, group in STATE:
+        source = os.path.join(tree, source_rel)
+        if not os.path.lexists(source):
+            continue
+        info = os.lstat(source)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            fail('archive state file is not a regular file: %s' % source_rel)
+        data = read_nofollow(source)
+        dir_path = os.path.abspath(os.path.join(prefix, dir_rel))
+        target = os.path.join(dir_path, name)
+        uid, gid = owners(user, group, target)
+        check_chain(prefix, dir_path)
+        action = 'create'
+        if os.path.lexists(target):
+            mode = os.lstat(target).st_mode
+            if stat.S_ISLNK(mode):
+                fail('refusing to restore over the symlink %s; remove it by hand' % target)
+            if not stat.S_ISREG(mode):
+                fail('%s is not a regular file' % target)
+            descriptor = open_nofollow(target, os.O_RDONLY)
+            try:
+                stat_info = os.fstat(descriptor)
+                if not stat.S_ISREG(stat_info.st_mode):
+                    fail('%s is not a regular file' % target)
+                if stat_info.st_nlink != 1:
+                    fail('%s has multiple hard links; resolve it by hand' % target)
+                existing = read_fd(descriptor)
+            finally:
+                os.close(descriptor)
+            if existing != data:
+                fail('the existing %s differs from the archive; compare it and merge by hand (docs/DNS.md)' % target)
+            action = 'normalise'
+        plans.append({
+            'dir': dir_path, 'target': target, 'data': data, 'action': action,
+            'file_mode': file_mode, 'dir_mode': dir_mode, 'uid': uid, 'gid': gid, 'name': name,
+        })
+
+    staged = []
+    try:
+        for plan in plans:
+            ensure_dir(prefix, plan['dir'], plan['dir_mode'], plan['uid'], plan['gid'])
+        for plan in plans:
+            if plan['action'] != 'create':
+                continue
+            temporary = os.path.join(plan['dir'], '.%s.vdstate.%d' % (plan['name'], os.getpid()))
+            descriptor = open_nofollow(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            try:
+                view = memoryview(plan['data'])
+                while view:
+                    written = os.write(descriptor, view)
+                    view = view[written:]
+                os.fchmod(descriptor, plan['file_mode'])
+                apply_owner(descriptor, plan['uid'], plan['gid'])
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            staged.append((temporary, plan))
+        for temporary, plan in staged:
+            if os.path.lexists(plan['target']):
+                fail('refusing to overwrite %s created during the restore' % plan['target'])
+            os.rename(temporary, plan['target'])
+            print('Restored %s (%04o)' % (plan['target'], plan['file_mode']))
+        staged = []
+        for plan in plans:
+            if plan['action'] != 'normalise':
+                continue
+            descriptor = open_nofollow(plan['target'], os.O_RDONLY)
+            try:
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    fail('refusing to normalise %s: it is no longer a single regular file' % plan['target'])
+                if read_fd(descriptor) != plan['data']:
+                    fail('the existing %s changed during the restore; resolve it by hand' % plan['target'])
+                os.fchmod(descriptor, plan['file_mode'])
+                apply_owner(descriptor, plan['uid'], plan['gid'])
+            finally:
+                os.close(descriptor)
+            print('Checked %s (%04o)' % (plan['target'], plan['file_mode']))
+    finally:
+        for temporary, _ in staged:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+if len(sys.argv) < 2:
+    fail('missing helper mode')
+command = sys.argv[1]
+if command == 'extract' and len(sys.argv) == 4:
+    extract(sys.argv[2], sys.argv[3])
+elif command == 'manifest' and len(sys.argv) == 4:
+    validate_manifest(sys.argv[2], sys.argv[3])
+elif command == 'state' and len(sys.argv) == 4:
+    restore_state(sys.argv[2], sys.argv[3])
+else:
+    fail('invalid helper invocation')
 PY
 }
 
@@ -525,6 +808,7 @@ restore_files() {
   for rel in "${!MANIFEST[@]}"; do
     [[ $rel == "$prefix"* ]] || continue
     name=${rel#"$prefix"}
+    safe_relative "$name" || die "unsafe manifest path: $rel"
     target=$dir/$name
     if [[ $name == */* ]]; then
       ensure_real_dir "$dir/${name%/*}" 0750 "root:$GROUP"
@@ -536,69 +820,6 @@ restore_files() {
     fi
     [[ -f $root/$rel && ! -L $root/$rel ]] || die "archive member is not a regular file: $rel"
     cp -- "$root/$rel" "$target"
-  done
-}
-
-restore_state_files() {
-  local root=$1 file
-  local -a sources=() targets=() modes=() owners=() dirs=() dirmodes=() dirowners=()
-  local env_owner=root:root state_owner=root:root
-  if getent group vdradio >/dev/null 2>&1; then
-    env_owner=root:vdradio
-  else
-    log 'WARNING: group vdradio is missing; restoring the radio env as root:root'
-  fi
-  if id -u vdrenew >/dev/null 2>&1 && getent group vdradio >/dev/null 2>&1; then
-    state_owner=vdrenew:vdradio
-  else
-    log 'WARNING: user vdrenew or group vdradio is missing; restoring registration.json as root'
-  fi
-  sources+=("$root/etc/vanilla-dream-dns/renew.env")
-  targets+=("${PREFIX}/etc/vanilla-dream-dns/renew.env")
-  modes+=(0600); owners+=(root:root)
-  dirs+=("${PREFIX}/etc/vanilla-dream-dns"); dirmodes+=(0700); dirowners+=(root:root)
-
-  sources+=("$root/etc/vanilla-dream-radio/env")
-  targets+=("${PREFIX}/etc/vanilla-dream-radio/env")
-  modes+=(0640); owners+=("$env_owner")
-  dirs+=("${PREFIX}/etc/vanilla-dream-radio"); dirmodes+=(0750); dirowners+=("$env_owner")
-
-  sources+=("$root/var/lib/vanilla-dream-dns/registration.json")
-  targets+=("${PREFIX}/var/lib/vanilla-dream-dns/registration.json")
-  modes+=(0640); owners+=("$state_owner")
-  dirs+=("${PREFIX}/var/lib/vanilla-dream-dns"); dirmodes+=(2750); dirowners+=("$state_owner")
-
-  # Validate everything before writing anything: a planted symlink or a
-  # differing live file must not produce a partially restored state.
-  local index
-  for ((index = 0; index < ${#sources[@]}; index++)); do
-    file=${sources[index]}
-    [[ -f $file && ! -L $file ]] || continue
-    check_path_components "${dirs[index]}"
-    [[ -L ${dirs[index]} ]] && die "refusing a symlinked state directory: ${dirs[index]}"
-    [[ -e ${dirs[index]} && ! -d ${dirs[index]} ]] && die "${dirs[index]} is not a directory"
-    if [[ -L ${targets[index]} ]]; then
-      die "refusing to restore over the symlink ${targets[index]}; remove it by hand"
-    fi
-    if [[ -e ${targets[index]} ]]; then
-      [[ -f ${targets[index]} ]] || die "${targets[index]} is not a regular file"
-      cmp -s "$file" "${targets[index]}" \
-        || die "the existing ${targets[index]} differs from the archive; compare it and merge by hand (docs/DNS.md)"
-    fi
-  done
-  for ((index = 0; index < ${#sources[@]}; index++)); do
-    file=${sources[index]}
-    [[ -f $file && ! -L $file ]] || continue
-    ensure_real_dir "${dirs[index]}" "${dirmodes[index]}" "${dirowners[index]}"
-    if [[ -e ${targets[index]} ]]; then
-      chmod "${modes[index]}" "${targets[index]}"
-      own "${targets[index]}" "${owners[index]}"
-      log "Checked ${targets[index]} (${modes[index]})"
-    else
-      install -m "${modes[index]}" -- "$file" "${targets[index]}"
-      own "${targets[index]}" "${owners[index]}"
-      log "Restored ${targets[index]} (${modes[index]})"
-    fi
   done
 }
 
@@ -621,22 +842,26 @@ restore() {
     || die 'archive checksum mismatch'
 
   RESTORE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/vd-dns-restore.XXXXXX")
-  extract_archive "$archive" "$RESTORE_TMP"
+  restore_helper extract "$archive" "$RESTORE_TMP"
   [[ -z $(find "$RESTORE_TMP" -type l -print -quit) ]] \
     || die 'the archive extracted a symlink'
   [[ -f $RESTORE_TMP/MANIFEST.sha256 ]] || die 'the archive has no MANIFEST.sha256'
+  # Paths and coverage are validated before any hash is read or any path used.
+  restore_helper manifest "$RESTORE_TMP" "$RESTORE_TMP/.restore.map"
   (cd "$RESTORE_TMP" && sha256sum --check --strict --quiet MANIFEST.sha256) \
     || die 'archive manifest mismatch'
 
   declare -gA MANIFEST=()
   local hash path
-  while read -r hash path; do
-    [[ $hash =~ ^[0-9a-f]{64}$ && -n $path ]] || die 'malformed MANIFEST.sha256'
+  while IFS=$'\t' read -r path hash; do
+    [[ -n $path && $hash =~ ^[0-9a-f]{64}$ ]] || die 'malformed restore map'
+    safe_relative "$path" || die "unsafe manifest path: $path"
     MANIFEST[$path]=$hash
-  done < "$RESTORE_TMP/MANIFEST.sha256"
+  done < "$RESTORE_TMP/.restore.map"
 
   root=$RESTORE_TMP/etc/bind/vanilla-dream
   [[ -d $root && ! -L $root ]] || die 'the archive has no etc/bind/vanilla-dream'
+  # MANIFEST.txt is covered by the verified manifest, so current is trusted.
   version=${from_version:-$(manifest_value current "$RESTORE_TMP/MANIFEST.txt")}
   if [[ -z $version ]]; then
     mapfile -t versions < <(find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
@@ -646,12 +871,6 @@ restore() {
   version_name "$version" || die "invalid version name in the archive: '$version'"
   [[ -d $root/$version && ! -L $root/$version ]] \
     || die "the archive has no plain version directory '$version'"
-  local file rel
-  while IFS= read -r -d '' file; do
-    rel=${file#"$RESTORE_TMP"/}
-    [[ -n ${MANIFEST[$rel]+x} ]] \
-      || die "archive file is not covered by MANIFEST.sha256: $rel"
-  done < <(find "$root/$version" -type f -print0)
   [[ -n ${MANIFEST[etc/bind/vanilla-dream/$version/primary.conf]+x} ]] \
     || die 'the archive has no primary.conf for the selected version'
 
@@ -726,7 +945,7 @@ log "Symlink: $LINK -> $(readlink -- "$LINK")"
 # State files are restored only after the configuration is validated and
 # active; a failure here is reported without rolling back the working service.
 if [[ $restore_state == 1 ]]; then
-  restore_state_files "$RESTORE_TMP"
+  restore_helper state "$RESTORE_TMP" "${PREFIX:-/}"
 fi
 
 if [[ -n $PREFIX ]]; then

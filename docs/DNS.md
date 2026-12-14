@@ -40,8 +40,10 @@ sudo python3 deploy/dns/prepare.py /etc/bind/vanilla-dream/v1 --check \
 ```
 
 `--check` runs `named-checkzone` and `named-checkconf -z` against the portable
-check configuration; it needs the BIND utilities and the TSIG include. A dash
-omits the NS (pending collector), the NOTIFY target or the TSIG respectively.
+check configuration; it needs the BIND utilities and the TSIG include. Secondary
+names may be IPv4 or IPv6, so `check-secondary-2001:db8::11.conf` and the
+`secondary-*` snippets are valid archive members. A dash omits the NS (pending
+collector), the NOTIFY target or the TSIG respectively.
 `--previous <file>` refuses a change or rollback whose serial does not advance.
 Use IP-only transfer rules only where keys are unsupported, an approved public
 SOA mailbox, and stop if the existing zone carries records or a DS this minimal
@@ -137,15 +139,18 @@ environment existed only on the VPS; the archive below is their backup.
 `/etc/vanilla-dream-dns/renew.env` and
 `/var/lib/vanilla-dream-dns/registration.json`, with a `MANIFEST.txt` (zone,
 serial, active version, host, BIND version, unit state, presence of the state
-files) and a `MANIFEST.sha256` that also covers `MANIFEST.txt`. It prints no file
-contents.
+files) and a `MANIFEST.sha256` that covers every regular file in the archive
+except itself: every version, the unit file, `MANIFEST.txt` and the state files.
+It prints no file contents.
 
 The current private copy is
 `/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T152649Z.tar.gz`
 (`0600`, adjacent `.sha256`, 42 files, zone `vanilla-dream.cc.cd` serial 3,
 `current=v3`) and was verified by a full restore round-trip. The earlier archives
-`…20261214T142859Z.tar.gz` and `…20261214T141403Z.tar.gz` are kept beside it. This is the owner's protected local
-storage, outside Git, and already holds `dns-credentials.txt` (`0600`). Copy the
+`…20261214T142859Z.tar.gz` and `…20261214T141403Z.tar.gz` are kept beside it as
+history; they predate the full-file manifest and are not accepted by the current
+restore. This is the owner's protected local storage, outside Git, and already
+holds `dns-credentials.txt` (`0600`). Copy the
 archive off the workstation as well; rotate it whenever the zone, the TSIG, the
 radio environment or the renewal state changes, and keep the previous one until
 the new copy is verified elsewhere.
@@ -172,10 +177,14 @@ must name the archive itself; without it the restore stops. The archive is read
 by a strict parser, not by `tar`: only regular files and directories inside the
 known layout are accepted, so `../`, absolute paths, symlinks, hardlinks, devices,
 fifos, duplicate names and foreign paths are refused before anything is written.
-Every file of the selected version must be covered by `MANIFEST.sha256`, and only
-listed files are copied into the version directory. The configuration is restored
-into its original directory (it embeds absolute paths), modes are fixed and it is
-activated exactly like an install:
+Each line of `MANIFEST.sha256` is then validated as a safe relative path against
+the same allowlist: absolute paths, `..`/`.` components, backslashes, duplicates
+and unknown paths are rejected before a hash is read or a path is used. Coverage
+is checked for the whole archive - every version, the unit, `MANIFEST.txt` and
+the state files - so an unlisted file stops the restore; only listed files are
+copied into the selected version directory. `MANIFEST.txt` is read only after it
+is verified. The configuration is restored into its original directory (it embeds
+absolute paths), modes are fixed and it is activated exactly like an install:
 
 ```bash
 sudo deploy/dns/install_primary.sh --restore /root/dns-backup.tar.gz --restore-state
@@ -185,11 +194,13 @@ sudo deploy/dns/install_primary.sh --restore /root/dns-backup.tar.gz --restore-s
 (`/etc/vanilla-dream-radio/env`, `0750` directory, `0640 root:vdradio`),
 `renew.env` (`0700` directory, `0600` file) and `registration.json`
 (`2750 vdrenew:vdradio`, `0640`). It runs only after the configuration was
-validated and activated, and never with `--check-only`. All three targets are
+validated and activated, and never with `--check-only`. The restore is TOCTOU
+safe: targets are opened with `O_NOFOLLOW`, permissions and ownership are applied
+to the file descriptor, and hard-linked files are refused. All three targets are
 checked first: a symlink (including a dangling one) at the file or any parent
 path, an unexpected file type or different content stops the restore before any
-state file is written. Absent files are created and byte-identical files get
-their mode and owner back. Without `--restore-state` only the BIND configuration
+state file is written. Absent files are staged and renamed into place; existing
+byte-identical files get their mode and owner back through the same descriptor. Without `--restore-state` only the BIND configuration
 is restored. Delete the copy you uploaded to the host afterwards; never leave the
 archive in Git, a shared directory or the checkout.
 
