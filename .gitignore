@@ -16,8 +16,6 @@ secrets/
 deploy/.env
 deploy/*.local
 
-# Orchestrator / private planning (never public)
-plans/
 .opencode/
 .openviking/
 AGENTS.local.md
@@ -72,3 +70,57 @@ tmp/
 Thumbs.db
 .idea/
 .vscode/
+
+# Planning: deny-by-default. Only explicitly reviewed safe canonical materials
+# are tracked; runtime state, secrets, logs and raw evidence stay private.
+# Kept last so the hard-deny rules below take precedence over broader rules.
+/plans/**
+!/plans/
+!/plans/README.md
+!/plans/VD-RADIO-REPOSITORY-11.md
+!/plans/current_task.md
+!/plans/recovery-local.md
+!/plans/owner_inputs/
+!/plans/owner_inputs/README.md
+!/plans/reports/
+!/plans/reports/dns09-baseline.md
+!/plans/reports/dns09-providers.md
+!/plans/reports/dns09-providers-delivery.md
+!/plans/reports/dns09-1984/
+!/plans/reports/dns09-1984/report.md
+!/plans/reports/dns09-deploy/
+!/plans/reports/dns09-deploy/report.md
+!/plans/reports/dns09-ledns/
+!/plans/reports/dns09-ledns/report.md
+!/plans/reports/dns09-live/
+!/plans/reports/dns09-live/report.md
+!/plans/reports/dns09-primary/
+!/plans/reports/dns09-primary/report.md
+!/plans/reports/dns09-web-fixes/
+!/plans/reports/dns09-web-fixes/results.md
+!/plans/reports/dns09-web-fixes-independent/
+!/plans/reports/dns09-web-fixes-independent/results.md
+!/plans/reports/admin-password-recovery-evidence.md
+!/plans/reports/recovery-production.md
+!/plans/archive/
+!/plans/archive/recovery-local-delivery.md
+
+# Hard deny inside plans even if a broad allow rule is added later
+/plans/workflow.db*
+/plans/**/*.db*
+/plans/**/*.sqlite*
+/plans/**/*.log
+/plans/**/*.png
+/plans/**/*.jpg
+/plans/**/*.jpeg
+/plans/**/*.zip
+/plans/**/*.tsig*
+/plans/**/*.secret
+/plans/**/*.pem
+/plans/**/*.key
+/plans/**/.env*
+/plans/**/*credentials*
+/plans/**/*Zone.Identifier*
+/plans/**/recovery-local-raw/
+/plans/**/recovery-local-raw/**
+/plans/**/*transcript*
