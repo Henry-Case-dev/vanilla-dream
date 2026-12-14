@@ -134,6 +134,12 @@ def current_instance_duration(conn, state_row) -> float | None:
     return None
 
 
+def _sleep(seconds: float) -> None:
+    """Indirection so tests can control cold-start waits without patching time.sleep globally."""
+
+    time.sleep(seconds)
+
+
 def _stream_url(settings: Settings) -> str:
     parts = urlsplit(settings.icecast_stats_url or "")
     if not parts.scheme or not parts.netloc:
@@ -323,7 +329,7 @@ class StationController:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            time.sleep(min(interval, remaining))
+            _sleep(min(interval, remaining))
             if path.exists():
                 return True
         return path.exists()

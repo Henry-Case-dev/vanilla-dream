@@ -92,7 +92,7 @@ def test_cold_start_socket_appears_retries_once_and_succeeds(env, admin, monkeyp
         if len(sleeps) == 3:
             _create_socket(env)
 
-    monkeypatch.setattr(station_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(station_module, "_sleep", fake_sleep)
     target = _upload(env, "cold-target")
     playlist = _playlist(env, "Cold target", target)
 
@@ -140,7 +140,7 @@ def test_cold_start_socket_appears_between_attempt_and_check_retries(env, admin,
 
     monkeypatch.setattr(env.engine, "sync_report", sync_report)
     sleeps: list[float] = []
-    monkeypatch.setattr(station_module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(station_module, "_sleep", lambda seconds: sleeps.append(seconds))
     target = _upload(env, "cold-gap")
     playlist = _playlist(env, "Cold gap", target)
 
@@ -169,7 +169,7 @@ def test_cold_start_socket_never_appears_returns_409_and_keeps_pending(
     def fake_sleep(seconds):
         sleeps.append(seconds)
 
-    monkeypatch.setattr(station_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(station_module, "_sleep", fake_sleep)
     target = _upload(env, "cold-pending")
     playlist = _playlist(env, "Cold pending", target)
     skips = env.engine.skip_calls
@@ -205,7 +205,7 @@ def test_inactive_unit_skips_wait_and_keeps_502(env, admin, monkeypatch):
     env.runner.units[env.settings.engine_unit] = "inactive"
     env.station.invalidate_unit_cache(env.settings.engine_unit)
     sleeps: list[float] = []
-    monkeypatch.setattr(station_module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(station_module, "_sleep", lambda seconds: sleeps.append(seconds))
     target = _upload(env, "cold-inactive")
     playlist = _playlist(env, "Cold inactive", target)
 
@@ -221,7 +221,7 @@ def test_present_socket_genuine_failure_stays_502(env, admin, monkeypatch):
     _create_socket(env)
     _always_failing_engine(env, monkeypatch)
     sleeps: list[float] = []
-    monkeypatch.setattr(station_module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(station_module, "_sleep", lambda seconds: sleeps.append(seconds))
     target = _upload(env, "cold-genuine")
     playlist = _playlist(env, "Cold genuine", target)
 
@@ -238,7 +238,7 @@ def test_play_now_cold_start_keeps_manual_position_and_returns_409(
     play_next(env)
     _ensure_socket_missing(env)
     _socket_aware_engine(env, monkeypatch)
-    monkeypatch.setattr(station_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(station_module, "_sleep", lambda seconds: None)
     manual = _upload(env, "cold-manual")
     skips = env.engine.skip_calls
 
