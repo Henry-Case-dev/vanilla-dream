@@ -215,7 +215,8 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
       const scrollTop = await page.evaluate(() => {
         const main = document.querySelector<HTMLElement>('main.main');
         if (!main) throw new Error('scroll container not found');
-        main.scrollTop = Math.min(600, main.scrollHeight - main.clientHeight);
+        main.style.scrollBehavior = 'auto';
+        main.scrollTop = Math.min(200, main.scrollHeight - main.clientHeight);
         return main.scrollTop;
       });
       expect(scrollTop).toBeGreaterThan(0);
