@@ -491,14 +491,28 @@ def ensure_station(
     _chown(station_etc, 0, station_gid)
 
     station_env = station_etc / "env"
-    source_password = _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD") or secrets.token_hex(24)
+    # Icecast 2.4 authenticates source clients from the shared authentication block;
+    # stations are isolated by loopback mount path and per-station OS users/units.
+    icecast_password_file = etc_dir / "icecast-source-password"
+    file_source_password = ""
+    if icecast_password_file.is_file() and not icecast_password_file.is_symlink():
+        try:
+            file_source_password = icecast_password_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            file_source_password = ""
+    source_password = (
+        _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD")
+        or file_source_password
+        or platform.get("VD_ICECAST_SOURCE_PASSWORD")
+        or secrets.token_hex(24)
+    )
+    source_user = "source"
     callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
     secret = load_platform_secret(platform_secret_path(platform, platform_secret))
     per_station_token = platform_station_token(secret, station_id)
     public_origin = platform.get("VD_PUBLIC_BASE_URL", "https://vanilladream.duckdns.org")
     public_origins = platform.get("VD_PUBLIC_ORIGINS", "")
     station_public_url = public_origin.rstrip("/") + f"/{slug}/"
-    source_user = station_id
 
     env: dict[str, str] = {
         "VD_STATION_ID": station_id,
