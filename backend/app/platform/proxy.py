@@ -228,7 +228,7 @@ def _safe_header_value(value: str) -> str:
     # HTTP/1.x headers are latin-1; artist/station metadata may be UTF-8 and
     # must never crash the streaming proxy. Keep the valid latin-1 portion.
     text = str(value).replace("\r", " ").replace("\n", " ")
-    return text.encode("latin-1", "ignore").decode("latin-1")
+    return text.encode("latin-1", "ignore").decode("latin-1").strip()
 
 
 async def proxy_station_request(
@@ -614,7 +614,9 @@ async def proxy_icecast_mount(request: Request, station_row):
     ):
         value = upstream.headers.get(name)
         if value:
-            headers["-".join(part.capitalize() for part in name.split("-"))] = _safe_header_value(value)
+            clean = _safe_header_value(value)
+            if clean:
+                headers["-".join(part.capitalize() for part in name.split("-"))] = clean
 
     async def _audio_generator():
         try:
