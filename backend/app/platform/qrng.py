@@ -29,7 +29,7 @@ from app.util import ApiError, Clock
 
 from . import db
 from .constants import COLOR_ALLOWLIST, COLOR_SET, ICON_ALLOWLIST, ICON_SET
-from .crypto import decrypt_secret, key_digest, load_or_create_secret
+from .crypto import decrypt_secret, key_digest, load_platform_secret
 
 LOGGER = logging.getLogger("vdradio.platform.qrng")
 
@@ -163,7 +163,7 @@ class QRNGService:
         self._states: dict[tuple[str, str], _SourceState] = {}
         self._last_used = {"source": None, "at": None}
         self._validation_cache: dict[str, float] = {}
-        self._secret = load_or_create_secret(settings.db_path)
+        self._secret = load_platform_secret(settings)
 
     # ------------------------------------------------------------------
     # Provider transport
@@ -396,6 +396,39 @@ class QRNGService:
             if own_conn:
                 conn.close()
 
+    def _bump_generation(self, conn, stamp: str) -> int:
+        try:
+            current = int(db.get_setting(conn, "anu_generation", "1") or 1)
+        except (TypeError, ValueError):
+            current = 1
+        new_value = max(1, current) + 1
+        db.set_setting(conn, "anu_generation", str(new_value), stamp)
+        return new_value
+
+    def global_generation(self, conn=None) -> int:
+        raw = self._platform_setting("anu_generation")
+        if not raw and conn is not None:
+            raw = db.get_setting(conn, "anu_generation", "") or ""
+        try:
+            return max(1, int(raw)) if raw else 1
+        except (TypeError, ValueError):
+            return 1
+
+    def invalidate_key(self, key: str | None) -> None:
+        """Drop buffered bytes and bump generation for a changed key identity."""
+
+        if not key:
+            return
+        digest = key_digest(key)
+        with self._lock:
+            for state in self._states.values():
+                if state.key_digest == digest:
+                    state.data.clear()
+                    state.generation += 1
+            for identity in list(self._validation_cache):
+                if identity.startswith(digest):
+                    self._validation_cache.pop(identity, None)
+
     def set_global_key(self, key: str, conn=None) -> None:
         key = str(key or "").strip()
         if not key:
@@ -403,11 +436,15 @@ class QRNGService:
         own_conn = conn is None
         conn = conn or db.open_db(self.settings)
         try:
+            old_key = self.get_global_key(conn)
             stamp = _now_iso(self.clock)
             ciphertext = self.encrypt_key(key)
             db.set_setting(conn, GLOBAL_KEY_SETTING, ciphertext, stamp)
             db.set_setting(conn, GLOBAL_KEY_DIGEST_SETTING, key_digest(key), stamp)
+            self._bump_generation(conn, stamp)
             conn.commit()
+            self.invalidate_key(old_key)
+            self.invalidate_key(key)
         finally:
             if own_conn:
                 conn.close()
@@ -415,10 +452,13 @@ class QRNGService:
     def clear_global_key(self) -> None:
         conn = db.open_db(self.settings)
         try:
+            old_key = self.get_global_key(conn)
             stamp = _now_iso(self.clock)
             db.set_setting(conn, GLOBAL_KEY_SETTING, "", stamp)
             db.delete_setting(conn, GLOBAL_KEY_DIGEST_SETTING)
+            self._bump_generation(conn, stamp)
             conn.commit()
+            self.invalidate_key(old_key)
         finally:
             conn.close()
 
@@ -589,7 +629,6 @@ class QRNGService:
                     result = operation(source, lambda n: self._read_exact_source(
                         SOURCE_LFDR, "", url, n
                     ))
-                self._record_used(source)
                 return result, source
             except (RandomSourceError, OSError) as exc:
                 LOGGER.debug("QRNG source %s failed: %s", source, type(exc).__name__)
@@ -607,12 +646,58 @@ class QRNGService:
                 continue
         # SystemRandom always completes the operation from a single source.
         result = operation(SOURCE_SYSTEM, self._local_take)
-        self._record_used(SOURCE_SYSTEM)
         return result, SOURCE_SYSTEM
 
     # ------------------------------------------------------------------
     # Public operations
     # ------------------------------------------------------------------
+    def _record_music_source(self, source: str, station_row=None) -> None:
+        """Record the last source used for a music-shuffle byte request.
+
+        Logo generation never calls this method, so draft/station logo clicks
+        do not affect music shuffle diagnostics.
+        """
+
+        stamp = _now_iso(self.clock)
+        self._record_used(source)
+        if station_row is None:
+            return
+        station_id = str(station_row["id"])
+        conn = None
+        try:
+            conn = db.open_db(self.settings)
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO station_anu_state(station_id, last_used_source, last_used_at) "
+                    "VALUES(?, ?, ?) "
+                    "ON CONFLICT(station_id) DO UPDATE SET "
+                    "last_used_source = excluded.last_used_source, "
+                    "last_used_at = excluded.last_used_at",
+                    (station_id, source, stamp),
+                )
+        except (sqlite3.Error, KeyError):
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _station_last_used(self, conn, station_id: str) -> dict:
+        own_conn = conn is None
+        conn = conn or db.open_db(self.settings)
+        try:
+            row = conn.execute(
+                "SELECT last_used_source, last_used_at FROM station_anu_state WHERE station_id = ?",
+                (station_id,),
+            ).fetchone()
+            if row is None:
+                return {"source": None, "at": None}
+            return {"source": row["last_used_source"], "at": row["last_used_at"]}
+        except sqlite3.Error:
+            return {"source": None, "at": None}
+        finally:
+            if own_conn:
+                conn.close()
+
     def read_bytes(
         self, length: int, station_row=None, conn=None
     ) -> dict:
@@ -631,6 +716,7 @@ class QRNGService:
             return read_exact(length)
 
         data, source = self._run_operation(operation, station_row, conn)
+        self._record_music_source(source, station_row)
         return {
             "bytes": data,
             "source": source,
@@ -777,8 +863,11 @@ class QRNGService:
         }
         anu_payload = self._source_payload(SOURCE_ANU, key if mode != "own" or has_own else "", anu_url, quota)
         lfdr_payload = self._source_payload(SOURCE_LFDR, "", lfdr_url, None)
-        with self._lock:
-            last_used = dict(self._last_used)
+        if station_row is not None:
+            last_used = self._station_last_used(conn, str(station_row["id"]))
+        else:
+            with self._lock:
+                last_used = dict(self._last_used)
         configured = bool(key and anu_url)
         state = anu_payload["state"] if configured else "not_configured"
         last_check_at = (
@@ -801,6 +890,8 @@ class QRNGService:
             "provider": SOURCE_ANU,
             "provider_label": "ANU Quantum Numbers",
             "key_masked": "••••••••" if key else None,
+            "key_digest": key_digest(key) if key else None,
+            "generation": self.global_generation(conn),
             "sources": {
                 SOURCE_ANU: anu_payload,
                 SOURCE_LFDR: lfdr_payload,
@@ -809,6 +900,7 @@ class QRNGService:
             "quota": quota,
             "last_used": last_used,
             "last_source": last_used.get("source"),
+            "last_used_source": last_used.get("source"),
             "retry": {
                 "chain": [SOURCE_ANU, SOURCE_LFDR, SOURCE_SYSTEM],
                 "labels": SOURCE_LABELS,

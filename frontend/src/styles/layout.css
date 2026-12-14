@@ -423,7 +423,7 @@
 }
 
 .public-hero__title {
-  margin-top: 10px;
+  margin-top: 0;
   font-size: clamp(28px, 3.4vw, 38px);
   font-weight: 640;
   letter-spacing: -0.03em;

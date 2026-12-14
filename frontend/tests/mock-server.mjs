@@ -191,6 +191,9 @@ const state = {
     anu_key: null,
     anu_last_check_at: null,
     anu_last_error: null,
+    last_used_source: null,
+    last_used_at: null,
+    default_playlist_id: '',
   },
   extraStations: [],
   deletedStationIds: [],
@@ -315,6 +318,9 @@ function resetMock() {
     anu_key: null,
     anu_last_check_at: null,
     anu_last_error: null,
+    last_used_source: null,
+    last_used_at: null,
+    default_playlist_id: '',
   };
   state.extraStations = [];
   state.deletedStationIds = [];
@@ -1264,14 +1270,20 @@ function stationAnuPayload(station) {
   } else {
     stateValue = anu.configured ? anu.state : 'not_configured';
   }
+  const stationLastSource = station.last_used_source ?? null;
+  const stationLastAt = station.last_used_at ?? null;
   return {
     mode: ownMode ? 'own' : 'inherit',
     own_configured: ownConfigured,
     effective_configured: effectiveConfigured,
     state: stateValue,
     last_check_at: ownMode ? station.anu_last_check_at : anu.last_success_at,
-    last_used_source: stateRandomness.last_used.source,
-    last_used_at: stateRandomness.last_used.at,
+    // Backend отдаёт per-station последний shuffle в anu/effective.anu;
+    // общий gateway-источник (генерация логотипа) сюда не подставляется.
+    last_used_source: stationLastSource,
+    last_source: stationLastSource,
+    last_used_at: stationLastAt,
+    last_used: { source: stationLastSource, at: stationLastAt },
     quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
     last_error: ownMode ? station.anu_last_error : anu.last_error,
   };
@@ -1289,7 +1301,12 @@ function stationConfigPayload(station) {
     timezone_override: station.timezone_override ?? null,
     transition: station.transition_override ?? null,
     transition_override: station.transition_override ?? null,
-    effective: { bitrate: eff.bitrate, timezone: eff.timezone, transition: eff.transition },
+    effective: {
+      bitrate: eff.bitrate,
+      timezone: eff.timezone,
+      transition: eff.transition,
+      anu: stationAnuPayload(station),
+    },
     defaults: { bitrate: defaults.bitrate, timezone: defaults.schedule_timezone, transition: defaults.default_transition },
     anu: stationAnuPayload(station),
   };
@@ -1480,6 +1497,9 @@ const server = http.createServer(async (req, res) => {
         anu_key: null,
         anu_last_check_at: null,
         anu_last_error: null,
+        last_used_source: null,
+        last_used_at: null,
+        default_playlist_id: '',
         desired: 'stopped',
         status: 'off',
       };
@@ -1521,6 +1541,15 @@ const server = http.createServer(async (req, res) => {
       const source = params.get('last_source');
       stateRandomness.last_used.source =
         source === 'anu' || source === 'lfdr' || source === 'local' ? source : null;
+    }
+    if (params.has('station_last_source')) {
+      const source = params.get('station_last_source');
+      state.station.last_used_source =
+        source === 'anu' || source === 'lfdr' || source === 'local' ? source : null;
+    }
+    if (params.has('station_last_at')) {
+      const value = params.get('station_last_at');
+      state.station.last_used_at = value === 'null' || value === '' ? null : value;
     }
     if (params.has('last_used_at')) {
       const value = params.get('last_used_at');
@@ -2292,6 +2321,9 @@ const server = http.createServer(async (req, res) => {
         anu_key: null,
         anu_last_check_at: null,
         anu_last_error: null,
+        last_used_source: null,
+        last_used_at: null,
+        default_playlist_id: '',
         desired: 'stopped',
         status: 'off',
       };
@@ -2432,6 +2464,57 @@ const server = http.createServer(async (req, res) => {
         status: stationAnuPayload(station),
       });
     }
+    if (restPath === '/default-playlist' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const keys = Object.keys(body);
+      if (keys.length !== 1 || keys[0] !== 'default_playlist_id') {
+        return json(res, 422, {
+          detail: { code: 'invalid_body', message: 'Ожидается только default_playlist_id' },
+        });
+      }
+      const rawId = body.default_playlist_id;
+      const playlistId = rawId === null || rawId === undefined ? '' : String(rawId);
+      if (playlistId && playlistId !== 'library' && !state.playlists[playlistId]) {
+        return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      }
+      if (isPrimaryStation(station)) {
+        state.settings.default_playlist_id = playlistId;
+      } else {
+        station.default_playlist_id = playlistId;
+      }
+      const settings = {
+        ...state.settings,
+        station_name: station.name,
+        station_description: station.description || '',
+        station_genre: station.genre || '',
+        bitrate: effectiveSettings(station).bitrate,
+        timezone: effectiveSettings(station).timezone,
+        default_transition: effectiveSettings(station).transition,
+        default_playlist_id: playlistId,
+      };
+      return json(res, 200, { ...settings, settings });
+    }
+    if (restPath === '/schedule-enabled' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const keys = Object.keys(body);
+      if (keys.length !== 1 || keys[0] !== 'schedule_enabled' || typeof body.schedule_enabled !== 'boolean') {
+        return json(res, 422, {
+          detail: { code: 'invalid_body', message: 'Ожидается только логический schedule_enabled' },
+        });
+      }
+      state.settings.schedule_enabled = body.schedule_enabled;
+      const settings = {
+        ...state.settings,
+        station_name: station.name,
+        station_description: station.description || '',
+        station_genre: station.genre || '',
+        bitrate: effectiveSettings(station).bitrate,
+        timezone: effectiveSettings(station).timezone,
+        default_transition: effectiveSettings(station).transition,
+        schedule_enabled: body.schedule_enabled,
+      };
+      return json(res, 200, { ...settings, settings });
+    }
     if (!isPrimaryStation(station)) {
       if (restPath === '/station/state' && req.method === 'GET') {
         const payload = stationStatePayload();
@@ -2481,7 +2564,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       if (restPath === '/settings' && req.method === 'GET') {
-        return json(res, 200, { ...state.settings, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
+        return json(res, 200, { ...state.settings, default_playlist_id: station.default_playlist_id ?? state.settings.default_playlist_id, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
       }
       if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: 41000000000, total_bytes: 97000000000, limit_gb: 0 });
       if (restPath === '/services') return json(res, 200, { services: servicesPayload().services.filter((service) => service.id !== 'icecast') });

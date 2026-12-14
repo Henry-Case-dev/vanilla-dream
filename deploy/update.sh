@@ -395,7 +395,7 @@ rollback_release() {
   # no post-migration platform data exists (the migration helper enforces that).
   if [[ -n "${MIGRATION_MANIFEST:-}" && -f "${MIGRATION_MANIFEST:-}" ]]; then
     if ! "$schema_python" -IB "${REL:-$APP_DIR/current}/deploy/migrate_v2.py" \
-      rollback-manifest "$MIGRATION_MANIFEST"; then
+      rollback-manifest "$MIGRATION_MANIFEST" --force; then
       echo "ERROR: migration rollback failed; refusing destructive restore" >&2
       restore_errors=1
     fi
@@ -885,6 +885,8 @@ BACKUP_DIR=/var/backups/vanilla-dream-radio/pre-deploy
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/backups/vanilla-dream-radio
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 "$BACKUP_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+MIGRATION_BACKUP_DIR=/var/backups/vanilla-dream-radio
+MIGRATION_MANIFEST="$MIGRATION_BACKUP_DIR/v2-migration/$STAMP/manifest.json"
 sudo -u "$RADIO_USER" /opt/vanilla-dream-radio/venv/bin/python - "$BACKUP_DIR" "$STAMP" <<'PY' || die "pre-deploy backup failed"
 import sqlite3, sys, pathlib
 dest_dir = pathlib.Path(sys.argv[1]); stamp = sys.argv[2]
@@ -1068,14 +1070,22 @@ fi
 BEFORE_MIGRATION_ICE_SHA="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
 if [[ -f "$STATE_DIR/app.db" && ! -L "$STATE_DIR/app.db" ]]; then
   MIGRATION_OUT="$(mktemp)"
-  if ! "$RELEASE_VENV/bin/python" -IB "$REL/deploy/migrate_v2.py" migrate > "$MIGRATION_OUT"; then
+  if ! "$RELEASE_VENV/bin/python" -IB "$REL/deploy/migrate_v2.py" migrate \
+      --manifest-path "$MIGRATION_MANIFEST" > "$MIGRATION_OUT"; then
     cat "$MIGRATION_OUT" >&2 || true
+    if [[ -f "$MIGRATION_MANIFEST" ]]; then
+      "$RELEASE_VENV/bin/python" -IB "$REL/deploy/migrate_v2.py" \
+        rollback-manifest "$MIGRATION_MANIFEST" --force >/dev/null 2>&1 || true
+    fi
     rm -f "$MIGRATION_OUT"
     rollback_and_die "station migration failed"
   fi
   cat "$MIGRATION_OUT"
   MIGRATION_STATION_ID="$(platform_migration_result_field "$MIGRATION_OUT" station_id)"
   MIGRATION_MANIFEST="$(platform_migration_result_field "$MIGRATION_OUT" manifest)"
+  if [[ -z "$MIGRATION_MANIFEST" ]]; then
+    MIGRATION_MANIFEST="$MIGRATION_BACKUP_DIR/v2-migration/$STAMP/manifest.json"
+  fi
   MIGRATION_DESIRED="$(platform_migration_result_field "$MIGRATION_OUT" desired_state)"
   MIGRATION_STATION_PORT="$(platform_migration_result_field "$MIGRATION_OUT" port)"
   rm -f "$MIGRATION_OUT"

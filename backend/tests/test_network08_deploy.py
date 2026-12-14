@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -29,6 +30,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
+TEST_PLATFORM_SECRET = b"0123456789abcdef0123456789abcdef"
 MIGRATE = DEPLOY / "migrate_v2.py"
 STATION_PROVISION = DEPLOY / "station_provision.py"
 ICECAST_CONFIG = DEPLOY / "icecast_config.py"
@@ -88,14 +90,23 @@ def _password_hash(password: str, salt: bytes) -> str:
     ).hex()
 
 
-def _make_platform_env(root: Path, *, public_base: str = "https://vanilla-dream.cc.cd") -> Path:
+def _make_platform_env(
+    root: Path, *, public_base: str = "https://vanilla-dream.cc.cd", create_secret: bool = True
+) -> Path:
     env_dir = root / "etc" / "vanilla-dream-radio"
     env_dir.mkdir(parents=True, exist_ok=True)
+    state = root / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True, exist_ok=True)
+    secret = state / "platform.secret"
+    if create_secret and not secret.exists():
+        secret.write_bytes(TEST_PLATFORM_SECRET)
+        os.chmod(secret, 0o600)
     env_file = env_dir / "env"
     env_file.write_text(
         "\n".join(
             [
                 "# preserved DNS settings",
+                "VD_PLATFORM_DB=" + str(state / "platform.db"),
                 "VD_PUBLIC_BASE_URL=" + public_base,
                 "VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
                 "VD_INTERNAL_TOKEN=migrated-platform-token",
@@ -211,7 +222,7 @@ def _make_legacy_installation(root: Path) -> dict:
     key_digest = hashlib.sha256(b"anu-secret-key-for-test").hexdigest()
     quota = {"version": 2, "month": "2026-12", "buckets": {key_digest: 7}}
     (state / "qrng-quota.json").write_text(json.dumps(quota), encoding="utf-8")
-    env_file = _make_platform_env(root)
+    env_file = _make_platform_env(root, create_secret=False)
     # Add platform aliases normally ensured by platform_env.py.
     with env_file.open("a", encoding="utf-8") as handle:
         handle.write("VD_PLATFORM_INTERNAL_TOKEN=migrated-platform-token\n")
@@ -404,8 +415,14 @@ def test_stationctl_platform_contract_two_arg_lifecycle(tmp_path):
     etc = tmp_path / "etc" / "vanilla-dream-radio"
     env_file = etc / "env"
     etc.mkdir(parents=True)
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    secret = state / "platform.secret"
+    secret.write_bytes(TEST_PLATFORM_SECRET)
+    os.chmod(secret, 0o600)
     env_file.write_text(
         "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd\n"
+        "VD_PLATFORM_DB=" + str(state / "platform.db") + "\n"
         "VD_INTERNAL_TOKEN=platform-token\n"
         "VD_ICECAST_ADMIN_PASSWORD=admin-secret\n",
         encoding="utf-8",
@@ -439,7 +456,32 @@ def test_stationctl_platform_contract_two_arg_lifecycle(tmp_path):
     lines = log.read_text().splitlines()
     assert f"start vanilla-dream-radio-station@{station_id}.service" in lines
     assert f"start vanilla-dream-radio-liquidsoap@{station_id}.service" in lines
-    assert (etc / "stations" / station_id / "env").is_file()
+    station_env_path = etc / "stations" / station_id / "env"
+    assert station_env_path.is_file()
+    # Provision/start lifecycle uses per-station token, never shared gateway or
+    # Icecast admin credentials.
+    provisioned_env = radio_env_load = _load_module("radio_env_stationctl", DEPLOY / "radio_env.py").load(str(station_env_path))
+    expected_station_token = hmac.new(
+        TEST_PLATFORM_SECRET, station_id.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    assert provisioned_env["VD_PLATFORM_INTERNAL_TOKEN"] == expected_station_token
+    assert provisioned_env["VD_PLATFORM_INTERNAL_TOKEN"] != "platform-token"
+    assert "VD_ICECAST_ADMIN_PASSWORD" not in provisioned_env
+    # Explicit `start station` / platform start_backend never starts engine and
+    # does not mark a new/stopped station as playing.
+    log.write_text("", encoding="utf-8")
+    result = _run([bash, STATIONCTL, "start", "station", station_id], env=env)
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in log.read_text().splitlines() if line]
+    assert lines == [f"start vanilla-dream-radio-station@{station_id}.service"]
+    assert not any("liquidsoap" in line for line in lines)
+    # provision creates config/user only; it never starts station or engine.
+    log.write_text("", encoding="utf-8")
+    result = _run([bash, STATIONCTL, "provision", station_id, "vanilla-dream", "8201", "Test"], env=env)
+    assert result.returncode == 0, result.stderr
+    provision_lines = [line for line in log.read_text().splitlines() if line]
+    assert not any("start " in line for line in provision_lines)
+    assert not any("liquidsoap" in line for line in provision_lines)
     # stop (not deleting) stops only the engine and leaves backend active
     log.write_text("", encoding="utf-8")
     result = _run([bash, STATIONCTL, "stop", station_id], env=env)
@@ -450,7 +492,7 @@ def test_stationctl_platform_contract_two_arg_lifecycle(tmp_path):
     assert "stop vanilla-dream-radio-station@" not in text
     # deleting flag makes stop deprovision/deprovision the isolated station data
     state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
-    state.mkdir(parents=True)
+    state.mkdir(parents=True, exist_ok=True)
     platform_db = state / "platform.db"
     conn = sqlite3.connect(platform_db)
     conn.execute("CREATE TABLE stations(id TEXT PRIMARY KEY, deleting INTEGER NOT NULL DEFAULT 0)")
@@ -708,14 +750,25 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     assert env_a["VD_STATION_DIR"] == str(station_root / "st_000000000001")
     assert env_a["VD_PLATFORM_MODE"] == "1"
     assert env_a["VD_PLATFORM_BASE_URL"] == "http://127.0.0.1:8100"
-    assert env_a["VD_PLATFORM_INTERNAL_TOKEN"] == "migrated-platform-token"
+    expected_a = hmac.new(
+        TEST_PLATFORM_SECRET, b"st_000000000001", hashlib.sha256
+    ).hexdigest()
+    expected_b = hmac.new(
+        TEST_PLATFORM_SECRET, b"st_000000000002", hashlib.sha256
+    ).hexdigest()
+    assert env_a["VD_PLATFORM_INTERNAL_TOKEN"] == expected_a
+    assert env_b["VD_PLATFORM_INTERNAL_TOKEN"] == expected_b
+    assert env_a["VD_PLATFORM_INTERNAL_TOKEN"] != env_b["VD_PLATFORM_INTERNAL_TOKEN"]
+    assert "migrated-platform-token" not in env_a.values()
+    assert "VD_ICECAST_ADMIN_PASSWORD" not in env_a
+    assert "VD_ICECAST_ADMIN_USER" not in env_a
+    assert "test-icecast-admin-secret" not in env_a.values()
     assert env_a["VD_ICECAST_MOUNT"] == "/s-st_000000000001.mp3"
     assert env_a["VD_PLATFORM_QRNG_URL"].endswith("/api/internal/platform/qrng/bytes")
     assert env_a["VD_API_UNIT"] == "vanilla-dream-radio-station@st_000000000001.service"
     assert env_a["VD_ENGINE_UNIT"] == "vanilla-dream-radio-liquidsoap@st_000000000001.service"
     assert env_a["VD_ICECAST_SOURCE_PASSWORD"] != env_b["VD_ICECAST_SOURCE_PASSWORD"]
     assert env_a["VD_INTERNAL_TOKEN"] != env_b["VD_INTERNAL_TOKEN"]
-    assert env_a["VD_ICECAST_ADMIN_PASSWORD"] == "test-icecast-admin-secret"
 
     station_etc = etc / "stations" / "st_000000000001"
     liq_text = (station_etc / "liquidsoap.liq").read_text()
@@ -743,6 +796,8 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     station_json = json.loads((station_data / "station.json").read_text())
     assert station_json["id"] == "st_000000000001" and station_json["slug"] == "station-a"
     assert station_json["port"] == 8201
+    assert not (station_data / "app.db").exists()
+    assert "desired_state" not in env_a
 
     xml = (etc / "icecast.xml").read_text()
     assert "/s-st_000000000001.mp3" in xml and "/s-st_000000000002.mp3" in xml
@@ -834,6 +889,27 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
 # ---------------------------------------------------------------------------
 # Migration 1.5.1 -> 2.0.0
 # ---------------------------------------------------------------------------
+
+
+def test_platform_schema_snapshot_includes_platform_schema_and_extension_tables():
+    snapshot = (DEPLOY / "platform_schema.sql").read_text(encoding="utf-8")
+    platform_text = (ROOT / "backend" / "app" / "platform" / "db.py").read_text(encoding="utf-8")
+    start = platform_text.index('SCHEMA = """') + len('SCHEMA = """')
+    end = platform_text.index('"""', start)
+    platform_schema = platform_text[start:end]
+    # Every table/column from the authoritative platform schema must be present
+    # in the deployment snapshot used by migration/init-fresh.
+    for match in re.finditer(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);", platform_schema, re.S):
+        table = match.group(1)
+        columns = re.findall(r"^\s*(\w+)\s+(?:TEXT|INTEGER|REAL)", match.group(2), re.M)
+        assert f"CREATE TABLE IF NOT EXISTS {table} (" in snapshot, table
+        block = snapshot.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split("\n);", 1)[0]
+        for column in columns:
+            assert re.search(rf"^\s*{re.escape(column)}\s+", block, re.M), (table, column)
+    # PLATFORM amendment extension tables are mirrored by the snapshot.
+    for name in ("slug_history", "station_anu_state"):
+        assert f"CREATE TABLE IF NOT EXISTS {name} (" in snapshot
+    assert "slug_history" in platform_schema and "station_anu_state" in platform_schema
 
 
 def test_migration_preserves_data_owner_anu_quota_and_is_idempotent(tmp_path):
@@ -969,6 +1045,36 @@ def test_migration_preserves_data_owner_anu_quota_and_is_idempotent(tmp_path):
     assert f"<mount-name>/s-{station_id}.mp3</mount-name>" in icecast
     assert "<mount-name>/radio.mp3</mount-name>" not in icecast
     assert station_env["VD_ICECAST_SOURCE_PASSWORD"] in icecast
+    # Global ANU key remains only encrypted in platform DB; station DB has no
+    # legacy _qrng/_platform secret settings (and no raw key bytes after VACUUM).
+    platform_conn = sqlite3.connect(platform_db)
+    try:
+        platform_tables = {
+            row[0] for row in platform_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+    finally:
+        platform_conn.close()
+    assert {"slug_history", "station_anu_state"} <= platform_tables
+    slug_rows = sqlite3.connect(platform_db).execute(
+        "SELECT slug, station_id FROM slug_history"
+    ).fetchall()
+    assert (("vanilla-dream", station_id) in slug_rows)
+    station_conn = sqlite3.connect(data_dir / "app.db")
+    try:
+        leaked_keys = station_conn.execute(
+            "SELECT key, value FROM settings WHERE key LIKE '_qrng%' OR key LIKE '_platform%'"
+        ).fetchall()
+        assert leaked_keys == []
+        values = [row[0] for row in station_conn.execute("SELECT value FROM settings").fetchall()]
+        assert all(legacy["key"] not in str(value) for value in values)
+    finally:
+        station_conn.close()
+    assert legacy["key"].encode() not in (data_dir / "app.db").read_bytes()
+    assert legacy["key"] not in station_env.values()
+    assert "VD_ICECAST_ADMIN_PASSWORD" not in station_env
+    assert station_env["VD_PLATFORM_INTERNAL_TOKEN"] != "migrated-platform-token"
 
     manifest_path = Path(summary["manifest"])
     manifest = json.loads(manifest_path.read_text())
@@ -1018,6 +1124,70 @@ def test_migration_refuses_unsafe_states(tmp_path):
     result = _migrate(tmp_path / "second")
     assert result.returncode != 0
     assert "symlink" in result.stderr
+
+
+def test_migration_failure_after_move_auto_rolls_back_and_cli_returns_manifest(tmp_path, capsys, monkeypatch):
+    legacy = _make_legacy_installation(tmp_path)
+    module = _load_module("migrate_v2_failure_test", MIGRATE)
+    original_ensure = module.station_provision.ensure_station
+
+    def fail_after_move(*_args, **_kwargs):
+        raise RuntimeError("injected failure after DB/media move and platform write")
+
+    monkeypatch.setattr(module.station_provision, "ensure_station", fail_after_move)
+    rc = module.main([
+        "migrate",
+        "--prefix", str(tmp_path),
+        "--owner-username", "Henry-Case-dev",
+        "--liquidsoap-source", str(ROOT / "radio" / "liquidsoap.liq"),
+        "--template", str(DEPLOY / "icecast.xml.template"),
+    ])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "injected failure" in captured.err
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert payload["status"] == "failed"
+    manifest_path = Path(payload["manifest"])
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["status"] == "rolled-back"
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    assert not (state / "platform.db").exists()
+    assert not (state / "platform.secret").exists()
+    assert not (tmp_path / "srv" / "vanilla-dream-radio" / "stations" / manifest["station_id"]).exists()
+    assert not (tmp_path / "etc" / "vanilla-dream-radio" / "stations" / manifest["station_id"]).exists()
+    # Original 1.5.1 layout and metadata are intact and usable.
+    assert legacy["db"].is_file()
+    assert (legacy["music"] / "track-1.mp3").read_bytes() == b"audio-track-one"
+    assert (legacy["music"] / ".pending" / "pending-1.mp3").read_bytes() == b"pending-audio"
+    assert (legacy["covers"] / "track-1.jpg").read_bytes() == b"cover-image"
+    assert (legacy["covers"] / "playlists" / "library.jpg").read_bytes() == b"playlist-cover"
+    assert legacy["archive"].is_file()
+    conn = sqlite3.connect(legacy["db"])
+    conn.row_factory = sqlite3.Row
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM tracks WHERE id='track-1'").fetchone()[0] == 1
+        assert conn.execute("SELECT value FROM settings WHERE key='station_name'").fetchone()[0] == "Vanilla Dream"
+        assert conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone()[0] == "playing"
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
+    finally:
+        conn.close()
+    # Re-running migration after automatic rollback succeeds.
+    monkeypatch.setattr(module.station_provision, "ensure_station", original_ensure)
+    rc = module.main([
+        "migrate",
+        "--prefix", str(tmp_path),
+        "--owner-username", "Henry-Case-dev",
+        "--liquidsoap-source", str(ROOT / "radio" / "liquidsoap.liq"),
+        "--template", str(DEPLOY / "icecast.xml.template"),
+    ])
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    summary = json.loads(out.out.strip().splitlines()[-1])
+    assert summary["status"] == "migrated"
+    assert summary["manifest"] == str(manifest_path)
 
 
 def test_migration_rollback_restores_legacy_layout_and_preserves_platform_db(tmp_path):

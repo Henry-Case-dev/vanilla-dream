@@ -15,6 +15,7 @@ from tests.test_platform_support import (
     create_station,
     login,
     platform_env,
+    station_token,
 )
 
 
@@ -198,7 +199,9 @@ def test_admin_proxy_acl_csrf_headers_streaming_and_blocked_global(tmp_path):
         assert body["path"] == "/api/admin/tracks"
         assert body["query"] == "limit=5&sort=asc"
         call = env.station.calls[-1]
-        assert call["headers"].get("x-vd-platform-token") == env.internal_token
+        expected_token = station_token(env, station["id"])
+        assert expected_token != env.internal_token
+        assert call["headers"].get("x-vd-platform-token") == expected_token
         assert call["headers"].get("x-vd-account-id") == admin_id
         assert call["headers"].get("x-vd-station-slug") == "proxy-radio"
         assert "cookie" not in call["headers"]
@@ -224,7 +227,7 @@ def test_admin_proxy_acl_csrf_headers_streaming_and_blocked_global(tmp_path):
         assert mdata["json"] == {"hello": "world"}
         assert mdata["saw_cookie"] is False
         assert mdata["saw_csrf"] is False
-        assert mdata["saw_platform_token"] == env.internal_token
+        assert mdata["saw_platform_token"] == expected_token
         assert mdata["account_id"] == admin_id
         assert mdata["station_slug"] == "proxy-radio"
 
@@ -372,3 +375,57 @@ def test_admin_proxy_acl_csrf_headers_streaming_and_blocked_global(tmp_path):
             ).status_code
             == 401
         )
+
+
+def test_public_proxy_rejects_encoded_traversal_and_unsafe_paths(tmp_path):
+    from app.platform.routes_public import _public_proxy_path
+
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Safe Public", slug="safe-public",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        slug = station["slug"]
+        # Direct validation rejects dot/encoded/empty/extra segments.
+        for bad in (
+            "",
+            "now-playing/",
+            "/now-playing",
+            "settings",
+            "cover/../api/admin/tracks",
+            "cover/%2e%2e/server",
+            "cover/.",
+            "cover/..",
+            "cover/trk.1",
+            "cover/trk1/extra",
+            "cover//trk1",
+            "cover/trk%2f1",
+            "playlist-cover/../x",
+            "cover/trk1\\..",
+        ):
+            assert _public_proxy_path(bad) is None, bad
+        assert _public_proxy_path("now-playing") == "now-playing"
+        assert _public_proxy_path("cover/trk_1-a") == "cover/trk_1-a"
+
+        env.station.calls.clear()
+        encoded_paths = (
+            f"/api/public/stations/{slug}/cover/%2e%2e/%2e%2e/api/admin/tracks",
+            f"/api/public/stations/{slug}/cover/%2e%2e%2f%2e%2e%2fapi%2fadmin%2ftracks",
+            f"/api/public/stations/{slug}/cover/%2E%2E%2Fapi%2Fadmin%2Fsettings",
+            f"/api/public/stations/{slug}/cover/..%2f..%2fapi%2fadmin%2ftracks",
+            f"/api/public/stations/{slug}/cover/%5c..%5capi%5cadmin%5ctracks",
+            f"/api/public/stations/{slug}/cover/%2e",
+            f"/api/public/stations/{slug}/cover/trk1%2f..%2fadmin",
+            f"/api/public/stations/{slug}/playlist-cover/%2e%2e/%2e%2e/api/admin/tracks",
+            f"/api/public/stations/{slug}/events%2f..%2f..",
+        )
+        for path in encoded_paths:
+            response = env.client.get(path)
+            assert response.status_code in (404, 403), (path, response.status_code)
+            assert response.headers.get("content-type", "").startswith("application/json") or response.status_code == 404
+        # No traversal ever reached the station admin catch-all.
+        assert env.station.calls == []
+        # Valid public cover still works.
+        ok = env.client.get(f"/api/public/stations/{slug}/cover/trk1")
+        assert ok.status_code == 200
+        assert ok.content == env.station.cover_bytes

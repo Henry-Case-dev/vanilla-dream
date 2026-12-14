@@ -18,17 +18,19 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | Variable | Default | Purpose |
 |---|---|---|
 | `VD_PLATFORM_DB` | `/var/lib/vanilla-dream-radio/platform.db` | Platform SQLite registry |
+| `VD_PLATFORM_SECRET_FILE` | `<platform db dir>/platform.secret` | 0600 secret file used for key encryption and per-station token derivation |
 | `VD_PLATFORM_DATA_DIR` (fallback `VD_PLATFORM_STATION_ROOT`) | `/srv/vanilla-dream-radio/stations` | Station directories root (matches `station_provision.py` / `stationctl.sh`) |
 | `VD_PLATFORM_BACKUPS_DIR` | `<db dir>/backups` | Backup archives and staging |
 | `VD_PUBLIC_BASE_URL` | `https://vanilladream.duckdns.org` | Primary public origin |
 | `VD_PUBLIC_ORIGINS` | derived by `app.public_origins` | Allowed HTTPS origin pool |
 | `VD_SECURE_COOKIES` | `1` | Session cookie `Secure` flag (set `0` only for isolated local HTTP stands) |
-| `VD_PLATFORM_INTERNAL_TOKEN` (fallback `VD_INTERNAL_TOKEN`) | empty (fails closed) | Shared gateway↔station service token (`X-VD-Platform-Token`) |
+| `VD_PLATFORM_INTERNAL_TOKEN` | empty | Platform master secret material for deployment env; no longer sent to stations (per-station tokens derive from `platform.secret`, see below) |
 | `VD_PLATFORM_STATION_PORT_START` | `8201` | First station backend port |
 | `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | `/opt/vanilla-dream-radio/current/deploy/stationctl.sh` | Narrow lifecycle helper: `<cmd> start\|stop\|restart <station_id>` |
 | `VD_PLATFORM_STATION_HOST` | `127.0.0.1` | Station backend bind host used by gateway |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` | Shared Icecast base URL |
 | `VD_MIN_FREE_BYTES` | `3221225472` | Disk reserve checked for create/backup/restore |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | `VD_MIN_FREE_BYTES` (3 GiB) | OS/Adminbot floor enforced by the shared station disk reservation ledger; defaults to the existing `VD_MIN_FREE_BYTES` reserve |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | empty | One-time seed for the encrypted global ANU key (stored encrypted on first start; never returned) |
 | `VD_ANU_API_URL`, `VD_LFDR_API_URL` | upstream ANU/LfDR URLs | Provider endpoints |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` | Monthly ANU request budget per key identity |
@@ -37,7 +39,8 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | `VD_PLATFORM_STATION_GROUP` | `vdradio` | Shared group for station dirs/files (2770/0660) |
 
 A per-installation `platform.secret` (0600) in the platform DB directory is
-used for authenticated at-rest encryption of stored ANU keys.
+used for authenticated at-rest encryption of stored ANU keys and per-station
+HMAC token derivation (same formula as `deploy/station_provision.py`).
 
 ## Platform DB schema (idempotent `init_db`, WAL, `user_version = 1`)
 
@@ -47,10 +50,12 @@ used for authenticated at-rest encryption of stored ANU keys.
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
 - `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)`
+- `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed
+- `station_anu_state(station_id PK FK, last_used_source, last_used_at)` — per-station last source of music-shuffle byte requests (logo picks do not update it)
 - `platform_settings(key, value, updated_at)` — `default_bitrate`,
   `default_schedule_timezone`, `default_transition`, `backup_policy`,
   `backup_next_run_at`, `backup_last_auto_run_at`, encrypted global ANU key,
-  CSRF pepper
+  `anu_generation`, `defaults_revision`, CSRF pepper
 - `backups(id, station_id, type settings_data/full, trigger_type manual/auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
@@ -112,7 +117,12 @@ contain tokens, passwords or ANU keys.
   stream_name, icon, color, urls, origins`; `urls` uses the requested allowed
   origin when `Host` is one of `VD_PUBLIC_ORIGINS`, otherwise primary.
 - `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|playlist-cover/{id}`
-  proxies to the station backend `/api/public/...`. JSON payloads have
+  proxies to the station backend `/api/public/...`. Only these exact
+  SAFE-ID paths (`now-playing`, `history`, `events`, `cover/<[A-Za-z0-9_-]+>`,
+  `playlist-cover/<[A-Za-z0-9_-]+>`) are accepted; raw path validation rejects
+  `%`, backslash, NUL, empty, `.`/`..` segments before any upstream request
+  (encoded traversal such as `cover/%2e%2e/%2e%2e/api/admin/...` → 404, never
+  reaches the station admin API). JSON payloads have
   station identity/URLs and cover URLs rewritten to canonical station-scoped
   routes on the requested origin; SSE `data:` snapshots are rewritten line by
   line. Unknown station/sub-path → 404 JSON; station unreachable → 502 JSON.
@@ -177,7 +187,15 @@ the stored 201 response, different body → 409.
   Keys are validated with a provider request before saving; a rejected key
   leaves the previous configuration untouched; keys are stored encrypted and
   never returned; switching `anu_mode=inherit` removes only the local override
-  and keeps spent quota ledger entries.
+  and keeps spent quota ledger entries. Changing or deleting the global ANU key
+  increments `anu_generation`, invalidates buffered bytes for old/new key
+  identities, pushes new effective settings (status-only `anu` with new
+  `key_digest`/`generation`) to every inheriting station (`anu_mode != 'own'`)
+  and leaves station-local ANU overrides untouched; response lists
+  `affected_stations` and `apply_results`. `effective_settings.anu` reports
+  `last_used_source`/`last_source`/`last_used_at` from the per-station
+  `station_anu_state` table (music-shuffle bytes only; station/draft logo
+  generation never updates it).
 - Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
   narrow runtime helper (`stationctl.sh`); `skip` proxies to the station
   backend `/api/admin/station/skip`. Lifecycle failure returns 502 and records
@@ -200,14 +218,27 @@ the stored 201 response, different body → 409.
   account/ACL/station presence at start and every second, terminating when
   access is revoked. Ordinary admins receive 403 `platform_endpoint_forbidden`
   for legacy global-only station paths `settings/origins*`, `settings/anu*`,
-  `settings/qrng`; owner requests are proxied.
+  `settings/qrng`; owner requests are proxied. Any mutating request
+  (`PUT/POST/PATCH/DELETE`) to legacy `/api/admin/settings` is rejected with
+  403 `settings_managed_by_platform` for everyone (no bitrate/timezone/
+  public_base_url/desired_state/station_name bypass); the only supported
+  default-playlist mutation is gateway
+  `PUT /api/admin/stations/{slug}/default-playlist {default_playlist_id}`
+  which forwards `{"default_playlist_id": ...}` to the station backend.
+  **Frontend contract change:** switch default-playlist saves from
+  `PUT /api/admin/stations/{slug}/settings` to this endpoint.
 
 ## Station backend integration (for station runtime Builder / D)
 
-- Every station backend call from the gateway carries
-  `X-VD-Platform-Token` equal to `VD_PLATFORM_INTERNAL_TOKEN` (plus
+- Every station backend call from the gateway carries a per-station token in
+  `X-VD-Platform-Token` = lowercase hex
+  `HMAC-SHA256(key=platform.secret[:32], message=station_id UTF-8)` (same
+  formula as `deploy/station_provision.py::platform_station_token`; platform
+  implementation: `app.platform.crypto.derive_station_token` /
+  `station_token_for_settings`, re-exported from `app.platform`). The shared
+  master `VD_PLATFORM_INTERNAL_TOKEN` is never sent to a station. Also sent:
   `X-VD-Account-Id`, `X-VD-Account-Role`, `X-VD-Station-Id`,
-  `X-VD-Station-Slug`, `X-VD-Public-Origin`). Station auth dependencies should
+  `X-VD-Station-Slug`, `X-VD-Public-Origin`. Station auth dependencies should
   accept this token in place of station-local session/CSRF and trust the
   station identity from the registry/path rather than client headers.
 - Effective settings are pushed as JSON `POST` to
@@ -240,11 +271,12 @@ the stored 201 response, different body → 409.
 - Shared QRNG internal endpoint (canonical path):
   ```
   POST /internal/platform/qrng/bytes
-  Header: X-VD-Platform-Token: <VD_PLATFORM_INTERNAL_TOKEN>   (X-Internal-Token also accepted)
+  Header: X-VD-Platform-Token: <per-station HMAC token>   (X-Internal-Token header also checked against same value)
+  Header: X-VD-Station-Id: st_...                         (optional hint; token always verified)
   Content-Type: application/json
-  Body: {"station_id": "st_...", "length": 64}                (station_id optional -> global config)
+  Body: {"station_id": "st_...", "length": 64}
   ```
-  Response JSON: `{"ok":true,"station_id":...,"source":"anu"|"lfdr"|"system",
+  Response JSON: `{"ok":true,"station_id":...,"source":"anu"|"lfdr"|"local",
   "source_label":...,"length":64,"encoding":"base64","bytes":"..."}`.
   With `Accept: application/octet-stream` or `raw=true` the body is raw bytes
   (`Content-Type: application/octet-stream`, header `X-VD-QRNG-Source`).
@@ -258,9 +290,39 @@ the stored 201 response, different body → 409.
   `quota_ledger` keyed by SHA-256 of the key (same key in global and station
   own scope shares one quota bucket). Validation/logos use the same service
   and ledger but never touch station queue/shuffle state.
-- Run station runtime with `VD_PLATFORM_INTERNAL_TOKEN` matching the gateway;
-  station backends bind only loopback; Caddy must never expose `/internal/*` or
-  `/api/internal/*`.
+- Shared disk reservation ledger endpoint (canonical path):
+  ```
+  POST /internal/platform/disk/reserve
+  POST /internal/platform/disk/release
+  Header: X-VD-Platform-Token: <per-station HMAC token>   (X-Internal-Token also checked against same value)
+  Header: X-VD-Station-Id: st_...                         (optional; must match body)
+  Content-Type: application/json
+  Body: {"station_id": "st_...", "bytes": 123456}
+  ```
+  Aliases: `POST /api/internal/platform/disk/reserve|release`. Authentication
+  uses the same exported per-station `derive_station_token`; the body
+  `station_id` must match the verified token and the header id (foreign,
+  mismatched or shared master token → 403). `bytes` must be a non-negative
+  integer (422 otherwise); `bytes=0` checks current availability without
+  changing reservations. The gateway keeps one atomic ledger (`threading.Lock`
+  + `station_id -> bytes`, single worker, in-memory) and computes available
+  space as real `shutil.disk_usage(settings.data_dir).free` minus the
+  OS/Adminbot floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
+  `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all
+  stations. A successful reserve increases the station's claim and returns
+  `{ok:true, station_id, reserved_bytes, total_reserved_bytes,
+  available_bytes, free_bytes, total_bytes, floor_bytes}`. Insufficient space
+  returns 507 `detail.code = "insufficient_space"` with no claim change;
+  filesystem probe failure returns 507 `disk_reserve_failed`. Release
+  decrements the station claim and clamps at zero (never negative), is
+  idempotent/repeatable and still returns `ok:true` if the disk probe is
+  unavailable. Runtimes reserve before upload/copy/export and release on
+  completion or error. No platform DB table is added for this ledger (restart
+  drops claims together with the operations that owned them).
+- Station runtime is provisioned with the derived per-station
+  `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
+  station_id)`), never the shared gateway master; station backends bind only
+  loopback; Caddy must never expose `/internal/*` or `/api/internal/*`.
 - Each station directory has `app.db`, `music/`, `covers/` (with `playlists/`),
   `runtime/`, `exports/`, `logs/`, and a convenience `station.json`
   (`id, slug, name, port, paths, updated_at`). The gateway allocates immutable
@@ -308,8 +370,10 @@ station UID can read it via the shared group.
   `application/gzip`), `DELETE .../{id}` (cancel active / delete finished) and
   `POST .../{id}/restore {confirm:true}` are owner-only.
 - Archive format: `.tar.gz` with `manifest.json`, `station.json`, sanitized
-  `app.db` (consistent SQLite backup; `settings._qrng*`, sessions and old
-  `admin` rows scrubbed), plus `music/**` and `covers/**` for `full` only.
+  `app.db` (consistent SQLite backup; every `_qrng*` and `_platform*` settings
+  key — including `_platform_effective_anu_key`/mode/applied/slug markers —
+  plus sessions and old `admin` rows are scrubbed), plus `music/**` and
+  `covers/**` for `full` only.
   `settings_data` has no audio/covers; restoring it restores DB/config and
   keeps existing audio/covers, so it cannot recover deleted audio files.
 - Restore validates archive paths/types, manifest station/backup/type identity,

@@ -62,6 +62,15 @@ def _populate_station(env, station_id: str, *, db_value="before", audio=b"old-au
             "INSERT OR REPLACE INTO settings(key, value) VALUES('_qrng_anu_api_key', 'secret-station-key')"
         )
         conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('_platform_effective_anu_key', 'secret-platform-key')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('_platform_effective_anu_mode', 'own')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('_platform_station_slug', 'stored-slug')"
+        )
+        conn.execute(
             "INSERT OR REPLACE INTO settings(key, value) VALUES('station_name', 'Stored')"
         )
         conn.execute("INSERT OR REPLACE INTO sessions(id, data) VALUES('s1', 'session')")
@@ -134,6 +143,7 @@ def test_backups_default_off_manual_types_content_download_delete(tmp_path):
         assert manifest["station_id"] == station_id
         assert manifest["secrets_included"] is False
         assert b"secret-station-key" not in archive
+        assert b"secret-platform-key" not in archive
         # Restored DB copy is consistent and contains no credentials/sessions.
         copy_path = tmp_path / "extracted-app.db"
         copy_path.write_bytes(members["app.db"])
@@ -141,12 +151,14 @@ def test_backups_default_off_manual_types_content_download_delete(tmp_path):
         try:
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert conn.execute("SELECT title FROM tracks WHERE id='t1'").fetchone()[0] == "before"
-            assert (
-                conn.execute(
-                    "SELECT COUNT(*) FROM settings WHERE key LIKE '_qrng%'"
-                ).fetchone()[0]
-                == 0
-            )
+            leaked_keys = [
+                row[0]
+                for row in conn.execute("SELECT key FROM settings").fetchall()
+                if str(row[0]).startswith(("_qrng", "_platform"))
+            ]
+            assert leaked_keys == []
+            assert conn.execute("SELECT COUNT(*) FROM settings WHERE key LIKE '_qrng%'").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM settings WHERE key LIKE '_platform%'").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0
         finally:
@@ -769,7 +781,13 @@ def test_restore_fix_ownership_failure_rolls_back_existing_and_deleted_station(t
         )
         assert failed.status_code == 502, failed.text
         assert failed.json()["detail"]["code"] == "restore_ownership_failed"
-        assert ("fix_ownership", station["id"]) in env.runner.calls
+        failed_calls = env.runner.calls
+        assert ("fix_ownership", station["id"]) in failed_calls
+        # Previous stopped runtime is restarted after rollback (backend only).
+        assert ("start_backend", station["id"]) in failed_calls
+        assert failed_calls.index(("fix_ownership", station["id"])) < failed_calls.index(
+            ("start_backend", station["id"])
+        )
         # All file changes were rolled back; metadata/revision unchanged.
         assert (directory / "music" / "song.mp3").read_bytes() == b"new"
         assert (directory / "music" / "extra.mp3").read_bytes() == b"extra"
@@ -832,6 +850,10 @@ def test_restore_fix_ownership_failure_rolls_back_existing_and_deleted_station(t
         assert failed2.status_code == 502
         assert failed2.json()["detail"]["code"] == "restore_ownership_failed"
         assert any(c == ("fix_ownership", station2["id"]) for c in env.runner.calls)
+        assert not any(
+            c[0] in ("start", "start_backend") and c[1] == station2["id"]
+            for c in env.runner.calls
+        )
         assert env.client.get("/api/public/stations/deleted-rollback").status_code == 404
         assert not dir2.exists()
         assert all(
@@ -848,3 +870,47 @@ def test_restore_fix_ownership_failure_rolls_back_existing_and_deleted_station(t
         assert restored2.json()["station"]["id"] == station2["id"]
         assert restored2.json()["station"]["slug"] == "deleted-rollback"
         assert (dir2 / "music" / "song.mp3").read_bytes() == b"c-old"
+
+
+def test_restore_failure_restarts_playing_station_engine_and_backend(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Playing Rollback", slug="playing-rollback",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        directory = _populate_station(env, station["id"], db_value="before", audio=b"old")
+        backup = env.client.post(
+            "/api/platform/backups",
+            headers=env.owner_headers,
+            json={"station_id": station["id"], "type": "full"},
+        ).json()["backup"]
+        wait_backup(env, backup["id"])
+        started = env.client.post(
+            "/api/admin/stations/playing-rollback/start",
+            headers=env.owner_headers,
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["runtime"]["desired_state"] == "playing"
+        assert started.json()["runtime"]["observed_state"] == "running"
+        (directory / "music" / "song.mp3").write_bytes(b"new")
+        env.runner.calls.clear()
+        env.runner.fail_actions.add("fix_ownership")
+        failed = env.client.post(
+            f"/api/platform/backups/{backup['id']}/restore",
+            headers=env.owner_headers,
+            json={"confirm": True},
+        )
+        assert failed.status_code == 502
+        assert failed.json()["detail"]["code"] == "restore_ownership_failed"
+        calls = env.runner.calls
+        assert ("fix_ownership", station["id"]) in calls
+        # Playing station: previous engine+backend are started again after the
+        # failed restore rolled files back.
+        assert ("start", station["id"]) in calls
+        assert calls.index(("fix_ownership", station["id"])) < calls.index(
+            ("start", station["id"])
+        )
+        assert (directory / "music" / "song.mp3").read_bytes() == b"new"
+        cfg = env.client.get("/api/admin/stations/playing-rollback/config").json()
+        assert cfg["station"]["runtime"]["desired_state"] == "playing"
+        assert cfg["station"]["runtime"]["observed_state"] == "running"

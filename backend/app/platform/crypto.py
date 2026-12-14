@@ -22,8 +22,7 @@ def _secret_path(db_path: Path) -> Path:
     return Path(db_path).parent / SECRET_FILE_NAME
 
 
-def load_or_create_secret(db_path: Path) -> bytes:
-    path = _secret_path(db_path)
+def _load_or_create_at(path: Path) -> bytes:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -56,6 +55,17 @@ def load_or_create_secret(db_path: Path) -> bytes:
         # this process only rather than crashing startup.
         return secret
     return secret
+
+
+def load_or_create_secret(db_path: Path) -> bytes:
+    return _load_or_create_at(_secret_path(db_path))
+
+
+def load_platform_secret(settings) -> bytes:
+    override = getattr(settings, "platform_secret_file", None)
+    if override:
+        return _load_or_create_at(Path(override))
+    return load_or_create_secret(Path(settings.db_path))
 
 
 def _subkey(secret: bytes, label: bytes) -> bytes:
@@ -113,3 +123,34 @@ def decrypt_secret(secret: bytes, token: str | None) -> str:
 
 def key_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def derive_station_token(secret: str | bytes | None, station_id: str) -> str:
+    """Derive the per-station platform service token.
+
+    Formula: HMAC-SHA256(key = platform secret bytes (raw 32-byte
+    ``platform.secret`` file, or string key material), message = station_id
+    UTF-8 bytes) encoded as lowercase hex. Matches
+    deploy/station_provision.py ``platform_station_token``.
+    """
+
+    if secret is None:
+        return ""
+    key = (
+        secret.encode("utf-8")
+        if isinstance(secret, str)
+        else bytes(secret)
+    )
+    if not key or not station_id:
+        return ""
+    return hmac.new(key, str(station_id).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def station_token_for_settings(settings, station_id: str) -> str:
+    """Per-station service token from ``platform.secret`` + station id.
+
+    Matches deploy/station_provision.py ``platform_station_token``:
+    HMAC-SHA256(secret_file[:32], station_id UTF-8) hex.
+    """
+
+    return derive_station_token(load_platform_secret(settings), station_id)

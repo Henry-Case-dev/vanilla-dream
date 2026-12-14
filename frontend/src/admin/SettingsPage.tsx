@@ -459,9 +459,10 @@ export function SettingsPage() {
     if (playlistDirty && oldSettings.data) {
       setBroadcastState({ state: 'saving', error: null });
       try {
-        const savedOld = await api.admin.settings.save({
-          default_playlist_id: defaultPlaylistId || '',
-        });
+        const savedOld = await api.stations.defaultPlaylistUpdate(
+          slug,
+          defaultPlaylistId || '',
+        );
         if (!mounted.current) return;
         setDefaultPlaylistId(savedOld.defaultPlaylistId);
         setDefaultPlaylistTouched(false);
@@ -1002,6 +1003,7 @@ export function SettingsPage() {
         </Panel>
 
         <QuantumSettingsCard
+          key={slug}
           anu={config.anu}
           stationName={stationName}
           onCheckKey={checkStationAnu}

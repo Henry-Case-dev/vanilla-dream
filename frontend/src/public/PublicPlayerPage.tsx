@@ -630,9 +630,6 @@ export function PublicPlayerPage() {
           </div>
 
           <div className="public-hero__info">
-            <span className="eyebrow">
-              {stationStopped ? 'Состояние эфира' : track ? 'Сейчас в эфире' : 'Состояние эфира'}
-            </span>
             <h1 className="public-hero__title" id="now-title">
               {visibleTitle}
             </h1>

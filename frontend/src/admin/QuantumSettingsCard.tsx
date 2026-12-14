@@ -110,26 +110,10 @@ export function QuantumSettingsCard({
     };
   }, []);
 
-  // Свежий статус с сервера снимает локальный вердикт неудачной проверки
-  // сохранённого ключа, но не трогает черновик и ошибку его ввода.
-  useEffect(() => {
-    if (localFailure === 'saved') {
-      setLocalFailure(null);
-      setActionError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anu]);
-
-  // Чужая/новая сохранённая конфигурация сбрасывает локальный вердикт проверки.
-  useEffect(() => {
-    setLocalFailure(null);
-    setCheckedOk(false);
-    setCheckCached(false);
-    setActionError(null);
-    setEditing(false);
-    setDraft('');
-    setReveal(false);
-  }, [anu.mode, anu.ownConfigured, anu.state]);
+  // Фоновое обновление anu (polling/ответ другого запроса) не сбрасывает
+  // черновик, режим редактирования, reveal и локальные вердикты. Они меняются
+  // только по явному действию пользователя, успешному сохранению или смене
+  // станции (карточка перемонтируется по slug).
 
   const focusSoon = (target: () => HTMLElement | null) => {
     window.setTimeout(() => {
@@ -149,12 +133,30 @@ export function QuantumSettingsCard({
     focusSoon(() => keyInputRef.current);
   };
 
-  const cancelEdit = () => {
+  const resetDraft = () => {
     setEditing(false);
     setDraft('');
     setReveal(false);
     setActionError(null);
+    setLocalFailure(null);
+    setCheckedOk(false);
+    setCheckCached(false);
+  };
+
+  const cancelEdit = () => {
+    resetDraft();
     focusSoon(() => maskRef.current);
+  };
+
+  const refreshStatus = () => {
+    // Явное «Обновить» снимает локальный вердикт проверки сохранённого ключа,
+    // но не трогает незавершённый черновик/editing/reveal и ошибку его ввода.
+    if (!editing && !draft.trim() && !reveal) {
+      setLocalFailure(null);
+      setActionError(null);
+      setCheckedOk(false);
+    }
+    onRefresh?.();
   };
 
   const saveKey = () => {
@@ -190,6 +192,8 @@ export function QuantumSettingsCard({
         setDraft('');
         setReveal(false);
         setEditing(false);
+        setActionError(null);
+        setLocalFailure(null);
         setCheckedOk(true);
         focusSoon(() => maskRef.current);
       } catch (caught) {
@@ -241,6 +245,18 @@ export function QuantumSettingsCard({
     })();
   };
 
+  const applySharedSuccess = () => {
+    setConfirmShared(false);
+    setEditing(false);
+    setDraft('');
+    setReveal(false);
+    setActionError(null);
+    setLocalFailure(null);
+    setCheckedOk(false);
+    setCheckCached(false);
+    setLocalCheckAt(null);
+  };
+
   const useShared = () => {
     if (disabled || busyRef.current) return;
     busyRef.current = true;
@@ -250,12 +266,7 @@ export function QuantumSettingsCard({
       try {
         await onUseShared();
         if (!mounted.current) return;
-        setConfirmShared(false);
-        setEditing(false);
-        setDraft('');
-        setReveal(false);
-        setLocalFailure(null);
-        setCheckedOk(false);
+        applySharedSuccess();
       } catch (caught) {
         if (!mounted.current) return;
         setActionError(errorMessage(caught));
@@ -295,7 +306,7 @@ export function QuantumSettingsCard({
             variant="ghost"
             size="sm"
             icon={RefreshCw}
-            onClick={onRefresh}
+            onClick={refreshStatus}
             disabled={busy !== null}
           >
             Обновить
@@ -324,10 +335,7 @@ export function QuantumSettingsCard({
           onClick={() => {
             if (showShared) return;
             if (!isOwn && editing) {
-              setEditing(false);
-              setDraft('');
-              setReveal(false);
-              setActionError(null);
+              resetDraft();
               return;
             }
             if (ownConfigured) setConfirmShared(true);
@@ -336,6 +344,9 @@ export function QuantumSettingsCard({
               setBusy('shared');
               setActionError(null);
               void onUseShared()
+                .then(() => {
+                  if (mounted.current) applySharedSuccess();
+                })
                 .catch((caught) => {
                   if (mounted.current) setActionError(errorMessage(caught));
                 })
@@ -458,11 +469,7 @@ export function QuantumSettingsCard({
                   if (event.key !== 'Escape') return;
                   event.preventDefault();
                   if (isOwn && ownConfigured) cancelEdit();
-                  else {
-                    setEditing(false);
-                    setDraft('');
-                    setActionError(null);
-                  }
+                  else resetDraft();
                 }}
               />
               {hasDraft && (
@@ -487,12 +494,7 @@ export function QuantumSettingsCard({
                 disabled={busy !== null}
                 onClick={() => {
                   if (isOwn && ownConfigured) cancelEdit();
-                  else {
-                    setEditing(false);
-                    setDraft('');
-                    setReveal(false);
-                    setActionError(null);
-                  }
+                  else resetDraft();
                 }}
               >
                 Отмена

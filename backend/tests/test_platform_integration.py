@@ -20,6 +20,7 @@ from app.platform import db as platform_db
 from app.station import StationController
 from app.util import Clock as StationClock
 from tests.conftest import FakeEngine, FakeIcecast
+from app.platform.crypto import derive_station_token, load_platform_secret
 from tests.test_platform_support import (
     FakeClock,
     FakeRunner,
@@ -126,7 +127,9 @@ def test_gateway_effective_settings_pushes_to_real_station_runtime(tmp_path):
             tmp_path,
             station_id=station_id,
             slug=slug,
-            token=env.internal_token,
+            token=derive_station_token(
+                load_platform_secret(env.settings), station_id
+            ),
         )
         env.app.state.station_transport = httpx.ASGITransport(app=runtime_app)
 
@@ -174,7 +177,7 @@ def test_gateway_effective_settings_pushes_to_real_station_runtime(tmp_path):
             db_conn.close()
         # Status-only effective ANU: station has a synthetic platform identity,
         # never the global key itself.
-        assert state.settings.anu_api_key.startswith("__platform__:")
+        assert state.settings.anu_api_key.startswith(("platform-shared:", "platform-own:"))
         assert "global-integration-key" not in state.settings.anu_api_key
 
         # Second update: station own key mode is pushed as status-only too; the
@@ -196,7 +199,7 @@ def test_gateway_effective_settings_pushes_to_real_station_runtime(tmp_path):
         assert second.status_code == 200, second.text
         assert second.json()["runtime_apply"]["applied"] is True
         assert "own-integration-key" not in second.text
-        assert state.settings.anu_api_key.startswith("__platform__:")
+        assert state.settings.anu_api_key.startswith("platform-own:")
         assert "own-integration-key" not in state.settings.anu_api_key
         db_conn = station_db.open_db(state.settings)
         try:

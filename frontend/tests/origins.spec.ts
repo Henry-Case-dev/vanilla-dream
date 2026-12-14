@@ -48,6 +48,11 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await page.route('**/api/public/stations/vanilla-dream/now-playing', (route) => route.fulfill({ json: snapshot }));
     for (const path of ['/', ADMIN_PATH]) {
       await page.goto(path);
+      if (path === '/') {
+        // Публичный hero без декоративного eyebrow; статус эфира остаётся в шапке.
+        await expect(page.locator('.public .eyebrow')).toHaveCount(0);
+        await expect(page.locator('.public__top .status-pill')).toBeVisible();
+      }
       const block = page.locator('.link-groups');
       await expect(block.locator('.link-group__role')).toHaveText('Основной адрес');
       const details = block.locator('details');

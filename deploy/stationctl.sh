@@ -40,6 +40,7 @@ if [[ -n "$prefix" ]]; then
   RELEASE_DIR="${VDR_RELEASE_DIR:-$APP_DIR/current}"
   SYSTEMCTL_BIN="${VDR_SYSTEMCTL:-/usr/bin/systemctl}"
   PYTHON_BIN="${VDR_PYTHON:-python3}"
+  PLATFORM_SECRET="${VDR_PLATFORM_SECRET:-$prefix/var/lib/vanilla-dream-radio/platform.secret}"
 else
   ETC_DIR=/etc/vanilla-dream-radio
   STATION_ROOT=/srv/vanilla-dream-radio/stations
@@ -47,6 +48,7 @@ else
   RELEASE_DIR="$APP_DIR/current"
   SYSTEMCTL_BIN=/usr/bin/systemctl
   PYTHON_BIN=/usr/bin/python3
+  PLATFORM_SECRET=/var/lib/vanilla-dream-radio/platform.secret
 fi
 
 die() { printf 'vd-stationctl: %s\n' "$*" >&2; exit 2; }
@@ -126,7 +128,7 @@ auto_provision() {
   if [[ ! -f "$env_path" ]]; then
     provision_python ensure-from-platform \
       --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
-      --env-file "$ETC_DIR/env"
+      --env-file "$ETC_DIR/env" --platform-secret "$PLATFORM_SECRET"
   fi
 }
 
@@ -139,6 +141,13 @@ fix_ownership() {
 
 station_mark_desired() {
   local id="$1" desired="$2" db="$STATION_ROOT/$1/app.db"
+  if [[ ! -f "$db" && -z "$prefix" ]]; then
+    # A freshly started station backend creates app.db during startup.
+    for _ in $(seq 1 50); do
+      [[ -f "$db" ]] && break
+      sleep 0.1
+    done
+  fi
   [[ -f "$db" ]] || return 0
   "$PYTHON_BIN" - "$db" "$desired" <<'PY'
 import sqlite3, sys
@@ -172,9 +181,12 @@ case "$action" in
       if [[ "$action" == start || "$action" == restart ]]; then
         auto_provision "$id"
         fix_ownership "$id" >/dev/null
-        station_mark_desired "$id" playing
         run_systemctl enable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
         run_systemctl "$action" "vanilla-dream-radio-station@$id.service"
+        # Mark playing only after the backend exists/started; the lifecycle
+        # `start` action is for on-air playback, whereas explicit
+        # `start station <id>` / platform `start_backend` never starts engine.
+        station_mark_desired "$id" playing
         run_systemctl enable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
         if [[ "$action" == start ]]; then
           run_systemctl start "vanilla-dream-radio-liquidsoap@$id.service"
@@ -220,10 +232,12 @@ case "$action" in
     id="$1"; slug="$2"; port="$3"; name="$4"
     validate_id "$id"; validate_slug "$slug"; validate_port "$port"; validate_name "$name"
     require_root
+    # Provisioning creates dirs/user/env/config and enables the station unit
+    # only; it never starts the station backend or the encoder/engine.
     provision_python ensure \
       --id "$id" --slug "$slug" --port "$port" --name "$name" \
       --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
-      --env-file "$ETC_DIR/env"
+      --env-file "$ETC_DIR/env" --platform-secret "$PLATFORM_SECRET"
     if [[ -n "$prefix" ]]; then
       run_systemctl enable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
     else

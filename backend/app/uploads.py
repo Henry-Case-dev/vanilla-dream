@@ -590,6 +590,7 @@ def _stage_track_file_reserved(
         floor_bytes=int(settings.min_free_bytes or 0),
         code="not_enough_space",
         message="Недостаточно свободного места на диске для загрузки файла.",
+        settings=settings,
     ) as space:
         space.ensure(claim)
         return _stage_track_file(settings, source_path, ext, cover_bytes)
@@ -792,6 +793,7 @@ def receive_upload(
             floor_bytes=int(settings.min_free_bytes or 0),
             code="not_enough_space",
             message="Недостаточно свободного места на диске для загрузки файла.",
+            settings=settings,
         ) as space:
             space.ensure(0)
             fd, temp_name = tempfile.mkstemp(
@@ -1533,6 +1535,7 @@ def _check_replace_space(settings: Settings, incoming: int) -> None:
         + int(settings.export_reserve_bytes or 0),
         code="not_enough_space",
         message="Недостаточно свободного места на диске для замены файла.",
+        settings=settings,
     )
 
 
@@ -1855,6 +1858,7 @@ def _decide_replace(
         + int(settings.export_reserve_bytes or 0),
         code="not_enough_space",
         message="Недостаточно свободного места на диске для замены файла.",
+        settings=settings,
     ) as space:
         try:
             space.ensure(size)

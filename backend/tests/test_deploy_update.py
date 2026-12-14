@@ -2053,3 +2053,13 @@ def test_shared_group_setgid_ownership_topology_for_gateway_and_stations():
     sudoers = (deploy / "sudoers/vanilla-dream-radio").read_text(encoding="utf-8")
     assert "NOPASSWD: /usr/local/sbin/vd-stationctl" in sudoers
     assert "/usr/bin/systemctl" not in sudoers
+    # Migration failure rollback: both deploy scripts pass a known manifest
+    # path early and call rollback-manifest before starting the old release.
+    assert 'MIGRATION_MANIFEST="/var/backups/vanilla-dream-radio/v2-migration/$MIGRATION_STAMP/manifest.json"' in install
+    assert 'MIGRATION_MANIFEST="$MIGRATION_BACKUP_DIR/v2-migration/$STAMP/manifest.json"' in update
+    for text in (install, update):
+        assert '--manifest-path "$MIGRATION_MANIFEST"' in text
+        assert 'rollback-manifest "$MIGRATION_MANIFEST"' in text
+        assert text.index('MIGRATION_MANIFEST=') < text.index('migrate_v2.py" migrate')
+        assert "--force" in text
+    assert 'rollback-manifest "$MIGRATION_MANIFEST" --force' in update

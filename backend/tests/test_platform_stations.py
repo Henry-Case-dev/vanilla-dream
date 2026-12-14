@@ -11,11 +11,13 @@ from app.platform.config import PlatformSettings
 from tests.test_platform_support import (
     OWNER_PASSWORD,
     OWNER_USERNAME,
+    adjust_settings,
     create_admin,
     create_station,
     db_conn,
     login,
     platform_env,
+    station_token,
 )
 
 
@@ -76,6 +78,23 @@ def test_zero_stations_and_creation_permissions_directories_idempotency(tmp_path
         assert config_file["id"] == station["id"]
         assert config_file["slug"] == "moya-volna"
         assert env.client.get(f"/api/admin/stations/{station['slug']}/config").status_code == 200
+        # Creation starts the management backend and waits for health while
+        # keeping desired/observed state stopped (engine is never started).
+        assert ("start_backend", station["id"]) in env.runner.calls
+        assert not any(
+            call == ("start", station["id"]) for call in env.runner.calls
+        )
+        assert env.station.health_calls >= 1
+        assert env.station.health_headers[-1].get("x-vd-station-id") == station["id"]
+        assert env.station.health_headers[-1].get("x-vd-platform-token") == station_token(
+            env, station["id"]
+        )
+        # Admin proxy works immediately after creation.
+        proxy_first = env.client.get(
+            f"/api/admin/stations/{station['slug']}/tracks", headers=headers
+        )
+        assert proxy_first.status_code == 200
+        assert env.station.calls[-1]["path"] == "/api/admin/tracks"
 
         # Idempotency key replays the same response without a duplicate station.
         idem = {"Idempotency-Key": "create-key-1"}
@@ -671,3 +690,117 @@ def test_lifecycle_delete_preview_and_recovery(tmp_path):
         assert recovered == 1
         assert not tomb_dir.exists()
         assert all(row["id"] != tomb_id for row in db_conn(env)["stations"])
+
+
+def test_station_creation_rolls_back_on_start_or_health_failure(tmp_path):
+    with platform_env(tmp_path) as env:
+        envRunner = env.runner
+        # Start-backend failure rolls back registry, dirs, slug history and
+        # idempotency key.
+        envRunner.calls.clear()
+        envRunner.fail_actions.add("start_backend")
+        failed = env.client.post(
+            "/api/admin/stations",
+            headers={**env.owner_headers, "Idempotency-Key": "create-fail-start"},
+            json={
+                "name": "Fail Start",
+                "slug": "fail-start",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["detail"]["code"] == "station_start_failed"
+        assert db_conn(env)["stations"] == []
+        assert not any(
+            call[1] == "fail-start" or call[0] == "provision"
+            for call in envRunner.calls
+        )
+        assert ("stop_backend", envRunner.calls[-1][1]) in envRunner.calls
+        assert list(env.settings.data_dir.iterdir()) == []
+        conn = db.open_db(env.settings)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM slug_history").fetchone()[0] == 0
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key = ?",
+                    ("create-fail-start",),
+                ).fetchone()[0]
+                == 0
+            )
+        finally:
+            conn.close()
+
+        # Retry with the same idempotency key after clearing the fault.
+        envRunner.fail_actions.clear()
+        retried = env.client.post(
+            "/api/admin/stations",
+            headers={**env.owner_headers, "Idempotency-Key": "create-fail-start"},
+            json={
+                "name": "Fail Start",
+                "slug": "fail-start",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert retried.status_code == 201, retried.text
+        assert retried.json()["station"]["slug"] == "fail-start"
+        assert ("start_backend", retried.json()["station"]["id"]) in envRunner.calls
+
+        # Health polling failure rolls back the new station and then succeeds
+        # on retry once the backend reports healthy.
+        adjust_settings(
+            env, station_start_timeout=0.15, station_start_poll_interval=0.02
+        )
+        env.station.health_status_code = 503
+        env.station.health_calls = 0
+        before_ids = {row["id"] for row in db_conn(env)["stations"]}
+        envRunner.calls.clear()
+        failed_health = env.client.post(
+            "/api/admin/stations",
+            headers={**env.owner_headers, "Idempotency-Key": "create-fail-health"},
+            json={
+                "name": "Health Fail",
+                "slug": "health-fail",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert failed_health.status_code == 502, failed_health.text
+        assert failed_health.json()["detail"]["code"] == "station_health_failed"
+        assert env.station.health_calls >= 1
+        after_ids = {row["id"] for row in db_conn(env)["stations"]}
+        assert after_ids == before_ids
+        attempted_id = next(
+            call[1] for call in envRunner.calls if call[0] == "start_backend"
+        )
+        assert attempted_id not in after_ids
+        assert not (env.settings.data_dir / attempted_id).exists()
+        assert ("stop_backend", attempted_id) in envRunner.calls
+        conn = db.open_db(env.settings)
+        try:
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key = ?",
+                    ("create-fail-health",),
+                ).fetchone()[0]
+                == 0
+            )
+        finally:
+            conn.close()
+
+        env.station.health_status_code = 200
+        retried_health = env.client.post(
+            "/api/admin/stations",
+            headers={**env.owner_headers, "Idempotency-Key": "create-fail-health"},
+            json={
+                "name": "Health Fail",
+                "slug": "health-fail",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert retried_health.status_code == 201, retried_health.text
+        assert retried_health.json()["station"]["slug"] == "health-fail"
+        assert retried_health.json()["station"]["runtime"]["desired_state"] == "stopped"
+        assert retried_health.json()["station"]["runtime"]["observed_state"] == "stopped"
