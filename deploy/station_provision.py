@@ -501,11 +501,16 @@ def ensure_station(
         except OSError:
             file_source_password = ""
     source_password = (
-        _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD")
-        or file_source_password
+        file_source_password
+        or _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD")
         or platform.get("VD_ICECAST_SOURCE_PASSWORD")
         or secrets.token_hex(24)
     )
+    if not file_source_password and not icecast_password_file.exists():
+        try:
+            _write_atomic(icecast_password_file, source_password + "\n", 0o640)
+        except OSError:
+            pass
     source_user = "source"
     callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
     secret = load_platform_secret(platform_secret_path(platform, platform_secret))

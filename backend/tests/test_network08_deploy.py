@@ -767,7 +767,8 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     assert env_a["VD_PLATFORM_QRNG_URL"].endswith("/api/internal/platform/qrng/bytes")
     assert env_a["VD_API_UNIT"] == "vanilla-dream-radio-station@st_000000000001.service"
     assert env_a["VD_ENGINE_UNIT"] == "vanilla-dream-radio-liquidsoap@st_000000000001.service"
-    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] != env_b["VD_ICECAST_SOURCE_PASSWORD"]
+    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] == env_b["VD_ICECAST_SOURCE_PASSWORD"]
+    assert env_a["VD_ICECAST_SOURCE_USER"] == "source"
     assert env_a["VD_INTERNAL_TOKEN"] != env_b["VD_INTERNAL_TOKEN"]
 
     station_etc = etc / "stations" / "st_000000000001"
