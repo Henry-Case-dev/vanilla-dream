@@ -77,7 +77,22 @@ def _safe_detail(value) -> dict:
         result["https"]["stream_ok"] = stream if isinstance(stream, bool) else None
     observers = value.get("observers")
     if isinstance(observers, list):
-        result["observers"] = [_safe_detail(item) for item in observers]
+        result["observers"] = [_safe_observer(item) for item in observers]
+    return result
+
+
+def _safe_observer(value) -> dict:
+    """Keep the configured resolver identity next to its A/AAAA answers."""
+
+    result = _safe_detail(value)
+    if isinstance(value, dict):
+        server = value.get("server")
+        if isinstance(server, str):
+            try:
+                result["server"] = str(ipaddress.ip_address(server))
+            except ValueError:
+                if dns_probes.valid_hostname(server):
+                    result["server"] = server.rstrip(".").lower()
     return result
 
 
@@ -294,6 +309,12 @@ def snapshot(settings, entries, now) -> dict:
     return result
 
 
+def _answers(value: dict) -> dict:
+    """Compare DNS answers without the observer identity wrapper."""
+
+    return {family: value.get(family) for family in ("A", "AAAA")}
+
+
 async def _check_origin(origin: str, settings, semaphore) -> dict:
     host = origin.removeprefix("https://")
     local, *observers = await asyncio.gather(*(
@@ -315,7 +336,7 @@ async def _check_origin(origin: str, settings, semaphore) -> dict:
             addresses != [expected] or local["AAAA"]["status"] != "offline"
         ):
             status = "degraded"
-    if any(observer != local for observer in observers):
+    if any(_answers(observer) != _answers(local) for observer in observers):
         status = "degraded"
     return {"status": status, "detail": details}
 

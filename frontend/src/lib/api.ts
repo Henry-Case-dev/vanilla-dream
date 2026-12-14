@@ -531,6 +531,7 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     const observers = asArray(detail.observers).map((rawObserver) => {
       const observer = isObject(rawObserver) ? rawObserver : {};
       return {
+        server: asStringOrNull(observer.server),
         records: ['A', 'AAAA'].map((key) => {
           const answer = observer[key];
           const addresses = isObject(answer) ? asArray(answer.addresses) : [];
@@ -562,6 +563,12 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     throw contractError('основной адрес');
   }
   return list.sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+
+/** The backend names the resolver; older stored observations have no server. */
+export function observerServer(observer: PublicOrigin['observers'][number]): string | null {
+  const value = (observer as { server?: unknown }).server;
+  return typeof value === 'string' && value ? value : null;
 }
 
 function nullableBoolean(value: unknown): boolean | null {

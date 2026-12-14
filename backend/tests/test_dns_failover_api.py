@@ -223,6 +223,95 @@ def test_unknown_primary_is_rejected_before_database_or_runtime_change(env, admi
         conn.close()
 
 
+def test_dns_addresses_carry_configured_resolver_identity(monkeypatch):
+    async def fake_query(name, kind, server, _semaphore, recursive=False):
+        assert server == "1.1.1.1" and recursive
+        return {
+            "questions": [{"name": name, "type": kind, "class": 1}],
+            "rcode": 0, "aa": False, "truncated": False,
+            "answers": ([{"name": name, "type": "A", "class": 1, "data": "192.0.2.15"}]
+                        if kind == "A" else []),
+            "authority": [], "additional": [],
+        }
+
+    monkeypatch.setattr(dns_probes, "_query", fake_query)
+    result = asyncio.run(dns_probes.addresses("radio.example.test", "1.1.1.1", asyncio.Semaphore(1)))
+    assert result["server"] == "1.1.1.1"
+    assert result["A"] == {"status": "online", "addresses": ["192.0.2.15"]}
+
+
+def test_origin_check_keeps_observer_identity_and_degraded_semantics(settings, monkeypatch):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_ipv4="8.8.4.4", dns_resolvers=("1.1.1.1", "8.8.8.8"))
+
+    async def fake_addresses(host, server, _semaphore):
+        answer = {"A": {"status": "online", "addresses": ["8.8.4.4"]},
+                  "AAAA": {"status": "offline", "addresses": []}}
+        if server is None:
+            return answer
+        if server == "8.8.8.8":
+            answer["A"] = {"status": "offline", "addresses": []}
+        return {"server": server, **answer}
+
+    async def fake_website(_host, _address, _semaphore):
+        return "online", {"http_status": 200, "page_status": 200, "stream_ok": None}
+
+    monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+    monkeypatch.setattr(dns_probes, "website", fake_website)
+    matching = replace(settings, dns_resolvers=("1.1.1.1",))
+    same = asyncio.run(
+        dns_status._check_origin("https://radio.example.test", matching, asyncio.Semaphore(4))
+    )
+    assert same["status"] == "online" and same["detail"]["observers"][0]["server"] == "1.1.1.1"
+    result = asyncio.run(
+        dns_status._check_origin("https://radio.example.test", settings, asyncio.Semaphore(4))
+    )
+    assert result["status"] == "degraded"
+    assert [observer["server"] for observer in result["detail"]["observers"]] == ["1.1.1.1", "8.8.8.8"]
+
+
+def test_origins_dto_keeps_observer_resolver_and_drops_invalid_identity(settings, clock):
+    from dataclasses import replace
+    from app.public_origins import origin_entries
+
+    settings = replace(settings, dns_resolvers=("1.1.1.1",))
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings),
+        "checked_at": stamp,
+        "origins": {entries[0]["origin"]: {
+            "status": "degraded", "checked_at": stamp,
+            "detail": {
+                "A": {"status": "online", "addresses": ["192.0.2.15"]},
+                "AAAA": {"status": "offline", "addresses": []},
+                "observers": [
+                    {"server": "1.1.1.1",
+                     "A": {"status": "online", "addresses": ["192.0.2.15"]},
+                     "AAAA": {"status": "offline", "addresses": []}},
+                    {"server": "resolver.example.test",
+                     "A": {"status": "offline", "addresses": []},
+                     "AAAA": {"status": "offline", "addresses": []}},
+                    {"server": "not a resolver",
+                     "A": {"status": "unknown", "addresses": []},
+                     "AAAA": {"status": "unknown", "addresses": []}},
+                ],
+            },
+        }},
+        "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+        "providers": [],
+        "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+    }))
+    result = dns_status.snapshot(settings, entries, clock.now())
+    origin = result["origins"][0]
+    assert origin["status"] == "degraded"
+    assert [observer.get("server") for observer in origin["detail"]["observers"]] == [
+        "1.1.1.1", "resolver.example.test", None,
+    ]
+
+
 def test_origins_diagnostics_are_unknown_until_a_fake_check(env, admin, monkeypatch):
     initial = env.client.get("/api/admin/settings/origins")
     assert initial.status_code == 200
@@ -240,7 +329,16 @@ def test_origins_diagnostics_are_unknown_until_a_fake_check(env, admin, monkeypa
             "checked_at": now.isoformat(),
             "origins": {
                 "https://vanilladream.duckdns.org": {
-                    "status": "online", "checked_at": now.isoformat(), "detail": {}
+                    "status": "online", "checked_at": now.isoformat(),
+                    "detail": {
+                        "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                        "AAAA": {"status": "offline", "addresses": []},
+                        "observers": [{
+                            "server": "1.1.1.1",
+                            "A": {"status": "offline", "addresses": []},
+                            "AAAA": {"status": "offline", "addresses": []},
+                        }],
+                    },
                 }
             },
             "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
@@ -256,6 +354,7 @@ def test_origins_diagnostics_are_unknown_until_a_fake_check(env, admin, monkeypa
     assert checked.status_code == 200, checked.text
     primary = next(item for item in checked.json()["origins"] if item["primary"])
     assert primary["status"] == "online"
+    assert primary["detail"]["observers"][0]["server"] == "1.1.1.1"
     assert checked.json()["registration"]["auto_renew"] is False
 
 

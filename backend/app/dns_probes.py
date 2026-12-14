@@ -427,7 +427,9 @@ async def addresses(host: str, server: str | None, semaphore) -> dict:
             )
         except (OSError, ValueError, asyncio.TimeoutError):
             result[name] = {"status": "unknown", "addresses": []}
-    return result
+    # The resolver address is the observer identity: the admin card must be
+    # able to name which configured resolver produced a diverging answer.
+    return {"server": server, **result}
 
 
 def _fetch(host, address, path, limit):

@@ -4,6 +4,7 @@ import {
   normalizeAddTracksResult,
   normalizeLinks,
   normalizeOrigins,
+  observerServer,
   linksByOrigin,
   remapPublicCoverUrl,
   normalizePassRemainder,
@@ -374,7 +375,15 @@ describe('configured public origins', () => {
   const primary = {
     id: 'radio.example', label: 'radio.example', origin: 'https://radio.example', primary: true,
     status: 'online', checked_at: '2026-12-13T20:00:00Z',
-    detail: { A: { status: 'online', addresses: ['192.0.2.8'] }, AAAA: { status: 'offline', addresses: [] } },
+    detail: {
+      A: { status: 'online', addresses: ['192.0.2.8'] },
+      AAAA: { status: 'offline', addresses: [] },
+      observers: [
+        { server: '1.1.1.1', A: { status: 'online', addresses: ['192.0.2.8'] },
+          AAAA: { status: 'offline', addresses: [] } },
+        { A: { status: 'offline', addresses: [] }, AAAA: { status: 'offline', addresses: [] } },
+      ],
+    },
   };
   const reserve = {
     id: 'reserve.example', label: 'reserve.example', origin: 'https://reserve.example', primary: false,
@@ -385,6 +394,8 @@ describe('configured public origins', () => {
     const origins = normalizeOrigins([primary, reserve]);
     expect(origins.map(({ origin }) => origin)).toEqual([primary.origin, reserve.origin]);
     expect(origins[0]?.records[0]).toEqual({ name: 'A', status: 'online', addresses: ['192.0.2.8'] });
+    expect(observerServer(origins[0]!.observers[0]!)).toBe('1.1.1.1');
+    expect(observerServer(origins[0]!.observers[1]!)).toBeNull();
     expect(origins[1]?.checkedAt).toBeNull();
     expect(linksByOrigin(origins).map(({ links }) => links.map(({ url }) => url))).toEqual([
       ['https://radio.example/radio.mp3', 'https://radio.example/radio.m3u', 'https://radio.example/radio.pls'],

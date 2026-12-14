@@ -84,6 +84,20 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
                   A: { status: index === 1 ? 'offline' : 'online', addresses: index === 1 ? [] : ['192.0.2.15'] },
                   https: index === 1 ? undefined : { http_status: 200 },
                   AAAA: { status: index === 2 ? 'unknown' : 'offline', addresses: [] },
+                  observers: index === 2
+                    ? [
+                        {
+                          server: '1.1.1.1',
+                          A: { status: 'online', addresses: ['192.0.2.15'] },
+                          AAAA: { status: 'offline', addresses: [] },
+                        },
+                        {
+                          server: '8.8.8.8',
+                          A: { status: 'offline', addresses: [] },
+                          AAAA: { status: 'offline', addresses: [] },
+                        },
+                      ]
+                    : undefined,
                 }
               : null,
           })),
@@ -158,6 +172,9 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
       .toEqual(['rgb(114, 203, 160)', 'rgb(229, 139, 158)', 'rgb(224, 190, 131)']);
     await expect(card).toContainText('Проверено DNS-провайдеров: 1 из 2; готовы: 1');
     await expect(card).toContainText('192.0.2.15');
+    await expect(card).toContainText('Наблюдатель 1.1.1.1: A: 192.0.2.15, AAAA: нет записи');
+    await expect(card.locator('span[data-tone="danger"]').filter({ hasText: 'Наблюдатель 8.8.8.8: Ошибка DNS' }))
+      .toHaveText('Наблюдатель 8.8.8.8: Ошибка DNS');
     await expect(card).toContainText('HTTPS: 200');
     await expect(card).toContainText('Serial: 42');
     await expect(card).toContainText('Проверено:');
@@ -169,7 +186,11 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await expect(draft).toHaveValue('Черновик');
     expect(posts).toBe(1);
     await checkWidth(page);
-    if (shots) await card.screenshot({ path: `${shots}/domains-${width}.png` });
+    if (shots) {
+      await card.screenshot({ path: `${shots}/domains-${width}.png` });
+      await card.locator('.domain-detail').filter({ hasText: new URL(extra).hostname })
+        .screenshot({ path: `${shots}/observers-${width}.png` });
+    }
     await card.locator('.domain-row').nth(1).locator('button').click();
     await expect(page.getByText('Ссылка скопирована')).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reserve);

@@ -4,7 +4,7 @@ import { Button, Panel } from '../components/ui';
 import { ErrorState, LoadingState } from '../components/States';
 import { CopyButton } from '../components/CopyButton';
 import { useToast } from '../components/Toasts';
-import { api } from '../lib/api';
+import { api, observerServer } from '../lib/api';
 import type {
   AdminOriginsStatus,
   AuthoritativeDnsProvider,
@@ -28,6 +28,26 @@ function expired(stamp: string | null, maxAge = 15 * 60_000) {
   if (!stamp) return false;
   const age = Date.now() - Date.parse(stamp);
   return !Number.isFinite(age) || age < 0 || age > maxAge;
+}
+
+function observerStatus(observer: PublicOrigin['observers'][number]): string {
+  const a = observer.records.find((record) => record.name === 'A');
+  if (!a || a.status === 'unknown') return 'Нет данных';
+  if (a.status === 'offline') return 'Ошибка DNS';
+  return observer.records.map((record) =>
+    `${record.name}: ${record.status === 'online' ? record.addresses.join(', ') || 'есть ответ'
+      : record.status === 'offline' ? 'нет записи' : 'нет данных'}`).join(', ');
+}
+
+function observerTone(observer: PublicOrigin['observers'][number], origin: PublicOrigin): string {
+  const a = observer.records.find((record) => record.name === 'A');
+  if (a?.status === 'offline') return 'dns_error';
+  if (!a || a.status !== 'online') return 'unknown';
+  const aaaa = observer.records.find((record) => record.name === 'AAAA');
+  const localA = origin.records.find((record) => record.name === 'A');
+  const localAAAA = origin.records.find((record) => record.name === 'AAAA');
+  return a.addresses.join(',') !== (localA?.addresses ?? []).join(',')
+    || (aaaa?.status ?? null) !== (localAAAA?.status ?? null) ? 'degraded' : 'online';
 }
 
 function domainStatus(origin: PublicOrigin, stale: boolean): string {
@@ -298,11 +318,14 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
                 : record.status === 'offline' ? 'нет записи' : record.status === 'unknown' ? 'нет данных'
                 : 'не проверено'}</span>
           </p>)}
-          {origin.observers.map((observer, index) => <p key={index}>
-            Наблюдатель {index + 1}: {observer.records.map((record) =>
-              `${record.name}: ${record.status === 'online' ? record.addresses.join(', ') || 'есть ответ'
-                : record.status === 'offline' ? 'нет записи' : 'нет данных'}`).join(', ')}
-          </p>)}
+          {origin.observers.map((observer, index) => {
+            const server = observerServer(observer);
+            return <p key={`${server ?? 'observer'}-${index}`}>
+              <span data-tone={tone(observerTone(observer, origin), originStale(origin))}>
+                Наблюдатель {server ?? index + 1}: {observerStatus(observer)}
+              </span>
+            </p>;
+          })}
           <p data-tone={originStale(origin) ? 'warning' : !origin.httpsChecked ? 'neutral' : origin.httpsStatusCode === 200 ? 'success' : 'danger'}>
             HTTPS: {!origin.httpsChecked ? 'не проверено' : origin.httpsStatusCode ?? 'ответ не получен'}
           </p>
