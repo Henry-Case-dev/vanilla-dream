@@ -93,6 +93,10 @@ async def lifespan(app: FastAPI):
             app.state.settings = updated_settings
             app.state.qrng.settings = updated_settings
             app.state.backup_manager.settings = updated_settings
+    try:
+        app.state.disk_ledger.cleanup_claims(app.state.settings)
+    except Exception:  # noqa: BLE001 - startup cleanup must not break the gateway
+        LOGGER.warning("disk reservation cleanup failed", exc_info=False)
     app.state.qrng.bootstrap_global_key()
     app.state.backup_manager.cleanup_tmp()
     try:
@@ -153,8 +157,12 @@ def create_platform_app(
         if service_inspector is not None
         else getattr(settings, "service_inspector", None)
     )
+    app.state.disk_ledger = DiskLedger(
+        settings=settings,
+        disk_usage=disk_usage,
+        settings_getter=lambda: app.state.settings,
+    )
     app.state.backup_manager = BackupManager(app)
-    app.state.disk_ledger = DiskLedger(disk_usage=disk_usage)
 
     app.add_middleware(OriginPolicy, error=_asgi_error)
 

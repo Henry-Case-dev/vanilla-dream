@@ -97,11 +97,21 @@ def request_base(request, settings) -> str:
 
 
 def safe_relative_rest(rest: str) -> str:
-    """Validate a catch-all path segment before appending it to an upstream URL."""
+    """Validate a catch-all path segment before appending it to an upstream URL.
 
-    if not rest or "\x00" in rest or "\\" in rest:
+    Rejects percent-encoded sequences as well as backslash, NUL/control chars
+    and any empty, dot or parent segment. This must run on the already decoded
+    route parameter and the caller also rejects percent-encoded raw paths
+    before Starlette decodes them.
+    """
+
+    if not isinstance(rest, str) or not rest:
+        raise ValueError("invalid path")
+    if any(part in rest for part in ("%", "\\", "\x00")):
+        raise ValueError("invalid path")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in rest):
         raise ValueError("invalid path")
     parts = rest.split("/")
-    if any(part in (".", "..") for part in parts):
+    if any(part in ("", ".", "..") for part in parts):
         raise ValueError("invalid path")
     return rest

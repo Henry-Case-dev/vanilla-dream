@@ -73,8 +73,17 @@ def _populate_station(env, station_id: str, *, db_value="before", audio=b"old-au
         conn.execute(
             "INSERT OR REPLACE INTO settings(key, value) VALUES('station_name', 'Stored')"
         )
-        conn.execute("INSERT OR REPLACE INTO sessions(id, data) VALUES('s1', 'session')")
-        conn.execute("INSERT OR REPLACE INTO admin(id, password_hash) VALUES(1, 'hash')")
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions(id, data) VALUES('s1', 'secret-session-token')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO admin(id, password_hash) VALUES(1, 'secret-password-hash')"
+        )
+        conn.execute("CREATE TABLE IF NOT EXISTS scratch(data TEXT)")
+        conn.execute("PRAGMA secure_delete = OFF")
+        conn.execute("DELETE FROM scratch")
+        conn.execute("INSERT INTO scratch(data) VALUES('free-page-secret-token')")
+        conn.execute("DELETE FROM scratch")
         conn.commit()
     finally:
         conn.close()
@@ -144,6 +153,17 @@ def test_backups_default_off_manual_types_content_download_delete(tmp_path):
         assert manifest["secrets_included"] is False
         assert b"secret-station-key" not in archive
         assert b"secret-platform-key" not in archive
+        # The extracted SQLite database itself (not compressed archive bytes)
+        # must not retain secrets in live rows, freelist or stale pages.
+        raw_db = members["app.db"]
+        for secret in (
+            b"secret-station-key",
+            b"secret-platform-key",
+            b"secret-session-token",
+            b"secret-password-hash",
+            b"free-page-secret-token",
+        ):
+            assert secret not in raw_db, secret
         # Restored DB copy is consistent and contains no credentials/sessions.
         copy_path = tmp_path / "extracted-app.db"
         copy_path.write_bytes(members["app.db"])

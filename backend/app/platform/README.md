@@ -50,8 +50,9 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
 - `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)`
-- `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed
+- `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed, and a failed new station rollback restores the prior owner/release state instead of deleting history
 - `station_anu_state(station_id PK FK, last_used_source, last_used_at)` — per-station last source of music-shuffle byte requests (logo picks do not update it)
+- `disk_reservations(owner_id PK, station_id, kind station/backup/restore/create, reserved_bytes, created_at, updated_at)` — persistent shared disk reservation ledger; station claims survive gateway restart, orphaned gateway-owned claims (`backup`/`restore`/`create`) are cleaned at startup
 - `platform_settings(key, value, updated_at)` — `default_bitrate`,
   `default_schedule_timezone`, `default_transition`, `backup_policy`,
   `backup_next_run_at`, `backup_last_auto_run_at`, encrypted global ANU key,
@@ -150,9 +151,14 @@ optional `slug` (else transliterated unique auto slug), `description`, `genre`,
 neither uses shared QRNG) and optional `Idempotency-Key` header or
 `idempotency_key` field. Creates `st_` + 12 hex id, next free port from
 `VD_PLATFORM_STATION_PORT_START`, `stations/<id>/{music,covers,covers/playlists,runtime,exports,logs}`
-and `station.json`; empty + `desired_state=stopped`; creator gets ACL; any
-failure rolls back row/directories; repeated same idempotency key+body returns
-the stored 201 response, different body → 409.
+and `station.json`; reserves a small disk-ledger claim before layout; starts
+only the management backend (`start_backend`, never the engine),
+`desired_state=stopped`, waits for health, then pushes current effective
+settings (defaults/overrides + status-only ANU with opaque key id) before
+returning; creator gets ACL; any start/health/effective-push failure stops the
+backend, deprovisions/removes directories and restores registry/ACL/slug
+history/idempotency rows; repeated same idempotency key+body returns the stored
+201 response, different body → 409.
 
 `GET/PUT /api/admin/stations/{slug}/config`:
 - `GET` returns `{station, metadata, settings{bitrate,timezone,transition,anu},
@@ -192,14 +198,23 @@ the stored 201 response, different body → 409.
   identities, pushes new effective settings (status-only `anu` with new
   `key_digest`/`generation`) to every inheriting station (`anu_mode != 'own'`)
   and leaves station-local ANU overrides untouched; response lists
-  `affected_stations` and `apply_results`. `effective_settings.anu` reports
-  `last_used_source`/`last_source`/`last_used_at` from the per-station
-  `station_anu_state` table (music-shuffle bytes only; station/draft logo
-  generation never updates it).
+  `affected_stations` and `apply_results`. `status/config/effective/
+  runtime_effective_payload` expose only an opaque key identifier:
+  `key_digest = HMAC-SHA256(platform.secret, "anu-key-id:"+SHA256(key))` hex,
+  never the raw provider-key SHA-256; station marker
+  `_platform_effective_anu_key` receives only that opaque value. Internal
+  `quota_ledger` still keys monthly usage by raw `SHA256(key)` on the platform.
+  `effective_settings.anu` reports `last_used_source`/`last_source`/
+  `last_used_at` from the per-station `station_anu_state` table
+  (music-shuffle bytes only; station/draft logo generation never updates it).
 - Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
   narrow runtime helper (`stationctl.sh`); `skip` proxies to the station
-  backend `/api/admin/station/skip`. Lifecycle failure returns 502 and records
-  `last_lifecycle_error` without changing desired state.
+  backend `/api/admin/station/skip`. `start`/`restart` push effective settings
+  BEFORE calling the runner; if a pending bitrate change reports
+  `restart_required` for an already-playing station, only that station is
+  restarted, while stopped stations never trigger an extra engine start/restart
+  before the requested lifecycle action. Lifecycle failure returns 502 and
+  records `last_lifecycle_error` without changing desired state.
 - Delete: `GET /api/admin/stations/{slug}/delete-preview` and
   `DELETE /api/admin/stations/{slug} {confirm_name}` are owner-only. Preview
   returns `data_bytes`, `file_count`, `active_stream`, `confirm_name`.
@@ -212,15 +227,20 @@ the stored 201 response, different body → 409.
   uploads, file downloads, Range headers and SSE. Every request rechecks
   session+CSRF+station ACL; client `Cookie`, `X-CSRF-Token`, `Authorization` and
   `X-VD-*`/`X-Internal-*` headers are stripped and replaced with
-  `X-VD-Platform-Token: <internal token>`, `X-VD-Account-Id`,
+  `X-VD-Platform-Token: <per-station derived HMAC token>`, `X-VD-Account-Id`,
   `X-VD-Account-Role`, `X-VD-Station-Id`, `X-VD-Station-Slug`,
   `X-VD-Public-Origin`. Streaming responses (SSE, downloads, assets) recheck
   account/ACL/station presence at start and every second, terminating when
   access is revoked. Ordinary admins receive 403 `platform_endpoint_forbidden`
   for legacy global-only station paths `settings/origins*`, `settings/anu*`,
-  `settings/qrng`; owner requests are proxied. Any mutating request
-  (`PUT/POST/PATCH/DELETE`) to legacy `/api/admin/settings` is rejected with
-  403 `settings_managed_by_platform` for everyone (no bitrate/timezone/
+  `settings/qrng`; owner requests are proxied. Catch-all raw paths containing
+  `%` (any percent-encoded sequence, including double-encoded traversal),
+  backslash, NUL/control or empty/dot segments are rejected with 404 before
+  Starlette decoding; `safe_relative_rest` applies the same rejection to the
+  decoded rest, and blocked/settings checks run on the normalized safe path.
+  Any mutating request (`PUT/POST/PATCH/DELETE`) to legacy
+  `/api/admin/settings` or its subtree is rejected with 403
+  `settings_managed_by_platform` for everyone (no bitrate/timezone/
   public_base_url/desired_state/station_name bypass); the only supported
   default-playlist mutation is gateway
   `PUT /api/admin/stations/{slug}/default-playlist {default_playlist_id}`
@@ -258,9 +278,10 @@ the stored 201 response, different body → 409.
   `{ok:true, applied:true, restart_required:boolean}`; it owns restarting only
   its own engine/backend, never resets active playlist/shuffle/repeat, and never
   touches other stations or shared Icecast. The gateway pushes effective
-  settings after config updates, after owner default changes (affected
-  inheriting stations), and on `start`/`restart` (with a short retry while the
-  newly started backend becomes ready). Legacy station lifecycle paths
+  settings on creation (before the first start), after config updates, after
+  owner default changes (affected inheriting stations), and before
+  `start`/`restart` (with a short retry fallback when a backend was just
+  started). Legacy station lifecycle paths
   `/api/admin/stations/{slug}/station/start|stop|restart` are routed through
   the same gateway runner; `.../station/skip` proxies to the station backend.
 - Station runtime expects `GET /api/public/now-playing|history|events` and
@@ -304,21 +325,28 @@ the stored 201 response, different body → 409.
   `station_id` must match the verified token and the header id (foreign,
   mismatched or shared master token → 403). `bytes` must be a non-negative
   integer (422 otherwise); `bytes=0` checks current availability without
-  changing reservations. The gateway keeps one atomic ledger (`threading.Lock`
-  + `station_id -> bytes`, single worker, in-memory) and computes available
-  space as real `shutil.disk_usage(settings.data_dir).free` minus the
-  OS/Adminbot floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
-  `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all
-  stations. A successful reserve increases the station's claim and returns
-  `{ok:true, station_id, reserved_bytes, total_reserved_bytes,
-  available_bytes, free_bytes, total_bytes, floor_bytes}`. Insufficient space
-  returns 507 `detail.code = "insufficient_space"` with no claim change;
-  filesystem probe failure returns 507 `disk_reserve_failed`. Release
-  decrements the station claim and clamps at zero (never negative), is
-  idempotent/repeatable and still returns `ok:true` if the disk probe is
-  unavailable. Runtimes reserve before upload/copy/export and release on
-  completion or error. No platform DB table is added for this ledger (restart
-  drops claims together with the operations that owned them).
+  changing reservations. The gateway keeps one atomic persistent ledger in
+  the platform DB table `disk_reservations` (`threading.Lock` + serialized
+  SQLite `BEGIN IMMEDIATE` transactions), computing available space as real
+  `shutil.disk_usage` free bytes on the relevant path minus the OS/Adminbot
+  floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
+  `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all owners
+  (all stations plus gateway operations). A successful reserve increases the
+  station/owner claim and returns `{ok:true, station_id, owner_id,
+  reserved_bytes, total_reserved_bytes, available_bytes, free_bytes,
+  total_bytes, floor_bytes}`. Insufficient space returns 507
+  `detail.code = "insufficient_space"` with no claim change; filesystem probe
+  failure returns 507 `disk_reserve_failed`. Release decrements the station
+  claim and clamps at zero (never negative), is idempotent/repeatable and
+  still returns `ok:true` if the disk probe is unavailable. Station claims
+  survive a gateway restart in SQLite; orphaned gateway claims for
+  `backup`/`restore`/`create` are cleaned at gateway startup. Runtimes reserve
+  before upload/copy/export and release on completion or error. The gateway
+  also uses the same ledger for station creation (`create` claim before
+  layout, released in `finally`), backup creation/worker (`backup` claim held
+  through the worker and released in `finally`), and restore (separate
+  `restore-temp` on `backups_dir` and `restore-target` on `data_dir` claims for
+  the uncompressed archive size, released in `finally`).
 - Station runtime is provisioned with the derived per-station
   `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
   station_id)`), never the shared gateway master; station backends bind only
@@ -362,23 +390,31 @@ station UID can read it via the shared group.
   archive is verified; manual archives are never auto-pruned; failed/cancelled
   jobs never remove the previous success and clean their staging directory.
 - `GET /api/platform/backups/estimate?station_id=|slug=&type=` returns
-  `estimate_bytes/free_bytes/remaining_after_bytes/fits`. `POST /api/platform/backups
-  {station_id|slug, type}` returns 202 after a pre-start disk reserve check
-  (`free >= min_free + estimate`); the worker rechecks the reserve before
-  writing and fails with `insufficient_disk` on ENOSPC/guard failure.
+  `estimate_bytes/free_bytes/remaining_after_bytes/fits` plus `floor_bytes`,
+  `reserved_bytes`, `available_bytes`, `required_bytes`; it probes the real
+  `backups_dir` mount and accounts for the configured floor plus all active
+  disk-ledger reservations. `POST /api/platform/backups {station_id|slug,
+  type}` atomically reserves the estimate in the ledger before returning 202
+  (507 `insufficient_disk` when unavailable); the worker holds/releases that
+  claim around writing (rechecking before write, failing with
+  `insufficient_disk` on ENOSPC/guard failure) and always releases in
+  `finally`.
   `GET /api/platform/backups`, `GET .../{id}/download` (streamed chunks,
   `application/gzip`), `DELETE .../{id}` (cancel active / delete finished) and
   `POST .../{id}/restore {confirm:true}` are owner-only.
 - Archive format: `.tar.gz` with `manifest.json`, `station.json`, sanitized
-  `app.db` (consistent SQLite backup; every `_qrng*` and `_platform*` settings
-  key — including `_platform_effective_anu_key`/mode/applied/slug markers —
-  plus sessions and old `admin` rows are scrubbed), plus `music/**` and
-  `covers/**` for `full` only.
+  `app.db` (consistent SQLite backup; `PRAGMA secure_delete=ON`, every `_qrng*`
+  and `_platform*` settings key — including `_platform_effective_anu_key`/
+  mode/applied/slug markers — plus `admin_password_set`, sessions and old
+  `admin` rows are deleted, then WAL checkpoint/truncate + `VACUUM` rebuilds
+  the database so secrets remain neither in deleted rows nor in free SQLite
+  pages), plus `music/**` and `covers/**` for `full` only.
   `settings_data` has no audio/covers; restoring it restores DB/config and
   keeps existing audio/covers, so it cannot recover deleted audio files.
 - Restore validates archive paths/types, manifest station/backup/type identity,
-  SQLite `PRAGMA integrity_check`, slug collision, disk reserve, stops the
-  target station via the runtime helper, extracts to an isolated temp dir, swaps
+  SQLite `PRAGMA integrity_check`, slug collision, disk reserve (two ledger
+  claims for temporary extracted + final target size, released in `finally`),
+  stops the target station via the runtime helper, extracts to an isolated temp dir, swaps
   only that station's DB/files with rollback on failure, restores metadata from
   manifest (keeping current ANU key; restoring deleted station provisions the
   station helper and reuses the same id/slug), rewrites `station.json`, invokes

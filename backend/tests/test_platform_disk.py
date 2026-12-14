@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import io
+import sqlite3
+import tarfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
+
+from app.platform import backups, db
+from app.platform.app import create_platform_app
 from app.platform.config import PlatformSettings
+from app.platform.disk import DiskLedger, STATION_CREATE_RESERVE_BYTES
+from app.util import ApiError
 from tests.test_platform_support import (
     adjust_settings,
     create_station,
+    db_conn,
     platform_env,
     station_token,
+    wait_backup,
 )
 
 
@@ -360,3 +372,376 @@ def test_platform_settings_env_disk_reserve_bytes(monkeypatch, tmp_path):
     monkeypatch.setenv("VD_MIN_FREE_BYTES", "2048")
     fallback = PlatformSettings.from_env()
     assert fallback.disk_reserve_bytes == 2048
+
+
+def _station_dir(env, station_id: str) -> Path:
+    conn = db.open_db(env.settings)
+    try:
+        row = conn.execute(
+            "SELECT data_dir FROM stations WHERE id = ?", (station_id,)
+        ).fetchone()
+        return Path(row["data_dir"])
+    finally:
+        conn.close()
+
+
+def _reservation_rows(env):
+    conn = db.open_db(env.settings)
+    try:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM disk_reservations ORDER BY owner_id"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def test_disk_ledger_persists_across_restart_and_cleans_gateway_claims(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Persist Disk", slug="persist-disk",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        sid = station["id"]
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=20000, free=10000),
+            min_free_bytes=0,
+            disk_reserve_bytes=1000,
+        )
+        headers = {
+            "X-VD-Platform-Token": station_token(env, sid),
+            "X-VD-Station-Id": sid,
+        }
+        reserved = env.client.post(
+            "/internal/platform/disk/reserve",
+            headers=headers,
+            json={"station_id": sid, "bytes": 4000},
+        )
+        assert reserved.status_code == 200, reserved.text
+        assert reserved.json()["reserved_bytes"] == 4000
+        # Persisted state is visible to a brand-new ledger object.
+        fresh = DiskLedger(settings=env.settings)
+        assert fresh.reserved_bytes(sid) == 4000
+        assert fresh.reserved_bytes() == 4000
+        # A gateway-owned claim also persists in the same table, but is
+        # orphaned when a gateway process restarts.
+        gateway_claim = env.app.state.disk_ledger.reserve(
+            env.settings,
+            sid,
+            1500,
+            owner_id="backup:bk_restart_probe",
+            kind="backup",
+            target=env.settings.backups_dir,
+        )
+        assert gateway_claim["ok"] is True
+        assert fresh.reserved_bytes() == 5500
+        with TestClient(create_platform_app(env.settings)) as restarted:
+            assert fresh.reserved_bytes(sid) == 4000
+            assert fresh.reserved_bytes("backup:bk_restart_probe") == 0
+            assert fresh.reserved_bytes() == 4000
+            released = restarted.post(
+                "/internal/platform/disk/release",
+                headers=headers,
+                json={"station_id": sid, "bytes": 4000},
+            )
+            assert released.status_code == 200, released.text
+            assert released.json()["ok"] is True
+            assert released.json()["reserved_bytes"] == 0
+            assert released.json()["available_bytes"] == 9000
+        assert fresh.reserved_bytes() == 0
+        assert _reservation_rows(env) == []
+
+
+def test_estimate_backup_uses_backups_dir_and_accounts_floor_and_reservations(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Estimate Disk", slug="estimate-disk",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        sid = station["id"]
+        directory = _station_dir(env, sid)
+        conn = sqlite3.connect(str(directory / "app.db"))
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES('station_name', 'Stored')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        paths: list = []
+        adjust_settings(
+            env,
+            disk_usage=_usage(paths, total=200000, free=100000),
+            min_free_bytes=0,
+            disk_reserve_bytes=1000,
+        )
+        estimate = env.client.get(
+            f"/api/platform/backups/estimate?station_id={sid}&type=settings_data"
+        )
+        assert estimate.status_code == 200, estimate.text
+        edata = estimate.json()
+        assert paths and paths[-1] == env.settings.backups_dir
+        assert edata["fits"] is True
+        assert edata["free_bytes"] == 100000
+        assert edata["min_free_bytes"] == 1000
+        assert edata["floor_bytes"] == 1000
+        assert edata["reserved_bytes"] == 0
+        assert edata["available_bytes"] == 99000
+        estimate_bytes = edata["estimate_bytes"]
+        assert 0 < estimate_bytes < 99000
+
+        # A station reservation reduces the available space for backups even
+        # though raw filesystem free bytes did not change.
+        reserve_amount = 100000 - 1000 - estimate_bytes + 1
+        headers = {
+            "X-VD-Platform-Token": station_token(env, sid),
+            "X-VD-Station-Id": sid,
+        }
+        reserved = env.client.post(
+            "/internal/platform/disk/reserve",
+            headers=headers,
+            json={"station_id": sid, "bytes": reserve_amount},
+        )
+        assert reserved.status_code == 200, reserved.text
+        blocked = env.client.get(
+            f"/api/platform/backups/estimate?station_id={sid}&type=settings_data"
+        ).json()
+        assert blocked["fits"] is False
+        assert blocked["reserved_bytes"] == reserve_amount
+        assert blocked["available_bytes"] == estimate_bytes - 1
+        assert blocked["required_bytes"] == 1000 + reserve_amount + estimate_bytes
+        refused = env.client.post(
+            "/api/platform/backups",
+            headers=env.owner_headers,
+            json={"station_id": sid, "type": "settings_data"},
+        )
+        assert refused.status_code == 507, refused.text
+        assert refused.json()["detail"]["code"] == "insufficient_disk"
+        assert db_conn(env)["backups"] == []
+        assert all(row["kind"] != "backup" for row in _reservation_rows(env))
+
+        released = env.client.post(
+            "/internal/platform/disk/release",
+            headers=headers,
+            json={"station_id": sid, "bytes": reserve_amount},
+        )
+        assert released.status_code == 200
+        created = env.client.post(
+            "/api/platform/backups",
+            headers=env.owner_headers,
+            json={"station_id": sid, "type": "settings_data"},
+        )
+        assert created.status_code == 202, created.text
+        row = wait_backup(env, created.json()["backup"]["id"])
+        assert row["state"] == "success", row
+        # Backup claim is released after completion.
+        assert _reservation_rows(env) == []
+
+
+def test_backup_failure_releases_claim_and_concurrent_mixed_reservations_are_atomic(
+    tmp_path, monkeypatch
+):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Race Disk", slug="race-disk",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        sid = station["id"]
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=200000, free=100000),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        # Worker re-check failure still releases the claim reserved at create.
+        def fail_check(_settings, _required):
+            raise ApiError(507, "insufficient_disk", "no space")
+
+        monkeypatch.setattr(backups, "check_disk_space", fail_check)
+        created = env.client.post(
+            "/api/platform/backups",
+            headers=env.owner_headers,
+            json={"station_id": sid, "type": "settings_data"},
+        )
+        assert created.status_code == 202, created.text
+        row = wait_backup(env, created.json()["backup"]["id"])
+        assert row["state"] == "failed"
+        assert row["error"] == "insufficient_disk"
+        assert _reservation_rows(env) == []
+        monkeypatch.undo()
+
+        # Concurrent backup-kind and station-kind reservations share one
+        # atomic limit; exactly 5 x 1000 bytes fit in 5000 usable bytes.
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=10000, free=5000, delay=0.002),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        ledger = env.app.state.disk_ledger
+        workers = 10
+        barrier = threading.Barrier(workers)
+
+        def reserve_one(index: int) -> dict:
+            barrier.wait(timeout=5)
+            if index % 2 == 0:
+                return ledger.reserve(
+                    env.settings,
+                    sid,
+                    1000,
+                    owner_id=f"backup:bk_race_{index}",
+                    kind="backup",
+                    target=env.settings.backups_dir,
+                )
+            return ledger.reserve(
+                env.settings,
+                sid,
+                1000,
+                owner_id=f"station:race_{index}",
+                kind="station",
+            )
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(reserve_one, range(workers)))
+        successes = [r for r in results if r["ok"]]
+        failures = [r for r in results if not r["ok"]]
+        assert len(successes) == 5
+        assert len(failures) == 5
+        assert all(r["code"] == "insufficient_space" for r in failures)
+        assert ledger.reserved_bytes() == 5000
+        assert ledger.available_bytes(env.settings) == 0
+        for row in _reservation_rows(env):
+            ledger.release_owner(row["owner_id"], settings=env.settings)
+        assert _reservation_rows(env) == []
+
+
+def test_station_create_and_restore_reserve_and_release_ledger(tmp_path):
+    with platform_env(tmp_path) as env:
+        # Creation reserves a small claim before layout and refuses when it
+        # cannot fit above the floor.
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=STATION_CREATE_RESERVE_BYTES * 4, free=STATION_CREATE_RESERVE_BYTES - 1),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        denied = env.client.post(
+            "/api/admin/stations",
+            headers=env.owner_headers,
+            json={
+                "name": "No Space Station",
+                "slug": "no-space-station",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert denied.status_code == 507, denied.text
+        assert denied.json()["detail"]["code"] == "insufficient_disk"
+        assert db_conn(env)["stations"] == []
+        assert _reservation_rows(env) == []
+        assert not (env.settings.data_dir / "no-space-station").exists()
+
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=STATION_CREATE_RESERVE_BYTES * 4, free=STATION_CREATE_RESERVE_BYTES + 10),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        station = create_station(
+            env, name="Restore Disk", slug="restore-disk",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        sid = station["id"]
+        assert _reservation_rows(env) == []
+        directory = _station_dir(env, sid)
+        (directory / "music").mkdir(parents=True, exist_ok=True)
+        (directory / "music" / "song.mp3").write_bytes(b"audio" * 100)
+        conn = sqlite3.connect(str(directory / "app.db"))
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES('station_name', 'Stored')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Create a full backup under ample space, then calculate its
+        # uncompressed member total to set exact restore reservation limits.
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=10_000_000, free=9_000_000),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        created_backup = env.client.post(
+            "/api/platform/backups",
+            headers=env.owner_headers,
+            json={"station_id": sid, "type": "full"},
+        )
+        assert created_backup.status_code == 202, created_backup.text
+        backup_id = created_backup.json()["backup"]["id"]
+        row = wait_backup(env, backup_id)
+        assert row["state"] == "success", row
+        archive_path = backups.backup_path(env.settings, row["file_name"])
+        with tarfile.open(archive_path, "r:gz") as tar:
+            total_size = sum(int(member.size or 0) for member in tar.getmembers() if member.isfile())
+        assert total_size > 100
+
+        # Raw free bytes pass the legacy floor check for total_size, and the
+        # first (temp) reserve fits, but the target reserve does not -> 507 and
+        # the temp claim is rolled back without touching station files.
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=total_size * 4, free=total_size + 10),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        headers = {
+            "X-VD-Platform-Token": station_token(env, sid),
+            "X-VD-Station-Id": sid,
+        }
+        competing = env.client.post(
+            "/internal/platform/disk/reserve",
+            headers=headers,
+            json={"station_id": sid, "bytes": 1},
+        )
+        assert competing.status_code == 200, competing.text
+        refused = env.client.post(
+            f"/api/platform/backups/{backup_id}/restore",
+            headers=env.owner_headers,
+            json={"confirm": True},
+        )
+        assert refused.status_code == 507, refused.text
+        assert refused.json()["detail"]["code"] == "insufficient_disk"
+        rows_after_refusal = _reservation_rows(env)
+        assert len(rows_after_refusal) == 1
+        assert rows_after_refusal[0]["kind"] == "station"
+        assert rows_after_refusal[0]["reserved_bytes"] == 1
+        assert (directory / "music" / "song.mp3").read_bytes() == b"audio" * 100
+
+        released = env.client.post(
+            "/internal/platform/disk/release",
+            headers=headers,
+            json={"station_id": sid, "bytes": 1},
+        )
+        assert released.status_code == 200
+        adjust_settings(
+            env,
+            disk_usage=_usage([], total=10_000_000, free=9_000_000),
+            min_free_bytes=0,
+            disk_reserve_bytes=0,
+        )
+        restored = env.client.post(
+            f"/api/platform/backups/{backup_id}/restore",
+            headers=env.owner_headers,
+            json={"confirm": True},
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["ok"] is True
+        assert _reservation_rows(env) == []
+        assert (directory / "music" / "song.mp3").read_bytes() == b"audio" * 100

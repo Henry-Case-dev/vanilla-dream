@@ -1,27 +1,89 @@
-"""Shared, in-process disk reservation ledger for station runtimes.
+"""Persistent shared disk reservation ledger for station runtimes and gateway ops.
 
-The gateway runs as a single worker process. Station runtimes ask the gateway
-to reserve space before uploading, copying or exporting audio so that one
-station cannot consume the filesystem space promised to another station or
-the OS/Adminbot reserve floor. Claims are process-local: a gateway restart
-drops every claim together with the running operations that owned them; each
-operation releases its claim on completion or error.
+The gateway runs as a single worker process, but reservations and the
+gateway's own backup/restore/create claims are persisted in the platform SQLite
+database so a gateway restart does not forget station reservations. Every
+reserve/release runs under a process lock and a serialized SQLite transaction
+(``BEGIN IMMEDIATE``), so concurrent stations and platform operations cannot
+overbook the filesystem beyond the configured OS/Adminbot reserve floor.
 """
 
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
+
+from . import db
+
+# Small reservation protecting station directory/config creation.
+STATION_CREATE_RESERVE_BYTES = 64 * 1024
+GATEWAY_CLAIM_KINDS = ("backup", "restore", "create")
+
+_DISK_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS disk_reservations (
+    owner_id TEXT PRIMARY KEY,
+    station_id TEXT,
+    kind TEXT NOT NULL DEFAULT 'station',
+    reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_disk_reservations_station
+    ON disk_reservations(station_id);
+"""
+
+
+def _now_iso() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
 
 
 class DiskLedger:
-    """Atomic per-station reservation accounting over real free space."""
+    """Atomic per-owner reservation accounting over real free space."""
 
-    def __init__(self, disk_usage=None) -> None:
-        self._lock = threading.Lock()
-        self._reserved: dict[str, int] = {}
+    def __init__(
+        self,
+        settings=None,
+        disk_usage=None,
+        settings_getter=None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._settings = settings
+        self._settings_getter = settings_getter
         self._disk_usage = disk_usage
+
+    def _resolve_settings(self, settings=None):
+        if settings is not None:
+            self._settings = settings
+            return settings
+        if self._settings_getter is not None:
+            current = self._settings_getter()
+            if current is not None:
+                self._settings = current
+                return current
+        if self._settings is None:
+            raise RuntimeError("disk ledger settings are not configured")
+        return self._settings
+
+    def _open(self, settings):
+        conn = db.open_db(settings)
+        try:
+            # init_db creates this table; the lazy guard keeps isolated callers
+            # and migrated databases working without requiring another boot.
+            try:
+                conn.execute("SELECT 1 FROM disk_reservations LIMIT 1").fetchone()
+            except sqlite3.OperationalError:
+                conn.executescript(_DISK_SCHEMA_SQL)
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
 
     def _usage_fn(self, settings):
         return (
@@ -30,116 +92,318 @@ class DiskLedger:
             or shutil.disk_usage
         )
 
-    def floor_bytes(self, settings) -> int:
+    def floor_bytes(self, settings=None) -> int:
+        settings = self._resolve_settings(settings)
         configured = getattr(settings, "disk_reserve_bytes", None)
         if configured is not None:
             return max(0, int(configured))
         return max(0, int(getattr(settings, "min_free_bytes", 0) or 0))
 
-    def _usage(self, settings) -> tuple[int, int]:
-        target = Path(settings.data_dir)
+    def probe(self, settings=None, target=None) -> tuple[int, int]:
+        settings = self._resolve_settings(settings)
         usage_fn = self._usage_fn(settings)
-        try:
-            usage = usage_fn(target)
-        except OSError:
-            # The station root is normally present; in constrained test or
-            # bootstrap environments fall back to the existing DB directory.
-            fallback = Path(settings.db_path).parent
-            usage = usage_fn(fallback)
-        return int(usage.free), int(usage.total)
-
-    def reserved_bytes(self, station_id: str | None = None) -> int:
-        with self._lock:
-            if station_id is not None:
-                return int(self._reserved.get(station_id, 0))
-            return int(sum(self._reserved.values()))
-
-    def available_bytes(self, settings) -> int:
-        with self._lock:
-            free, _total = self._usage(settings)
-            floor = self.floor_bytes(settings)
-            reserved = sum(self._reserved.values())
-            return max(0, free - floor - reserved)
-
-    def reserve(self, settings, station_id: str, amount: int) -> dict:
-        with self._lock:
-            free, total = self._usage(settings)
-            floor = self.floor_bytes(settings)
-            reserved_total = int(sum(self._reserved.values()))
-            current = int(self._reserved.get(station_id, 0))
-            available = free - floor - reserved_total
-            if amount == 0:
-                result = {
-                    "ok": available >= 0,
-                    "station_id": station_id,
-                    "reserved_bytes": current,
-                    "total_reserved_bytes": reserved_total,
-                    "available_bytes": max(0, available),
-                    "free_bytes": free,
-                    "total_bytes": total,
-                    "floor_bytes": floor,
-                }
-                if not result["ok"]:
-                    result["code"] = "insufficient_space"
-                return result
-            if amount > available:
-                return {
-                    "ok": False,
-                    "code": "insufficient_space",
-                    "station_id": station_id,
-                    "requested_bytes": amount,
-                    "reserved_bytes": current,
-                    "total_reserved_bytes": reserved_total,
-                    "available_bytes": max(0, available),
-                    "free_bytes": free,
-                    "total_bytes": total,
-                    "floor_bytes": floor,
-                }
-            current += amount
-            self._reserved[station_id] = current
-            reserved_total += amount
-            available_after = free - floor - reserved_total
-            return {
-                "ok": True,
-                "station_id": station_id,
-                "reserved_bytes": current,
-                "total_reserved_bytes": reserved_total,
-                "available_bytes": max(0, available_after),
-                "free_bytes": free,
-                "total_bytes": total,
-                "floor_bytes": floor,
-            }
-
-    def release(self, settings, station_id: str, amount: int) -> dict:
-        with self._lock:
-            current = int(self._reserved.get(station_id, 0))
-            released = min(current, amount)
-            current -= released
-            if current > 0:
-                self._reserved[station_id] = current
-            else:
-                current = 0
-                self._reserved.pop(station_id, None)
-            reserved_total = int(sum(self._reserved.values()))
-            available = None
-            free = None
-            total = None
-            floor = self.floor_bytes(settings)
+        base = Path(target) if target is not None else Path(settings.data_dir)
+        candidates = [base, base.parent, Path(settings.data_dir), Path(settings.db_path).parent]
+        seen = []
+        last_error: OSError | None = None
+        for candidate in candidates:
+            if candidate in seen:
+                continue
+            seen.append(candidate)
             try:
-                free, total = self._usage(settings)
-                available = max(0, free - floor - reserved_total)
-            except OSError:
-                # Releasing must always succeed and drop the local claim even
-                # when the filesystem probe is temporarily unavailable.
-                pass
-            return {
-                "ok": True,
-                "station_id": station_id,
-                "released_bytes": released,
-                "reserved_bytes": current,
-                "total_reserved_bytes": reserved_total,
-                "available_bytes": available,
-                "free_bytes": free,
-                "total_bytes": total,
-                "floor_bytes": floor,
-            }
+                usage = usage_fn(candidate)
+                return int(usage.free), int(usage.total)
+            except OSError as exc:
+                last_error = exc
+                continue
+        if last_error is not None:
+            raise last_error
+        raise OSError("disk usage probe failed")
+
+    def _lock_usage(self, settings, target=None) -> tuple[int, int]:
+        # Kept for compatibility with the original helper name used in tests.
+        return self.probe(settings, target)
+
+    @staticmethod
+    def _sum_rows(rows) -> int:
+        return int(sum(int(row["reserved_bytes"] or 0) for row in rows))
+
+    def reserved_bytes(self, owner_id: str | None = None, *, settings=None) -> int:
+        settings = self._resolve_settings(settings)
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                if owner_id is not None:
+                    row = conn.execute(
+                        "SELECT reserved_bytes FROM disk_reservations WHERE owner_id = ?",
+                        (str(owner_id),),
+                    ).fetchone()
+                    return int(row["reserved_bytes"] or 0) if row is not None else 0
+                rows = conn.execute(
+                    "SELECT reserved_bytes FROM disk_reservations"
+                ).fetchall()
+                return self._sum_rows(rows)
+            finally:
+                conn.close()
+
+    def reserved_for(self, owner_id: str, *, settings=None) -> int:
+        return self.reserved_bytes(owner_id, settings=settings)
+
+    def available_bytes(self, settings=None, target=None) -> int:
+        settings = self._resolve_settings(settings)
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                rows = conn.execute(
+                    "SELECT reserved_bytes FROM disk_reservations"
+                ).fetchall()
+                reserved_total = self._sum_rows(rows)
+            finally:
+                conn.close()
+            free, _total = self.probe(settings, target)
+            floor = self.floor_bytes(settings)
+            return max(0, free - floor - reserved_total)
+
+    def reserve(
+        self,
+        settings=None,
+        station_id: str | None = None,
+        amount: int = 0,
+        *,
+        owner_id: str | None = None,
+        kind: str = "station",
+        target=None,
+    ) -> dict:
+        settings = self._resolve_settings(settings)
+        owner = str(owner_id or station_id or "")
+        if not owner:
+            raise ValueError("disk reservation requires an owner or station id")
+        amount = int(amount)
+        if amount < 0:
+            raise ValueError("reservation amount must be non-negative")
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                with db.transaction(conn):
+                    free, total = self.probe(settings, target)
+                    floor = self.floor_bytes(settings)
+                    rows = conn.execute(
+                        "SELECT owner_id, reserved_bytes FROM disk_reservations"
+                    ).fetchall()
+                    reserved_total = self._sum_rows(rows)
+                    current = next(
+                        (
+                            int(row["reserved_bytes"] or 0)
+                            for row in rows
+                            if row["owner_id"] == owner
+                        ),
+                        0,
+                    )
+                    available = free - floor - reserved_total
+                    if amount == 0:
+                        result = {
+                            "ok": available >= 0,
+                            "station_id": station_id,
+                            "owner_id": owner,
+                            "reserved_bytes": current,
+                            "total_reserved_bytes": reserved_total,
+                            "available_bytes": max(0, available),
+                            "free_bytes": free,
+                            "total_bytes": total,
+                            "floor_bytes": floor,
+                        }
+                        if not result["ok"]:
+                            result["code"] = "insufficient_space"
+                        return result
+                    if amount > available:
+                        return {
+                            "ok": False,
+                            "code": "insufficient_space",
+                            "station_id": station_id,
+                            "owner_id": owner,
+                            "requested_bytes": amount,
+                            "reserved_bytes": current,
+                            "total_reserved_bytes": reserved_total,
+                            "available_bytes": max(0, available),
+                            "free_bytes": free,
+                            "total_bytes": total,
+                            "floor_bytes": floor,
+                        }
+                    stamp = _now_iso()
+                    new_current = current + amount
+                    conn.execute(
+                        "INSERT INTO disk_reservations(owner_id, station_id, kind, "
+                        "reserved_bytes, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(owner_id) DO UPDATE SET "
+                        "station_id = excluded.station_id, kind = excluded.kind, "
+                        "reserved_bytes = excluded.reserved_bytes, updated_at = excluded.updated_at",
+                        (owner, station_id, kind, new_current, stamp, stamp),
+                    )
+                    reserved_total += amount
+                    available_after = free - floor - reserved_total
+                    return {
+                        "ok": True,
+                        "station_id": station_id,
+                        "owner_id": owner,
+                        "reserved_bytes": new_current,
+                        "total_reserved_bytes": reserved_total,
+                        "available_bytes": max(0, available_after),
+                        "free_bytes": free,
+                        "total_bytes": total,
+                        "floor_bytes": floor,
+                    }
+            finally:
+                conn.close()
+
+    def _release_result(
+        self,
+        settings,
+        *,
+        station_id,
+        owner_id,
+        released: int,
+        remaining: int,
+        reserved_total: int,
+        target=None,
+    ) -> dict:
+        floor = self.floor_bytes(settings)
+        available = None
+        free = None
+        total = None
+        try:
+            free, total = self.probe(settings, target)
+            available = max(0, free - floor - reserved_total)
+        except OSError:
+            # Releasing must always succeed and drop the local claim even when
+            # the filesystem probe is temporarily unavailable.
+            pass
+        return {
+            "ok": True,
+            "station_id": station_id,
+            "owner_id": owner_id,
+            "released_bytes": released,
+            "reserved_bytes": remaining,
+            "total_reserved_bytes": reserved_total,
+            "available_bytes": available,
+            "free_bytes": free,
+            "total_bytes": total,
+            "floor_bytes": floor,
+        }
+
+    def release(
+        self,
+        settings=None,
+        station_id: str | None = None,
+        amount: int = 0,
+        *,
+        owner_id: str | None = None,
+        target=None,
+    ) -> dict:
+        settings = self._resolve_settings(settings)
+        owner = str(owner_id or station_id or "")
+        if not owner:
+            raise ValueError("disk release requires an owner or station id")
+        amount = int(amount)
+        if amount < 0:
+            raise ValueError("release amount must be non-negative")
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                with db.transaction(conn):
+                    row = conn.execute(
+                        "SELECT station_id, reserved_bytes FROM disk_reservations "
+                        "WHERE owner_id = ?",
+                        (owner,),
+                    ).fetchone()
+                    current = int(row["reserved_bytes"] or 0) if row is not None else 0
+                    row_station = row["station_id"] if row is not None else None
+                    released = min(current, amount)
+                    remaining = current - released
+                    if remaining > 0:
+                        conn.execute(
+                            "UPDATE disk_reservations SET reserved_bytes = ?, updated_at = ? "
+                            "WHERE owner_id = ?",
+                            (remaining, _now_iso(), owner),
+                        )
+                    elif row is not None:
+                        conn.execute(
+                            "DELETE FROM disk_reservations WHERE owner_id = ?", (owner,)
+                        )
+                    rows = conn.execute(
+                        "SELECT reserved_bytes FROM disk_reservations"
+                    ).fetchall()
+                    reserved_total = self._sum_rows(rows)
+                resolved_station = station_id if station_id is not None else row_station
+                return self._release_result(
+                    settings,
+                    station_id=resolved_station,
+                    owner_id=owner,
+                    released=released,
+                    remaining=remaining,
+                    reserved_total=reserved_total,
+                    target=target,
+                )
+            finally:
+                conn.close()
+
+    def release_owner(
+        self, owner_id: str, *, settings=None, target=None
+    ) -> dict:
+        settings = self._resolve_settings(settings)
+        owner = str(owner_id)
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                with db.transaction(conn):
+                    row = conn.execute(
+                        "SELECT station_id, reserved_bytes FROM disk_reservations "
+                        "WHERE owner_id = ?",
+                        (owner,),
+                    ).fetchone()
+                    current = int(row["reserved_bytes"] or 0) if row is not None else 0
+                    row_station = row["station_id"] if row is not None else None
+                    if row is not None:
+                        conn.execute(
+                            "DELETE FROM disk_reservations WHERE owner_id = ?", (owner,)
+                        )
+                    rows = conn.execute(
+                        "SELECT reserved_bytes FROM disk_reservations"
+                    ).fetchall()
+                    reserved_total = self._sum_rows(rows)
+                return self._release_result(
+                    settings,
+                    station_id=row_station,
+                    owner_id=owner,
+                    released=current,
+                    remaining=0,
+                    reserved_total=reserved_total,
+                    target=target,
+                )
+            finally:
+                conn.close()
+
+    def cleanup_claims(
+        self, settings=None, kinds: tuple[str, ...] = GATEWAY_CLAIM_KINDS
+    ) -> int:
+        """Drop orphaned gateway-owned claims after a gateway restart.
+
+        Station claims (``kind='station'``) persist because station runtimes
+        survive a gateway restart and release them on completion/error.
+        """
+
+        settings = self._resolve_settings(settings)
+        cleaned_kinds = tuple(str(kind) for kind in kinds if kind)
+        if not cleaned_kinds:
+            return 0
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                with db.transaction(conn):
+                    placeholders = ", ".join("?" for _ in cleaned_kinds)
+                    cur = conn.execute(
+                        f"DELETE FROM disk_reservations WHERE kind IN ({placeholders})",
+                        cleaned_kinds,
+                    )
+                    return int(cur.rowcount or 0)
+            finally:
+                conn.close()
