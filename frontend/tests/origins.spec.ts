@@ -212,10 +212,13 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     if (width === 1366) {
       await draft.press('End');
       await draft.press('ArrowLeft');
-      const scrollY = await page.evaluate(() => {
-        window.scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight));
-        return window.scrollY;
+      const scrollTop = await page.evaluate(() => {
+        const main = document.querySelector<HTMLElement>('main.main');
+        if (!main) throw new Error('scroll container not found');
+        main.scrollTop = Math.min(600, main.scrollHeight - main.clientHeight);
+        return main.scrollTop;
       });
+      expect(scrollTop).toBeGreaterThan(0);
       state = 'stale';
       // The 30-second background refresh only replaces the changed status text.
       await expect(rows.first()).toHaveText('Нет свежих данных', { timeout: 35000 });
@@ -226,7 +229,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
       await expect(card.locator('.domain-card__details')).toHaveAttribute('open', '');
       await expect(card.locator('.dns-provider__details').first()).toHaveAttribute('open', '');
       await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
-      expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+      expect(await page.evaluate(() => document.querySelector<HTMLElement>('main.main')?.scrollTop ?? -1)).toBe(scrollTop);
     }
     expect(errors).toEqual([]);
   });
