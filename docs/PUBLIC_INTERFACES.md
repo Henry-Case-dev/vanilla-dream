@@ -46,7 +46,10 @@ per-listener transcoding or HLS.
 All responses are JSON unless noted. Public GET endpoints are cross-origin
 readable only from configured origins and only without cookies, authorization
 or CSRF headers; other cross-origin requests return 403 `untrusted_origin`.
-`Vary: Origin` is set on cross-origin public reads.
+`Vary: Origin` is set on cross-origin public reads. The SSE stream
+`/api/public/events` is same-origin only and is not part of the cross-origin
+public-read allowlist; the multi-origin fallback player uses polling across
+origins instead.
 
 ### `GET /api/public/now-playing`
 

@@ -48,9 +48,11 @@ its own pending id and the owner reviews the matches in the «Обнаружен
 совпадения» dialog:
 
 - **Content match** — identical SHA-256; this always takes precedence.
-- **Tag match** — normalized title and artist match (album equal or differing);
-  matching requires both title and artist tags.
-- **Possible match** — weaker tag similarity, shown for review.
+- **Tag match** — normalized title and artist match, and the normalized album
+  matches or is absent on both sides. Matching requires both title and artist
+  tags.
+- **Possible match** — normalized title and artist match, but the album differs
+  or is present on only one side; shown for review.
 
 Pending files are invisible to the library, «Вся медиатека», the queue and the
 public API. A decision is one of:

@@ -47,8 +47,9 @@ each configured address.
   shuffle off uses no entropy. The ANU key stays server-side with a persisted
   monthly quota; without providers shuffle still works via the local fallback,
   without a quantum guarantee.
-- **DNS resilience.** BIND 9 Hidden Primary holds the zone; DNSHE delegates to
-  independent secondaries le_dns and 1984 Hosting, with DuckDNS as a reserve.
+- **DNS resilience.** BIND 9 Hidden Primary holds the zone; DNSHE delegates it
+  to independent secondaries le_dns and 1984 Hosting. DuckDNS is a separate
+  reserve origin, not an authoritative secondary.
   Monitoring separates domain/DNS, HTTPS/certificate, providers, Hidden
   Primary and actual broadcast state. DNSHE renewal uses a timer with a durable
   pending marker; Hidden Primary has separate install/backup/restore tooling.
@@ -92,7 +93,7 @@ audio; timers are operational infrastructure. See
 | --- | --- |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, SQLite (schema 6), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4, Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
-| Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
+| Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.30 (6.30.6 in lockfile), lucide-react 0.469, Node.js 22 for build/tests |
 | Tests | pytest 9.2, httpx 0.28, Vitest 3.2, Playwright 1.64, isolated Python/Node e2e flows |
 | DNS / ops | BIND 9 Hidden Primary, le_dns, 1984 Hosting, DuckDNS reserve, DNSHE tooling, systemd timers |
 
