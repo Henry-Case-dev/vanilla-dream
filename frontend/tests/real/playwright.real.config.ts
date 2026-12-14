@@ -14,6 +14,14 @@ process.env.VD_UI04_STATE_FILE = STATE_FILE;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontend = path.resolve(here, '../..');
 const worktree = path.resolve(frontend, '..');
+const backendPython =
+  process.env.VD_REAL_PYTHON ??
+  path.resolve(
+    worktree,
+    'backend',
+    '.venv',
+    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+  );
 
 export default defineConfig({
   testDir: '.',
@@ -30,7 +38,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `"C:\\Code\\vanilla-dream\\backend\\.venv\\Scripts\\python.exe" "tests/real_ui_server.py"`,
+      command: `"${backendPython}" "tests/real_ui_server.py"`,
       cwd: path.resolve(worktree, 'backend'),
       url: 'http://127.0.0.1:8100/api/public/now-playing',
       reuseExistingServer: false,
