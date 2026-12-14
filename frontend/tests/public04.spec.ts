@@ -110,7 +110,7 @@ test('stopped station gives listeners playback guidance and keeps broadcast cont
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.goto(`${BASE}/`);
-  const message = 'Когда вещание возобновится, кнопка «Слушать эфир» станет доступна.';
+  const message = 'Вещание приостановлено. Эфир вернётся после запуска станцией.';
   const shots = process.env.VD_WEB_SHOTS;
   const play = page.locator('.play-fab');
   for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {

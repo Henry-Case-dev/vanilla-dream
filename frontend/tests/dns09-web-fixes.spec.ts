@@ -1,0 +1,237 @@
+import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+const BASE = 'http://127.0.0.1:4199';
+const VIEWPORTS = [
+  [1920, 1080],
+  [1366, 768],
+  [390, 844],
+] as const;
+const STOPPED_LISTENER_DETAIL =
+  'Вещание приостановлено. Эфир вернётся после запуска станцией.';
+const OPERATOR_INSTRUCTION =
+  'Станция не вещает. Запустите эфир кнопкой в нижней панели.';
+const shots = process.env.VD_WEB_SHOTS;
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  return errors;
+}
+
+test.beforeEach(async ({ context, request }) => {
+  await request.get(`${BASE}/api/mock/reset`);
+  await context.clearCookies();
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+});
+
+test('an already listening visitor can stop after an external station shutdown', async ({
+  page,
+  context,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await context.clearCookies();
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
+      configurable: true,
+      get: () => false,
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', {
+      configurable: true,
+      get: () => 4,
+    });
+    HTMLMediaElement.prototype.play = () => Promise.resolve();
+    HTMLMediaElement.prototype.pause = () => undefined;
+  });
+
+  for (const [width, height] of VIEWPORTS) {
+    await request.get(`${BASE}/api/mock/station?desired=playing`);
+    await page.setViewportSize({ width, height });
+    await page.goto(`${BASE}/`);
+    await page.evaluate(() => {
+      (window as unknown as { __vdPublicNoReload?: boolean }).__vdPublicNoReload = true;
+    });
+
+    const fab = page.locator('.play-fab');
+    const title = page.locator('.public-hero__controls-title');
+    await expect(title).toHaveText('Слушать эфир');
+    await fab.click();
+    await expect(title).toHaveText('Слушаете эфир');
+
+    // Остановка приходит извне страницы слушателя, как от оператора станции.
+    await request.get(`${BASE}/api/mock/station?desired=stopped`);
+
+    await expect(title).toHaveText('Остановить прослушивание', { timeout: 5000 });
+    await expect(fab).toHaveAttribute('aria-label', 'Остановить прослушивание');
+    await expect(fab).toHaveAttribute('title', 'Остановить прослушивание');
+    const footer = page.locator('.public__footer-icon');
+    await expect(footer).toHaveAttribute('aria-label', 'Остановить прослушивание');
+    await expect(footer).toHaveAttribute('title', 'Остановить прослушивание');
+    await expect(page.locator('.public-hero__artist')).toHaveText(STOPPED_LISTENER_DETAIL);
+    await expect(page.locator('.status-pill')).toHaveAttribute(
+      'title',
+      STOPPED_LISTENER_DETAIL,
+    );
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __vdPublicNoReload?: boolean }).__vdPublicNoReload ===
+          true,
+      ),
+    ).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+
+    if (shots) {
+      await page.screenshot({
+        path: `${shots}/p1-listening-stopped-${width}.png`,
+        fullPage: true,
+      });
+    }
+
+    await fab.click();
+    await expect(title).toHaveText('Прослушивание недоступно');
+    await expect(fab).toBeDisabled();
+    await expect(footer).toBeDisabled();
+    expect(
+      await page.evaluate(() => {
+        const audio = document.querySelector('audio');
+        return audio ? !audio.hasAttribute('src') : true;
+      }),
+    ).toBe(true);
+  }
+
+  expect(errors).toEqual([]);
+});
+
+test('an already open admin overview follows an external shutdown without reload', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+
+  for (const [width, height] of VIEWPORTS) {
+    await request.get(`${BASE}/api/mock/station?desired=playing`);
+    await page.setViewportSize({ width, height });
+    await page.goto(`${BASE}/admin`);
+
+    const header = page.locator('.page-header__status .status-pill');
+    await expect(header).toContainText('В эфире');
+    await expect(page.locator('.np-hero__title')).toHaveText('Ночной трамвай');
+    await page.evaluate(() => {
+      (window as unknown as { __vdAdminNoReload?: boolean }).__vdAdminNoReload = true;
+    });
+
+    // Остановка выполняется вне этой вкладки; страница не перезагружается.
+    await request.get(`${BASE}/api/mock/station?desired=stopped`);
+
+    await expect(header).toHaveText('Эфир остановлен', { timeout: 6000 });
+    await expect(page.locator('.np-hero__title')).toHaveText('Эфир остановлен', {
+      timeout: 6000,
+    });
+    await expect(page.locator('.np-hero__artist')).toHaveText(OPERATOR_INSTRUCTION, {
+      timeout: 6000,
+    });
+    await expect(page.locator('.np-hero .eyebrow')).toHaveText('Состояние эфира');
+    await expect(page.locator('.pb-air__text')).toHaveText('Остановлен');
+    await expect(
+      page.getByRole('button', { name: 'Запустить эфир для всех слушателей' }),
+    ).toBeEnabled();
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __vdAdminNoReload?: boolean }).__vdAdminNoReload ===
+          true,
+      ),
+    ).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+
+    if (shots) {
+      await page.screenshot({
+        path: `${shots}/a1-admin-external-stop-${width}.png`,
+        fullPage: false,
+      });
+    }
+  }
+
+  expect(errors).toEqual([]);
+});
+
+test('stale or failed autorenew checks are not presented as a current fact', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await request.get(`${BASE}/api/mock/origins`);
+  const staleAt = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+  let mode: 'stale' | 'fresh' | 'error' = 'stale';
+
+  await page.route('**/api/admin/settings/origins', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+      return;
+    }
+    if (mode === 'error') {
+      // Контрактный сбой без сетевой ошибки: карточка сохраняет прошлые данные.
+      await route.fulfill({ json: {} });
+      return;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      registration?: Record<string, unknown>;
+    };
+    const checkedAt = mode === 'fresh' ? new Date().toISOString() : staleAt;
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        registration: {
+          ...(body.registration ?? {}),
+          domain: 'radio.example',
+          auto_renew: false,
+          checked_at: checkedAt,
+          last_success_at: checkedAt,
+          error: 'renewal_unsupported',
+        },
+      },
+    });
+  });
+
+  await page.goto('/admin/settings');
+  const card = page.locator('.domains-card');
+  await card.locator('.domain-card__details > summary').press('Enter');
+
+  await expect(card).toContainText('Нет свежих данных о регистрации.');
+  await expect(card).toContainText('Автопродление: нет данных');
+  await expect(card).not.toContainText('Автопродление не поддерживается.');
+
+  for (const [width, height] of VIEWPORTS) {
+    await page.setViewportSize({ width, height });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+    if (shots) {
+      await card.screenshot({ path: `${shots}/s2-autorenew-stale-${width}.png` });
+    }
+  }
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  mode = 'fresh';
+  await page.getByRole('button', { name: 'Обновить', exact: true }).first().click();
+  await expect(card).toContainText('Автопродление не поддерживается.');
+
+  mode = 'error';
+  await page.getByRole('button', { name: 'Обновить', exact: true }).first().click();
+  await expect(card).toContainText('Не удалось обновить список адресов.');
+  await expect(card).toContainText('Автопродление: нет данных');
+  await expect(card).not.toContainText('Автопродление не поддерживается.');
+
+  expect(errors).toEqual([]);
+});

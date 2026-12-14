@@ -49,6 +49,10 @@ export function PublicPlayerPage() {
 
   const localBusy = audio.state === 'connecting' || audio.state === 'reconnecting';
   const localFailed = audio.state === 'unavailable';
+  // После остановки эфира намерение слушателя сохраняется, но звука уже нет.
+  // Кнопка обязана предлагать явную остановку, а не повторный запуск.
+  const localStop =
+    audio.playing || (audio.state === 'station_off' && audio.intent !== 'idle');
   const localLabel =
     audio.state === 'connecting'
       ? 'Подключение…'
@@ -57,7 +61,9 @@ export function PublicPlayerPage() {
         : audio.state === 'reconnecting'
           ? 'Переподключение…'
           : audio.state === 'station_off'
-            ? 'Эфир остановлен'
+            ? localStop
+              ? 'Остановить прослушивание'
+              : 'Эфир остановлен'
             : audio.state === 'blocked'
               ? 'Нажмите Play, чтобы продолжить'
               : audio.state === 'unavailable'
@@ -77,10 +83,19 @@ export function PublicPlayerPage() {
       audio.reconnect();
       return;
     }
+    if (localStop) {
+      audio.stop();
+      return;
+    }
     void audio.toggle();
   };
 
-  const playTitle = audio.playing ? 'Остановить прослушивание' : localLabel;
+  const playTitle = localStop ? 'Остановить прослушивание' : localLabel;
+  const footerLabel = localStop
+    ? 'Остановить прослушивание'
+    : audio.canPlay
+      ? 'Слушать эфир'
+      : 'Прослушивание недоступно';
 
   if (loading && !now) {
     return (
@@ -188,9 +203,11 @@ export function PublicPlayerPage() {
                     ? 'Отменить подключение'
                     : localFailed || audio.state === 'blocked'
                       ? 'Переподключиться к потоку'
-                      : audio.playing
+                      : localStop
                         ? 'Остановить прослушивание'
-                        : 'Слушать эфир'
+                        : audio.canPlay
+                          ? 'Слушать эфир'
+                          : 'Прослушивание недоступно'
                 }
                 title={playTitle}
               >
@@ -267,8 +284,8 @@ export function PublicPlayerPage() {
         <span className="public__footer-right">
           <IconButton
             icon={Headphones}
-            label={audio.playing ? 'Остановить прослушивание' : 'Слушать эфир'}
-            title={audio.playing ? 'Остановить прослушивание' : 'Слушать эфир'}
+            label={footerLabel}
+            title={footerLabel}
             size="sm"
             className="public__footer-icon"
             onClick={localClick}

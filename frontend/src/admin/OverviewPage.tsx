@@ -301,17 +301,30 @@ export function OverviewPage() {
   const station = now?.station ?? null;
   const track = now?.track ?? null;
   const runtimeStatus = runtime.data;
-  const audioSilent = runtimeStatus?.desired === 'playing' && runtimeStatus.audioReality === false;
-  const recoveryBlocked = runtimeStatus?.recoveryBlocked ?? false;
-  const recoveryPending = runtimeStatus?.recoveryPending ?? false;
+  // Свежий SSE-снимок приходит раньше 15-секундного опроса runtime. Остановка
+  // извне должна сразу согласовать шапку, героя и нижнюю панель, а не ждать
+  // устаревший технический ответ.
+  const stationStopped = station?.desired === 'stopped' || station?.status === 'off';
+  const audioSilent =
+    !stationStopped && runtimeStatus?.desired === 'playing' && runtimeStatus.audioReality === false;
+  const recoveryBlocked = !stationStopped && (runtimeStatus?.recoveryBlocked ?? false);
+  const recoveryPending = !stationStopped && (runtimeStatus?.recoveryPending ?? false);
   const sourceEmpty =
-    runtimeStatus?.desired === 'playing' && runtimeStatus.sourceHasTracks === false;
+    !stationStopped &&
+    runtimeStatus?.desired === 'playing' &&
+    runtimeStatus.sourceHasTracks === false;
   const runtimeState =
     runtimeStatus && runtimeStatus.state !== 'unknown' ? runtimeStatus.state : null;
-  const displayStatus: StationStatus = audioSilent
-    ? 'no_music'
-    : runtimeState ?? station?.status ?? 'unknown';
-  const displayReason = audioSilent ? 'audio_silent' : runtimeStatus?.reason ?? station?.reason ?? null;
+  const displayStatus: StationStatus = stationStopped
+    ? 'off'
+    : audioSilent
+      ? 'no_music'
+      : runtimeState ?? station?.status ?? 'unknown';
+  const displayReason = stationStopped
+    ? 'stopped_by_owner'
+    : audioSilent
+      ? 'audio_silent'
+      : runtimeStatus?.reason ?? station?.reason ?? null;
   const statusView = describeStationStatus(displayStatus, displayReason);
   const recoveryNote = recoveryBlocked
     ? 'Восстановление остановлено: проверьте службу вещания.'
@@ -667,7 +680,9 @@ export function OverviewPage() {
           />
         </div>
         <div className="np-hero__info">
-          <span className="eyebrow">{audioSilent ? 'Тишина в эфире' : 'Сейчас в эфире'}</span>
+          <span className="eyebrow">
+            {stationStopped ? 'Состояние эфира' : audioSilent ? 'Тишина в эфире' : 'Сейчас в эфире'}
+          </span>
           <h2 className="np-hero__title">{track?.title ?? statusView.label}</h2>
           <p className="np-hero__artist">{track?.artist ?? statusView.detail}</p>
           {track?.album && <p className="np-hero__album">{track.album}</p>}

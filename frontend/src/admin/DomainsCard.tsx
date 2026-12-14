@@ -204,6 +204,11 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
       : `DNS-провайдеры готовы: ${readyProviders} из ${providers.length}`;
   const registration = status?.registration ?? null;
   const registrationStale = Boolean(error || expired(registration?.checkedAt ?? null, 36 * 3600_000));
+  // Ошибка проверки автопродления относится к моменту проверки. Без свежей
+  // отметки это историческое наблюдение, а не текущее состояние регистрации.
+  const registrationFresh = Boolean(registration?.checkedAt) && !registrationStale;
+  const autoRenewUnsupported =
+    registrationFresh && registration?.error === 'renewal_unsupported';
   const registrationTerm = registration?.neverExpires === true
     ? 'Бессрочный'
     : registration?.expiresAt
@@ -246,7 +251,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
           <p>{registration?.domain ?? 'Домен: не проверено'}</p>
           {registrationStale && <p>Нет свежих данных о регистрации.</p>}
           <p>Срок: {registrationTerm}</p>
-          {registration?.error === 'renewal_unsupported'
+          {autoRenewUnsupported
             ? <p>Автопродление не поддерживается.</p>
             : <p>{autoRenew}</p>}
           {registration?.checkedAt && <p>Проверено: {formatDateTime(registration.checkedAt)}</p>}
