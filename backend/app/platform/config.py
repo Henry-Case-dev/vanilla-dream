@@ -70,6 +70,7 @@ class PlatformSettings:
     icecast_admin_user: str
     icecast_admin_password: str
     min_free_bytes: int
+    disk_reserve_bytes: int | None = None
     anu_api_key: str = ""
     anu_api_url: str = "https://api.quantumnumbers.anu.edu.au"
     lfdr_api_url: str = "https://lfdr.de/qrng_api/qrng"
@@ -79,6 +80,9 @@ class PlatformSettings:
     platform_unit: str = "vanilla-dream-radio-api.service"
     icecast_unit: str = "vanilla-dream-radio-icecast.service"
     station_group: str = "vdradio"
+    platform_secret_file: Path | None = None
+    station_start_timeout: float = 15.0
+    station_start_poll_interval: float = 0.25
     # DNS monitor settings (same names/shape as app.config.Settings).
     dns_domain: str = ""
     dns_zone_file: Path | None = None
@@ -195,6 +199,10 @@ class PlatformSettings:
             or _env("VD_INTERNAL_TOKEN", "")
             or ""
         )
+        min_free_bytes = _env_int("VD_MIN_FREE_BYTES", 3 * 1024 * 1024 * 1024)
+        disk_reserve_bytes = _env_int(
+            "VD_PLATFORM_DISK_RESERVE_BYTES", min_free_bytes
+        )
         return cls(
             db_path=db_path,
             data_dir=data_dir,
@@ -221,7 +229,8 @@ class PlatformSettings:
             or "",
             icecast_admin_user=_env("VD_ICECAST_ADMIN_USER", "admin") or "admin",
             icecast_admin_password=_env("VD_ICECAST_ADMIN_PASSWORD", "") or "",
-            min_free_bytes=_env_int("VD_MIN_FREE_BYTES", 3 * 1024 * 1024 * 1024),
+            min_free_bytes=min_free_bytes,
+            disk_reserve_bytes=disk_reserve_bytes,
             anu_api_key=_env("VD_PLATFORM_ANU_API_KEY", "")
             or _env("VD_ANU_API_KEY", "")
             or "",
@@ -240,6 +249,15 @@ class PlatformSettings:
             icecast_unit=_env("VD_ICECAST_UNIT", "vanilla-dream-radio-icecast.service")
             or "vanilla-dream-radio-icecast.service",
             station_group=_env("VD_PLATFORM_STATION_GROUP", "vdradio") or "vdradio",
+            platform_secret_file=(
+                Path(_env("VD_PLATFORM_SECRET_FILE", "") or "")
+                if _env("VD_PLATFORM_SECRET_FILE", "")
+                else None
+            ),
+            station_start_timeout=_env_float("VD_PLATFORM_START_TIMEOUT", 15.0),
+            station_start_poll_interval=_env_float(
+                "VD_PLATFORM_START_POLL_INTERVAL", 0.25
+            ),
             dns_domain=_env("VD_DNS_DOMAIN", "") or "",
             dns_zone_file=Path(_env("VD_DNS_ZONE_FILE", "") or "")
             if _env("VD_DNS_ZONE_FILE", "")

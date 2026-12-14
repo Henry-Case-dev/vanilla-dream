@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -11,9 +12,12 @@ from tests.test_platform_support import (
     OWNER_PASSWORD,
     OWNER_USERNAME,
     adjust_settings,
+    create_admin,
     create_station,
     db_conn,
+    login,
     platform_env,
+    station_token,
     wait_backup,
 )
 
@@ -394,3 +398,218 @@ def test_station_create_delete_use_provisioning_helper_when_available(tmp_path):
         assert failed.json()["detail"]["code"] == "station_provision_failed"
         assert env.client.get("/api/admin/stations").json()["stations"] == []
         assert any(c[0] == "deprovision" for c in runner.calls)
+
+
+def test_legacy_settings_mutations_blocked_and_default_playlist_endpoint(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Settings Guard", slug="settings-guard",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        slug = station["slug"]
+        create_admin(
+            env, "setadmin", "set-pass-1", station_ids=[station["id"]]
+        )
+        conn = db.open_db(env.settings)
+        try:
+            before = dict(
+                conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (station["id"],)
+                ).fetchone()
+            )
+        finally:
+            conn.close()
+        env.station.calls.clear()
+        env.station.effective_calls.clear()
+
+        dangerous = {
+            "bitrate": 320,
+            "timezone": "UTC",
+            "default_transition": "immediate",
+            "public_base_url": "https://evil.example",
+            "desired_state": "playing",
+            "station_name": "Hacked Name",
+            "station_description": "Hacked",
+            "visibility": False,
+            "station_genre": "Hacked",
+        }
+        for method in ("put", "post", "patch"):
+            response = getattr(env.client, method)(
+                f"/api/admin/stations/{slug}/settings",
+                headers=env.owner_headers,
+                json=dangerous,
+            )
+            assert response.status_code == 403, (method, response.text)
+            assert response.json()["detail"]["code"] == "settings_managed_by_platform"
+        # Old path with only default_playlist_id is also blocked: the narrow
+        # supported route is the gateway endpoint below.
+        legacy_default = env.client.put(
+            f"/api/admin/stations/{slug}/settings",
+            headers=env.owner_headers,
+            json={"default_playlist_id": "library"},
+        )
+        assert legacy_default.status_code == 403
+        # Neither station runtime nor registry changed.
+        assert env.station.calls == []
+        assert env.station.effective_calls == []
+        conn = db.open_db(env.settings)
+        try:
+            after = dict(
+                conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (station["id"],)
+                ).fetchone()
+            )
+        finally:
+            conn.close()
+        for key in (
+            "name",
+            "description",
+            "genre",
+            "bitrate_override",
+            "timezone_override",
+            "transition_override",
+            "desired_state",
+            "observed_state",
+            "revision",
+        ):
+            assert after[key] == before[key], key
+        cfg = env.client.get(f"/api/admin/stations/{slug}/config").json()
+        assert cfg["effective"]["bitrate"] == 128
+        assert cfg["effective"]["schedule_timezone"] == "Asia/Magadan"
+
+        # Read-only GET /settings stays available through the proxy.
+        read_settings = env.client.get(
+            f"/api/admin/stations/{slug}/settings",
+            headers=env.owner_headers,
+        )
+        assert read_settings.status_code == 200
+        env.station.calls.clear()
+
+        # Narrow default-playlist endpoint for an authorized station admin.
+        admin_headers = {"X-CSRF-Token": login(env, "setadmin", "set-pass-1")}
+        updated = env.client.put(
+            f"/api/admin/stations/{slug}/default-playlist",
+            headers=admin_headers,
+            json={"default_playlist_id": "library"},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["method"] == "PUT"
+        assert updated.json()["path"] == "/api/admin/settings"
+        call = env.station.calls[-1]
+        assert call["method"] == "PUT"
+        assert call["path"] == "/api/admin/settings"
+        assert json.loads(call["body"].decode("utf-8")) == {
+            "default_playlist_id": "library"
+        }
+        assert call["headers"].get("x-vd-platform-token") == station_token(
+            env, station["id"]
+        )
+        assert call["headers"].get("x-vd-station-id") == station["id"]
+        assert "cookie" not in call["headers"]
+
+        # Invalid bodies rejected before reaching the station runtime.
+        calls_before = len(env.station.calls)
+        for body in (
+            {"default_playlist_id": "library", "bitrate": 320},
+            {"default_playlist_id": "library", "desired_state": "playing"},
+            {"bitrate": 320},
+            {"default_playlist_id": 123},
+        ):
+            bad = env.client.put(
+                f"/api/admin/stations/{slug}/default-playlist",
+                headers=admin_headers,
+                json=body,
+            )
+            assert bad.status_code == 422, body
+        assert len(env.station.calls) == calls_before
+        # Unauthorized caller (no CSRF / no ACL) is rejected.
+        no_csrf = env.client.put(
+            f"/api/admin/stations/{slug}/default-playlist",
+            json={"default_playlist_id": "library"},
+        )
+        assert no_csrf.status_code == 403
+        create_admin(env, "outsider", "out-pass-1")
+        outsider_headers = {"X-CSRF-Token": login(env, "outsider", "out-pass-1")}
+        denied = env.client.put(
+            f"/api/admin/stations/{slug}/default-playlist",
+            headers=outsider_headers,
+            json={"default_playlist_id": "library"},
+        )
+        assert denied.status_code == 403
+
+
+def test_slug_history_prevents_auto_reuse_but_allows_explicit(tmp_path):
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env, name="History Radio", icon="Orbit", color="#B9A5E8"
+        )["station"]
+        assert first["slug"] == "history-radio"
+        renamed = env.client.put(
+            "/api/admin/stations/history-radio/config",
+            headers=env.owner_headers,
+            json={"revision": 1, "slug": "renamed-history"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["station"]["slug"] == "renamed-history"
+        deleted = env.client.request(
+            "DELETE",
+            "/api/admin/stations/renamed-history",
+            headers=env.owner_headers,
+            json={"confirm_name": "History Radio"},
+        )
+        assert deleted.status_code == 200
+        conn = db.open_db(env.settings)
+        try:
+            rows = {
+                row["slug"]: dict(row)
+                for row in conn.execute("SELECT * FROM slug_history").fetchall()
+            }
+        finally:
+            conn.close()
+        assert "history-radio" in rows and rows["history-radio"]["released_at"]
+        assert "renamed-history" in rows and rows["renamed-history"]["released_at"]
+
+        # Auto-generated slug for the same name must not reuse history.
+        second = create_station(
+            env, name="History Radio", icon="Orbit", color="#9BB8F5"
+        )["station"]
+        assert second["slug"] not in {"history-radio", "renamed-history"}
+        assert second["slug"].startswith("history-radio-")
+
+        # Explicit assignment of a free historical slug is allowed.
+        explicit = create_station(
+            env,
+            name="Explicit Old Slug",
+            slug="history-radio",
+            icon="Star",
+            color="#93D18D",
+        )["station"]
+        assert explicit["slug"] == "history-radio"
+        explicit_rename = env.client.put(
+            "/api/admin/stations/history-radio/config",
+            headers=env.owner_headers,
+            json={"revision": 1, "slug": "renamed-history"},
+        )
+        assert explicit_rename.status_code == 200, explicit_rename.text
+        assert explicit_rename.json()["station"]["slug"] == "renamed-history"
+        # Auto generation still avoids all historical slugs.
+        third = create_station(
+            env, name="History Radio", icon="MoonStar", color="#F0A6C8"
+        )["station"]
+        assert third["slug"] not in {
+            "history-radio",
+            "renamed-history",
+            second["slug"],
+        }
+        # Explicit collision with an active station still conflicts.
+        conflict = env.client.post(
+            "/api/admin/stations",
+            headers=env.owner_headers,
+            json={
+                "name": "Dup",
+                "slug": "renamed-history",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert conflict.status_code == 409

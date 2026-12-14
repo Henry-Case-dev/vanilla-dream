@@ -18,6 +18,7 @@ from app.util import ApiError, Clock
 from . import db
 from .backups import BackupManager
 from .config import PlatformSettings
+from .disk import DiskLedger
 from .internal import router as internal_router
 from .qrng import QRNGService
 from .registry import recover_pending_deletions
@@ -153,6 +154,7 @@ def create_platform_app(
         else getattr(settings, "service_inspector", None)
     )
     app.state.backup_manager = BackupManager(app)
+    app.state.disk_ledger = DiskLedger(disk_usage=disk_usage)
 
     app.add_middleware(OriginPolicy, error=_asgi_error)
 

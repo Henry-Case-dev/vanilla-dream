@@ -18,7 +18,7 @@ from urllib.error import URLError
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, db, randomness
+from app import auth, db, exports, media, randomness
 from app.config import (
     UNIT_API,
     UNIT_LIQUIDSOAP,
@@ -29,7 +29,12 @@ from app.main import create_app
 from app.station import StationController, _stream_url
 from app.util import Clock
 from tests.conftest import FakeEngine, FakeIcecast, FakeRunner
-from tests.helpers import make_playlist, upload_and_get, write_mp3
+from tests.helpers import (
+    make_playlist,
+    upload_and_get,
+    upload_bytes,
+    write_mp3,
+)
 
 PLATFORM_TOKEN = "platform-service-secret"
 PLATFORM_HEADERS = {"X-VD-Platform-Token": PLATFORM_TOKEN}
@@ -48,6 +53,47 @@ class _Clock(Clock):
     def advance(self, seconds: float) -> datetime:
         self.current = self.current + timedelta(seconds=seconds)
         return self.current
+
+
+class _DiskLedger:
+    """Fake shared platform disk ledger used via ``media._platform_urlopen``."""
+
+    def __init__(self, limit=None, *, fail=False, fail_status=None) -> None:
+        self.limit = limit
+        self.fail = fail
+        self.fail_status = fail_status
+        self.reserved = 0
+        self.peak = 0
+        self.calls: list[dict] = []
+
+    def __call__(self, request, timeout):
+        url = request.full_url
+        action = "reserve" if url.endswith("/reserve") else "release"
+        payload = json.loads((request.data or b"{}").decode("utf-8"))
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.calls.append(
+            {
+                "action": action,
+                "url": url,
+                "payload": payload,
+                "headers": headers,
+            }
+        )
+        if self.fail:
+            raise URLError("platform disk service unavailable")
+        if self.fail_status is not None:
+            response = _Response({"ok": False})
+            response.status = self.fail_status
+            return response
+        amount = int(payload.get("bytes") or 0)
+        if action == "reserve":
+            if self.limit is not None and self.reserved + amount > self.limit:
+                return _Response({"ok": False, "available": False})
+            self.reserved += amount
+            self.peak = max(self.peak, self.reserved)
+        else:
+            self.reserved = max(0, self.reserved - amount)
+        return _Response({"ok": True, "reserved": self.reserved})
 
 
 class _Response:
@@ -117,7 +163,7 @@ def _make_runtime_env(
         platform_mode=platform_mode,
         platform_internal_token=PLATFORM_TOKEN,
         icecast_mount=icecast_mount,
-        platform_base_url="http://127.0.0.1:8100" if platform_mode else "",
+        platform_base_url="",
     )
     kwargs.update(overrides)
     settings = Settings(**kwargs)
@@ -182,6 +228,7 @@ def test_from_env_legacy_defaults_and_platform_station_layout(monkeypatch, tmp_p
         "VD_PLATFORM_INTERNAL_TOKEN",
         "VD_PLATFORM_BASE_URL",
         "VD_PLATFORM_QRNG_URL",
+        "VD_PLATFORM_DISK_URL",
         "VD_ICECAST_MOUNT",
         "VD_ENGINE_UNIT",
         "VD_API_UNIT",
@@ -242,7 +289,15 @@ def test_from_env_legacy_defaults_and_platform_station_layout(monkeypatch, tmp_p
     assert station.icecast_mount == "/radio.mp3"
     assert station.platform_internal_token == PLATFORM_TOKEN
     assert station.platform_qrng_url == "http://127.0.0.1:8100/api/internal/platform/qrng"
+    assert station.platform_disk_url == (
+        "http://127.0.0.1:8100/internal/platform/disk"
+    )
 
+    monkeypatch.setenv("VD_PLATFORM_DISK_URL", "http://127.0.0.1:8100/custom/disk")
+    assert Settings.from_env().platform_disk_url == (
+        "http://127.0.0.1:8100/custom/disk"
+    )
+    monkeypatch.delenv("VD_PLATFORM_DISK_URL")
     monkeypatch.setenv("VD_ICECAST_MOUNT", f"/s-{STATION_ID}.mp3")
     monkeypatch.setenv("VD_ENGINE_UNIT", "vanilla-dream-radio-liquidsoap-e2e.service")
     monkeypatch.setenv("VD_API_UNIT", "vanilla-dream-radio-api-e2e.service")
@@ -450,11 +505,13 @@ def test_effective_settings_applies_values_without_touching_queue_or_shuffle(
         assert after["bitrate"] == "192"
         assert after["timezone"] == "Europe/Moscow"
         assert after["default_transition"] == "immediate"
-        assert env.app.state.settings.anu_api_key == "key-one"
+        marker_one = env.app.state.settings.anu_api_key
+        assert marker_one.startswith("platform-own:")
+        assert "key-one" not in marker_one
         with randomness._LOCK:
             anu = randomness._BUFFERS[randomness.SOURCE_ANU]
             assert anu.configured is True
-            assert anu.key_digest == randomness._digest("key-one")
+            assert anu.key_digest == randomness._digest(marker_one)
             first_generation = anu.generation
 
         # Re-applying the same effective values is idempotent for the restore
@@ -513,10 +570,13 @@ def test_effective_settings_inheritance_updates_bitrate_and_clears_anu_on_demand
         assert inherited.status_code == 200, inherited.text
         assert inherited.json()["applied"]["bitrate"] == 160
         assert inherited.json()["applied"]["anu"]["configured"] is True
-        assert env.app.state.settings.anu_api_key == "global-key"
+        inherited_marker = env.app.state.settings.anu_api_key
+        assert inherited_marker.startswith("platform-shared:")
+        assert "global-key" not in inherited_marker
+        assert "global-key" not in inherited.text
         with randomness._LOCK:
             buf = randomness._BUFFERS[randomness.SOURCE_ANU]
-            assert buf.key_digest == randomness._digest("global-key")
+            assert buf.key_digest == randomness._digest(inherited_marker)
 
         cleared = env.client.post(
             "/api/internal/platform/effective-settings",
@@ -578,14 +638,20 @@ def test_platform_qrng_routes_anu_through_shared_endpoint_and_rotates_generation
         return _Response({"data": [value] * randomness.ANU_BLOCK_BYTES})
 
     monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
-    with _platform_client(tmp_path) as env:
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
         env.client.headers.update(PLATFORM_HEADERS)
         applied = env.client.post(
             "/api/internal/platform/effective-settings",
             json={"anu": {"mode": "own", "key": "station-key-1"}},
         )
         assert applied.status_code == 200, applied.text
+        assert "station-key-1" not in env.settings.db_path.read_bytes().decode(
+            "latin-1"
+        )
         settings = env.app.state.settings
+        assert settings.platform_base_url == "http://127.0.0.1:8100"
         assert settings.platform_qrng_url == (
             "http://127.0.0.1:8100/api/internal/platform/qrng"
         )
@@ -599,16 +665,21 @@ def test_platform_qrng_routes_anu_through_shared_endpoint_and_rotates_generation
         assert call["url"] == settings.platform_qrng_url
         lowered_headers = {key.lower(): value for key, value in call["headers"].items()}
         assert lowered_headers.get("x-vd-platform-token") == PLATFORM_TOKEN
-        assert call["body"]["key"] == "station-key-1"
-        assert call["body"]["key_digest"] == randomness._quota_bucket("station-key-1")
         assert call["body"]["length"] == randomness.ANU_BLOCK_BYTES
         assert call["body"]["station_id"] == STATION_ID
+        assert "key" not in call["body"]
+        assert "api_key" not in call["body"]
+        assert "key_digest" not in call["body"]
+        assert "station-key-1" not in json.dumps(call, ensure_ascii=False)
         # No local standalone quota counter may be consumed in platform mode.
         assert not (tmp_path / randomness.QUOTA_FILE_NAME).exists()
+        marker_one = settings.anu_api_key
+        assert marker_one.startswith("platform-own:")
         with randomness._LOCK:
             buf = randomness._BUFFERS[randomness.SOURCE_ANU]
             assert len(buf.data) == randomness.ANU_BLOCK_BYTES
             assert set(buf.data) == {1}
+            assert buf.key_digest == randomness._digest(marker_one)
             generation = buf.generation
 
         # Same key keeps the buffer and generation.
@@ -629,16 +700,22 @@ def test_platform_qrng_routes_anu_through_shared_endpoint_and_rotates_generation
         )
         assert rotated.status_code == 200
         assert "anu" in rotated.json()["changed"]
+        marker_two = env.app.state.settings.anu_api_key
+        assert marker_two != marker_one
+        assert "station-key-2" not in marker_two
+        assert "station-key-2" not in rotated.text
+        assert "station-key-2" not in env.settings.db_path.read_bytes().decode("latin-1")
         with randomness._LOCK:
             buf = randomness._BUFFERS[randomness.SOURCE_ANU]
             assert buf.data == bytearray()
             assert buf.generation == generation + 1
-            assert buf.key_digest == randomness._digest("station-key-2")
+            assert buf.key_digest == randomness._digest(marker_two)
         refilled = randomness.refill_now(
             env.app.state.settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
         )
         assert refilled["ok"] is True
-        assert calls[-1]["body"]["key"] == "station-key-2"
+        assert calls[-1]["body"]["station_id"] == STATION_ID
+        assert "key" not in calls[-1]["body"]
         assert set(randomness._BUFFERS[randomness.SOURCE_ANU].data) == {2}
 
 
@@ -669,7 +746,9 @@ def test_platform_qrng_falls_back_to_bytes_endpoint_and_decodes_base64(
         )
 
     monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
-    with _platform_client(tmp_path) as env:
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
         env.client.headers.update(PLATFORM_HEADERS)
         applied = env.client.post(
             "/api/internal/station/effective-settings",
@@ -707,6 +786,7 @@ def test_platform_anu_failure_falls_back_to_lfdr_without_using_global_key(
     monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
     with _platform_client(
         tmp_path,
+        platform_base_url="http://127.0.0.1:8100",
         anu_api_key="global-key",
         lfdr_api_url=LFDR_URL,
     ) as env:
@@ -717,7 +797,18 @@ def test_platform_anu_failure_falls_back_to_lfdr_without_using_global_key(
         )
         assert applied.status_code == 200, applied.text
         settings = env.app.state.settings
-        assert settings.anu_api_key == "own-key"
+        assert settings.anu_api_key.startswith("platform-own:")
+        assert "own-key" not in settings.anu_api_key
+        assert "global-key" not in settings.anu_api_key
+        conn = db.open_db(env.settings)
+        try:
+            stored_values = [row["value"] for row in conn.execute(
+                "SELECT value FROM settings"
+            ).fetchall()]
+        finally:
+            conn.close()
+        assert all("own-key" not in value for value in stored_values)
+        assert all("global-key" not in value for value in stored_values)
 
         anu = randomness.refill_now(
             settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
@@ -733,8 +824,9 @@ def test_platform_anu_failure_falls_back_to_lfdr_without_using_global_key(
         assert source == "lfdr"
         assert sorted(values) == ["a", "b", "c", "d"]
         assert platform_calls
-        assert all(call["key"] == "own-key" for call in platform_calls)
-        assert all(call["key"] != "global-key" for call in platform_calls)
+        assert all(call["station_id"] == STATION_ID for call in platform_calls)
+        assert all("key" not in call and "api_key" not in call for call in platform_calls)
+        assert all("global-key" not in json.dumps(call) for call in platform_calls)
         assert not (tmp_path / randomness.QUOTA_FILE_NAME).exists()
 
 
@@ -757,7 +849,9 @@ def test_platform_effective_status_payload_applies_metadata_and_shared_anu(
         return _Response({"data": [7] * randomness.ANU_BLOCK_BYTES})
 
     monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
-    with _platform_client(tmp_path) as env:
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
         env.client.headers.update(PLATFORM_HEADERS)
         response = env.client.post(
             "/api/internal/station/effective-settings",
@@ -827,14 +921,16 @@ def test_platform_effective_status_payload_applies_metadata_and_shared_anu(
         # Status-only ANU is active through the shared gateway: no raw secret
         # is stored/sent, the station identity selects the effective key.
         settings = env.app.state.settings
-        assert settings.anu_api_key.startswith("__platform__:")
+        assert settings.anu_api_key.startswith("platform-shared:")
         anu = randomness.refill_now(
             settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
         )
         assert anu["ok"] is True
         assert calls
         assert calls[-1]["body"]["station_id"] == STATION_ID
-        assert calls[-1]["body"]["key"] == ""
+        assert calls[-1]["body"]["length"] == randomness.ANU_BLOCK_BYTES
+        assert "key" not in calls[-1]["body"]
+        assert "api_key" not in calls[-1]["body"]
         assert calls[-1]["headers"].get("x-vd-station-id") == STATION_ID
         assert calls[-1]["headers"].get("x-vd-platform-token") == PLATFORM_TOKEN
 
@@ -983,6 +1079,237 @@ def test_platform_health_and_effective_endpoints_require_service_token(tmp_path)
             assert missing.status_code == 403
             wrong = method(path, headers={"X-VD-Platform-Token": "nope"}, **kwargs)
             assert wrong.status_code == 403
+
+
+def test_per_station_token_scopes_auth_internal_and_qrng(tmp_path, monkeypatch):
+    station_token = "station-specific-platform-token"
+    station_headers = {"X-VD-Platform-Token": station_token}
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(
+            {
+                "headers": {key.lower(): value for key, value in request.header_items()},
+                "body": json.loads((request.data or b"{}").decode("utf-8")),
+            }
+        )
+        return _Response({"data": [3] * randomness.ANU_BLOCK_BYTES})
+
+    monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
+    with _platform_client(
+        tmp_path,
+        platform_base_url="http://127.0.0.1:8100",
+        platform_internal_token=station_token,
+    ) as env:
+        assert (
+            env.client.get("/api/admin/settings", headers=station_headers).status_code
+            == 200
+        )
+        assert (
+            env.client.get("/api/admin/settings", headers=PLATFORM_HEADERS).status_code
+            == 401
+        )
+        assert (
+            env.client.get(
+                "/api/internal/platform/health", headers=station_headers
+            ).status_code
+            == 200
+        )
+        assert (
+            env.client.get(
+                "/api/internal/platform/health", headers=PLATFORM_HEADERS
+            ).status_code
+            == 403
+        )
+        mismatch = env.client.post(
+            "/api/internal/platform/effective-settings",
+            json={"station_id": "st_other_station", "bitrate": 192},
+            headers=station_headers,
+        )
+        assert mismatch.status_code == 403
+        applied = env.client.post(
+            "/api/internal/platform/effective-settings",
+            json={
+                "station_id": STATION_ID,
+                "anu": {"mode": "own", "key": "station-owned-secret"},
+            },
+            headers=station_headers,
+        )
+        assert applied.status_code == 200, applied.text
+        assert "station-owned-secret" not in applied.text
+        settings = env.app.state.settings
+        assert settings.anu_api_key.startswith("platform-own:")
+        assert "station-owned-secret" not in settings.anu_api_key
+        result = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
+        )
+        assert result["ok"] is True
+        assert calls
+        assert calls[-1]["headers"]["x-vd-platform-token"] == station_token
+        assert "key" not in calls[-1]["body"]
+        assert "api_key" not in calls[-1]["body"]
+        assert "station-owned-secret" not in json.dumps(calls[-1])
+        assert not (tmp_path / randomness.QUOTA_FILE_NAME).exists()
+
+
+def test_platform_startup_drops_legacy_raw_effective_anu_key(tmp_path):
+    runtime = _make_runtime_env(
+        tmp_path,
+        platform_base_url="http://127.0.0.1:8100",
+        anu_api_key="legacy-env-secret",
+    )
+    db.init_db(runtime.settings)
+    conn = db.open_db(runtime.settings)
+    try:
+        db.set_setting(conn, "_platform_effective_anu_applied", "1")
+        db.set_setting(conn, "_platform_effective_anu_key", "legacy-db-global-secret")
+        conn.commit()
+    finally:
+        conn.close()
+    with TestClient(runtime.app) as client:
+        settings = runtime.app.state.settings
+        assert settings.anu_api_key == ""
+        with randomness._LOCK:
+            anu_buffer = randomness._BUFFERS[randomness.SOURCE_ANU]
+            assert anu_buffer.key_digest == b""
+            assert anu_buffer.data == bytearray()
+        assert randomness.status(settings)["sources"]["anu"]["configured"] is False
+        conn = db.open_db(settings)
+        try:
+            assert db.get_setting(conn, "_platform_effective_anu_key", "") == ""
+            assert db.get_setting(conn, "_platform_effective_anu_applied", "") == "0"
+            values = [row["value"] for row in conn.execute(
+                "SELECT value FROM settings"
+            ).fetchall()]
+            assert all("legacy-db-global-secret" not in value for value in values)
+            assert all("legacy-env-secret" not in value for value in values)
+        finally:
+            conn.close()
+        assert client.get("/api/public/now-playing").status_code == 200
+
+
+def test_platform_disk_reservation_hooks_upload_and_releases(tmp_path, monkeypatch):
+    ledger = _DiskLedger(limit=10_000_000)
+    monkeypatch.setattr(media, "_platform_urlopen", ledger)
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        track = upload_and_get(
+            env.client, write_mp3(tmp_path / "disk-track.mp3", title="Disk")
+        )
+        assert track["size"] > 0
+        assert ledger.calls
+        reserve_calls = [call for call in ledger.calls if call["action"] == "reserve"]
+        release_calls = [call for call in ledger.calls if call["action"] == "release"]
+        assert reserve_calls and release_calls
+        assert all(
+            set(call["payload"]) == {"station_id", "bytes"}
+            and call["payload"]["station_id"] == STATION_ID
+            for call in ledger.calls
+        )
+        assert all(
+            call["headers"]["x-vd-platform-token"] == PLATFORM_TOKEN
+            for call in ledger.calls
+        )
+        assert all(
+            call["url"]
+            in {
+                "http://127.0.0.1:8100/internal/platform/disk/reserve",
+                "http://127.0.0.1:8100/internal/platform/disk/release",
+            }
+            for call in ledger.calls
+        )
+        assert ledger.peak > 0
+        assert ledger.reserved == 0
+        assert media.reserved_bytes(env.settings.music_dir) == 0
+        assert media.reserved_bytes(env.settings.pending_dir) == 0
+
+
+def test_platform_disk_reservation_fails_closed_when_unavailable(
+    tmp_path, monkeypatch
+):
+    ledger = _DiskLedger(fail=True)
+    monkeypatch.setattr(media, "_platform_urlopen", ledger)
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        payload = write_mp3(tmp_path / "fail.mp3", title="Fail").read_bytes()
+        response = upload_bytes(env.client, "fail.mp3", payload, expect=None)
+        assert response.status_code == 507, response.text
+        assert response.json()["detail"]["code"] == "platform_disk_unavailable"
+        assert ledger.calls
+        assert media.reserved_bytes(env.settings.pending_dir) == 0
+
+
+def test_platform_disk_reservation_denial_and_export_cancel_release(
+    tmp_path, monkeypatch
+):
+    denied_ledger = _DiskLedger(limit=1)
+    monkeypatch.setattr(media, "_platform_urlopen", denied_ledger)
+    with _platform_client(
+        tmp_path / "denied", platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        payload = write_mp3(tmp_path / "denied-source.mp3", title="Denied").read_bytes()
+        response = upload_bytes(env.client, "denied.mp3", payload, expect=None)
+        assert response.status_code == 507, response.text
+        assert response.json()["detail"]["code"] == "not_enough_space"
+        assert denied_ledger.reserved == 0
+
+    ledger = _DiskLedger(limit=100_000_000)
+    monkeypatch.setattr(media, "_platform_urlopen", ledger)
+    with _platform_client(
+        tmp_path / "export", platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        track = upload_and_get(
+            env.client, write_mp3(tmp_path / "export-source.mp3", title="Export")
+        )
+        settings = dataclasses.replace(env.app.state.settings, export_reserve_bytes=0)
+        conn = db.open_db(settings)
+        try:
+            status, payload = exports.create_export(
+                conn,
+                settings,
+                {
+                    "scope": "tracks",
+                    "ids": [track["id"]],
+                    "format": "zip",
+                    "metadata": "original",
+                },
+                env.clock.now(),
+            )
+            assert status == 202
+            assert ledger.reserved > 0
+            exports.cancel_job(
+                conn, settings, payload["job"]["id"], env.clock.now()
+            )
+            assert ledger.reserved == 0
+        finally:
+            conn.close()
+        assert any(call["action"] == "release" for call in ledger.calls)
+
+
+def test_space_reservation_releases_platform_claim_on_error(tmp_path, monkeypatch):
+    ledger = _DiskLedger(limit=1_000_000)
+    monkeypatch.setattr(media, "_platform_urlopen", ledger)
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        try:
+            with media.reserve_space(
+                env.settings.music_dir, settings=env.app.state.settings
+            ) as space:
+                space.ensure(4096)
+                assert ledger.reserved == 4096
+                raise RuntimeError("operation aborted")
+        except RuntimeError:
+            pass
+        assert ledger.reserved == 0
+        releases = [call for call in ledger.calls if call["action"] == "release"]
+        assert sum(call["payload"]["bytes"] for call in releases) == 4096
 
 
 # ---------------------------------------------------------------------------

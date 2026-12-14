@@ -78,6 +78,7 @@ import type {
   RandomnessLastError,
   RandomnessLastUsed,
   RandomnessQuota,
+  RandomnessSource,
   RandomnessSourceStatus,
   RandomnessState,
   RandomnessStatus,
@@ -1939,7 +1940,15 @@ function normalizeAnuState(value: unknown, configured: boolean): StationAnuStatu
   return 'unknown';
 }
 
-function normalizeStationAnu(raw: JsonObject, root: JsonObject): StationAnuStatus {
+function parseRandomnessSource(value: unknown): RandomnessSource | null {
+  return value === 'anu' || value === 'lfdr' || value === 'local' ? value : null;
+}
+
+function normalizeStationAnu(
+  raw: JsonObject,
+  root: JsonObject,
+  effective: JsonObject | null = null,
+): StationAnuStatus {
   const source = isObject(raw.anu)
     ? raw.anu
     : isObject(raw.quantum)
@@ -1982,15 +1991,27 @@ function normalizeStationAnu(raw: JsonObject, root: JsonObject): StationAnuStatu
   )) ??
     asStringOrNull(pickField(statusObj ?? {}, 'last_check_at', 'last_checked_at', 'last_success_at')) ??
     asStringOrNull(lastCheckObj?.at ?? lastCheckObj?.checked_at);
-  const lastUsedSourceRaw = pickField(source, 'last_used_source', 'last_source', 'last_shuffle_source');
-  const lastUsedObj = isObject(source.last_used) ? source.last_used : isObject(root.last_used) ? root.last_used : null;
-  const sourceRaw = lastUsedSourceRaw ?? lastUsedObj?.source;
-  const lastUsedSource: StationAnuStatus['lastUsedSource'] =
-    sourceRaw === 'anu' || sourceRaw === 'lfdr' || sourceRaw === 'local'
-      ? sourceRaw
-      : null;
-  const lastUsedAt = asStringOrNull(pickField(source, 'last_used_at', 'lastUsedAt'))
-    ?? asStringOrNull(lastUsedObj?.at);
+  // «Последний источник» карточки станции — per-station музыкальный shuffle
+  // из config/effective settings (anu-объект станции: last_used_source/last_source).
+  // Верхнеуровневые/общие gateway-поля (например, источник генерации логотипа)
+  // не подставляются вместо него.
+  const effectiveAnu = effective && isObject(effective.anu) ? effective.anu : null;
+  const anuSources = [effectiveAnu, source].filter(
+    (value): value is JsonObject => Boolean(value),
+  );
+  const lastUsedSource = anuSources
+    .flatMap((candidate) => [
+      parseRandomnessSource(pickField(candidate, 'last_used_source', 'last_source')),
+      isObject(candidate.last_used) ? parseRandomnessSource(candidate.last_used.source) : null,
+    ])
+    .find((value): value is RandomnessSource => value !== null) ?? null;
+  const lastUsedAt =
+    anuSources
+      .map((candidate) =>
+        asStringOrNull(pickField(candidate, 'last_used_at')) ??
+        (isObject(candidate.last_used) ? asStringOrNull(candidate.last_used.at) : null),
+      )
+      .find((value): value is string => value !== null) ?? null;
   const state = normalizeAnuState(
     stateRaw,
     effectiveConfigured || (mode === 'own' && ownConfigured),
@@ -2067,7 +2088,7 @@ export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): Station
     overrides,
     effective,
     defaults,
-    anu: normalizeStationAnu(root, merged),
+    anu: normalizeStationAnu(root, merged, effectiveRaw),
     raw: merged,
   };
 }
@@ -2752,6 +2773,36 @@ async function stationConfigUpdate(slug: string, patch: StationConfigPatch): Pro
     return normalizeStationConfig(raw, slug);
   }
   return stationConfigGet(slug);
+}
+
+function hasDefaultPlaylistField(raw: unknown): boolean {
+  if (!isObject(raw)) return false;
+  const source = isObject(raw.settings) ? raw.settings : raw;
+  return Object.prototype.hasOwnProperty.call(source, 'default_playlist_id');
+}
+
+async function stationDefaultPlaylistUpdate(
+  slug: string,
+  defaultPlaylistId: string,
+): Promise<Settings> {
+  const raw = await request<unknown>(stationAdminPath('/default-playlist', slug), {
+    method: 'PUT',
+    body: { default_playlist_id: defaultPlaylistId },
+  });
+  if (hasDefaultPlaylistField(raw)) {
+    return normalizeSettings(raw);
+  }
+  return normalizeSettings(
+    await request<unknown>(stationAdminPath('/settings', slug)),
+  );
+}
+
+async function stationScheduleEnabledUpdate(slug: string, enabled: boolean): Promise<Settings> {
+  const raw = await request<unknown>(stationAdminPath('/schedule-enabled', slug), {
+    method: 'PUT',
+    body: { schedule_enabled: enabled },
+  });
+  return normalizeSettings(raw);
 }
 
 async function stationLogoRandomDraft(): Promise<LogoChoice> {
@@ -3802,6 +3853,8 @@ export const api = {
     config: stationConfigGet,
     trackCount: stationTracksCount,
     updateConfig: stationConfigUpdate,
+    defaultPlaylistUpdate: stationDefaultPlaylistUpdate,
+    scheduleEnabledUpdate: stationScheduleEnabledUpdate,
     logoRandomDraft: stationLogoRandomDraft,
     logoRandom: stationLogoRandom,
     anuCheck: stationAnuCheck,

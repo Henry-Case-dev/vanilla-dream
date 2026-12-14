@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -19,6 +21,7 @@ from app.platform import accounts, db
 
 from app.platform.app import create_platform_app
 from app.platform.config import PlatformSettings
+from app.platform.crypto import derive_station_token, load_platform_secret
 from app.util import Clock
 
 OWNER_USERNAME = "owner"
@@ -60,12 +63,15 @@ class FakeServiceInspector:
         return self.status
 
 
-def make_fake_station_app(expected_token: str = INTERNAL_TOKEN):
+def make_fake_station_app(expected_secret: bytes | None = None):
     app = FastAPI()
     state = SimpleNamespace(
         calls=[],
         effective_calls=[],
         effective_paths=[],
+        effective_headers=[],
+        health_headers=[],
+        health_calls=0,
         effective_status=200,
         effective_restart_required=False,
         public_payload=None,
@@ -73,12 +79,19 @@ def make_fake_station_app(expected_token: str = INTERNAL_TOKEN):
         health_state="off",
         health_desired="stopped",
         health_listeners=0,
+        health_status_code=200,
     )
 
     def _check_token(request: Request):
-        if expected_token is not None:
+        if expected_secret is not None:
             provided = request.headers.get("X-VD-Platform-Token") or ""
-            if provided != expected_token:
+            station_id = request.headers.get("X-VD-Station-Id") or ""
+            expected = (
+                derive_station_token(expected_secret, station_id)
+                if station_id
+                else ""
+            )
+            if not expected or not hmac.compare_digest(provided, expected):
                 return JSONResponse(
                     {"detail": {"code": "forbidden", "message": "bad token"}},
                     status_code=403,
@@ -92,6 +105,7 @@ def make_fake_station_app(expected_token: str = INTERNAL_TOKEN):
         body = await request.json()
         state.effective_calls.append(body)
         state.effective_paths.append(request.url.path)
+        state.effective_headers.append(dict(request.headers))
         if state.effective_status != 200:
             return JSONResponse(
                 {"detail": {"code": "rejected", "message": "bad"}},
@@ -188,9 +202,16 @@ def make_fake_station_app(expected_token: str = INTERNAL_TOKEN):
 
     @app.get("/api/internal/platform/health")
     def platform_health(request: Request):
+        state.health_calls += 1
+        state.health_headers.append(dict(request.headers))
         rejection = _check_token(request)
         if rejection is not None:
             return rejection
+        if state.health_status_code != 200:
+            return JSONResponse(
+                {"detail": {"code": "unavailable", "message": "starting"}},
+                status_code=state.health_status_code,
+            )
         return {
             "ok": True,
             "status": "ok",
@@ -350,7 +371,8 @@ def platform_env(
     clock = FakeClock()
     runner = FakeRunner()
     inspector = FakeServiceInspector()
-    station_app = make_fake_station_app(settings.internal_token)
+    platform_secret = load_platform_secret(settings)
+    station_app = make_fake_station_app(platform_secret)
     icecast_app = make_fake_icecast_app()
     app = create_platform_app(
         settings,
@@ -384,6 +406,7 @@ def platform_env(
             owner_username=OWNER_USERNAME,
             owner_password=OWNER_PASSWORD,
             internal_token=settings.internal_token,
+            platform_secret=platform_secret,
         )
         if bootstrap_owner:
             env.owner_csrf = login(env, OWNER_USERNAME, OWNER_PASSWORD)
@@ -478,3 +501,7 @@ def db_conn(env):
         }
     finally:
         conn.close()
+
+
+def station_token(env, station_id: str) -> str:
+    return derive_station_token(env.platform_secret, station_id)

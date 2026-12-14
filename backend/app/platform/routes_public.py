@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request
@@ -18,6 +19,10 @@ from .urls import request_base
 router = APIRouter(tags=["public"])
 
 PUBLIC_PROXY_PREFIXES = ("now-playing", "history", "events", "cover/", "playlist-cover/")
+_SAFE_PUBLIC_ID = r"[A-Za-z0-9_-]+"
+_PUBLIC_PROXY_RE = re.compile(
+    rf"^(?:now-playing|history|events|(?:cover|playlist-cover)/{_SAFE_PUBLIC_ID})$"
+)
 
 
 def _station_still_public(settings, station_id: str) -> bool:
@@ -73,15 +78,31 @@ async def public_station(
     )
 
 
-def _public_proxy_path(rest: str) -> str | None:
-    normalized = rest.strip("/")
-    if normalized in ("now-playing", "history", "events"):
-        return normalized
-    if normalized.startswith("cover/") and len(normalized) > len("cover/"):
-        return normalized
-    if normalized.startswith("playlist-cover/") and len(normalized) > len("playlist-cover/"):
-        return normalized
-    return None
+def _raw_path_is_safe(request: Request) -> bool:
+    raw_path = request.scope.get("raw_path")
+    if not isinstance(raw_path, (bytes, bytearray)) or not raw_path:
+        return False
+    try:
+        text = bytes(raw_path).decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    if "?" in text or "#" in text:
+        return False
+    if any(token in text for token in ("%", "\\", "\x00")):
+        return False
+    segments = text.split("/")
+    # Leading slash produces one empty segment; no empty/dot segments after it.
+    return all(segment not in ("", ".", "..") for segment in segments[1:])
+
+
+def _public_proxy_path(rest: str, request: Request | None = None) -> str | None:
+    if not isinstance(rest, str) or not rest:
+        return None
+    if request is not None and not _raw_path_is_safe(request):
+        return None
+    if not _PUBLIC_PROXY_RE.fullmatch(rest):
+        return None
+    return rest
 
 
 @router.api_route(
@@ -94,7 +115,7 @@ async def public_station_proxy(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = require_station_by_slug(conn, slug)
-    upstream_rest = _public_proxy_path(rest)
+    upstream_rest = _public_proxy_path(rest, request)
     if upstream_rest is None:
         raise ApiError(404, "not_found", "Не найдено.")
     settings = request.app.state.settings

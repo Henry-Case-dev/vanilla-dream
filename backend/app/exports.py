@@ -376,6 +376,7 @@ def single_download(
         floor_bytes=int(settings.min_free_bytes or 0),
         code="not_enough_space",
         message="Недостаточно свободного места для подготовки файла с тегами.",
+        settings=settings,
     )
     try:
         space.ensure(incoming)
@@ -821,6 +822,7 @@ def _job_reservation(
                 code="export_not_enough_space",
                 message="Недостаточно свободного места для подготовки архива. "
                 "Освободите место и попробуйте снова.",
+                settings=settings,
             )
             _JOB_RESERVATIONS[job_id] = space
     space.ensure(needed)

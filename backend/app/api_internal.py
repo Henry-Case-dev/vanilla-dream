@@ -203,6 +203,14 @@ def _require_platform_service(request: Request) -> None:
     host = request.client.host if request.client else ""
     if host not in LOCAL_HOSTS:
         raise ApiError(404, "not_found", "Не найдено.")
+    configured_station = str(getattr(settings, "station_id", "") or "")
+    header_station = request.headers.get("X-VD-Station-Id") or ""
+    if configured_station and header_station and header_station != configured_station:
+        raise ApiError(
+            403,
+            "forbidden",
+            "Служебный токен платформы не соответствует станции.",
+        )
 
 
 def _platform_payload(body: dict) -> dict:
@@ -313,25 +321,70 @@ def _parse_effective_metadata(payload: dict) -> dict[str, str]:
     return values
 
 
-def _parse_effective_anu(
-    payload: dict, station_id: str = ""
-) -> tuple[bool, str | None, str | None, str | None, str | None]:
-    """Parse optional effective ANU config without trusting any secret echo.
+def _platform_anu_marker(
+    *,
+    mode: str | None,
+    raw_key: str | None,
+    status_enabled: bool | None,
+    has_own_key: bool,
+    nested_digest: str,
+    revision,
+    station_id: str,
+    flat_key_supplied: bool,
+) -> str:
+    """Return a non-secret local marker for the platform-selected ANU config.
 
-    Accepts an explicit effective key (``key``/``api_key``) or the platform
-    status shape (``configured``/``has_key``/``mode`` without a secret). In the
-    status-only shape a non-secret synthetic identity is used for the station's
-    local buffer generation; the gateway's shared QRNG service resolves the
-    real key by station identity. A mode without any key/status never leaves a
-    stale own key active.
+    The platform gateway owns the real ANU keys and chooses the effective key
+    for this station from the verified per-station token. The station only needs
+    an opaque, non-reversible identity to drive buffer generations, so no raw
+    gateway key is stored in the station DB or sent back to the platform.
     """
+
+    own_mode = bool(mode in ("own", "station", "custom") or has_own_key)
+    if raw_key is not None:
+        if raw_key == "":
+            return ""
+        digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+        if own_mode:
+            prefix = "platform-own"
+        elif mode in ("inherit", "global", "shared"):
+            prefix = "platform-shared"
+        elif mode is None and not flat_key_supplied:
+            prefix = "platform-own"
+        else:
+            prefix = "platform-shared"
+        return f"{prefix}:{digest}"
+    if status_enabled is False:
+        return ""
+    if status_enabled is True:
+        prefix = "platform-own" if own_mode else "platform-shared"
+        parts: list[str] = []
+        if nested_digest:
+            parts.append(nested_digest)
+        elif own_mode and revision not in (None, ""):
+            parts.append(f"rev-{revision}")
+        if not parts:
+            parts.append(station_id or "status")
+        return prefix + ":" + ":".join(parts)
+    if mode is not None:
+        # A mode without key/status must not leave a stale key active.
+        return ""
+    return ""
+
+
+def _parse_effective_anu(
+    payload: dict,
+) -> tuple[bool, str | None, str | None, str | None]:
+    """Parse optional effective ANU config into a non-secret marker only."""
 
     present = False
     mode: str | None = None
-    key: str | None = None
     api_url: str | None = None
+    raw_key: str | None = None
     status_enabled: bool | None = None
     nested_digest = ""
+    has_own_key = False
+    flat_key_supplied = False
 
     flat_mode = payload.get("anu_mode") if "anu_mode" in payload else None
     flat_key_field = (
@@ -354,18 +407,20 @@ def _parse_effective_anu(
     if flat_mode is not None:
         mode = str(flat_mode).strip().lower() or "none"
     if flat_key_field is not None:
-        key = str(payload[flat_key_field] or "").strip()
+        raw_key = str(payload[flat_key_field] or "").strip()
+        flat_key_supplied = True
     if nested_present:
         nested = payload["anu"] if "anu" in payload else payload["anu_config"]
         if nested is None:
             mode = mode or "none"
-            if key is None:
-                key = ""
+            if raw_key is None:
+                raw_key = ""
         elif isinstance(nested, dict):
             if nested.get("mode") is not None:
                 mode = str(nested["mode"]).strip().lower() or "none"
             if nested.get("key_digest") is not None:
                 nested_digest = str(nested.get("key_digest") or "")
+            has_own_key = bool(nested.get("has_own_key"))
             key_field = next(
                 (
                     field
@@ -375,31 +430,17 @@ def _parse_effective_anu(
                 None,
             )
             if key_field is not None:
-                key = str(nested[key_field] or "").strip()
+                raw_key = str(nested[key_field] or "").strip()
             else:
                 if "configured" in nested:
                     status_enabled = bool(nested.get("configured"))
                 elif "has_key" in nested:
                     status_enabled = bool(nested.get("has_key"))
-                if status_enabled is False:
-                    key = ""
-                elif status_enabled is True:
-                    owner = str(payload.get("station_id") or station_id or "")
-                    if key is None:
-                        key = (
-                            f"__platform__:{owner}:{mode or 'inherit'}:"
-                            f"{bool(nested.get('has_own_key'))}:"
-                            f"{payload.get('revision', '')}:{nested_digest}"
-                        )
-                elif mode is not None and key is None:
-                    key = ""
             if nested.get("api_url"):
                 api_url = str(nested["api_url"]).strip()
         else:
             raise ApiError(422, "invalid_anu", "Некорректная конфигурация ANU.")
 
-    if present and key is None and mode is not None:
-        key = ""
     if mode is not None:
         allowed = {
             "inherit",
@@ -413,11 +454,25 @@ def _parse_effective_anu(
         }
         if mode not in allowed:
             raise ApiError(422, "invalid_anu_mode", "Недопустимый режим ANU.")
-    if key is not None and len(key) > 512:
+    if raw_key is not None and len(raw_key) > 512:
         raise ApiError(422, "invalid_anu_key", "Ключ ANU слишком длинный.")
     if api_url is not None and not re.match(r"^https?://[^\s]+$", api_url):
         raise ApiError(422, "invalid_anu_url", "Некорректный адрес ANU.")
-    return present, mode, key, api_url, status_enabled
+    marker = (
+        _platform_anu_marker(
+            mode=mode,
+            raw_key=raw_key,
+            status_enabled=status_enabled,
+            has_own_key=has_own_key,
+            nested_digest=nested_digest,
+            revision=payload.get("revision"),
+            station_id=str(payload.get("station_id") or ""),
+            flat_key_supplied=flat_key_supplied,
+        )
+        if present
+        else ""
+    )
+    return present, mode, marker, api_url
 
 
 async def _read_json_object(request: Request) -> dict:
@@ -448,14 +503,24 @@ async def platform_effective_settings(
     body = await _read_json_object(request)
     payload = _platform_payload(body)
     state = request.app.state
+    configured_station_id = str(getattr(state.settings, "station_id", "") or "")
+    payload_station_id = payload.get("station_id")
+    if (
+        configured_station_id
+        and payload_station_id not in (None, "")
+        and str(payload_station_id) != configured_station_id
+    ):
+        raise ApiError(
+            403,
+            "forbidden",
+            "Служебный токен платформы не соответствует станции.",
+        )
     bitrate = _parse_effective_bitrate(payload)
     timezone_name = _parse_effective_timezone(payload)
     transition = _parse_effective_transition(payload)
     metadata = _parse_effective_metadata(payload)
     slug_update = _parse_effective_slug(payload)
-    anu_present, anu_mode, anu_key, anu_url, _anu_status = _parse_effective_anu(
-        payload, str(getattr(state.settings, "station_id", "") or "")
-    )
+    anu_present, anu_mode, anu_key, anu_url = _parse_effective_anu(payload)
     settings = state.settings
     replace_preview: dict = {}
     if slug_update is not None and slug_update != settings.station_slug:
@@ -561,7 +626,7 @@ async def platform_effective_settings(
     old_settings = state.settings
     new_key: str | None = None
     if anu_present:
-        new_key = old_settings.anu_api_key if anu_key is None else anu_key
+        new_key = anu_key or ""
         old_mode = previous.get("_platform_effective_anu_mode", "")
         effective_mode = anu_mode if anu_mode is not None else old_mode
         if (
@@ -572,6 +637,8 @@ async def platform_effective_settings(
             changed.append("anu")
         updates["_platform_effective_anu_applied"] = "1"
         updates["_platform_effective_anu_mode"] = effective_mode or ""
+        # Only the opaque marker/digest is persisted; raw gateway ANU keys are
+        # never stored in the station database.
         updates["_platform_effective_anu_key"] = new_key
 
     with state.settings_lock:

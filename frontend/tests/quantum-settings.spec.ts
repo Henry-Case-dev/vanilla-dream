@@ -113,7 +113,7 @@ test('inherit not configured: own-key draft, show/hide, single check+save and no
     configured: 0,
     secret: 'saved-secret-must-not-render',
     state: 'not_configured',
-    last_source: 'lfdr',
+    station_last_source: 'lfdr',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
     delay_ms: 350,
@@ -242,7 +242,7 @@ test('config load failure ends in a terminal error and both retry paths refetch'
     configured: 1,
     secret: 'anu-global-key',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });
@@ -304,7 +304,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
     delay_ms: 350,
@@ -537,7 +537,7 @@ test('a cached check result is shown honestly, not as a fresh ANU request', asyn
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     quota: 'none',
     check_cached: 1,
   });
@@ -596,31 +596,31 @@ test('status labels and the last completed source match the server facts', async
     configured: boolean;
   }> = [
     {
-      params: { configured: 1, state: 'unknown', last_source: 'null' },
+      params: { configured: 1, state: 'unknown', station_last_source: 'null' },
       label: 'Не проверено',
       source: '—',
       configured: true,
     },
     {
-      params: { configured: 1, state: 'auth_error', last_source: 'local' },
+      params: { configured: 1, state: 'auth_error', station_last_source: 'local' },
       label: 'Недоступен',
       source: 'SystemRandom',
       configured: true,
     },
     {
-      params: { configured: 1, state: 'rate_limited', last_source: 'lfdr' },
+      params: { configured: 1, state: 'rate_limited', station_last_source: 'lfdr' },
       label: 'Недоступен',
       source: 'LfDR',
       configured: true,
     },
     {
-      params: { configured: 1, state: 'connected', last_source: 'anu' },
+      params: { configured: 1, state: 'connected', station_last_source: 'anu' },
       label: 'Подключён',
       source: 'ANU',
       configured: true,
     },
     {
-      params: { configured: 0, state: 'not_configured', last_source: 'null' },
+      params: { configured: 0, state: 'not_configured', station_last_source: 'null' },
       label: 'Не подключён',
       source: '—',
       configured: false,
@@ -656,7 +656,7 @@ test('status labels and the last completed source match the server facts', async
     configured: 1,
     secret: 'global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     quota: 'none',
   });
   const card = await openSettings(page);
@@ -674,7 +674,7 @@ test('saving station settings neither sends nor resets the ANU draft', async ({ 
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });
@@ -745,7 +745,7 @@ test('keyboard: Escape clears the draft, Enter connects and replaces, Tab reache
   await setRandomness(request, {
     configured: 0,
     state: 'not_configured',
-    last_source: 'lfdr',
+    station_last_source: 'lfdr',
     quota: 'none',
   });
   const requests = captureStationRequests(page);
@@ -797,7 +797,7 @@ test('background status refresh keeps the draft, focus and the open confirmation
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     quota: 'none',
   });
   const consoleErrors: string[] = [];
@@ -809,6 +809,8 @@ test('background status refresh keeps the draft, focus and the open confirmation
   await card.getByRole('button', { name: 'Заменить ключ', exact: true }).click();
   const key = card.getByLabel('API-ключ', { exact: true });
   await key.fill('bad-key');
+  await card.getByRole('button', { name: 'Показать API-ключ' }).click();
+  await expect(key).toHaveAttribute('type', 'text');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
   await expect(key).toHaveValue('bad-key');
@@ -822,6 +824,23 @@ test('background status refresh keeps the draft, focus and the open confirmation
     return [input.selectionStart, input.selectionEnd];
   });
 
+  // Пока пользователь редактирует черновик, серверный статус ключа меняется
+  // (другой администратор/проверка) — фоновый GET принесёт новый anu.state,
+  // но не должен сбросить editing, reveal, черновик и локальную ошибку.
+  const currentConfig = (await (
+    await page.request.get(`${BASE}${CONFIG}`, { headers: COOKIE })
+  ).json()) as { revision: number };
+  const externalUpdate = await page.request.put(`${BASE}${CONFIG}`, {
+    headers: COOKIE,
+    data: { anu_mode: 'own', anu_key: 'bad-key', revision: currentConfig.revision },
+  });
+  expect(externalUpdate.ok()).toBe(true);
+  const externalCheck = await page.request.post(`${BASE}${STATION}/anu/check`, {
+    headers: COOKIE,
+    data: { api_key: '' },
+  });
+  expect(externalCheck.ok()).toBe(true);
+
   // Ровно один фоновый опрос конфигурации станции.
   await page.waitForResponse(
     (response) =>
@@ -832,8 +851,9 @@ test('background status refresh keeps the draft, focus and the open confirmation
 
   await expect(key).toBeFocused();
   await expect(key).toHaveValue('bad-key');
+  await expect(key).toHaveAttribute('type', 'text');
   await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
   await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
   const selectionAfter = await key.evaluate((element) => {
     const input = element as HTMLInputElement;
@@ -859,7 +879,7 @@ test('background status refresh keeps the draft, focus and the open confirmation
     { timeout: 25_000 },
   );
   await expect(dialog).toBeVisible();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
   expect((await stationConfig(page)).anu.mode).toBe('own');
   expect(consoleErrors).toEqual([]);
@@ -875,8 +895,9 @@ test('the last-source line reflects a completed shuffle, not a key check, and re
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'lfdr',
-    last_used_at: '2026-11-30T09:45:00Z',
+    last_source: 'local',
+    station_last_source: 'lfdr',
+    station_last_at: '2026-11-30T09:45:00Z',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });
@@ -889,10 +910,82 @@ test('the last-source line reflects a completed shuffle, not a key check, and re
   await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: LfDR');
 
   // Следующее завершённое перемешивание обслужил ANU — карточка обновится сама.
-  await setRandomness(request, { last_source: 'anu', last_used_at: '2026-11-30T09:50:00Z' });
+  await setRandomness(request, { station_last_source: 'anu', station_last_at: '2026-11-30T09:50:00Z' });
   await expect
     .poll(async () => card.locator('.quantum-foot__source').textContent(), { timeout: 25_000 })
     .toBe('Последний источник: ANU');
+});
+
+test('station last source is per-station shuffle, independent of gateway/logo source', async ({
+  page,
+  request,
+}) => {
+  await page.request.get(`${BASE}/api/mock/reset`);
+  await configureStationOwn(page, 'anu-saved-key');
+  await setRandomness(request, {
+    configured: 1,
+    secret: 'anu-global-secret',
+    state: 'connected',
+    last_source: 'local',
+    station_last_source: 'anu',
+    quota: 'none',
+  });
+  const card = await openSettings(page);
+  await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: ANU');
+
+  // Глобальный gateway-источник (например, после генерации логотипа) не
+  // подменяет per-station последний shuffle этой станции.
+  await setRandomness(request, { last_source: 'lfdr' });
+  await card.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: ANU');
+
+  // Обновление per-station shuffle источника отражается в карточке.
+  await setRandomness(request, { station_last_source: 'lfdr' });
+  await card.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: LfDR');
+
+  // Если per-station источника ещё нет, нельзя подставлять общий ANU.
+  await setRandomness(request, { last_source: 'anu', station_last_source: 'null' });
+  await card.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: —');
+});
+
+test('platform ANU keeps draft, reveal and local error when status refreshes', async ({
+  page,
+  request,
+}) => {
+  await page.request.get(`${BASE}/api/mock/reset`);
+  await setRandomness(request, {
+    configured: 0,
+    state: 'not_configured',
+    quota: 'none',
+  });
+  await page.goto('/admin/platform');
+  const card = page.locator('.settings-panel.quantum-card').filter({
+    has: page.getByRole('heading', { name: 'Квантовое перемешивание' }),
+  });
+  await expect(card).toBeVisible();
+  const key = card.getByLabel('API-ключ', { exact: true });
+  await key.fill('bad-key');
+  await card.getByRole('button', { name: 'Показать API-ключ' }).click();
+  await expect(key).toHaveAttribute('type', 'text');
+  await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
+  await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
+  await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
+
+  // Обновление страницы платформы перезапрашивает статус ANU; черновик,
+  // reveal и локальная ошибка обязаны сохраниться.
+  await page.locator('.page-header').getByRole('button', { name: 'Обновить', exact: true }).click();
+  await expect(key).toHaveValue('bad-key');
+  await expect(key).toHaveAttribute('type', 'text');
+  await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
+  await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
+
+  // Явное обновление самой карточки во время редактирования тоже не сбрасывает черновик.
+  await card.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await expect(key).toHaveValue('bad-key');
+  await expect(key).toHaveAttribute('type', 'text');
+  await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
 });
 
 test('a stale status response cannot overwrite a completed switch to shared key', async ({
@@ -905,7 +998,7 @@ test('a stale status response cannot overwrite a completed switch to shared key'
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });
@@ -957,7 +1050,7 @@ test('settings card fits desktop and mobile without horizontal overflow and no c
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });
@@ -1032,7 +1125,7 @@ test('settings card fits desktop and mobile without horizontal overflow and no c
   await setRandomness(request, {
     configured: 1,
     state: 'error',
-    last_source: 'local',
+    station_last_source: 'local',
     quota: 'none',
   });
   await page.goto('/admin/stations/vanilla-dream/settings');
@@ -1053,7 +1146,7 @@ test('not-configured state screenshots at three viewports', async ({ page, reque
   await setRandomness(request, {
     configured: 0,
     state: 'not_configured',
-    last_source: 'null',
+    station_last_source: 'null',
     quota: 'none',
   });
   for (const viewport of [
@@ -1081,7 +1174,7 @@ test('visual states: loading, connected, replace mode and check error on desktop
     configured: 1,
     secret: 'anu-global-secret',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     checked_at: '2026-11-30T09:40:00Z',
     quota: 'none',
   });

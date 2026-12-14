@@ -316,6 +316,28 @@ def get_global_anu(
     return {"status": status, **status}
 
 
+async def _push_global_anu_to_inheriting(request: Request, conn) -> tuple[list, list]:
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE deleting = 0 AND anu_mode <> 'own' "
+        "ORDER BY order_index ASC, created_at ASC, id ASC"
+    ).fetchall()
+    results = []
+    for row in rows:
+        payload = runtime_effective_payload(
+            conn, request.app.state.settings, row, request.app.state.qrng
+        )
+        result = await proxy.push_effective_settings(request.app, row, payload)
+        results.append(
+            {
+                "station_id": row["id"],
+                "slug": row["slug"],
+                "name": row["name"],
+                **result,
+            }
+        )
+    return rows, results
+
+
 @router.put("/api/platform/anu")
 async def put_global_anu(
     request: Request,
@@ -359,12 +381,25 @@ async def put_global_anu(
             None,
             {"configured": True},
         )
+    affected_rows, apply_results = await _push_global_anu_to_inheriting(
+        request, conn
+    )
     status = qrng.status(None, conn)
-    return {"ok": True, "status": status, **status}
+    return {
+        "ok": True,
+        "status": status,
+        **status,
+        "affected_stations": [
+            {"id": row["id"], "slug": row["slug"], "name": row["name"]}
+            for row in affected_rows
+        ],
+        "affected_count": len(affected_rows),
+        "apply_results": apply_results,
+    }
 
 
 @router.delete("/api/platform/anu")
-def delete_global_anu(
+async def delete_global_anu(
     request: Request,
     session: dict = Depends(require_owner),
     conn: sqlite3.Connection = Depends(get_conn),
@@ -381,8 +416,21 @@ def delete_global_anu(
             None,
             {},
         )
+    affected_rows, apply_results = await _push_global_anu_to_inheriting(
+        request, conn
+    )
     status = qrng.status(None, conn)
-    return {"ok": True, "status": status, **status}
+    return {
+        "ok": True,
+        "status": status,
+        **status,
+        "affected_stations": [
+            {"id": row["id"], "slug": row["slug"], "name": row["name"]}
+            for row in affected_rows
+        ],
+        "affected_count": len(affected_rows),
+        "apply_results": apply_results,
+    }
 
 
 @router.post("/api/platform/anu/check")

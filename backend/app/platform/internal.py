@@ -3,14 +3,33 @@
 Canonical QRNG bytes endpoint (documented in ``platform/README.md``):
 
     POST /internal/platform/qrng/bytes
-    Header: X-VD-Platform-Token: <VD_PLATFORM_INTERNAL_TOKEN>
+    Header: X-VD-Platform-Token: <per-station derived token>
+    Header: X-VD-Station-Id: st_...   (optional hint; token always verified)
     Body: {"station_id": "st_...", "length": 64}
-    Response: {"ok": true, "source": "anu|lfdr|system", "length": 64,
+    Response: {"ok": true, "source": "anu|lfdr|local", "length": 64,
                "encoding": "base64", "bytes": "..."}
 
-Aliases: ``/api/internal/platform/qrng/bytes`` (same handler) and GET with
-``?length=&station_id=&raw=1``. With ``Accept: application/octet-stream`` or
-``raw=1`` the response body is raw bytes.
+The token is ``HMAC-SHA256(platform.secret[:32], station_id)`` hex (same
+formula as deploy/station_provision.py); the shared platform token is never
+accepted. The station identity is taken from the
+verified token/header; a body/header station_id that does not match the token
+is rejected with 403. Aliases: ``/api/internal/platform/qrng/bytes`` and
+``/api/internal/platform/qrng`` plus GET with ``?length=&station_id=&raw=1``.
+
+Shared disk ledger endpoints:
+
+    POST /internal/platform/disk/reserve
+    POST /internal/platform/disk/release
+    Header: X-VD-Platform-Token: <per-station derived token>
+    Header: X-VD-Station-Id: st_...   (optional; must match body)
+    Body: {"station_id": "st_...", "bytes": 12345}
+    Response: {"ok": true, "reserved_bytes": 12345, "available_bytes": ...}
+
+Both endpoints authenticate with the same per-station token; body
+``station_id`` must match the verified station. ``bytes=0`` checks current
+availability without changing the claim. Insufficient space returns HTTP 507
+with detail code ``insufficient_space``. Aliases:
+``/api/internal/platform/disk/{reserve,release}``.
 """
 
 from __future__ import annotations
@@ -25,21 +44,56 @@ from fastapi.responses import JSONResponse, Response
 from app.util import ApiError
 
 from . import db
+from .crypto import derive_station_token, load_platform_secret
 from .registry import get_station_by_id
 from .security import get_conn
 
 router = APIRouter(tags=["internal-platform"])
 
 
-def _require_service_token(request: Request) -> None:
-    expected = str(getattr(request.app.state.settings, "internal_token", "") or "")
+def _authenticate_station(
+    request: Request,
+    conn: sqlite3.Connection,
+    claimed_station_id: str | None = None,
+):
+    """Return the station row authenticated by its per-station HMAC token."""
+
+    settings = request.app.state.settings
+    secret = load_platform_secret(settings)
     provided = (
         request.headers.get("X-VD-Platform-Token")
         or request.headers.get("X-Internal-Token")
         or ""
     )
-    if not expected or not provided or not hmac.compare_digest(provided, expected):
+    if not secret or not provided:
         raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    claimed = str(claimed_station_id or "").strip()
+    if claimed:
+        row = get_station_by_id(conn, claimed)
+        if row is None:
+            raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+        expected = derive_station_token(secret, row["id"])
+        if not expected or not hmac.compare_digest(provided, expected):
+            raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+        return row
+    matches = []
+    for row in conn.execute(
+        "SELECT * FROM stations WHERE deleting = 0"
+    ).fetchall():
+        expected = derive_station_token(secret, row["id"])
+        if expected and hmac.compare_digest(provided, expected):
+            matches.append(row)
+    if len(matches) != 1:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    return matches[0]
+
+
+def _resolve_claimed_station(request: Request, body_station_id=None) -> str:
+    header_id = str(request.headers.get("X-VD-Station-Id") or "").strip()
+    body_id = str(body_station_id or "").strip()
+    if header_id and body_id and header_id != body_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    return header_id or body_id
 
 
 async def _read_json_optional(request: Request) -> dict:
@@ -61,16 +115,10 @@ def _serve_bytes(
     request: Request,
     conn: sqlite3.Connection,
     *,
-    station_id: str | None,
+    station_row,
     length,
     raw: bool,
 ):
-    _require_service_token(request)
-    station_row = None
-    if station_id:
-        station_row = get_station_by_id(conn, str(station_id))
-        if station_row is None:
-            raise ApiError(404, "station_not_found", "Станция не найдена.")
     if length is None:
         raise ApiError(
             422,
@@ -93,7 +141,7 @@ def _serve_bytes(
     return JSONResponse(
         {
             "ok": True,
-            "station_id": station_row["id"] if station_row is not None else None,
+            "station_id": station_row["id"],
             "source": result["source"],
             "source_label": result["source_label"],
             "length": len(data),
@@ -105,15 +153,12 @@ def _serve_bytes(
 
 async def _serve_internal_post(request: Request, conn: sqlite3.Connection):
     body = await _read_json_optional(request)
-    station_id = (
-        body.get("station_id")
-        or request.headers.get("X-VD-Station-Id")
-        or request.headers.get("X-Station-Id")
-    )
+    claimed = _resolve_claimed_station(request, body.get("station_id"))
+    station_row = _authenticate_station(request, conn, claimed)
     return _serve_bytes(
         request,
         conn,
-        station_id=station_id,
+        station_row=station_row,
         length=body.get("length", body.get("bytes")),
         raw=bool(body.get("raw"))
         or str(body.get("encoding") or "").lower() == "raw",
@@ -160,10 +205,121 @@ def qrng_bytes_internal_get(
     raw: str | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
+    claimed = _resolve_claimed_station(request, station_id)
+    station_row = _authenticate_station(request, conn, claimed)
     return _serve_bytes(
         request,
         conn,
-        station_id=station_id,
+        station_row=station_row,
         length=length,
         raw=raw in ("1", "true", "yes"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Shared disk reservation ledger
+# ---------------------------------------------------------------------------
+
+
+def _validate_disk_bytes(body: dict) -> int:
+    value = body.get("bytes")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ApiError(
+            422,
+            "invalid_bytes",
+            "Поле bytes должно быть неотрицательным целым числом.",
+            {"bytes": "Некорректное значение."},
+        )
+    return value
+
+
+async def _disk_request(
+    request: Request, conn: sqlite3.Connection
+) -> tuple[str, int]:
+    body = await _read_json_optional(request)
+    raw_station_id = body.get("station_id")
+    if not isinstance(raw_station_id, str) or not raw_station_id.strip():
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_id = raw_station_id.strip()
+    claimed = _resolve_claimed_station(request, station_id)
+    station_row = _authenticate_station(request, conn, claimed)
+    if station_row["id"] != station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    return station_row["id"], _validate_disk_bytes(body)
+
+
+def _disk_error_result(result: dict) -> dict:
+    extra = {
+        key: result[key]
+        for key in (
+            "requested_bytes",
+            "reserved_bytes",
+            "total_reserved_bytes",
+            "available_bytes",
+            "free_bytes",
+            "total_bytes",
+            "floor_bytes",
+        )
+        if key in result
+    }
+    return extra
+
+
+async def _serve_disk_reserve(request: Request, conn: sqlite3.Connection):
+    station_id, amount = await _disk_request(request, conn)
+    ledger = request.app.state.disk_ledger
+    try:
+        result = ledger.reserve(request.app.state.settings, station_id, amount)
+    except OSError:
+        raise ApiError(
+            507,
+            "disk_reserve_failed",
+            "Не удалось проверить свободное место на диске.",
+        ) from None
+    if not result.get("ok"):
+        raise ApiError(
+            507,
+            result.get("code") or "insufficient_space",
+            "Недостаточно свободного места на диске.",
+            extra=_disk_error_result(result),
+        )
+    return JSONResponse(result)
+
+
+async def _serve_disk_release(request: Request, conn: sqlite3.Connection):
+    station_id, amount = await _disk_request(request, conn)
+    ledger = request.app.state.disk_ledger
+    result = ledger.release(request.app.state.settings, station_id, amount)
+    return JSONResponse(result)
+
+
+@router.post("/internal/platform/disk/reserve")
+async def disk_reserve_internal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reserve(request, conn)
+
+
+@router.post("/api/internal/platform/disk/reserve")
+async def disk_reserve_internal_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reserve(request, conn)
+
+
+@router.post("/internal/platform/disk/release")
+async def disk_release_internal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_release(request, conn)
+
+
+@router.post("/api/internal/platform/disk/release")
+async def disk_release_internal_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_release(request, conn)

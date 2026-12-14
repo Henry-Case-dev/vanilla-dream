@@ -103,11 +103,58 @@ def slug_taken(conn, slug: str, *, exclude_station_id: str | None = None) -> boo
     return row is not None
 
 
+def slug_history_exists(conn, slug: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM slug_history WHERE slug = ?", (slug,)
+    ).fetchone()
+    return row is not None
+
+
+def record_slug_history(
+    conn,
+    slug: str,
+    station_id: str,
+    stamp: str,
+    *,
+    release: bool = False,
+) -> None:
+    """Remember every slug ever assigned so auto-generation never reuses it."""
+
+    if not slug:
+        return
+    if release:
+        cur = conn.execute(
+            "UPDATE slug_history SET released_at = COALESCE(released_at, ?), last_used_at = ? "
+            "WHERE slug = ? AND station_id = ?",
+            (stamp, stamp, slug, station_id),
+        )
+        if int(cur.rowcount or 0) == 0:
+            conn.execute(
+                "INSERT INTO slug_history(slug, station_id, first_used_at, last_used_at, released_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(slug) DO UPDATE SET released_at = COALESCE(released_at, excluded.released_at), "
+                "last_used_at = excluded.last_used_at",
+                (slug, station_id, stamp, stamp, stamp),
+            )
+        return
+    conn.execute(
+        "INSERT INTO slug_history(slug, station_id, first_used_at, last_used_at, released_at) "
+        "VALUES(?, ?, ?, ?, NULL) "
+        "ON CONFLICT(slug) DO UPDATE SET station_id = excluded.station_id, "
+        "last_used_at = excluded.last_used_at, released_at = NULL",
+        (slug, station_id, stamp, stamp),
+    )
+
+
 def make_unique_slug(conn, name: str) -> str:
     base = slugify_name(name)
     candidate = base
     index = 2
-    while candidate in RESERVED_SLUGS or slug_taken(conn, candidate):
+    while (
+        candidate in RESERVED_SLUGS
+        or slug_taken(conn, candidate)
+        or slug_history_exists(conn, candidate)
+    ):
         suffix = f"-{index}"
         candidate = (base[: SLUG_MAX_LENGTH - len(suffix)] + suffix).strip("-")
         index += 1
@@ -279,6 +326,8 @@ def effective_settings(conn, settings, row, qrng) -> dict:
         "last_check_at": anu_status.get("last_check_at"),
         "last_error": anu_status.get("last_error"),
         "key_masked": anu_status.get("key_masked"),
+        "key_digest": anu_status.get("key_digest"),
+        "generation": anu_status.get("generation"),
         "quota": anu_status.get("quota"),
         "sources": anu_status.get("sources"),
         "last_used": anu_status.get("last_used"),
@@ -739,7 +788,8 @@ def create_station(
     *,
     idempotency_key: str | None = None,
     runner=None,
-) -> tuple[int, dict]:
+    include_created: bool = False,
+) -> tuple:
     if not isinstance(body, dict):
         raise ApiError(422, "invalid_body", "Некорректный запрос.")
     is_owner = account.get("role") == "owner"
@@ -760,7 +810,7 @@ def create_station(
                 conn, "station_create", idem_key, account["id"], request_hash, lookup_now
             )
         if existing is not None:
-            return existing
+            return (*existing, False) if include_created else existing
 
     name = _validate_name(body, required=True)
     description = _validate_text(body, "description", 300)
@@ -810,7 +860,7 @@ def create_station(
                     conn, "station_create", idem_key, account["id"], request_hash, now
                 )
                 if existing is not None:
-                    return existing
+                    return (*existing, False) if include_created else existing
             slug = requested_slug
             if slug is None:
                 slug = make_unique_slug(conn, name or "station")
@@ -871,6 +921,7 @@ def create_station(
                 "VALUES(?, ?, ?)",
                 (account["id"], station_id, now_text),
             )
+            record_slug_history(conn, slug, station_id, now_text)
             row = conn.execute("SELECT * FROM stations WHERE id = ?", (station_id,)).fetchone()
             if callable(provision_helper):
                 used_provision_helper = True
@@ -907,7 +958,7 @@ def create_station(
                     payload,
                     now,
                 )
-            result = (201, payload)
+            result = (201, payload, True) if include_created else (201, payload)
         return result
     except BaseException as exc:
         if used_provision_helper:
@@ -926,6 +977,60 @@ def create_station(
                 "Не удалось подготовить каталоги станции. Изменения отменены.",
             ) from exc
         raise
+
+
+def rollback_created_station(
+    conn,
+    settings,
+    clock: Clock,
+    runner,
+    station_id: str,
+    *,
+    idempotency_key: str | None = None,
+    account_id: str | None = None,
+) -> None:
+    """Rollback a station that failed post-provision start/health validation."""
+
+    from .runtime import make_runner, run_lifecycle
+
+    effective_runner = make_runner(settings, runner) if runner is not None else None
+    if effective_runner is not None:
+        try:
+            run_lifecycle(effective_runner, station_id, "stop_backend")
+        except Exception:  # noqa: BLE001 - best effort cleanup
+            pass
+        deprovision = getattr(effective_runner, "deprovision", None)
+        if callable(deprovision):
+            try:
+                deprovision(station_id)
+            except Exception:  # noqa: BLE001
+                pass
+    directory = station_dir(settings, station_id)
+    try:
+        if directory.exists():
+            shutil.rmtree(directory, ignore_errors=True)
+    except OSError:
+        pass
+    now_text = now_iso(clock)
+    with db.transaction(conn):
+        conn.execute("DELETE FROM slug_history WHERE station_id = ?", (station_id,))
+        conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
+        conn.execute("DELETE FROM station_anu_state WHERE station_id = ?", (station_id,))
+        conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
+        if idempotency_key and account_id:
+            conn.execute(
+                "DELETE FROM idempotency_keys WHERE scope = 'station_create' "
+                "AND idempotency_key = ? AND account_id = ?",
+                (idempotency_key, account_id),
+            )
+        db.log_audit(
+            conn,
+            now_text,
+            account_id,
+            "station.create.rollback",
+            station_id,
+            {},
+        )
 
 
 def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datetime) -> dict:
@@ -1176,6 +1281,9 @@ def update_station_config(
                     "Этот адрес станции уже занят.",
                     {"slug": "Адрес уже используется."},
                 )
+        old_own_key = ""
+        if "anu_key_encrypted" in values or "anu_mode" in values:
+            old_own_key = qrng.decrypt_key(station_row["anu_key_encrypted"])
         assignments = ", ".join(f"{key} = ?" for key in values)
         params = list(values.values())
         conn.execute(
@@ -1183,6 +1291,11 @@ def update_station_config(
             "WHERE id = ?",
             (*params, now_text, station_row["id"]),
         )
+        if new_slug is not None:
+            record_slug_history(
+                conn, station_row["slug"], station_row["id"], now_text, release=True
+            )
+            record_slug_history(conn, new_slug, station_row["id"], now_text)
         updated = conn.execute(
             "SELECT * FROM stations WHERE id = ?", (station_row["id"],)
         ).fetchone()
@@ -1196,6 +1309,8 @@ def update_station_config(
             {"fields": sorted(values.keys()), "slug_changed": bool(new_slug)},
         )
         payload = config_payload(conn, settings, updated, qrng)
+    if old_own_key:
+        qrng.invalidate_key(old_own_key)
     previous_slug = station_row["slug"] if new_slug else None
     if new_slug:
         payload["slug_changed"] = True
@@ -1389,9 +1504,11 @@ def delete_station(
             "Не удалось полностью удалить данные станции. Повторите операцию позже.",
         ) from None
     with db.transaction(conn):
+        finish_stamp = now_iso(clock)
+        record_slug_history(conn, slug, station_id, finish_stamp, release=True)
         conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
         conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
-        db.log_audit(conn, now_iso(clock), actor_id, "station.delete.complete", station_id, {"slug": slug})
+        db.log_audit(conn, finish_stamp, actor_id, "station.delete.complete", station_id, {"slug": slug})
     return {"ok": True, "deleted_station_id": station_id, "slug": slug}
 
 
@@ -1419,11 +1536,13 @@ def recover_pending_deletions(settings, clock, runner) -> int:
             except OSError:
                 continue
             with db.transaction(conn):
+                recover_stamp = now_iso(clock)
+                record_slug_history(conn, row["slug"], station_id, recover_stamp, release=True)
                 conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
                 conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
                 db.log_audit(
                     conn,
-                    now_iso(clock),
+                    recover_stamp,
                     None,
                     "station.delete.recover",
                     station_id,

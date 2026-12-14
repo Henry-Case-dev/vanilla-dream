@@ -37,6 +37,7 @@ from .registry import (
     create_station_layout,
     get_station_by_id,
     next_port,
+    record_slug_history,
     slug_taken,
     station_dir,
     station_payload,
@@ -496,8 +497,14 @@ def _sanitize_station_db(source: Path, destination: Path) -> None:
             ).fetchall()
         }
         if "settings" in tables:
-            dst.execute("DELETE FROM settings WHERE key LIKE '_qrng%'")
-            dst.execute("DELETE FROM settings WHERE key IN ('admin_password_set')")
+            # Never export credentials or platform/runtime effective-state keys:
+            # _qrng* (provider keys/UI markers) and _platform* (applied effective
+            # ANU key/mode, slug etc.) are re-applied by the gateway after restore.
+            dst.execute(
+                "DELETE FROM settings WHERE key LIKE '\\_qrng%' ESCAPE '\\' "
+                "OR key LIKE '\\_platform%' ESCAPE '\\' "
+                "OR key IN ('admin_password_set')"
+            )
         if "sessions" in tables:
             dst.execute("DELETE FROM sessions")
         if "admin" in tables:
@@ -1256,6 +1263,7 @@ class BackupManager:
         was_playing = bool(existing is not None and existing["desired_state"] == "playing")
         committed = False
         provisioned_helper = False
+        runtime_stopped = False
         chosen_port: int | None = None
         directory: Path | None = None
         preexisting_dir = False
@@ -1284,6 +1292,7 @@ class BackupManager:
             if existing is not None:
                 try:
                     runner("stop", station_id)
+                    runtime_stopped = True
                 except Exception:  # noqa: BLE001
                     raise ApiError(
                         502,
@@ -1463,6 +1472,18 @@ class BackupManager:
                                 station_id,
                             ),
                         )
+                    if existing is None:
+                        record_slug_history(
+                            conn, station_meta["slug"], station_id, stamp
+                        )
+                    else:
+                        if existing["slug"] != station_meta["slug"]:
+                            record_slug_history(
+                                conn, existing["slug"], station_id, stamp, release=True
+                            )
+                        record_slug_history(
+                            conn, station_meta["slug"], station_id, stamp
+                        )
                     conn.execute(
                         "UPDATE backups SET restored_at = ? WHERE id = ?", (stamp, backup_id)
                     )
@@ -1537,6 +1558,17 @@ class BackupManager:
                 "isolated_check": {"validated": True, "sqlite_integrity": True, "bytes": total_size},
             }
         finally:
+            if not committed and existing is not None and runtime_stopped and callable(runner):
+                try:
+                    if was_playing:
+                        runner("start", station_id)
+                    else:
+                        runner("start_backend", station_id)
+                except Exception:  # noqa: BLE001 - preserve the original failure
+                    LOGGER.warning(
+                        "failed to restart previous runtime after restore failure for %s",
+                        station_id,
+                    )
             if not committed and provisioned_helper:
                 deprovision = (
                     getattr(runner, "deprovision", None)

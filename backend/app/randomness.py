@@ -720,18 +720,11 @@ def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
     if not url or not token:
         raise RandomSourceError("platform QRNG is not configured", "not_configured")
     station_id = str(getattr(settings, "station_id", "") or "")
-    # A status-only effective payload marks ANU as available without exposing
-    # the secret; the gateway resolves the real key by station identity.
-    shared_key = key.startswith("__platform__:")
-    key_value = "" if shared_key else key
-    key_id = _quota_bucket(key_value) if key_value else ""
+    # No key material is sent: the gateway verifies the per-station token and
+    # selects that station's effective ANU key itself.
     payload = {
-        "source": SOURCE_ANU,
-        "length": length,
-        "key": key_value,
-        "api_key": key_value,
-        "key_digest": key_id,
         "station_id": station_id,
+        "length": length,
     }
     headers = {
         "X-VD-Platform-Token": token,

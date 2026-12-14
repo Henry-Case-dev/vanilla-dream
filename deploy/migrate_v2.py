@@ -502,7 +502,6 @@ def _prepare_station_db(
     new_covers: Path,
     old_exports: Path,
     new_exports: Path,
-    effective_anu_key: str = "",
 ) -> None:
     if old_db.exists():
         if old_db.is_symlink():
@@ -513,6 +512,9 @@ def _prepare_station_db(
     conn = sqlite3.connect(str(station_db), timeout=10)
     try:
         conn.row_factory = sqlite3.Row
+        # Overwrite/delete legacy ANU keys from station DB; the only persistent
+        # copy of the real key is encrypted in the platform registry.
+        conn.execute("PRAGMA secure_delete = ON")
         conn.execute("BEGIN IMMEDIATE")
         # Invalidate the old single-admin authentication path; the owner now
         # lives in the platform registry with the preserved hash/salt.
@@ -526,21 +528,14 @@ def _prepare_station_db(
             conn.execute("DELETE FROM sessions")
         if "admin" in tables:
             conn.execute("DELETE FROM admin")
-        conn.execute("DELETE FROM settings WHERE key IN ('_csrf_pepper', 'admin_password_set')")
+        conn.execute(
+            "DELETE FROM settings WHERE key LIKE '_qrng%' OR key LIKE '_platform%' "
+            "OR key IN ('_csrf_pepper', 'admin_password_set')"
+        )
         if "settings" in tables:
             conn.execute(
                 "INSERT INTO settings(key, value) VALUES('admin_password_set', '0') "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-            )
-        for anu_key_name, anu_key_value in (
-            ("_platform_effective_anu_applied", "1"),
-            ("_platform_effective_anu_mode", "inherit"),
-            ("_platform_effective_anu_key", effective_anu_key),
-        ):
-            conn.execute(
-                "INSERT INTO settings(key, value) VALUES(?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (anu_key_name, anu_key_value),
             )
         rewrite_map = (
             ("tracks", "path"),
@@ -566,6 +561,12 @@ def _prepare_station_db(
                         conn, table, column, str(old_covers), str(new_covers)
                     )
         conn.commit()
+        # Remove deleted key bytes from free pages/WAL as well.
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        conn.execute("VACUUM")
         check = conn.execute("PRAGMA integrity_check").fetchone()[0]
         if check != "ok":
             raise MigrationError(f"migrated station database failed integrity check: {check}")
@@ -652,6 +653,7 @@ def migrate(
     station_id: str | None = None,
     port: int | None = None,
     dry_run: bool = False,
+    manifest_path: Path | None = None,
 ) -> dict:
     _require_no_symlink(paths.etc_dir)
     _require_no_symlink(paths.env_file, allow_missing=False)
@@ -700,6 +702,21 @@ def migrate(
                 create_user=paths.prefix is None and os.geteuid() == 0,
                 run_systemctl=False,
             )
+        stored_manifest = ""
+        try:
+            read_conn = sqlite3.connect(f"file:{paths.platform_db}?mode=ro", uri=True)
+            try:
+                columns = _table_columns(read_conn, "platform_settings")
+                if {"key", "value"} <= columns:
+                    row = read_conn.execute(
+                        "SELECT value FROM platform_settings WHERE key = 'migration_manifest'"
+                    ).fetchone()
+                    if row and row[0]:
+                        stored_manifest = str(row[0])
+            finally:
+                read_conn.close()
+        except sqlite3.Error:
+            pass
         return {
             "status": "already-migrated",
             "station_id": str(station["id"]),
@@ -708,6 +725,7 @@ def migrate(
             "owner_username": username,
             "data_dir": str(station["data_dir"]),
             "desired_state": "preserved",
+            "manifest": stored_manifest,
         }
 
     if info is None:
@@ -815,11 +833,16 @@ def migrate(
                 raise MigrationError(f"migration target conflict: {new_path}")
 
     stamp = _stamp()
+    if manifest_path is not None:
+        path_stamp = Path(manifest_path).parent.name
+        if path_stamp:
+            stamp = path_stamp
     backup_root = paths.backup_dir / "pre-v2"
     backup_root.mkdir(parents=True, exist_ok=True)
     os.chmod(backup_root, 0o700)
     old_db_backup = backup_root / f"app-{stamp}.db"
     _sqlite_backup(paths.old_db, old_db_backup)
+    platform_secret_file = paths.platform_db.parent / "platform.secret"
     manifest = {
         "version": 1,
         "status": "in-progress",
@@ -837,261 +860,304 @@ def migrate(
         "port": station_port,
         "data_dir": str(data_dir),
         "platform_db": str(paths.platform_db),
+        "platform_secret": str(platform_secret_file),
+        "platform_secret_existed": platform_secret_file.exists(),
         "owner_username": username,
         "env_file": str(paths.env_file),
         "backup_root": str(backup_root),
     }
-    manifest_path = _write_manifest(paths.backup_dir, stamp, manifest)
+    if manifest_path is not None:
+        manifest_path = Path(manifest_path)
+        if manifest_path.is_symlink():
+            raise MigrationError(f"refusing symlink manifest: {manifest_path}")
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(manifest_path.parent, 0o700)
+        _write_json(manifest_path, manifest)
+    else:
+        manifest_path = _write_manifest(paths.backup_dir, stamp, manifest)
 
-    station_provision.ensure_station_root_parents(paths.station_root)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(data_dir, 0o2770)
-    moved_music = _move_contents(paths.old_music, data_dir / "music")
-    moved_covers = _move_contents(paths.old_covers, data_dir / "covers")
-    moved_exports = _move_contents(paths.old_exports, data_dir / "exports")
-
-    _prepare_station_db(
-        old_db=paths.old_db if old_db_present else data_dir / "app.db",
-        station_db=data_dir / "app.db",
-        old_music=paths.old_music,
-        new_music=data_dir / "music",
-        old_covers=paths.old_covers,
-        new_covers=data_dir / "covers",
-        old_exports=paths.old_exports,
-        new_exports=data_dir / "exports",
-        effective_anu_key=anu_key,
-    )
-    if old_db_present:
-        for suffix in ("", "-wal", "-shm"):
-            candidate = Path(f"{paths.old_db}{suffix}")
-            if candidate.exists() and not candidate.is_symlink():
-                candidate.unlink()
-
-    if paths.old_quota.exists() and not paths.old_quota.is_symlink():
-        quota_target = data_dir / "qrng-quota.json"
-        if not quota_target.exists():
-            shutil.copy2(paths.old_quota, quota_target)
-            os.chmod(quota_target, 0o660)
-
-    # Platform registry transaction: account, station, ACL and defaults.
-    paths.platform_db.parent.mkdir(parents=True, exist_ok=True)
-    platform_secret = _load_or_create_platform_secret(paths.platform_db)
-    conn = sqlite3.connect(str(paths.platform_db), timeout=15)
-    conn.row_factory = sqlite3.Row
     try:
-        init_platform_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
-        stamp_now = now_iso()
-        account_columns = _table_columns(conn, "accounts")
-        if "username_lower" in account_columns:
-            existing_owner = conn.execute(
-                "SELECT * FROM accounts WHERE username_lower = ?", (username.lower(),)
-            ).fetchone()
-        else:
-            existing_owner = conn.execute(
-                "SELECT * FROM accounts WHERE username = ?", (username,)
-            ).fetchone()
-        if existing_owner is None:
-            account_id = "acc_" + secrets.token_hex(6)
-            _insert_adapt(
-                conn,
-                "accounts",
-                {
-                    "id": account_id,
-                    "username": username,
-                    "username_lower": username.lower(),
-                    "password_hash": info["password_hash"],
-                    "salt": info["salt"],
-                    "role": "owner",
-                    "can_create": 1,
-                    "created_at": stamp_now,
-                    "updated_at": stamp_now,
-                    "revoked_at": None,
-                    "revision": 1,
-                },
-            )
-        else:
-            account_id = str(existing_owner["id"])
-            _update_adapt(
-                conn,
-                "accounts",
-                account_id,
-                {
-                    "role": "owner",
-                    "can_create": 1,
-                    "revoked_at": None,
-                    "updated_at": stamp_now,
-                },
-            )
-        existing_station = conn.execute(
-            "SELECT * FROM stations WHERE slug = ?", (slug,)
-        ).fetchone()
-        desired_value = desired_state if desired_state in ("playing", "stopped") else "stopped"
-        observed_value = "running" if desired_value == "playing" else "stopped"
-        if existing_station is None:
-            max_order = conn.execute(
-                "SELECT COALESCE(MAX(order_index), -1) FROM stations"
-            ).fetchone()[0]
-            _insert_adapt(
-                conn,
-                "stations",
-                {
-                    "id": sid,
-                    "slug": slug,
-                    "name": station_name,
-                    "description": description,
-                    "genre": genre,
-                    "stream_name": None,
-                    "icon": DEFAULT_ICON,
-                    "color": DEFAULT_COLOR,
-                    "visible": 1,
-                    "order_index": int(max_order) + 1,
-                    "port": station_port,
-                    "data_dir": str(data_dir),
-                    "created_at": stamp_now,
-                    "updated_at": stamp_now,
-                    "revision": 1,
-                    "deleting": 0,
-                    "deleting_started_at": None,
-                    "bitrate_override": None,
-                    "timezone_override": None,
-                    "transition_override": None,
-                    "anu_mode": "inherit",
-                    "anu_key_encrypted": None,
-                    "anu_key_digest": None,
-                    "desired_state": desired_value,
-                    "observed_state": observed_value,
-                    "last_lifecycle_error": None,
-                },
-            )
-        else:
-            if str(existing_station["id"]) != sid:
-                raise MigrationError("platform station already exists with another id")
-            _update_adapt(
-                conn,
-                "stations",
-                sid,
-                {"data_dir": str(data_dir), "port": station_port, "updated_at": stamp_now},
-            )
-        admins_columns = _table_columns(conn, "station_admins")
-        link = {"account_id": account_id, "station_id": sid}
-        if "granted_at" in admins_columns:
-            link["granted_at"] = stamp_now
-        if "created_at" in admins_columns:
-            link["created_at"] = stamp_now
-        _insert_adapt(conn, "station_admins", link, ignore=True)
+        station_provision.ensure_station_root_parents(paths.station_root)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(data_dir, 0o2770)
+        moved_music = _move_contents(paths.old_music, data_dir / "music")
+        moved_covers = _move_contents(paths.old_covers, data_dir / "covers")
+        moved_exports = _move_contents(paths.old_exports, data_dir / "exports")
 
-        global_key_cipher = ""
-        if anu_key:
-            global_key_cipher = _platform_encrypt(platform_secret, anu_key)
-        settings_to_store = [
-            ("default_bitrate", str(old_bitrate)),
-            ("default_schedule_timezone", timezone_name),
-            ("default_transition", transition),
-            ("backup_policy", json.dumps({
-                "auto_backups": False,
-                "type": "settings_data",
-                "station_ids": "all",
-                "interval_hours": 24,
-                "retention_keep": 1,
-            })),
-            ("_csrf_pepper", secrets.token_hex(32)),
-            ("migrated_from", "1.5.1"),
-            ("migrated_at", stamp_now),
-            ("migrated_station_id", sid),
-            ("migrated_owner_id", account_id),
-        ]
-        if global_key_cipher:
-            settings_to_store.extend(
-                [
-                    ("anu_global_key_encrypted", global_key_cipher),
-                    ("anu_global_key_digest", _platform_key_digest(anu_key)),
-                ]
-            )
-        if anu_url and anu_url != "https://api.quantumnumbers.anu.edu.au":
-            settings_to_store.append(("anu_api_url", anu_url))
-        if lfdr_url and lfdr_url != "https://lfdr.de/qrng_api/qrng":
-            settings_to_store.append(("lfdr_api_url", lfdr_url))
-        if anu_quota:
-            settings_to_store.append(("anu_monthly_quota", str(anu_quota)))
-        if env.get("VD_PUBLIC_ORIGINS"):
-            settings_to_store.append(("public_origins", env["VD_PUBLIC_ORIGINS"]))
-        for key, value in settings_to_store:
-            _write_platform_setting(conn, key, str(value), overwrite=True)
+        _prepare_station_db(
+            old_db=paths.old_db if old_db_present else data_dir / "app.db",
+            station_db=data_dir / "app.db",
+            old_music=paths.old_music,
+            new_music=data_dir / "music",
+            old_covers=paths.old_covers,
+            new_covers=data_dir / "covers",
+            old_exports=paths.old_exports,
+            new_exports=data_dir / "exports",
+        )
+        if old_db_present:
+            for suffix in ("", "-wal", "-shm"):
+                candidate = Path(f"{paths.old_db}{suffix}")
+                if candidate.exists() and not candidate.is_symlink():
+                    candidate.unlink()
 
-        # Preserve the legacy per-key quota counter as platform quota_ledger rows.
-        ledger_columns = _table_columns(conn, "quota_ledger")
-        if {"key_digest", "month", "used", "updated_at"} <= ledger_columns:
-            if paths.old_quota.exists() and not paths.old_quota.is_symlink():
-                try:
-                    quota_payload = json.loads(paths.old_quota.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    quota_payload = {}
-                buckets = quota_payload.get("buckets") if isinstance(quota_payload, dict) else None
-                month = str(quota_payload.get("month") or "") if isinstance(quota_payload, dict) else ""
-                if isinstance(buckets, dict) and month:
-                    for digest, used in buckets.items():
-                        if not isinstance(digest, str) or not digest:
-                            continue
-                        try:
-                            used_int = max(0, int(used or 0))
-                        except (TypeError, ValueError):
-                            continue
-                        conn.execute(
-                            "INSERT INTO quota_ledger(key_digest, month, used, updated_at) "
-                            "VALUES(?, ?, ?, ?) "
-                            "ON CONFLICT(key_digest, month) DO UPDATE SET "
-                            "used = MAX(quota_ledger.used, excluded.used), "
-                            "updated_at = excluded.updated_at",
-                            (digest, month, used_int, stamp_now),
-                        )
-        conn.commit()
-    except BaseException:
+        if paths.old_quota.exists() and not paths.old_quota.is_symlink():
+            quota_target = data_dir / "qrng-quota.json"
+            if not quota_target.exists():
+                shutil.copy2(paths.old_quota, quota_target)
+                os.chmod(quota_target, 0o660)
+
+        # Platform registry transaction: account, station, ACL and defaults.
+        paths.platform_db.parent.mkdir(parents=True, exist_ok=True)
+        platform_secret = _load_or_create_platform_secret(paths.platform_db)
+        conn = sqlite3.connect(str(paths.platform_db), timeout=15)
+        conn.row_factory = sqlite3.Row
         try:
-            conn.rollback()
-        except sqlite3.Error:
-            pass
-        raise
-    finally:
-        conn.close()
-    os.chmod(paths.platform_db, 0o600)
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{paths.platform_db}{suffix}")
-        if sidecar.exists() and not sidecar.is_symlink():
-            os.chmod(sidecar, 0o600)
+            init_platform_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            stamp_now = now_iso()
+            account_columns = _table_columns(conn, "accounts")
+            if "username_lower" in account_columns:
+                existing_owner = conn.execute(
+                    "SELECT * FROM accounts WHERE username_lower = ?", (username.lower(),)
+                ).fetchone()
+            else:
+                existing_owner = conn.execute(
+                    "SELECT * FROM accounts WHERE username = ?", (username,)
+                ).fetchone()
+            if existing_owner is None:
+                account_id = "acc_" + secrets.token_hex(6)
+                _insert_adapt(
+                    conn,
+                    "accounts",
+                    {
+                        "id": account_id,
+                        "username": username,
+                        "username_lower": username.lower(),
+                        "password_hash": info["password_hash"],
+                        "salt": info["salt"],
+                        "role": "owner",
+                        "can_create": 1,
+                        "created_at": stamp_now,
+                        "updated_at": stamp_now,
+                        "revoked_at": None,
+                        "revision": 1,
+                    },
+                )
+            else:
+                account_id = str(existing_owner["id"])
+                _update_adapt(
+                    conn,
+                    "accounts",
+                    account_id,
+                    {
+                        "role": "owner",
+                        "can_create": 1,
+                        "revoked_at": None,
+                        "updated_at": stamp_now,
+                    },
+                )
+            existing_station = conn.execute(
+                "SELECT * FROM stations WHERE slug = ?", (slug,)
+            ).fetchone()
+            desired_value = desired_state if desired_state in ("playing", "stopped") else "stopped"
+            observed_value = "running" if desired_value == "playing" else "stopped"
+            if existing_station is None:
+                max_order = conn.execute(
+                    "SELECT COALESCE(MAX(order_index), -1) FROM stations"
+                ).fetchone()[0]
+                _insert_adapt(
+                    conn,
+                    "stations",
+                    {
+                        "id": sid,
+                        "slug": slug,
+                        "name": station_name,
+                        "description": description,
+                        "genre": genre,
+                        "stream_name": None,
+                        "icon": DEFAULT_ICON,
+                        "color": DEFAULT_COLOR,
+                        "visible": 1,
+                        "order_index": int(max_order) + 1,
+                        "port": station_port,
+                        "data_dir": str(data_dir),
+                        "created_at": stamp_now,
+                        "updated_at": stamp_now,
+                        "revision": 1,
+                        "deleting": 0,
+                        "deleting_started_at": None,
+                        "bitrate_override": None,
+                        "timezone_override": None,
+                        "transition_override": None,
+                        "anu_mode": "inherit",
+                        "anu_key_encrypted": None,
+                        "anu_key_digest": None,
+                        "desired_state": desired_value,
+                        "observed_state": observed_value,
+                        "last_lifecycle_error": None,
+                    },
+                )
+            else:
+                if str(existing_station["id"]) != sid:
+                    raise MigrationError("platform station already exists with another id")
+                _update_adapt(
+                    conn,
+                    "stations",
+                    sid,
+                    {"data_dir": str(data_dir), "port": station_port, "updated_at": stamp_now},
+                )
+            admins_columns = _table_columns(conn, "station_admins")
+            link = {"account_id": account_id, "station_id": sid}
+            if "granted_at" in admins_columns:
+                link["granted_at"] = stamp_now
+            if "created_at" in admins_columns:
+                link["created_at"] = stamp_now
+            _insert_adapt(conn, "station_admins", link, ignore=True)
 
-    # Station runtime files, isolated directory ownership and Icecast mount.
-    result = station_provision.ensure_station(
-        station_id=sid,
-        slug=slug,
-        port=station_port,
-        etc_dir=paths.etc_dir,
-        station_root=paths.station_root,
-        env_file=paths.env_file,
-        name=station_name,
-        description=description,
-        genre=genre,
-        bitrate=old_bitrate,
-        liquidsoap_source=paths.liquidsoap_source,
-        template_path=paths.template_path,
-        create_user=paths.prefix is None and os.geteuid() == 0,
-        run_systemctl=False,
-    )
-    manifest.update(
-        {
-            "status": "complete",
-            "completed_at": now_iso(),
-            "station_user": result["station_user"],
-            "moved": {
-                "music": moved_music,
-                "covers": moved_covers,
-                "exports": moved_exports,
-            },
-            "manifest_path": str(manifest_path),
-            "desired_state": desired_state,
-        }
-    )
-    _write_json(manifest_path, manifest)
+            global_key_cipher = ""
+            if anu_key:
+                global_key_cipher = _platform_encrypt(platform_secret, anu_key)
+            settings_to_store = [
+                ("default_bitrate", str(old_bitrate)),
+                ("default_schedule_timezone", timezone_name),
+                ("default_transition", transition),
+                ("backup_policy", json.dumps({
+                    "auto_backups": False,
+                    "type": "settings_data",
+                    "station_ids": "all",
+                    "interval_hours": 24,
+                    "retention_keep": 1,
+                })),
+                ("_csrf_pepper", secrets.token_hex(32)),
+                ("migrated_from", "1.5.1"),
+                ("migrated_at", stamp_now),
+                ("migrated_station_id", sid),
+                ("migrated_owner_id", account_id),
+                ("migration_manifest", str(manifest_path)),
+            ]
+            if global_key_cipher:
+                settings_to_store.extend(
+                    [
+                        ("anu_global_key_encrypted", global_key_cipher),
+                        ("anu_global_key_digest", _platform_key_digest(anu_key)),
+                    ]
+                )
+            if anu_url and anu_url != "https://api.quantumnumbers.anu.edu.au":
+                settings_to_store.append(("anu_api_url", anu_url))
+            if lfdr_url and lfdr_url != "https://lfdr.de/qrng_api/qrng":
+                settings_to_store.append(("lfdr_api_url", lfdr_url))
+            if anu_quota:
+                settings_to_store.append(("anu_monthly_quota", str(anu_quota)))
+            if env.get("VD_PUBLIC_ORIGINS"):
+                settings_to_store.append(("public_origins", env["VD_PUBLIC_ORIGINS"]))
+            for key, value in settings_to_store:
+                _write_platform_setting(conn, key, str(value), overwrite=True)
+
+            # Keep the initial station slug in platform slug history.
+            slug_columns = _table_columns(conn, "slug_history")
+            if {"slug", "station_id", "first_used_at", "last_used_at"} <= slug_columns:
+                conn.execute(
+                    "INSERT OR IGNORE INTO slug_history(slug, station_id, first_used_at, last_used_at) "
+                    "VALUES(?, ?, ?, ?)",
+                    (slug, sid, stamp_now, stamp_now),
+                )
+
+            # Preserve the legacy per-key quota counter as platform quota_ledger rows.
+            ledger_columns = _table_columns(conn, "quota_ledger")
+            if {"key_digest", "month", "used", "updated_at"} <= ledger_columns:
+                if paths.old_quota.exists() and not paths.old_quota.is_symlink():
+                    try:
+                        quota_payload = json.loads(paths.old_quota.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        quota_payload = {}
+                    buckets = quota_payload.get("buckets") if isinstance(quota_payload, dict) else None
+                    month = str(quota_payload.get("month") or "") if isinstance(quota_payload, dict) else ""
+                    if isinstance(buckets, dict) and month:
+                        for digest, used in buckets.items():
+                            if not isinstance(digest, str) or not digest:
+                                continue
+                            try:
+                                used_int = max(0, int(used or 0))
+                            except (TypeError, ValueError):
+                                continue
+                            conn.execute(
+                                "INSERT INTO quota_ledger(key_digest, month, used, updated_at) "
+                                "VALUES(?, ?, ?, ?) "
+                                "ON CONFLICT(key_digest, month) DO UPDATE SET "
+                                "used = MAX(quota_ledger.used, excluded.used), "
+                                "updated_at = excluded.updated_at",
+                                (digest, month, used_int, stamp_now),
+                            )
+            conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+        os.chmod(paths.platform_db, 0o600)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{paths.platform_db}{suffix}")
+            if sidecar.exists() and not sidecar.is_symlink():
+                os.chmod(sidecar, 0o600)
+
+        # Station runtime files, isolated directory ownership and Icecast mount.
+        result = station_provision.ensure_station(
+            station_id=sid,
+            slug=slug,
+            port=station_port,
+            etc_dir=paths.etc_dir,
+            station_root=paths.station_root,
+            env_file=paths.env_file,
+            name=station_name,
+            description=description,
+            genre=genre,
+            bitrate=old_bitrate,
+            liquidsoap_source=paths.liquidsoap_source,
+            template_path=paths.template_path,
+            create_user=paths.prefix is None and os.geteuid() == 0,
+            run_systemctl=False,
+            platform_secret=paths.platform_db.parent / "platform.secret",
+        )
+        manifest.update(
+            {
+                "status": "complete",
+                "completed_at": now_iso(),
+                "station_user": result["station_user"],
+                "moved": {
+                    "music": moved_music,
+                    "covers": moved_covers,
+                    "exports": moved_exports,
+                },
+                "manifest_path": str(manifest_path),
+                "desired_state": desired_state,
+            }
+        )
+        _write_json(manifest_path, manifest)
+    except BaseException as exc:
+        rollback_error = None
+        rollback_result = {}
+        try:
+            rollback_result = rollback_manifest(manifest_path, force=True)
+        except BaseException as rollback_exc:  # noqa: BLE001
+            rollback_error = str(rollback_exc)
+        if rollback_error:
+            message = (
+                f"migration failed: {exc}; manifest={manifest_path}; "
+                f"rollback failed: {rollback_error}"
+            )
+        else:
+            message = (
+                f"migration failed: {exc}; manifest={manifest_path}; "
+                "rolled back to 1.5.1 layout"
+            )
+        error = MigrationError(message)
+        error.manifest = str(manifest_path)
+        error.rollback = rollback_result
+        raise error from exc
+
     return {
         "status": "migrated",
         "station_id": sid,
@@ -1151,7 +1217,17 @@ def rollback_manifest(manifest_path: Path, *, force: bool = False) -> dict:
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise MigrationError("rollback manifest is missing or unsafe")
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if payload.get("status") not in ("complete", "in-progress"):
+    if payload.get("status") == "rolled-back":
+        return {
+            "status": "already-rolled-back",
+            "old_db": str(payload.get("old_db", "")),
+            "rollback_dir": str(payload.get("rollback_dir", "")),
+            "platform_db_preserved": str(
+                Path(payload.get("rollback_dir", "")) / "platform.db"
+            ),
+            "manifest": str(manifest_path),
+        }
+    if payload.get("status") not in ("complete", "in-progress", "failed"):
         raise MigrationError("rollback manifest has an unknown status")
     platform_db = Path(payload["platform_db"])
     if platform_db.exists():
@@ -1213,8 +1289,8 @@ def rollback_manifest(manifest_path: Path, *, force: bool = False) -> dict:
         (data_dir / "exports", old_exports, "exports"),
     ):
         if new_root.exists():
-            if old_root.exists() and any(old_root.iterdir()):
-                raise MigrationError(f"rollback target {label} is not empty: {old_root}")
+            if old_root.exists() and not old_root.is_dir():
+                raise MigrationError(f"rollback target {label} is not a directory: {old_root}")
             old_root.mkdir(parents=True, exist_ok=True)
             for child in sorted(new_root.iterdir(), key=lambda item: item.name):
                 dest = old_root / child.name
@@ -1267,6 +1343,17 @@ def rollback_manifest(manifest_path: Path, *, force: bool = False) -> dict:
             sidecar = Path(f"{platform_db}{suffix}")
             if sidecar.exists():
                 shutil.move(str(sidecar), str(rollback_dir / f"platform.db{suffix}"))
+    platform_secret = Path(payload.get("platform_secret") or "")
+    if (
+        platform_secret
+        and str(payload.get("platform_secret_existed", True)) in ("False", "false", "0")
+        and platform_secret.exists()
+        and not platform_secret.is_symlink()
+    ):
+        try:
+            shutil.move(str(platform_secret), str(rollback_dir / "platform.secret"))
+        except OSError:
+            pass
     station_root = Path(payload.get("station_root", ""))
     station_dir = data_dir
     if station_dir.exists() and station_dir.parent == station_root:
@@ -1448,6 +1535,7 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_parser.add_argument("--station-id")
     migrate_parser.add_argument("--port", type=int)
     migrate_parser.add_argument("--dry-run", action="store_true")
+    migrate_parser.add_argument("--manifest-path")
     check_parser = sub.add_parser("check")
     check_parser.add_argument("--prefix")
     check_parser.add_argument("--env-file")
@@ -1475,6 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
                 station_id=args.station_id,
                 port=args.port,
                 dry_run=args.dry_run,
+                manifest_path=Path(args.manifest_path) if args.manifest_path else None,
             )
         elif args.command == "check":
             result = check(_paths_from_args(args), args.owner_username)
@@ -1492,6 +1581,13 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     except MigrationError as exc:
         print(f"migration error: {exc}", file=sys.stderr)
+        manifest = getattr(exc, "manifest", "")
+        if manifest:
+            print(json.dumps({
+                "status": "failed",
+                "manifest": manifest,
+                "error": str(exc),
+            }, ensure_ascii=False, sort_keys=True))
         return 1
     except Exception as exc:  # noqa: BLE001 - CLI boundary
         print(f"migration failed: {exc}", file=sys.stderr)

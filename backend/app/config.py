@@ -150,6 +150,7 @@ class Settings:
     icecast_mount: str = DEFAULT_ICECAST_MOUNT
     platform_base_url: str = ""
     platform_qrng_url: str = ""
+    platform_disk_url: str = ""
     api_unit: str = ""
 
     def __post_init__(self) -> None:
@@ -190,6 +191,12 @@ class Settings:
         if qrng and not re.match(r"^https?://[^\s]+$", qrng):
             raise ValueError("Invalid VD_PLATFORM_QRNG_URL")
         object.__setattr__(self, "platform_qrng_url", qrng)
+        disk = str(self.platform_disk_url or "").strip().rstrip("/")
+        if not disk and self.platform_mode and base:
+            disk = f"{base}/internal/platform/disk"
+        if disk and not re.match(r"^https?://[^\s]+$", disk):
+            raise ValueError("Invalid VD_PLATFORM_DISK_URL")
+        object.__setattr__(self, "platform_disk_url", disk)
         seed = normalize_public_base(self.public_base_url, allow_local_http=not self.secure_cookies)
         if not seed:
             raise ValueError("VD_PUBLIC_BASE_URL requires an HTTPS hostname")
@@ -368,6 +375,7 @@ class Settings:
             icecast_mount=icecast_mount,
             platform_base_url=platform_base_url,
             platform_qrng_url=_env("VD_PLATFORM_QRNG_URL", "") or "",
+            platform_disk_url=_env("VD_PLATFORM_DISK_URL", "") or "",
         )
 
     def ensure_directories(self) -> None:

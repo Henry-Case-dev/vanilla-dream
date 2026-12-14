@@ -37,7 +37,7 @@ import {
   transitionLabel,
 } from '../lib/format';
 import type { ScheduleRule, ScheduleRuleInput } from '../lib/types';
-import { useStationPath } from '../lib/routes';
+import { useStationPath, useStationSlug } from '../lib/routes';
 
 const HOUR_HEIGHT = 34;
 
@@ -111,6 +111,7 @@ interface DayBlock {
 export function SchedulePage() {
   const toast = useToast();
   const stationPath = useStationPath();
+  const slug = useStationSlug();
   const { now } = useLive();
   useTick(15000);
 
@@ -368,7 +369,7 @@ export function SchedulePage() {
   const toggleSchedule = async (enabled: boolean) => {
     setScheduleToggleBusy(true);
     try {
-      await api.admin.settings.save({ schedule_enabled: enabled });
+      await api.stations.scheduleEnabledUpdate(slug, enabled);
       toast.notify('success', enabled ? 'Расписание включено' : 'Расписание отключено');
       void settings.reload(true);
       void schedule.reload(true);

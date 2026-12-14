@@ -69,13 +69,9 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     };
   }, []);
 
-  // Свежий статус с сервера снимает локальную ошибку проверки/сохранения.
-  useEffect(() => {
-    if (!status.data) return;
-    setFailure(false);
-    setActionError(null);
-    setCheckCached(false);
-  }, [status.data]);
+  // Фоновое обновление статуса не сбрасывает черновик, editing/reveal и
+  // локальное сообщение об ошибке. Состояние меняется только по явному
+  // действию пользователя или после успешного сохранения/отключения ключа.
 
   const data = status.data;
   const configured = Boolean(data?.configured);
@@ -101,9 +97,22 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setDraft('');
     setReveal(false);
     setActionError(null);
+    setFailure(false);
+    setCheckCached(false);
     window.setTimeout(() => {
       if (mounted.current) maskRef.current?.focus();
     }, 0);
+  };
+
+  const refreshStatus = () => {
+    // Явное «Обновить» снимает локальный вердикт проверки сохранённого ключа
+    // только в режиме маски; открытый черновик/ошибку ввода не трогает.
+    if (!editing && !draft.trim() && !reveal && configured) {
+      setFailure(false);
+      setActionError(null);
+      setCheckCached(false);
+    }
+    void status.reload();
   };
 
   const saveKey = () => {
@@ -138,6 +147,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setReveal(false);
         setEditing(false);
         setFailure(false);
+        setActionError(null);
         toast.notify('success', 'Общий ключ ANU сохранён');
         await status.reload(true);
         window.setTimeout(() => {
@@ -201,7 +211,9 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setConfirmRemove(false);
         setEditing(false);
         setDraft('');
+        setReveal(false);
         setFailure(false);
+        setActionError(null);
         toast.notify('success', 'Общий ключ ANU отключён');
         await status.reload(true);
       } catch (caught) {
@@ -239,7 +251,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
           variant="ghost"
           size="sm"
           icon={RefreshCw}
-          onClick={() => void status.reload()}
+          onClick={refreshStatus}
           loading={status.loading && !status.data}
         >
           Обновить

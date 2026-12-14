@@ -13,6 +13,8 @@ created and no services are signalled in that mode.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import os
 import pwd
 import grp
@@ -135,6 +137,36 @@ def platform_group_gid(*, create_missing: bool = False) -> int:
             )
             return grp.getgrnam("vdradio").gr_gid
         return os.getegid()
+
+
+def platform_secret_path(
+    platform: dict[str, str], override: Path | str | None = None
+) -> Path:
+    if override:
+        return Path(override)
+    if platform.get("VD_PLATFORM_SECRET_FILE"):
+        return Path(platform["VD_PLATFORM_SECRET_FILE"])
+    db_path = platform.get("VD_PLATFORM_DB", "/var/lib/vanilla-dream-radio/platform.db")
+    return Path(db_path).parent / "platform.secret"
+
+
+def load_platform_secret(path: Path) -> bytes:
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked platform secret: {path}")
+    if not path.is_file():
+        raise ValueError(f"platform secret is missing: {path}")
+    raw = path.read_bytes()
+    if len(raw) < 32:
+        raise ValueError(f"platform secret is invalid: {path}")
+    return raw[:32]
+
+
+def platform_station_token(secret: bytes, station_id: str) -> str:
+    """Per-station gateway token: HMAC-SHA256(platform secret, station_id)."""
+
+    validate_station_id(station_id)
+    return hmac.new(secret, station_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def ensure_station_root_parents(station_root: Path) -> None:
@@ -401,6 +433,7 @@ def ensure_station(
     create_user: bool | None = None,
     run_systemctl: bool | None = None,
     update_icecast: bool = True,
+    platform_secret: Path | str | None = None,
 ) -> dict:
     validate_station_id(station_id)
     validate_slug(slug)
@@ -460,9 +493,8 @@ def ensure_station(
     station_env = station_etc / "env"
     source_password = _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD") or secrets.token_hex(24)
     callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
-    platform_token = platform.get("VD_PLATFORM_INTERNAL_TOKEN") or platform.get("VD_INTERNAL_TOKEN", "")
-    if not platform_token:
-        raise ValueError("VD_PLATFORM_INTERNAL_TOKEN is missing from the platform env")
+    secret = load_platform_secret(platform_secret_path(platform, platform_secret))
+    per_station_token = platform_station_token(secret, station_id)
     public_origin = platform.get("VD_PUBLIC_BASE_URL", "https://vanilladream.duckdns.org")
     public_origins = platform.get("VD_PUBLIC_ORIGINS", "")
     station_public_url = public_origin.rstrip("/") + f"/{slug}/"
@@ -499,18 +531,20 @@ def ensure_station(
         "VD_ICECAST_SOURCE_USER": source_user,
         "VD_ICECAST_SOURCE_PASSWORD": source_password,
         "VD_INTERNAL_TOKEN": callback_token,
-        "VD_PLATFORM_INTERNAL_TOKEN": platform_token,
+        # Per-station HMAC token derived from the platform secret; the shared
+        # gateway token from /etc/vanilla-dream-radio/env is never copied.
+        "VD_PLATFORM_INTERNAL_TOKEN": per_station_token,
         "VD_BACKEND_URL": f"http://127.0.0.1:{port}",
         "VD_PUBLIC_BASE_URL": public_origin,
         "VD_SECURE_COOKIES": platform.get("VD_SECURE_COOKIES", "1"),
         "VD_SCHEDULER_TICK": platform.get("VD_SCHEDULER_TICK", "1.0"),
         "VD_SCHEDULER_ENABLED": "1",
         "VD_STATION_SUDO": "0",
+        # Public Icecast status endpoint; station env never contains the
+        # shared Icecast admin credentials.
         "VD_ICECAST_STATS_URL": platform.get(
             "VD_ICECAST_STATS_URL", "http://127.0.0.1:8101/status-json.xsl"
         ),
-        "VD_ICECAST_ADMIN_USER": platform.get("VD_ICECAST_ADMIN_USER", "vdadmin"),
-        "VD_ICECAST_ADMIN_PASSWORD": platform.get("VD_ICECAST_ADMIN_PASSWORD", ""),
         "VD_UPLOAD_TTL_HOURS": platform.get("VD_UPLOAD_TTL_HOURS", "24"),
         "VD_EXPORT_TTL_HOURS": platform.get("VD_EXPORT_TTL_HOURS", "6"),
         "VD_EXPORT_RESERVE_BYTES": platform.get("VD_EXPORT_RESERVE_BYTES", "536870912"),
@@ -522,9 +556,6 @@ def ensure_station(
     for key in ("VD_ANU_API_URL", "VD_ANU_MONTHLY_QUOTA", "VD_LFDR_API_URL", "VD_FFMPEG_PATH"):
         if platform.get(key):
             env[key] = platform[key]
-    if not env["VD_ICECAST_ADMIN_PASSWORD"]:
-        raise ValueError("VD_ICECAST_ADMIN_PASSWORD is missing from the platform env")
-
     _write_atomic(station_env, _render_env(env), 0o640)
     liquid_env = _liquidsoap_env_values(
         station_id=station_id,
@@ -645,6 +676,7 @@ def refresh_station(
     template_path: Path | None = None,
     create_user: bool | None = None,
     run_systemctl: bool | None = None,
+    platform_secret: Path | str | None = None,
 ) -> dict:
     validate_station_id(station_id)
     station_env = etc_dir / "stations" / station_id / "env"
@@ -668,6 +700,7 @@ def refresh_station(
         template_path=template_path,
         create_user=create_user,
         run_systemctl=run_systemctl,
+        platform_secret=platform_secret,
     )
 
 
@@ -733,6 +766,7 @@ def ensure_from_platform(
     template_path: Path | None = None,
     create_user: bool | None = None,
     run_systemctl: bool | None = None,
+    platform_secret: Path | str | None = None,
 ) -> dict:
     """Provision from the gateway's station.json (created by registry)."""
 
@@ -765,6 +799,7 @@ def ensure_from_platform(
         template_path=template_path,
         create_user=create_user,
         run_systemctl=run_systemctl,
+        platform_secret=platform_secret,
     )
 
 
@@ -838,6 +873,7 @@ def main(argv: list[str] | None = None) -> int:
     ensure.add_argument("--no-create-user", action="store_true")
     ensure.add_argument("--no-systemctl", action="store_true")
     ensure.add_argument("--no-icecast", action="store_true")
+    ensure.add_argument("--platform-secret")
     platform = sub.add_parser("ensure-from-platform")
     platform.add_argument("--id", required=True)
     platform.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
@@ -847,6 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     platform.add_argument("--template")
     platform.add_argument("--no-create-user", action="store_true")
     platform.add_argument("--no-systemctl", action="store_true")
+    platform.add_argument("--platform-secret")
     refresh = sub.add_parser("refresh")
     refresh.add_argument("--id", required=True)
     refresh.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
@@ -856,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
     refresh.add_argument("--template")
     refresh.add_argument("--no-create-user", action="store_true")
     refresh.add_argument("--no-systemctl", action="store_true")
+    refresh.add_argument("--platform-secret")
     fix = sub.add_parser("fix-ownership")
     fix.add_argument("--id", required=True)
     fix.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
@@ -887,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
                 template_path=Path(args.template) if args.template else None,
                 create_user=False if args.no_create_user else None,
                 run_systemctl=False if args.no_systemctl else None,
+                platform_secret=Path(args.platform_secret) if args.platform_secret else None,
             )
             print(f"station {result['station_id']} provisioned from metadata")
         elif args.command == "refresh":
@@ -899,6 +938,7 @@ def main(argv: list[str] | None = None) -> int:
                 template_path=Path(args.template) if args.template else None,
                 create_user=False if args.no_create_user else None,
                 run_systemctl=False if args.no_systemctl else None,
+                platform_secret=Path(args.platform_secret) if args.platform_secret else None,
             )
             print(f"station {result['station_id']} refreshed")
         elif args.command == "ensure":
@@ -918,6 +958,7 @@ def main(argv: list[str] | None = None) -> int:
                 create_user=False if args.no_create_user else None,
                 run_systemctl=False if args.no_systemctl else None,
                 update_icecast=not args.no_icecast,
+                platform_secret=Path(args.platform_secret) if args.platform_secret else None,
             )
             print(f"station {result['station_id']} provisioned on 127.0.0.1:{result['port']}")
         else:

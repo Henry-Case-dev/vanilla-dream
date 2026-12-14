@@ -131,6 +131,7 @@ describe('2.0 station payloads', () => {
         state: 'connected',
         last_check_at: '2026-12-14T09:00:00Z',
         last_used_source: 'lfdr',
+        last_source: 'local',
       },
     }, 'first');
     expect(config.overrides).toEqual({ bitrate: 192, timezone: null, transition: 'immediate' });
@@ -138,6 +139,60 @@ describe('2.0 station payloads', () => {
     expect(config.defaults?.bitrate).toBe(128);
     expect(config.anu).toMatchObject({ mode: 'own', ownConfigured: true, lastUsedSource: 'lfdr', state: 'connected' });
     expect(config.visible).toBe(false);
+  });
+
+  it('reads station last shuffle source only from per-station anu/effective.anu fields', () => {
+    const base = {
+      slug: 'first',
+      name: 'Первое',
+      revision: 2,
+      anu: {
+        mode: 'inherit',
+        own_configured: false,
+        effective_configured: true,
+        state: 'connected',
+      },
+    };
+    // Общий gateway/logo источник вне per-station anu не подменяет отсутствующий shuffle source.
+    expect(normalizeStationConfig({
+      ...base,
+      last_used_source: 'local',
+      last_source: 'local',
+      last_used: { source: 'local', at: '2026-12-14T09:00:00Z' },
+      effective: {
+        bitrate: 128,
+        timezone: 'UTC',
+        transition: 'after_track',
+        last_used_source: 'local',
+        last_source: 'local',
+        last_used: { source: 'local', at: '2026-12-14T09:00:00Z' },
+      },
+    }, 'first').anu.lastUsedSource).toBeNull();
+    // Backend отдаёт per-station shuffle в effective.anu (last_used_source/last_source).
+    expect(normalizeStationConfig({
+      ...base,
+      effective: {
+        bitrate: 128,
+        timezone: 'UTC',
+        transition: 'after_track',
+        anu: { last_used_source: 'anu', last_used_at: '2026-12-14T09:10:00Z' },
+      },
+    }, 'first')).toMatchObject({
+      anu: { lastUsedSource: 'anu', lastUsedAt: '2026-12-14T09:10:00Z' },
+    });
+    expect(normalizeStationConfig({
+      ...base,
+      anu: { ...base.anu, last_source: 'lfdr' },
+    }, 'first').anu.lastUsedSource).toBe('lfdr');
+    expect(normalizeStationConfig({
+      ...base,
+      effective: { bitrate: 128, timezone: 'UTC', transition: 'after_track', anu: { last_used_source: 'anu' } },
+      anu: { ...base.anu, last_used_source: 'local' },
+    }, 'first').anu.lastUsedSource).toBe('anu');
+    expect(normalizeStationConfig({
+      ...base,
+      anu: { ...base.anu, last_used: { source: 'local', at: '2026-12-14T09:20:00Z' } },
+    }, 'first').anu.lastUsedSource).toBe('local');
   });
 
   it('normalizes logo, delete preview and auth account datasets liberally', () => {

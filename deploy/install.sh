@@ -229,6 +229,8 @@ PYTHON_BIN="$APP_DIR/venv/bin/python"
 MIGRATION_STATION_ID=""
 MIGRATION_DESIRED=""
 MIGRATION_STATION_PORT=""
+MIGRATION_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+MIGRATION_MANIFEST="/var/backups/vanilla-dream-radio/v2-migration/$MIGRATION_STAMP/manifest.json"
 # Stop any previous single-station API before moving its database/media.
 if systemctl is-active --quiet vanilla-dream-radio-api.service 2>/dev/null; then
   systemctl stop vanilla-dream-radio-api.service >/dev/null 2>&1 || die 'Could not stop the old API before migration.'
@@ -236,8 +238,13 @@ fi
 if [[ -f "$STATE_DIR/app.db" && ! -L "$STATE_DIR/app.db" ]]; then
   log "Migrating 1.5.1 station data to the 2.0.0 platform"
   migration_out="$(mktemp)"
-  if ! "$PYTHON_BIN" -IB "$REL/deploy/migrate_v2.py" migrate > "$migration_out"; then
+  if ! "$PYTHON_BIN" -IB "$REL/deploy/migrate_v2.py" migrate \
+      --manifest-path "$MIGRATION_MANIFEST" > "$migration_out"; then
     cat "$migration_out" >&2 || true
+    if [[ -f "$MIGRATION_MANIFEST" ]]; then
+      "$PYTHON_BIN" -IB "$REL/deploy/migrate_v2.py" rollback-manifest "$MIGRATION_MANIFEST" --force >/dev/null 2>&1 \
+        || echo "ERROR: migration rollback failed; inspect $MIGRATION_MANIFEST" >&2
+    fi
     rm -f "$migration_out"
     die "migration failed; old database kept in backup (see /var/backups/vanilla-dream-radio/pre-v2)"
   fi

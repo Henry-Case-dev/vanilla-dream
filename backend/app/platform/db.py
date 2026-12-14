@@ -138,6 +138,20 @@ CREATE TABLE IF NOT EXISTS quota_ledger (
     PRIMARY KEY (key_digest, month)
 );
 
+CREATE TABLE IF NOT EXISTS slug_history (
+    slug TEXT PRIMARY KEY,
+    station_id TEXT NOT NULL,
+    first_used_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    released_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS station_anu_state (
+    station_id TEXT PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+    last_used_source TEXT,
+    last_used_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
@@ -227,6 +241,13 @@ def init_db(settings) -> None:
             conn.execute("BEGIN IMMEDIATE")
         try:
             _migrate_locked(conn)
+            # Backfill current slugs once so renames/deletes always retain
+            # history even for stations created before slug_history existed.
+            conn.execute(
+                "INSERT OR IGNORE INTO slug_history(slug, station_id, first_used_at, last_used_at) "
+                "SELECT slug, id, COALESCE(created_at, ''), COALESCE(updated_at, created_at, '') "
+                "FROM stations"
+            )
             if previous_version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             if started:

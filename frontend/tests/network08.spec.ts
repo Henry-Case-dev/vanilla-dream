@@ -107,6 +107,9 @@ test('public player switches two stations with canonical identity, links, histor
   await page.goto('/');
   const switcher = page.locator('.public-switcher__trigger');
   await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+  // Декоративного eyebrow над заголовком нет; состояние эфира доступно в шапке.
+  await expect(page.locator('.public .eyebrow')).toHaveCount(0);
+  await expect(page.locator('.public__top .status-pill')).toContainText('В эфире');
   await expect(switcher).toContainText('Vanilla Dream Radio');
   await expect(page.getByRole('button', { name: 'Следующая станция' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Предыдущая станция' })).toBeVisible();
@@ -172,6 +175,8 @@ test('public player switches two stations with canonical identity, links, histor
   await page.getByRole('button', { name: 'Следующая станция' }).click();
   await expect(page).toHaveURL(/\/second-radio\/$/);
   await expect(page.locator('.public-hero__title')).toHaveText('Не в эфире');
+  await expect(page.locator('.public__top .status-pill')).toContainText('Не в эфире');
+  await expect(page.locator('.public .eyebrow')).toHaveCount(0);
   await expect
     .poll(async () => audio.evaluate((el: HTMLAudioElement) => !el.hasAttribute('src')))
     .toBe(true);
@@ -516,6 +521,84 @@ test('station broadcast and schedule overrides show inherited defaults and reset
   expect(config.effective.timezone).toBe('Asia/Magadan');
 });
 
+test('default playlist saves via narrow station endpoint and other settings stay on config API', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  const broadcast = panel(page, 'Вещание');
+  const about = panel(page, 'О станции');
+  const playlistSelect = broadcast.getByLabel('Плейлист по умолчанию');
+  await expect(playlistSelect).toBeEnabled();
+
+  const captured: Array<{ path: string; method: string; body: string }> = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (
+      req.method() !== 'PUT' ||
+      (path !== `/api/admin/settings` &&
+        path !== CONFIG &&
+        path !== `${STATION_API}/default-playlist`)
+    ) {
+      return;
+    }
+    captured.push({ path, method: req.method(), body: req.postData() ?? '' });
+  });
+
+  const beforeConfig = await stationConfig(page);
+  await playlistSelect.selectOption('p1');
+  await expect(playlistSelect).toHaveValue('p1');
+  await broadcast.getByRole('button', { name: 'Сохранить вещание' }).click();
+  await expect(broadcast.locator('.save-state')).toHaveText('Сохранено');
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0]?.path).toBe(`${STATION_API}/default-playlist`);
+  expect(JSON.parse(captured[0]?.body ?? '{}')).toEqual({ default_playlist_id: 'p1' });
+  expect(captured.some((entry) => entry.path === '/api/admin/settings')).toBe(false);
+  expect(captured.some((entry) => entry.path === CONFIG)).toBe(false);
+  // Узкий endpoint меняет только default playlist, не ревизию конфигурации станции.
+  expect((await stationConfig(page)).revision).toBe(beforeConfig.revision);
+  const legacySettings = await request.get(`${BASE}/api/admin/settings`, { headers: COOKIE });
+  expect(legacySettings.ok()).toBe(true);
+  expect(((await legacySettings.json()) as { default_playlist_id: string }).default_playlist_id).toBe('p1');
+
+  await page.reload();
+  await expect(panel(page, 'Вещание').getByLabel('Плейлист по умолчанию')).toHaveValue('p1');
+
+  // Возврат к автоматической медиатеке тоже уходит только в узкий endpoint.
+  await panel(page, 'Вещание').getByLabel('Плейлист по умолчанию').selectOption('');
+  await panel(page, 'Вещание').getByRole('button', { name: 'Сохранить вещание' }).click();
+  await expect(panel(page, 'Вещание').locator('.save-state')).toHaveText('Сохранено');
+  await expect.poll(() => captured.length).toBe(2);
+  expect(captured[1]?.path).toBe(`${STATION_API}/default-playlist`);
+  expect(JSON.parse(captured[1]?.body ?? '{}')).toEqual({ default_playlist_id: '' });
+
+  // Название станции и переход по умолчанию уходят в config API, а не в legacy settings.
+  await page.getByLabel('Название станции').fill('Плейлист тест');
+  await panel(page, 'О станции').getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.getByText('Изменения сохранены').first()).toBeVisible();
+  await expect.poll(() => captured.filter((entry) => entry.path === CONFIG).length).toBe(1);
+  const nameBody = JSON.parse(
+    captured.find((entry) => entry.path === CONFIG)?.body ?? '{}',
+  ) as Record<string, unknown>;
+  expect(nameBody.name).toBe('Плейлист тест');
+  expect(nameBody).not.toHaveProperty('default_playlist_id');
+  expect(nameBody).not.toHaveProperty('bitrate');
+  expect(nameBody).not.toHaveProperty('timezone');
+  expect(nameBody).not.toHaveProperty('desired_state');
+
+  await panel(page, 'Вещание').getByLabel('Переход по умолчанию').selectOption('immediate');
+  await panel(page, 'Вещание').getByRole('button', { name: 'Сохранить вещание' }).click();
+  await expect(panel(page, 'Вещание').locator('.save-state')).toHaveText('Сохранено');
+  await expect.poll(() => captured.filter((entry) => entry.path === CONFIG).length).toBe(2);
+  expect(captured.some((entry) => entry.path === '/api/admin/settings')).toBe(false);
+  const transitionBody = JSON.parse(
+    captured.filter((entry) => entry.path === CONFIG)[1]?.body ?? '{}',
+  ) as Record<string, unknown>;
+  expect(transitionBody.transition).toBe('immediate');
+  expect(transitionBody).not.toHaveProperty('default_transition');
+  expect(transitionBody).not.toHaveProperty('default_playlist_id');
+});
+
 test('station ANU inherits platform default and can override then return to shared', async ({
   page,
   request,
@@ -524,7 +607,7 @@ test('station ANU inherits platform default and can override then return to shar
     configured: 1,
     secret: 'platform-shared-key',
     state: 'connected',
-    last_source: 'anu',
+    station_last_source: 'anu',
     quota: 'none',
   });
   await page.goto('/admin/stations/vanilla-dream/settings');
@@ -925,7 +1008,7 @@ test('platform defaults inherit to stations and resources/services show actual d
   expect(defaultsBody.default_transition).toBe('immediate');
   const inherited = await stationConfig(page);
   expect(inherited.overrides).toEqual({ bitrate: null, timezone: null, transition: null });
-  expect(inherited.effective).toEqual({
+  expect(inherited.effective).toMatchObject({
     bitrate: 160,
     timezone: 'Europe/Moscow',
     transition: 'immediate',

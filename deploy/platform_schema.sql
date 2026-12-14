@@ -124,6 +124,20 @@ CREATE TABLE IF NOT EXISTS quota_ledger (
     PRIMARY KEY (key_digest, month)
 );
 
+CREATE TABLE IF NOT EXISTS slug_history (
+    slug TEXT PRIMARY KEY,
+    station_id TEXT NOT NULL,
+    first_used_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    released_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS station_anu_state (
+    station_id TEXT PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+    last_used_source TEXT,
+    last_used_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,

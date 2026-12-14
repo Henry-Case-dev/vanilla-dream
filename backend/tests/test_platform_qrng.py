@@ -7,6 +7,7 @@ import json
 
 from app.platform import db
 from app.platform.constants import COLOR_ALLOWLIST, COLOR_SET, ICON_ALLOWLIST, ICON_SET
+from app.platform.crypto import key_digest
 from app.platform.qrng import (
     QRNGService,
     RandomSourceError,
@@ -22,6 +23,7 @@ from tests.test_platform_support import (
     db_conn,
     login,
     platform_env,
+    station_token,
 )
 
 ANU_URL = "https://anu.test/qrng"
@@ -450,21 +452,33 @@ def test_internal_qrng_endpoint_service_token_and_station_anu_status(tmp_path):
         )["station"]
         station_id = station["id"]
 
-        # Service token is mandatory.
+        # Service token is mandatory and must be the per-station HMAC token.
+        token = station_token(env, station_id)
+        assert token != env.internal_token
         missing = env.client.post(
             "/internal/platform/qrng/bytes",
+            headers={"X-VD-Station-Id": station_id},
             json={"station_id": station_id, "length": 4},
         )
         assert missing.status_code == 403
         wrong = env.client.post(
             "/internal/platform/qrng/bytes",
-            headers={"X-VD-Platform-Token": "wrong"},
+            headers={"X-VD-Platform-Token": "wrong", "X-VD-Station-Id": station_id},
             json={"station_id": station_id, "length": 4},
         )
         assert wrong.status_code == 403
+        master = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={
+                "X-VD-Platform-Token": env.internal_token,
+                "X-VD-Station-Id": station_id,
+            },
+            json={"station_id": station_id, "length": 4},
+        )
+        assert master.status_code == 403
         ok = env.client.post(
             "/internal/platform/qrng/bytes",
-            headers={"X-VD-Platform-Token": env.internal_token},
+            headers={"X-VD-Platform-Token": token, "X-VD-Station-Id": station_id},
             json={"station_id": station_id, "length": 4},
         )
         assert ok.status_code == 200, ok.text
@@ -473,34 +487,76 @@ def test_internal_qrng_endpoint_service_token_and_station_anu_status(tmp_path):
         assert payload["length"] == 4
         assert len(base64.b64decode(payload["bytes"])) == 4
         assert payload["station_id"] == station_id
+        # Token alone identifies the station when no header/body id is sent.
+        token_only = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token},
+            json={"length": 2},
+        )
+        assert token_only.status_code == 200
+        assert token_only.json()["station_id"] == station_id
+        # Cross-station tampering via body/header is rejected even with a valid
+        # token for another station.
+        other = create_station(
+            env, name="Other Internal", slug="other-internal",
+            icon="Star", color="#93D18D"
+        )["station"]
+        other_id = other["id"]
+        assert other_id != station_id
+        foreign_body = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token},
+            json={"station_id": other_id, "length": 4},
+        )
+        assert foreign_body.status_code == 403
+        mismatch_header = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token, "X-VD-Station-Id": other_id},
+            json={"station_id": station_id, "length": 4},
+        )
+        assert mismatch_header.status_code == 403
+        foreign_header = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token, "X-VD-Station-Id": other_id},
+            json={"station_id": other_id, "length": 4},
+        )
+        assert foreign_header.status_code == 403
+        # A token for station B works only for station B.
+        ok_other = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": station_token(env, other_id)},
+            json={"station_id": other_id, "length": 2},
+        )
+        assert ok_other.status_code == 200
+        assert ok_other.json()["station_id"] == other_id
         # Documented aliases: /api/internal/platform/qrng/bytes and GET raw.
         alias = env.client.post(
             "/api/internal/platform/qrng/bytes",
-            headers={"X-Internal-Token": env.internal_token},
+            headers={"X-Internal-Token": token},
             json={"length": 2},
         )
         assert alias.status_code == 200
-        assert alias.json()["station_id"] is None
+        assert alias.json()["station_id"] == station_id
         raw = env.client.get(
             f"/internal/platform/qrng/bytes?station_id={station_id}&length=3",
-            headers={"X-VD-Platform-Token": env.internal_token, "Accept": "application/octet-stream"},
+            headers={"X-VD-Platform-Token": token, "Accept": "application/octet-stream"},
         )
         assert raw.status_code == 200
         assert len(raw.content) == 3
         assert raw.headers["content-type"] == "application/octet-stream"
-        assert raw.headers["x-vd-qrng-source"] in ("anu", "lfdr", "system")
+        assert raw.headers["x-vd-qrng-source"] in ("anu", "lfdr", "local")
         assert (
             env.client.post(
                 "/internal/platform/qrng/bytes",
-                headers={"X-VD-Platform-Token": env.internal_token},
+                headers={"X-VD-Platform-Token": token},
                 json={"station_id": "st_000000000000", "length": 4},
             ).status_code
-            == 404
+            == 403
         )
         assert (
             env.client.post(
                 "/internal/platform/qrng/bytes",
-                headers={"X-VD-Platform-Token": env.internal_token},
+                headers={"X-VD-Platform-Token": token},
                 json={"station_id": station_id, "length": 0},
             ).status_code
             == 422
@@ -564,3 +620,216 @@ def test_internal_qrng_endpoint_service_token_and_station_anu_status(tmp_path):
         assert deleted.json()["status"]["has_key"] is False
         quota_rows = db_conn(env)["quota"]
         assert any(int(row["used"]) > 0 for row in quota_rows)
+
+
+def test_global_anu_change_pushes_inheriting_station_only_and_invalidates_buffers(tmp_path):
+    with platform_env(tmp_path) as env:
+        service, providers = _install_service(env, quota=100)
+        conn = db.open_db(env.settings)
+        try:
+            service.set_global_key("global-old", conn)
+            inherit = create_station(
+                env, name="Inherit ANU", slug="inherit-anu",
+                icon="Orbit", color="#B9A5E8"
+            )["station"]
+            own = create_station(
+                env, name="Own ANU", slug="own-anu",
+                icon="Star", color="#93D18D"
+            )["station"]
+            conn.execute(
+                "UPDATE stations SET anu_mode = 'own', anu_key_encrypted = ? WHERE id = ?",
+                (service.encrypt_key("own-key"), own["id"]),
+            )
+            conn.commit()
+            inherit_row = dict(
+                conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (inherit["id"],)
+                ).fetchone()
+            )
+            gen_before = service.global_generation(conn)
+            anu_url = service._anu_url()
+        finally:
+            conn.close()
+
+        old_identity = f"{key_digest('global-old')}:{anu_url}"
+        primed = service.read_bytes(4, inherit_row)
+        assert primed["source"] == SOURCE_ANU
+        assert len(service._states[("anu", old_identity)].data) > 0
+        env.station.effective_calls.clear()
+
+        replaced = env.client.put(
+            "/api/platform/anu",
+            headers=env.owner_headers,
+            json={"api_key": "global-new"},
+        )
+        assert replaced.status_code == 200, replaced.text
+        body = replaced.json()
+        assert [item["id"] for item in body["affected_stations"]] == [inherit["id"]]
+        assert body["affected_count"] == 1
+        assert body["apply_results"][0]["applied"] is True
+        assert body["status"]["key_digest"] == key_digest("global-new")
+        assert body["status"]["generation"] == gen_before + 1
+        assert len(env.station.effective_calls) == 1
+        pushed = env.station.effective_calls[0]
+        assert pushed["station_id"] == inherit["id"]
+        assert pushed["anu"]["mode"] == "inherit"
+        assert pushed["anu"]["configured"] is True
+        assert pushed["anu"]["key_digest"] == key_digest("global-new")
+        assert pushed["anu"]["generation"] == gen_before + 1
+        # Old key buffer was invalidated; next byte request fetches new key.
+        assert len(service._states[("anu", old_identity)].data) == 0
+        calls_before = len(providers.anu_calls)
+        fetched = service.read_bytes(4, inherit_row)
+        assert fetched["source"] == SOURCE_ANU
+        new_calls = providers.anu_calls[calls_before:]
+        assert new_calls and new_calls[-1][0] == "global-new"
+        # Own override was not pushed and stayed unchanged.
+        assert all(
+            call["station_id"] != own["id"] for call in env.station.effective_calls
+        )
+        conn = db.open_db(env.settings)
+        try:
+            own_row = dict(
+                conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (own["id"],)
+                ).fetchone()
+            )
+            assert own_row["anu_mode"] == "own"
+            assert service.decrypt_key(own_row["anu_key_encrypted"]) == "own-key"
+        finally:
+            conn.close()
+        own_cfg = env.client.get("/api/admin/stations/own-anu/config").json()
+        assert own_cfg["effective"]["anu"]["mode"] == "own"
+        assert own_cfg["effective"]["anu"]["has_own_key"] is True
+        assert own_cfg["effective"]["anu"]["configured"] is True
+
+        # Deleting the global key pushes disabled effective ANU to inheriting
+        # stations, leaves the own override untouched and increments generation.
+        env.station.effective_calls.clear()
+        gen_before_delete = service.global_generation()
+        new_identity = f"{key_digest('global-new')}:{anu_url}"
+        assert len(service._states[("anu", new_identity)].data) > 0
+        cleared = env.client.delete(
+            "/api/platform/anu", headers=env.owner_headers
+        )
+        assert cleared.status_code == 200, cleared.text
+        cbody = cleared.json()
+        assert [item["id"] for item in cbody["affected_stations"]] == [inherit["id"]]
+        assert cbody["status"]["has_key"] is False
+        assert cbody["status"]["generation"] == gen_before_delete + 1
+        assert len(env.station.effective_calls) == 1
+        cpush = env.station.effective_calls[0]
+        assert cpush["station_id"] == inherit["id"]
+        assert cpush["anu"]["configured"] is False
+        assert cpush["anu"]["key_digest"] is None
+        assert cpush["anu"]["generation"] == gen_before_delete + 1
+        assert len(service._states[("anu", new_identity)].data) == 0
+        conn = db.open_db(env.settings)
+        try:
+            own_row = dict(
+                conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (own["id"],)
+                ).fetchone()
+            )
+            assert own_row["anu_mode"] == "own"
+            assert service.decrypt_key(own_row["anu_key_encrypted"]) == "own-key"
+        finally:
+            conn.close()
+
+
+def test_anu_last_used_source_is_per_station_music_shuffle_only(tmp_path):
+    with platform_env(tmp_path) as env:
+        service, providers = _install_service(env, quota=100)
+        conn = db.open_db(env.settings)
+        try:
+            service.set_global_key("global-diag", conn)
+        finally:
+            conn.close()
+        station = create_station(
+            env, name="Diagnostics Radio", slug="diagnostics-radio",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        station_id = station["id"]
+
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] is None
+        assert cfg["effective"]["anu"]["last_source"] is None
+
+        # Station and draft logo picks never set the music shuffle source.
+        station_logo = env.client.post(
+            "/api/admin/stations/diagnostics-radio/logo/random",
+            headers=env.owner_headers,
+            json={},
+        )
+        assert station_logo.status_code == 200, station_logo.text
+        draft_logo = env.client.post(
+            "/api/admin/logo/random",
+            headers=env.owner_headers,
+            json={},
+        )
+        assert draft_logo.status_code == 200, draft_logo.text
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] is None
+        assert cfg["effective"]["anu"]["last_source"] is None
+        assert cfg["effective"]["anu"]["last_used_at"] is None
+
+        # Music shuffle byte request through the station-token endpoint records
+        # this station's source (ANU in this fixture).
+        music = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": station_token(env, station_id)},
+            json={"length": 4},
+        )
+        assert music.status_code == 200, music.text
+        assert music.json()["source"] == SOURCE_ANU
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] == "anu"
+        assert cfg["effective"]["anu"]["last_source"] == "anu"
+        music_at = cfg["effective"]["anu"]["last_used_at"]
+        assert music_at is not None
+
+        # Force subsequent provider picks to LfDR. Station logo again must not
+        # overwrite the music shuffle source or timestamp.
+        service.reset_state()
+        providers.fail_anu["global-diag"] = "auth"
+        lfdr_before = len(providers.lfdr_calls)
+        env.clock.advance(10)
+        logo_again = env.client.post(
+            "/api/admin/stations/diagnostics-radio/logo/random",
+            headers=env.owner_headers,
+            json={},
+        )
+        assert logo_again.status_code == 200, logo_again.text
+        assert len(providers.lfdr_calls) > lfdr_before
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] == "anu"
+        assert cfg["effective"]["anu"]["last_used_at"] == music_at
+
+        # Next music request falls back to LfDR and updates station diagnostics.
+        env.clock.advance(10)
+        music2 = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": station_token(env, station_id)},
+            json={"length": 4},
+        )
+        assert music2.status_code == 200, music2.text
+        assert music2.json()["source"] == SOURCE_LFDR
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] == "lfdr"
+        assert cfg["effective"]["anu"]["last_source"] == "lfdr"
+        lfdr_at = cfg["effective"]["anu"]["last_used_at"]
+        assert lfdr_at is not None and lfdr_at != music_at
+
+        # Draft logo and station logo after that keep the LfDR timestamp intact.
+        env.clock.advance(10)
+        env.client.post(
+            "/api/admin/logo/random", headers=env.owner_headers, json={}
+        )
+        env.client.post(
+            "/api/admin/stations/diagnostics-radio/logo/random",
+            headers=env.owner_headers,
+            json={},
+        )
+        cfg = env.client.get("/api/admin/stations/diagnostics-radio/config").json()
+        assert cfg["effective"]["anu"]["last_used_source"] == "lfdr"
+        assert cfg["effective"]["anu"]["last_used_at"] == lfdr_at

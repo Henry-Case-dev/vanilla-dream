@@ -72,20 +72,30 @@ def _install_shutdown_signal(shutdown_event: asyncio.Event) -> None:
             continue
 
 
-def _effective_anu_key(conn, settings: Settings) -> str:
-    """Return the effective ANU key for this station.
+PLATFORM_ANU_MARKERS = ("platform-shared", "platform-own", "__platform__")
 
-    In platform mode the gateway owns the effective key and applies it through
-    ``/api/internal/platform/effective-settings``; the last applied value (even
-    an explicit empty key) survives a station backend restart without touching
-    a station-local admin override. Single-station deployments keep the
-    existing admin-owned key fallback.
+
+def _effective_anu_key(conn, settings: Settings) -> str:
+    """Return the effective ANU marker/key for this station.
+
+    In platform mode the gateway owns the real effective key and the QRNG
+    service selects it from the verified station token. Only a non-secret
+    opaque marker/digest survives a station backend restart; a legacy raw key
+    found in the station DB is deleted rather than loaded or reused.
+    Single-station deployments keep the existing admin-owned key fallback.
     """
 
     if getattr(settings, "platform_mode", False):
+        stored = db.get_setting(conn, "_platform_effective_anu_key", "") or ""
+        if stored and not stored.startswith(PLATFORM_ANU_MARKERS):
+            # Legacy raw gateway key at rest: drop it without using it.
+            db.delete_setting(conn, "_platform_effective_anu_key")
+            db.set_setting(conn, "_platform_effective_anu_applied", "0")
+            conn.commit()
+            return ""
         if db.get_setting(conn, "_platform_effective_anu_applied") == "1":
-            return db.get_setting(conn, "_platform_effective_anu_key", "")
-        return settings.anu_api_key
+            return stored
+        return ""
     if randomness.saved_key_ui_owned(conn):
         return randomness.read_saved_key(conn)
     return settings.anu_api_key

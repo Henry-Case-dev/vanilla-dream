@@ -210,20 +210,72 @@ async def create_station_endpoint(
 ):
     body = await _json_body_optional(request)
     idem = request.headers.get("Idempotency-Key") or request.headers.get("idempotency-key")
-    runner = make_runner(
-        request.app.state.settings, getattr(request.app.state, "runtime_runner", None)
-    )
-    status, payload = await asyncio.to_thread(
+    idem_key = str(
+        idem or body.get("idempotency_key") or ""
+    ).strip()[:200] or None
+    settings = request.app.state.settings
+    runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
+    status, payload, created = await asyncio.to_thread(
         create_station,
         conn,
-        request.app.state.settings,
+        settings,
         clock,
         request.app.state.qrng,
         session["account"],
         body,
-        idempotency_key=idem,
+        idempotency_key=idem_key,
         runner=runner,
+        include_created=True,
     )
+    if created:
+        station_id = payload["station"]["id"]
+        station_row = get_station_by_id(conn, station_id)
+        try:
+            result = await asyncio.to_thread(runner, "start_backend", station_id)
+            if isinstance(result, dict) and result.get("ok") is False:
+                raise RuntimeError("start_backend failed")
+        except Exception:
+            await asyncio.to_thread(
+                registry.rollback_created_station,
+                conn,
+                settings,
+                clock,
+                runner,
+                station_id,
+                idempotency_key=idem_key,
+                account_id=session["account_id"],
+            )
+            raise ApiError(
+                502,
+                "station_start_failed",
+                "Не удалось запустить службу станции. Изменения отменены.",
+            ) from None
+        health = (
+            await proxy.wait_station_ready(
+                request.app,
+                station_row,
+                timeout=settings.station_start_timeout,
+                interval=settings.station_start_poll_interval,
+            )
+            if station_row is not None
+            else None
+        )
+        if health is None:
+            await asyncio.to_thread(
+                registry.rollback_created_station,
+                conn,
+                settings,
+                clock,
+                runner,
+                station_id,
+                idempotency_key=idem_key,
+                account_id=session["account_id"],
+            )
+            raise ApiError(
+                502,
+                "station_health_failed",
+                "Станция не ответила на проверку готовности. Изменения отменены.",
+            )
     return JSONResponse(payload, status_code=status)
 
 
@@ -493,6 +545,74 @@ async def restart_station(
     return await _lifecycle_endpoint(request, session, conn, clock, slug, "restart")
 
 
+@router.put("/api/admin/stations/{slug}/default-playlist")
+async def update_default_playlist(
+    slug: str,
+    request: Request,
+    session: dict = Depends(require_csrf_account),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    row = _station_and_acl(conn, session, slug)
+    body = await _json_body_optional(request)
+    if set(body) != {"default_playlist_id"}:
+        raise ApiError(
+            422,
+            "invalid_body",
+            "Передайте только параметр default_playlist_id.",
+            {"body": "Ожидается только default_playlist_id."},
+        )
+    playlist_id = body.get("default_playlist_id")
+    if playlist_id is not None and not isinstance(playlist_id, str):
+        raise ApiError(
+            422,
+            "invalid_default_playlist",
+            "Некорректный идентификатор плейлиста.",
+            {"default_playlist_id": "Некорректное значение."},
+        )
+    playlist_id = (playlist_id or "").strip()
+    if len(playlist_id) > 128 or any(ch in playlist_id for ch in "\r\n\t\x00"):
+        raise ApiError(
+            422,
+            "invalid_default_playlist",
+            "Некорректный идентификатор плейлиста.",
+            {"default_playlist_id": "Некорректное значение."},
+        )
+    request.state.platform_account = session
+    return await proxy.forward_station_json(
+        request,
+        row,
+        "PUT",
+        "/api/admin/settings",
+        {"default_playlist_id": playlist_id},
+    )
+
+
+@router.put("/api/admin/stations/{slug}/schedule-enabled")
+async def update_schedule_enabled(
+    slug: str,
+    request: Request,
+    session: dict = Depends(require_csrf_account),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    row = _station_and_acl(conn, session, slug)
+    body = await _json_body_optional(request)
+    if set(body) != {"schedule_enabled"} or not isinstance(body.get("schedule_enabled"), bool):
+        raise ApiError(
+            422,
+            "invalid_body",
+            "Передайте только логический параметр schedule_enabled.",
+            {"schedule_enabled": "Ожидается true или false."},
+        )
+    request.state.platform_account = session
+    return await proxy.forward_station_json(
+        request,
+        row,
+        "PUT",
+        "/api/admin/settings",
+        {"schedule_enabled": bool(body["schedule_enabled"])},
+    )
+
+
 @router.post("/api/admin/stations/{slug}/skip")
 async def skip_station(
     slug: str,
@@ -628,6 +748,15 @@ async def station_admin_proxy(
         safe_rest = safe_relative_rest(rest)
     except ValueError:
         raise ApiError(404, "not_found", "Не найдено.") from None
+    if (
+        request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+        and safe_rest.strip("/").lower() == "settings"
+    ):
+        raise ApiError(
+            403,
+            "settings_managed_by_platform",
+            "Параметры вещания и метаданные станции изменяются через настройки платформы.",
+        )
     request.state.platform_account = session
     station_id = row["id"]
     account_id = session["account_id"]

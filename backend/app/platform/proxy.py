@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from app.util import ApiError
 
 from . import db
+from .crypto import station_token_for_settings
 from .security import CSRF_HEADER
 from .urls import station_origins_urls, station_urls
 
@@ -71,6 +72,12 @@ def station_base_url(settings, station_row) -> str:
     return f"http://{settings.station_backend_host}:{int(station_row['port'])}"
 
 
+def station_service_token(settings, station_row) -> str:
+    """Per-station token derived from ``platform.secret`` and the station id."""
+
+    return station_token_for_settings(settings, station_row["id"])
+
+
 def _transport_for(app, kind: str):
     if kind == "icecast":
         injected = getattr(app.state, "icecast_transport", None)
@@ -98,7 +105,7 @@ def _client_for(app, kind: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
 def internal_headers(request: Request, station_row, *, include_account: bool = True) -> dict:
     settings = request.app.state.settings
     headers = {
-        "X-VD-Platform-Token": settings.internal_token,
+        "X-VD-Platform-Token": station_service_token(settings, station_row),
         "X-VD-Station-Id": station_row["id"],
         "X-VD-Station-Slug": station_row["slug"],
     }
@@ -148,8 +155,7 @@ async def push_effective_settings(app, station_row, payload: dict) -> dict:
 
     settings = app.state.settings
     headers = {
-        "X-VD-Platform-Token": settings.internal_token,
-        "X-Internal-Token": settings.internal_token,
+        "X-VD-Platform-Token": station_service_token(settings, station_row),
         "X-VD-Station-Id": station_row["id"],
         "X-VD-Station-Slug": station_row["slug"],
         "Content-Type": "application/json",
@@ -411,7 +417,7 @@ async def fetch_station_health(app, station_row) -> dict | None:
 
     settings = app.state.settings
     headers = {
-        "X-VD-Platform-Token": settings.internal_token,
+        "X-VD-Platform-Token": station_service_token(settings, station_row),
         "X-VD-Station-Id": station_row["id"],
         "X-VD-Station-Slug": station_row["slug"],
         "Accept": "application/json",
@@ -432,6 +438,72 @@ async def fetch_station_health(app, station_row) -> dict | None:
         return None
     finally:
         await client.aclose()
+
+
+async def wait_station_ready(
+    app,
+    station_row,
+    *,
+    timeout: float | None = None,
+    interval: float | None = None,
+) -> dict | None:
+    """Poll the station management health endpoint until ready or timeout."""
+
+    settings = app.state.settings
+    total = float(
+        settings.station_start_timeout if timeout is None else timeout
+    )
+    delay = max(
+        0.01,
+        float(settings.station_start_poll_interval if interval is None else interval),
+    )
+    deadline = time.monotonic() + max(0.0, total)
+    while True:
+        health = await fetch_station_health(app, station_row)
+        if (
+            isinstance(health, dict)
+            and health.get("ok") is not False
+            and health.get("healthy") is not False
+        ):
+            return health
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(delay)
+
+
+async def forward_station_json(
+    request: Request, station_row, method: str, path: str, payload: dict
+):
+    """Forward one narrow JSON request to a station backend."""
+
+    settings = request.app.state.settings
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    headers.update(internal_headers(request, station_row))
+    client = _client_for(request.app, "station", JSON_TIMEOUT)
+    try:
+        response = await client.request(
+            method,
+            station_base_url(settings, station_row) + path,
+            headers=headers,
+            json=payload,
+        )
+    except Exception:  # noqa: BLE001
+        return JSONResponse(
+            {"detail": {"code": "station_unavailable", "message": "Станция временно недоступна."}},
+            status_code=502,
+        )
+    finally:
+        await client.aclose()
+    out_headers = filter_response_headers(response)
+    out_headers.pop("content-length", None)
+    return Response(
+        content=response.content,
+        status_code=response.status_code,
+        headers=out_headers,
+    )
 
 
 def health_enrichment(station_row, health: dict | None) -> dict:
