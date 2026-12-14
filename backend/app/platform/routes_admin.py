@@ -226,15 +226,13 @@ async def create_station_endpoint(
         idempotency_key=idem_key,
         runner=runner,
         include_created=True,
+        ledger=request.app.state.disk_ledger,
     )
     if created:
         station_id = payload["station"]["id"]
         station_row = get_station_by_id(conn, station_id)
-        try:
-            result = await asyncio.to_thread(runner, "start_backend", station_id)
-            if isinstance(result, dict) and result.get("ok") is False:
-                raise RuntimeError("start_backend failed")
-        except Exception:
+
+        async def _rollback_created() -> None:
             await asyncio.to_thread(
                 registry.rollback_created_station,
                 conn,
@@ -245,6 +243,13 @@ async def create_station_endpoint(
                 idempotency_key=idem_key,
                 account_id=session["account_id"],
             )
+
+        try:
+            result = await asyncio.to_thread(runner, "start_backend", station_id)
+            if isinstance(result, dict) and result.get("ok") is False:
+                raise RuntimeError("start_backend failed")
+        except Exception:
+            await _rollback_created()
             raise ApiError(
                 502,
                 "station_start_failed",
@@ -261,21 +266,51 @@ async def create_station_endpoint(
             else None
         )
         if health is None:
-            await asyncio.to_thread(
-                registry.rollback_created_station,
-                conn,
-                settings,
-                clock,
-                runner,
-                station_id,
-                idempotency_key=idem_key,
-                account_id=session["account_id"],
-            )
+            await _rollback_created()
             raise ApiError(
                 502,
                 "station_health_failed",
                 "Станция не ответила на проверку готовности. Изменения отменены.",
             )
+        # Bind defaults/overrides and status-only ANU config before the station
+        # is exposed or ever started; failure rolls the new station back.
+        if station_row is not None:
+            effective_payload = runtime_effective_payload(
+                conn,
+                settings,
+                station_row,
+                request.app.state.qrng,
+            )
+            effective_push = await proxy.push_effective_settings_with_retry(
+                request.app,
+                station_row,
+                effective_payload,
+                attempts=3,
+                delay=0.1,
+            )
+            if not effective_push.get("applied"):
+                await _rollback_created()
+                raise ApiError(
+                    502,
+                    "station_effective_settings_failed",
+                    "Не удалось применить настройки станции. Изменения отменены.",
+                )
+            payload["runtime_apply"] = effective_push
+            if idem_key:
+                try:
+                    with db.transaction(conn):
+                        conn.execute(
+                            "UPDATE idempotency_keys SET response_json = ? "
+                            "WHERE scope = 'station_create' AND idempotency_key = ? "
+                            "AND account_id = ?",
+                            (
+                                json.dumps(payload, ensure_ascii=False),
+                                idem_key,
+                                session["account_id"],
+                            ),
+                        )
+                except sqlite3.Error:
+                    pass
     return JSONResponse(payload, status_code=status)
 
 
@@ -471,11 +506,36 @@ async def _lifecycle_endpoint(
     request: Request, session: dict, conn, clock, slug: str, action: str
 ):
     row = _station_and_acl(conn, session, slug)
+    settings = request.app.state.settings
+    qrng = request.app.state.qrng
     runner = make_runner(
-        request.app.state.settings, getattr(request.app.state, "runtime_runner", None)
+        settings, getattr(request.app.state, "runtime_runner", None)
     )
+    fresh_before = get_station_by_id(conn, row["id"])
+    pre_apply = None
+    lifecycle_action = action
+    if action in ("start", "restart") and fresh_before is not None:
+        # Push effective settings BEFORE the runner starts/restarts the engine
+        # so the station uses current defaults/overrides/ANU marker on the
+        # very first start. A pending bitrate change on an already-playing
+        # station requires the runner's restart action for this station only.
+        effective_payload = runtime_effective_payload(
+            conn, settings, fresh_before, qrng
+        )
+        pre_apply = await proxy.push_effective_settings(
+            request.app, fresh_before, effective_payload
+        )
+        if (
+            action == "start"
+            and pre_apply.get("applied")
+            and pre_apply.get("restart_required")
+            and fresh_before["desired_state"] == "playing"
+        ):
+            lifecycle_action = "restart"
     try:
-        await asyncio.to_thread(run_lifecycle, runner, row["id"], action)
+        await asyncio.to_thread(
+            run_lifecycle, runner, row["id"], lifecycle_action
+        )
     except ApiError as exc:
         await asyncio.to_thread(
             update_lifecycle_state,
@@ -493,16 +553,19 @@ async def _lifecycle_endpoint(
     fresh = get_station_by_id(conn, row["id"])
     runtime_apply = None
     if fresh is not None and action in ("start", "restart"):
-        effective_payload = runtime_effective_payload(
-            conn, request.app.state.settings, fresh, request.app.state.qrng
-        )
-        runtime_apply = await proxy.push_effective_settings_with_retry(
-            request.app, fresh, effective_payload, attempts=8, delay=0.4
-        )
+        if pre_apply is not None and pre_apply.get("applied"):
+            runtime_apply = pre_apply
+        else:
+            effective_payload = runtime_effective_payload(
+                conn, settings, fresh, qrng
+            )
+            runtime_apply = await proxy.push_effective_settings_with_retry(
+                request.app, fresh, effective_payload, attempts=8, delay=0.4
+            )
     return {
         "ok": True,
         "action": action,
-        "station": station_payload(request.app.state.settings, fresh),
+        "station": station_payload(settings, fresh),
         "runtime": {
             "desired_state": fresh["desired_state"],
             "observed_state": fresh["observed_state"],
@@ -714,6 +777,26 @@ def _acl_still_allowed(settings, account_id: str, station_id: str) -> bool:
         conn.close()
 
 
+def _raw_admin_path_is_safe(request: Request) -> bool:
+    raw_path = request.scope.get("raw_path")
+    if not isinstance(raw_path, (bytes, bytearray)) or not raw_path:
+        return False
+    try:
+        text = bytes(raw_path).decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    if "?" in text or "#" in text:
+        return False
+    if any(token in text for token in ("%", "\\", "\x00")):
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return False
+    segments = text.split("/")
+    return all(
+        segment not in ("", ".", "..") for segment in segments[1:]
+    )
+
+
 def _is_blocked_admin_path(rest: str) -> bool:
     normalized = rest.strip("/").lower()
     for prefix in BLOCKED_ADMIN_PREFIXES:
@@ -738,19 +821,25 @@ async def station_admin_proxy(
         _require_csrf_value(request, session, conn, clock)
     row = require_station_by_slug(conn, slug)
     check_acl(conn, session["account"], row)
-    if session["role"] != "owner" and _is_blocked_admin_path(rest):
+    if not _raw_admin_path_is_safe(request):
+        raise ApiError(404, "not_found", "Не найдено.")
+    try:
+        safe_rest = safe_relative_rest(rest)
+    except ValueError:
+        raise ApiError(404, "not_found", "Не найдено.") from None
+    normalized_rest = safe_rest.strip("/").lower()
+    if session["role"] != "owner" and _is_blocked_admin_path(normalized_rest):
         raise ApiError(
             403,
             "platform_endpoint_forbidden",
             "Этот параметр относится к настройкам платформы и недоступен администратору станции.",
         )
-    try:
-        safe_rest = safe_relative_rest(rest)
-    except ValueError:
-        raise ApiError(404, "not_found", "Не найдено.") from None
     if (
         request.method.upper() not in ("GET", "HEAD", "OPTIONS")
-        and safe_rest.strip("/").lower() == "settings"
+        and (
+            normalized_rest == "settings"
+            or normalized_rest.startswith("settings/")
+        )
     ):
         raise ApiError(
             403,

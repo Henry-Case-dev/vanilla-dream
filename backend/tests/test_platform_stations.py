@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -239,7 +240,17 @@ def test_config_inheritance_overrides_conflict_and_effective_push(tmp_path):
         station = created["station"]
         slug = station["slug"]
         station_id = station["id"]
-        assert env.station.effective_calls == []
+        # Station creation pushes initial effective settings (defaults +
+        # status-only ANU) to the new backend before exposing it.
+        assert len(env.station.effective_calls) == 1
+        initial_push = env.station.effective_calls[0]
+        assert initial_push["station_id"] == station_id
+        assert initial_push["bitrate"] == 128
+        assert initial_push["schedule_timezone"] == "Asia/Magadan"
+        assert initial_push["default_transition"] == "after_track"
+        assert initial_push["anu"]["mode"] == "inherit"
+        assert initial_push["anu"]["configured"] is False
+        env.station.effective_calls.clear()
 
         cfg = env.client.get(f"/api/admin/stations/{slug}/config").json()
         assert cfg["revision"] == 1
@@ -804,3 +815,225 @@ def test_station_creation_rolls_back_on_start_or_health_failure(tmp_path):
         assert retried_health.json()["station"]["slug"] == "health-fail"
         assert retried_health.json()["station"]["runtime"]["desired_state"] == "stopped"
         assert retried_health.json()["station"]["runtime"]["observed_state"] == "stopped"
+
+
+def test_new_station_receives_defaults_and_anu_status_without_starting_engine(tmp_path):
+    with platform_env(tmp_path) as env:
+        conn = db.open_db(env.settings)
+        try:
+            env.app.state.qrng.set_global_key("global-create-secret", conn)
+        finally:
+            conn.close()
+        defaults = env.client.put(
+            "/api/platform/defaults",
+            headers=env.owner_headers,
+            json={
+                "bitrate": 256,
+                "schedule_timezone": "UTC",
+                "default_transition": "immediate",
+            },
+        )
+        assert defaults.status_code == 200, defaults.text
+        env.station.effective_calls.clear()
+        env.runner.calls.clear()
+        created = env.client.post(
+            "/api/admin/stations",
+            headers=env.owner_headers,
+            json={
+                "name": "Fresh Effective",
+                "slug": "fresh-effective",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        station = body["station"]
+        sid = station["id"]
+        assert station["runtime"]["desired_state"] == "stopped"
+        assert station["runtime"]["observed_state"] == "stopped"
+        # New station gets defaults/ANU status before it is exposed; the
+        # engine is never started for a stopped newly created station.
+        assert ("start_backend", sid) in env.runner.calls
+        assert not any(
+            call[0] in ("start", "restart", "start_engine")
+            and call[1] == sid
+            for call in env.runner.calls
+        )
+        assert len(env.station.effective_calls) == 1
+        pushed = env.station.effective_calls[0]
+        assert pushed["station_id"] == sid
+        assert pushed["bitrate"] == 256
+        assert pushed["schedule_timezone"] == "UTC"
+        assert pushed["timezone"] == "UTC"
+        assert pushed["default_transition"] == "immediate"
+        assert pushed["transition"] == "immediate"
+        anu = pushed["anu"]
+        assert anu["mode"] == "inherit"
+        assert anu["configured"] is True
+        assert anu["has_key"] is True
+        raw_digest = hashlib.sha256(b"global-create-secret").hexdigest()
+        assert anu["key_digest"]
+        assert anu["key_digest"] != raw_digest
+        assert raw_digest not in json.dumps(pushed)
+        assert "global-create-secret" not in json.dumps(pushed)
+        assert body["runtime_apply"]["applied"] is True
+
+
+def test_start_and_restart_push_effective_before_runner_and_restart_only_target(tmp_path):
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env, name="Order One", slug="order-one",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        second = create_station(
+            env, name="Order Two", slug="order-two",
+            icon="Star", color="#93D18D"
+        )["station"]
+
+        class RecordingRunner:
+            def __init__(self):
+                self.calls = []
+                self.events = []
+
+            def __call__(self, action, station_id):
+                self.calls.append((action, station_id))
+                self.events.append(
+                    (action, station_id, len(env.station.effective_calls))
+                )
+                return {"ok": True}
+
+        runner = RecordingRunner()
+        env.app.state.runtime_runner = runner
+        env.station.effective_calls.clear()
+        started = env.client.post(
+            f"/api/admin/stations/{first['slug']}/start",
+            headers=env.owner_headers,
+        )
+        assert started.status_code == 200, started.text
+        assert runner.calls == [("start", first["id"])]
+        assert len(env.station.effective_calls) == 1
+        # The effective-settings push happened before the lifecycle runner.
+        assert runner.events[0] == ("start", first["id"], 1)
+
+        # Already-playing station with a pending bitrate restart requirement:
+        # the start endpoint must push first and restart only that station.
+        env.station.effective_restart_required = True
+        runner.calls.clear()
+        runner.events.clear()
+        restarted = env.client.post(
+            f"/api/admin/stations/{first['slug']}/start",
+            headers=env.owner_headers,
+        )
+        assert restarted.status_code == 200, restarted.text
+        assert runner.calls == [("restart", first["id"])]
+        assert not any(call[1] == second["id"] for call in runner.calls)
+
+        # A stopped station's start still does not trigger an extra engine
+        # restart even if the station reports restart_required; effective
+        # settings are still pushed before the requested start.
+        runner.calls.clear()
+        runner.events.clear()
+        stopped_start = env.client.post(
+            f"/api/admin/stations/{second['slug']}/start",
+            headers=env.owner_headers,
+        )
+        assert stopped_start.status_code == 200, stopped_start.text
+        assert runner.calls == [("start", second["id"])]
+        assert not any(call[0] == "restart" for call in runner.calls)
+        # Initial state of second was stopped; push preceded its start.
+        assert runner.events[0][0] == "start"
+        assert runner.events[0][1] == second["id"]
+        env.station.effective_restart_required = False
+
+
+def test_slug_history_rollback_restores_previous_owner_after_failed_explicit_reuse(tmp_path):
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env, name="History Radio", icon="Orbit", color="#B9A5E8"
+        )["station"]
+        assert first["slug"] == "history-radio"
+        deleted = env.client.request(
+            "DELETE",
+            "/api/admin/stations/history-radio",
+            headers=env.owner_headers,
+            json={"confirm_name": "History Radio"},
+        )
+        assert deleted.status_code == 200, deleted.text
+        conn = db.open_db(env.settings)
+        try:
+            before = dict(
+                conn.execute(
+                    "SELECT * FROM slug_history WHERE slug = 'history-radio'"
+                ).fetchone()
+            )
+        finally:
+            conn.close()
+        assert before["station_id"] == first["id"]
+        assert before["released_at"]
+
+        # Explicit reuse of the historical slug fails during start_backend.
+        env.runner.fail_actions.add("start_backend")
+        failed = env.client.post(
+            "/api/admin/stations",
+            headers=env.owner_headers,
+            json={
+                "name": "History Reuse",
+                "slug": "history-radio",
+                "icon": "Star",
+                "color": "#93D18D",
+            },
+        )
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["detail"]["code"] == "station_start_failed"
+        conn = db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM slug_history WHERE slug = 'history-radio'"
+            ).fetchone()
+            assert row is not None
+            restored = dict(row)
+            assert restored["station_id"] == first["id"]
+            assert restored["released_at"] == before["released_at"]
+            assert restored["previous_station_id"] is None
+        finally:
+            conn.close()
+        env.runner.fail_actions.clear()
+
+        # Health failure rolls back the explicit reuse again without erasing
+        # the previous history row.
+        adjust_settings(
+            env, station_start_timeout=0.1, station_start_poll_interval=0.02
+        )
+        env.station.health_status_code = 503
+        failed_health = env.client.post(
+            "/api/admin/stations",
+            headers=env.owner_headers,
+            json={
+                "name": "History Reuse",
+                "slug": "history-radio",
+                "icon": "Star",
+                "color": "#93D18D",
+            },
+        )
+        assert failed_health.status_code == 502, failed_health.text
+        assert failed_health.json()["detail"]["code"] == "station_health_failed"
+        conn = db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM slug_history WHERE slug = 'history-radio'"
+            ).fetchone()
+            assert row is not None
+            assert row["station_id"] == first["id"]
+            assert row["released_at"] == before["released_at"]
+            assert row["previous_station_id"] is None
+        finally:
+            conn.close()
+        env.station.health_status_code = 200
+
+        # Auto generation must still avoid the historical slug.
+        auto = create_station(
+            env, name="History Radio", icon="MoonStar", color="#F0A6C8"
+        )["station"]
+        assert auto["slug"] != "history-radio"
+        assert auto["slug"].startswith("history-radio-")

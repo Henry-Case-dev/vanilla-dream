@@ -17,6 +17,7 @@ from app.models import TRANSITIONS
 from app.util import ApiError, Clock, atomic_write_text, is_relative_to, parse_iso, to_iso
 
 from . import db
+from .disk import DiskLedger, STATION_CREATE_RESERVE_BYTES
 from .constants import (
     BURSTS,
     COLOR_ALLOWLIST,
@@ -118,7 +119,12 @@ def record_slug_history(
     *,
     release: bool = False,
 ) -> None:
-    """Remember every slug ever assigned so auto-generation never reuses it."""
+    """Remember every slug ever assigned so auto-generation never reuses it.
+
+    Explicit reuse of a historical slug overwrites the active owner but keeps
+    the prior owner/release state in ``previous_*`` columns so rolling back a
+    failed new station restores the previous history instead of erasing it.
+    """
 
     if not slug:
         return
@@ -137,13 +143,61 @@ def record_slug_history(
                 (slug, station_id, stamp, stamp, stamp),
             )
         return
+    existing = conn.execute(
+        "SELECT * FROM slug_history WHERE slug = ?", (slug,)
+    ).fetchone()
+    if existing is None:
+        conn.execute(
+            "INSERT INTO slug_history(slug, station_id, first_used_at, last_used_at, released_at) "
+            "VALUES(?, ?, ?, ?, NULL)",
+            (slug, station_id, stamp, stamp),
+        )
+        return
+    if existing["station_id"] == station_id:
+        conn.execute(
+            "UPDATE slug_history SET last_used_at = ?, released_at = NULL WHERE slug = ?",
+            (stamp, slug),
+        )
+        return
     conn.execute(
-        "INSERT INTO slug_history(slug, station_id, first_used_at, last_used_at, released_at) "
-        "VALUES(?, ?, ?, ?, NULL) "
-        "ON CONFLICT(slug) DO UPDATE SET station_id = excluded.station_id, "
-        "last_used_at = excluded.last_used_at, released_at = NULL",
-        (slug, station_id, stamp, stamp),
+        "UPDATE slug_history SET previous_station_id = ?, previous_last_used_at = ?, "
+        "previous_released_at = ?, station_id = ?, last_used_at = ?, released_at = NULL "
+        "WHERE slug = ?",
+        (
+            existing["station_id"],
+            existing["last_used_at"],
+            existing["released_at"],
+            station_id,
+            stamp,
+            slug,
+        ),
     )
+
+
+def restore_slug_history_after_failed_create(
+    conn, station_id: str, fallback_stamp: str
+) -> None:
+    """Undo a just-created station's slug history, restoring prior ownership."""
+
+    rows = conn.execute(
+        "SELECT * FROM slug_history WHERE station_id = ?", (station_id,)
+    ).fetchall()
+    for row in rows:
+        previous = row["previous_station_id"]
+        if previous:
+            conn.execute(
+                "UPDATE slug_history SET station_id = ?, last_used_at = ?, released_at = ?, "
+                "previous_station_id = NULL, previous_last_used_at = NULL, "
+                "previous_released_at = NULL WHERE slug = ?",
+                (
+                    previous,
+                    row["previous_last_used_at"] or row["last_used_at"] or fallback_stamp,
+                    row["previous_released_at"],
+                    row["slug"],
+                ),
+            )
+        else:
+            conn.execute("DELETE FROM slug_history WHERE slug = ?", (row["slug"],))
 
 
 def make_unique_slug(conn, name: str) -> str:
@@ -497,8 +551,8 @@ def check_acl(conn, account: dict, station_row) -> None:
         raise ApiError(403, "forbidden", "Нет доступа к этой станции.")
 
 
-def check_disk_space(settings, required_bytes: int = 0) -> dict:
-    target = Path(settings.data_dir)
+def check_disk_space(settings, required_bytes: int = 0, *, target=None) -> dict:
+    target = Path(target) if target is not None else Path(settings.data_dir)
     target.mkdir(parents=True, exist_ok=True)
     usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
     try:
@@ -789,6 +843,7 @@ def create_station(
     idempotency_key: str | None = None,
     runner=None,
     include_created: bool = False,
+    ledger=None,
 ) -> tuple:
     if not isinstance(body, dict):
         raise ApiError(422, "invalid_body", "Некорректный запрос.")
@@ -845,8 +900,34 @@ def create_station(
         choice = qrng.select_logo(exclude=existing_combos(conn))
         icon, color = _validate_logo_values(choice["icon"], choice["color"])
 
-    # Resource sanity check happens before any registry or filesystem change.
-    check_disk_space(settings, 0)
+    # Resource sanity check + ledger reservation happen before any registry
+    # or filesystem change and are released on success and failure.
+    effective_ledger = ledger or DiskLedger(settings=settings)
+    create_owner = "create:" + secrets.token_hex(8)
+    reservation = effective_ledger.reserve(
+        settings,
+        None,
+        STATION_CREATE_RESERVE_BYTES,
+        owner_id=create_owner,
+        kind="create",
+        target=Path(settings.data_dir),
+    )
+    if not reservation.get("ok"):
+        raise ApiError(
+            507,
+            "insufficient_disk",
+            "Недостаточно свободного места на диске для создания станции.",
+            extra={
+                key: reservation[key]
+                for key in (
+                    "available_bytes",
+                    "free_bytes",
+                    "floor_bytes",
+                    "total_reserved_bytes",
+                )
+                if key in reservation
+            },
+        )
     now = clock.now()
     lookup_now = now
     now_text = to_iso(now) or ""
@@ -977,6 +1058,8 @@ def create_station(
                 "Не удалось подготовить каталоги станции. Изменения отменены.",
             ) from exc
         raise
+    finally:
+        effective_ledger.release_owner(create_owner, settings=settings)
 
 
 def rollback_created_station(
@@ -1013,7 +1096,7 @@ def rollback_created_station(
         pass
     now_text = now_iso(clock)
     with db.transaction(conn):
-        conn.execute("DELETE FROM slug_history WHERE station_id = ?", (station_id,))
+        restore_slug_history_after_failed_create(conn, station_id, now_text)
         conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM station_anu_state WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))

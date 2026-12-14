@@ -20,6 +20,7 @@ from app.config import SUPPORTED_BITRATES
 from app.util import ApiError, Clock, is_relative_to, parse_iso, to_iso
 
 from . import db
+from .disk import DiskLedger
 from .constants import (
     BACKUP_ID_PREFIX,
     BACKUP_TYPE_LABELS,
@@ -417,19 +418,28 @@ def _included_files(settings, station_row, backup_type: str) -> tuple[list[tuple
     return files, total + overhead
 
 
-def estimate_backup(conn, settings, station_row, backup_type: str) -> dict:
+def estimate_backup(
+    conn,
+    settings,
+    station_row,
+    backup_type: str,
+    *,
+    ledger=None,
+) -> dict:
     _files, estimate = _included_files(settings, station_row, backup_type)
-    usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
-    target = Path(settings.data_dir)
+    effective_ledger = ledger or DiskLedger(settings=settings)
+    # Backups live under backups_dir, which may be its own mount; probe that
+    # path rather than the station data directory.
+    target = Path(settings.backups_dir)
     target.mkdir(parents=True, exist_ok=True)
     try:
-        usage = usage_fn(target)
-        free = int(usage.free)
-        total = int(usage.total)
+        free, total = effective_ledger.probe(settings, target)
     except OSError:
         raise ApiError(503, "disk_check_failed", "Не удалось проверить свободное место на диске.") from None
-    min_free = int(getattr(settings, "min_free_bytes", 0) or 0)
-    fits = free >= min_free + estimate
+    floor = effective_ledger.floor_bytes(settings)
+    reserved = effective_ledger.reserved_bytes(settings=settings)
+    available = free - floor - reserved
+    fits = available >= estimate
     return {
         "station_id": station_row["id"],
         "type": backup_type,
@@ -437,13 +447,17 @@ def estimate_backup(conn, settings, station_row, backup_type: str) -> dict:
         "estimated_bytes": estimate,
         "size_bytes": estimate,
         "temp_bytes": estimate,
-        "required_bytes": min_free + estimate,
+        "required_bytes": floor + reserved + estimate,
         "free_bytes": free,
         "total_bytes": total,
-        "min_free_bytes": min_free,
+        "min_free_bytes": floor,
+        "floor_bytes": floor,
+        "reserved_bytes": reserved,
+        "available_bytes": max(0, available),
         "remaining_after_bytes": free - estimate,
         "free_after_bytes": free - estimate,
         "remaining_bytes": free - estimate,
+        "available_after_bytes": available - estimate,
         "fits": fits,
         "allowed": fits,
         "reason": None if fits else "Недостаточно свободного места на диске для резервной копии.",
@@ -490,6 +504,9 @@ def _sanitize_station_db(source: Path, destination: Path) -> None:
     try:
         src.backup(dst)
         dst.execute("PRAGMA foreign_keys = ON")
+        # Overwrite deleted cells instead of leaving secrets in free pages,
+        # then VACUUM rebuilds a compact database without any prior pages.
+        dst.execute("PRAGMA secure_delete = ON")
         tables = {
             row[0]
             for row in dst.execute(
@@ -510,9 +527,23 @@ def _sanitize_station_db(source: Path, destination: Path) -> None:
         if "admin" in tables:
             dst.execute("DELETE FROM admin")
         dst.commit()
+        try:
+            dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        dst.execute("PRAGMA journal_mode = DELETE")
+        dst.execute("VACUUM")
+        dst.commit()
     finally:
         dst.close()
         src.close()
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{destination}{suffix}")
+        try:
+            if sidecar.exists():
+                sidecar.unlink()
+        except OSError:
+            pass
     try:
         os.chmod(destination, 0o600)
     except OSError:
@@ -600,6 +631,13 @@ class BackupManager:
         self._scheduler_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
 
+    def _ledger(self) -> DiskLedger:
+        ledger = getattr(self.app.state, "disk_ledger", None)
+        if ledger is None:
+            ledger = DiskLedger(settings=self.settings)
+            self.app.state.disk_ledger = ledger
+        return ledger
+
     # -- create/list/download/delete -----------------------------------
     def create_record(
         self,
@@ -612,7 +650,10 @@ class BackupManager:
     ) -> dict:
         if backup_type not in BACKUP_TYPES:
             raise ApiError(422, "invalid_backup_type", "Недопустимый тип резервной копии.")
-        info = estimate_backup(conn, self.settings, station_row, backup_type)
+        ledger = self._ledger()
+        info = estimate_backup(
+            conn, self.settings, station_row, backup_type, ledger=ledger
+        )
         if not info["fits"]:
             raise ApiError(
                 507,
@@ -622,35 +663,66 @@ class BackupManager:
                     "estimate_bytes": info["estimate_bytes"],
                     "free_bytes": info["free_bytes"],
                     "min_free_bytes": info["min_free_bytes"],
-                    "required_bytes": info["min_free_bytes"] + info["estimate_bytes"],
+                    "reserved_bytes": info.get("reserved_bytes", 0),
+                    "available_bytes": info.get("available_bytes", 0),
+                    "required_bytes": info["required_bytes"],
                 },
             )
         backup_id = BACKUP_ID_PREFIX + secrets.token_hex(6)
+        owner_id = f"backup:{backup_id}"
+        reservation = ledger.reserve(
+            self.settings,
+            station_row["id"],
+            info["estimate_bytes"],
+            owner_id=owner_id,
+            kind="backup",
+            target=Path(self.settings.backups_dir),
+        )
+        if not reservation.get("ok"):
+            raise ApiError(
+                507,
+                "insufficient_disk",
+                "Недостаточно свободного места для резервной копии с учётом резерва.",
+                extra={
+                    "estimate_bytes": info["estimate_bytes"],
+                    "free_bytes": reservation.get("free_bytes"),
+                    "min_free_bytes": reservation.get("floor_bytes"),
+                    "reserved_bytes": reservation.get("total_reserved_bytes"),
+                    "available_bytes": reservation.get("available_bytes"),
+                    "required_bytes": info["estimate_bytes"],
+                },
+            )
         stamp = to_iso(self.clock.now()) or ""
-        with db.transaction(conn):
-            conn.execute(
-                "INSERT INTO backups(id, station_id, type, trigger_type, state, created_by, "
-                "created_at, estimate_bytes) VALUES(?, ?, ?, ?, 'queued', ?, ?, ?)",
-                (
-                    backup_id,
-                    station_row["id"],
-                    backup_type,
-                    trigger,
-                    actor_id,
+        try:
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO backups(id, station_id, type, trigger_type, state, created_by, "
+                    "created_at, estimate_bytes) VALUES(?, ?, ?, ?, 'queued', ?, ?, ?)",
+                    (
+                        backup_id,
+                        station_row["id"],
+                        backup_type,
+                        trigger,
+                        actor_id,
+                        stamp,
+                        info["estimate_bytes"],
+                    ),
+                )
+                db.log_audit(
+                    conn,
                     stamp,
-                    info["estimate_bytes"],
-                ),
-            )
-            db.log_audit(
-                conn,
-                stamp,
-                actor_id,
-                "backup.create",
-                station_row["id"],
-                {"backup_id": backup_id, "type": backup_type, "trigger": trigger},
-            )
-            row = conn.execute("SELECT * FROM backups WHERE id = ?", (backup_id,)).fetchone()
-        self.start(backup_id)
+                    actor_id,
+                    "backup.create",
+                    station_row["id"],
+                    {"backup_id": backup_id, "type": backup_type, "trigger": trigger},
+                )
+                row = conn.execute(
+                    "SELECT * FROM backups WHERE id = ?", (backup_id,)
+                ).fetchone()
+            self.start(backup_id)
+        except BaseException:
+            ledger.release_owner(owner_id, settings=self.settings)
+            raise
         return backup_payload(row, station_row)
 
     def start(self, backup_id: str) -> None:
@@ -684,6 +756,8 @@ class BackupManager:
         conn = db.open_db(self.settings)
         temp_dir: Path | None = None
         temp_archive: Path | None = None
+        ledger = self._ledger()
+        owner_id = f"backup:{backup_id}"
         try:
             row = conn.execute("SELECT * FROM backups WHERE id = ?", (backup_id,)).fetchone()
             if row is None:
@@ -703,8 +777,28 @@ class BackupManager:
                 raise BackupFailure("station_missing")
             backup_type = row["type"]
             files, expected = _included_files(self.settings, station_row, backup_type)
+            existing_claim = ledger.reserved_for(owner_id, settings=self.settings)
+            if expected > existing_claim:
+                reserve_result = ledger.reserve(
+                    self.settings,
+                    station_row["id"],
+                    expected - existing_claim,
+                    owner_id=owner_id,
+                    kind="backup",
+                    target=Path(self.settings.backups_dir),
+                )
+                if not reserve_result.get("ok"):
+                    raise BackupFailure("insufficient_disk")
             try:
-                check_disk_space(self.settings, expected)
+                try:
+                    check_disk_space(
+                        self.settings,
+                        expected,
+                        target=Path(self.settings.backups_dir),
+                    )
+                except TypeError:
+                    # Legacy/injected test hook with a two-argument signature.
+                    check_disk_space(self.settings, expected)
             except ApiError:
                 raise BackupFailure("insufficient_disk")
             if cancel_event.is_set():
@@ -811,6 +905,10 @@ class BackupManager:
             LOGGER.warning("backup %s failed: %s", backup_id, type(exc).__name__)
             self._finish_failed(conn, backup_id, "archive_failed")
         finally:
+            try:
+                ledger.release_owner(owner_id, settings=self.settings)
+            except Exception:  # noqa: BLE001 - cleanup must not hide the result
+                LOGGER.warning("failed to release backup disk claim %s", backup_id)
             try:
                 if temp_archive is not None and temp_archive.exists():
                     temp_archive.unlink()
@@ -1257,7 +1355,6 @@ class BackupManager:
             ) from None
         backups_root = Path(self.settings.backups_dir)
         tmp_root = backups_root / TMP_PREFIX
-        tmp_root.mkdir(parents=True, exist_ok=True)
         extract_dir = tmp_root / f"restore-{backup_id}-{secrets.token_hex(4)}"
         cancel_event = threading.Event()
         was_playing = bool(existing is not None and existing["desired_state"] == "playing")
@@ -1269,7 +1366,44 @@ class BackupManager:
         preexisting_dir = False
         rollback_dir: Path | None = None
         touched: list[str] = []
+        ledger = self._ledger()
+        reserved_owner_ids: list[str] = []
         try:
+            # Reserve both the extracted temporary payload and the final
+            # restored target size before stopping the station or mutating disk.
+            if total_size > 0:
+                restore_token = secrets.token_hex(8)
+                for suffix, reserve_target in (
+                    ("temp", backups_root),
+                    ("target", Path(self.settings.data_dir)),
+                ):
+                    owner_id = f"restore-{suffix}:{backup_id}:{restore_token}"
+                    reservation = ledger.reserve(
+                        self.settings,
+                        station_id,
+                        total_size,
+                        owner_id=owner_id,
+                        kind="restore",
+                        target=reserve_target,
+                    )
+                    if not reservation.get("ok"):
+                        raise ApiError(
+                            507,
+                            "insufficient_disk",
+                            "Недостаточно свободного места для безопасного восстановления.",
+                            extra={
+                                key: reservation[key]
+                                for key in (
+                                    "available_bytes",
+                                    "free_bytes",
+                                    "floor_bytes",
+                                    "total_reserved_bytes",
+                                )
+                                if key in reservation
+                            },
+                        )
+                    reserved_owner_ids.append(owner_id)
+            tmp_root.mkdir(parents=True, exist_ok=True)
             self._extract_archive(
                 archive_path,
                 extract_dir,
@@ -1558,6 +1692,13 @@ class BackupManager:
                 "isolated_check": {"validated": True, "sqlite_integrity": True, "bytes": total_size},
             }
         finally:
+            for owner_id in reserved_owner_ids:
+                try:
+                    ledger.release_owner(owner_id, settings=self.settings)
+                except Exception:  # noqa: BLE001 - cleanup must not hide result
+                    LOGGER.warning(
+                        "failed to release restore disk claim %s", backup_id
+                    )
             if not committed and existing is not None and runtime_stopped and callable(runner):
                 try:
                     if was_playing:

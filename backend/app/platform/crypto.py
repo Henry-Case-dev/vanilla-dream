@@ -125,6 +125,24 @@ def key_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def key_identifier(secret: str | bytes | None, value: str) -> str:
+    """Return a non-reversible, secret-keyed opaque identifier for an ANU key.
+
+    The raw SHA-256 digest of a provider key must never leave the platform or
+    be persisted as a station marker. This HMAC is stable for the same key and
+    platform secret, differs for every key, and cannot be computed without the
+    platform secret.
+    """
+
+    if not value or secret is None:
+        return ""
+    key = secret.encode("utf-8") if isinstance(secret, str) else bytes(secret)
+    if not key:
+        return ""
+    message = b"anu-key-id:" + key_digest(value).encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
 def derive_station_token(secret: str | bytes | None, station_id: str) -> str:
     """Derive the per-station platform service token.
 

@@ -143,8 +143,22 @@ CREATE TABLE IF NOT EXISTS slug_history (
     station_id TEXT NOT NULL,
     first_used_at TEXT NOT NULL,
     last_used_at TEXT NOT NULL,
-    released_at TEXT
+    released_at TEXT,
+    previous_station_id TEXT,
+    previous_last_used_at TEXT,
+    previous_released_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS disk_reservations (
+    owner_id TEXT PRIMARY KEY,
+    station_id TEXT,
+    kind TEXT NOT NULL DEFAULT 'station',
+    reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_disk_reservations_station
+    ON disk_reservations(station_id);
 
 CREATE TABLE IF NOT EXISTS station_anu_state (
     station_id TEXT PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
@@ -228,6 +242,15 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
     for name, ddl in additions.items():
         if name not in station_columns:
             conn.execute(f"ALTER TABLE stations ADD COLUMN {name} {ddl}")
+    slug_columns = _columns(conn, "slug_history")
+    slug_additions = {
+        "previous_station_id": "TEXT",
+        "previous_last_used_at": "TEXT",
+        "previous_released_at": "TEXT",
+    }
+    for name, ddl in slug_additions.items():
+        if name not in slug_columns:
+            conn.execute(f"ALTER TABLE slug_history ADD COLUMN {name} {ddl}")
 
 
 def init_db(settings) -> None:

@@ -7,7 +7,7 @@ import json
 
 from app.platform import db
 from app.platform.constants import COLOR_ALLOWLIST, COLOR_SET, ICON_ALLOWLIST, ICON_SET
-from app.platform.crypto import key_digest
+from app.platform.crypto import key_digest, key_identifier
 from app.platform.qrng import (
     QRNGService,
     RandomSourceError,
@@ -667,15 +667,42 @@ def test_global_anu_change_pushes_inheriting_station_only_and_invalidates_buffer
         assert [item["id"] for item in body["affected_stations"]] == [inherit["id"]]
         assert body["affected_count"] == 1
         assert body["apply_results"][0]["applied"] is True
-        assert body["status"]["key_digest"] == key_digest("global-new")
+        expected_id = key_identifier(env.platform_secret, "global-new")
+        raw_digest = key_digest("global-new")
+        assert expected_id and expected_id != raw_digest
+        assert body["status"]["key_digest"] == expected_id
+        assert body["status"]["key_digest"] != raw_digest
+        assert raw_digest not in replaced.text
         assert body["status"]["generation"] == gen_before + 1
         assert len(env.station.effective_calls) == 1
         pushed = env.station.effective_calls[0]
         assert pushed["station_id"] == inherit["id"]
         assert pushed["anu"]["mode"] == "inherit"
         assert pushed["anu"]["configured"] is True
-        assert pushed["anu"]["key_digest"] == key_digest("global-new")
+        assert pushed["anu"]["key_digest"] == expected_id
+        assert pushed["anu"]["key_digest"] != raw_digest
         assert pushed["anu"]["generation"] == gen_before + 1
+        assert raw_digest not in json.dumps(pushed)
+        # An admin of the inheriting station sees only the opaque identifier in
+        # config/effective payloads, never the key or its raw SHA-256 digest.
+        create_admin(
+            env, "anuadmin", "anu-pass-1", station_ids=[inherit["id"]]
+        )
+        admin_headers = {"X-CSRF-Token": login(env, "anuadmin", "anu-pass-1")}
+        admin_cfg = env.client.get(
+            f"/api/admin/stations/{inherit['slug']}/config",
+            headers=admin_headers,
+        )
+        assert admin_cfg.status_code == 200, admin_cfg.text
+        assert raw_digest not in admin_cfg.text
+        assert "global-new" not in admin_cfg.text
+        cfg_anu = admin_cfg.json()["effective"]["anu"]
+        assert cfg_anu["key_digest"] == expected_id
+        assert cfg_anu["key_digest"] != raw_digest
+        assert cfg_anu["key_masked"]
+        env.owner_headers = {
+            "X-CSRF-Token": login(env, OWNER_USERNAME, OWNER_PASSWORD)
+        }
         # Old key buffer was invalidated; next byte request fetches new key.
         assert len(service._states[("anu", old_identity)].data) == 0
         calls_before = len(providers.anu_calls)

@@ -619,7 +619,13 @@ def estimate_backup_endpoint(
         station = get_station_by_slug(conn, slug)
     if station is None:
         raise ApiError(404, "station_not_found", "Станция не найдена.")
-    estimate = backups.estimate_backup(conn, request.app.state.settings, station, type)
+    estimate = backups.estimate_backup(
+        conn,
+        request.app.state.settings,
+        station,
+        type,
+        ledger=request.app.state.disk_ledger,
+    )
     return {
         "station": {"id": station["id"], "slug": station["slug"], "name": station["name"]},
         "estimate": estimate,

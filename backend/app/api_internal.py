@@ -321,6 +321,14 @@ def _parse_effective_metadata(payload: dict) -> dict[str, str]:
     return values
 
 
+def _station_anu_marker_id(value: str) -> str:
+    """Domain-separated local marker id; never a raw provider/key digest."""
+
+    return hashlib.sha256(
+        ("vd-station-anu-marker:" + str(value or "")).encode("utf-8")
+    ).hexdigest()
+
+
 def _platform_anu_marker(
     *,
     mode: str | None,
@@ -344,7 +352,7 @@ def _platform_anu_marker(
     if raw_key is not None:
         if raw_key == "":
             return ""
-        digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+        digest = _station_anu_marker_id(raw_key)
         if own_mode:
             prefix = "platform-own"
         elif mode in ("inherit", "global", "shared"):
@@ -360,6 +368,8 @@ def _platform_anu_marker(
         prefix = "platform-own" if own_mode else "platform-shared"
         parts: list[str] = []
         if nested_digest:
+            # The gateway sends an already-opaque key identifier (never the
+            # raw provider-key SHA-256); persist it as the marker identity.
             parts.append(nested_digest)
         elif own_mode and revision not in (None, ""):
             parts.append(f"rev-{revision}")
@@ -689,7 +699,7 @@ async def platform_effective_settings(
     current = db.all_settings(conn, include_internal=True)
     configured_anu = bool(getattr(effective_settings, "anu_api_key", ""))
     anu_digest = (
-        hashlib.sha256(str(effective_settings.anu_api_key).encode("utf-8")).hexdigest()[:16]
+        _station_anu_marker_id(str(effective_settings.anu_api_key))[:16]
         if configured_anu
         else None
     )

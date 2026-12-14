@@ -429,3 +429,106 @@ def test_public_proxy_rejects_encoded_traversal_and_unsafe_paths(tmp_path):
         ok = env.client.get(f"/api/public/stations/{slug}/cover/trk1")
         assert ok.status_code == 200
         assert ok.content == env.station.cover_bytes
+
+
+def test_admin_proxy_rejects_encoded_traversal_and_settings_bypass(tmp_path):
+    from app.platform.urls import safe_relative_rest
+
+    for bad in (
+        "%73ettings",
+        "%2573ettings",
+        "%2573ettings%252Fanu",
+        "settings%2fanu",
+        "cover/../settings",
+        "cover//track",
+        "/settings",
+        "settings/",
+        "a/./b",
+        "track\\evil",
+        "track\x00evil",
+        "x%2e%2e/y",
+    ):
+        try:
+            safe_relative_rest(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"unsafe rest accepted: {bad!r}")
+    assert safe_relative_rest("tracks/trk1") == "tracks/trk1"
+    assert safe_relative_rest("settings/origins") == "settings/origins"
+
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Admin Bypass", slug="admin-bypass",
+            icon="Orbit", color="#B9A5E8"
+        )["station"]
+        slug = station["slug"]
+        create_admin(
+            env, "bypassadmin", "bypass-pass-1", station_ids=[station["id"]]
+        )
+        admin_headers = as_user(env, "bypassadmin", "bypass-pass-1")
+        env.station.calls.clear()
+        encoded_paths = (
+            f"/api/admin/stations/{slug}/%2573ettings",
+            f"/api/admin/stations/{slug}/%73ettings",
+            f"/api/admin/stations/{slug}/%2573ettings%252Fanu",
+            f"/api/admin/stations/{slug}/%73ettings%2Fanu",
+            f"/api/admin/stations/{slug}/%2573ettings%252Forigins",
+            f"/api/admin/stations/{slug}/..%2fsettings",
+            f"/api/admin/stations/{slug}/%2e%2e%2f%2e%2e%2fsettings",
+            f"/api/admin/stations/{slug}/%5csettings",
+            f"/api/admin/stations/{slug}/tracks%2f..%2fsettings",
+        )
+        for path in encoded_paths:
+            for method, headers in (
+                ("get", admin_headers),
+                ("put", admin_headers),
+                ("post", admin_headers),
+                ("patch", admin_headers),
+            ):
+                kwargs = {"headers": admin_headers}
+                if method != "get":
+                    kwargs["json"] = {"bitrate": 320}
+                response = getattr(env.client, method)(path, **kwargs)
+                assert 400 <= response.status_code < 500, (
+                    method,
+                    path,
+                    response.status_code,
+                    response.text,
+                )
+        # No encoded path ever reached the station runtime.
+        assert env.station.calls == []
+
+        # Normalized case/obfuscation without percent encoding is checked on
+        # the decoded rest: settings subtree mutations are blocked for every
+        # role; owner GET remains available for legacy read-only origins.
+        env.owner_headers = as_user(env, OWNER_USERNAME, OWNER_PASSWORD)
+        for method in ("put", "post", "patch"):
+            blocked = getattr(env.client, method)(
+                f"/api/admin/stations/{slug}/SETTINGS",
+                headers=env.owner_headers,
+                json={"bitrate": 320},
+            )
+            assert blocked.status_code == 403
+            assert blocked.json()["detail"]["code"] == "settings_managed_by_platform"
+        nested_blocked = env.client.put(
+            f"/api/admin/stations/{slug}/settings/default_playlist_id",
+            headers=env.owner_headers,
+            json={"default_playlist_id": "library"},
+        )
+        assert nested_blocked.status_code == 403
+        assert nested_blocked.json()["detail"]["code"] == "settings_managed_by_platform"
+        owner_read = env.client.get(
+            f"/api/admin/stations/{slug}/SETTINGS/origins",
+            headers=env.owner_headers,
+        )
+        assert owner_read.status_code == 200
+        # The blocked mutations never reach the catch-all station backend.
+        assert all(call["path"] != "/api/admin/settings" for call in env.station.calls)
+        # Valid admin path still proxies.
+        env.station.calls.clear()
+        ok = env.client.get(
+            f"/api/admin/stations/{slug}/tracks", headers=env.owner_headers
+        )
+        assert ok.status_code == 200
+        assert env.station.calls[-1]["path"] == "/api/admin/tracks"

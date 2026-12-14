@@ -29,7 +29,7 @@ from app.util import ApiError, Clock
 
 from . import db
 from .constants import COLOR_ALLOWLIST, COLOR_SET, ICON_ALLOWLIST, ICON_SET
-from .crypto import decrypt_secret, key_digest, load_platform_secret
+from .crypto import decrypt_secret, key_digest, key_identifier, load_platform_secret
 
 LOGGER = logging.getLogger("vdradio.platform.qrng")
 
@@ -367,13 +367,20 @@ class QRNGService:
             if seed:
                 db.set_setting(conn, GLOBAL_KEY_SETTING, self.encrypt_key(seed), stamp)
                 db.set_setting(
-                    conn, GLOBAL_KEY_DIGEST_SETTING, key_digest(seed), stamp
+                    conn, GLOBAL_KEY_DIGEST_SETTING, self.key_identifier(seed), stamp
                 )
             else:
                 db.set_setting(conn, GLOBAL_KEY_SETTING, "", stamp)
             conn.commit()
         finally:
             conn.close()
+
+    def key_identifier(self, value: str) -> str:
+        """Opaque public identifier for an ANU key (never raw SHA-256)."""
+
+        if not value:
+            return ""
+        return key_identifier(self._secret, value)
 
     def encrypt_key(self, value: str) -> str:
         from .crypto import encrypt_secret
@@ -440,7 +447,7 @@ class QRNGService:
             stamp = _now_iso(self.clock)
             ciphertext = self.encrypt_key(key)
             db.set_setting(conn, GLOBAL_KEY_SETTING, ciphertext, stamp)
-            db.set_setting(conn, GLOBAL_KEY_DIGEST_SETTING, key_digest(key), stamp)
+            db.set_setting(conn, GLOBAL_KEY_DIGEST_SETTING, self.key_identifier(key), stamp)
             self._bump_generation(conn, stamp)
             conn.commit()
             self.invalidate_key(old_key)
@@ -890,7 +897,7 @@ class QRNGService:
             "provider": SOURCE_ANU,
             "provider_label": "ANU Quantum Numbers",
             "key_masked": "••••••••" if key else None,
-            "key_digest": key_digest(key) if key else None,
+            "key_digest": self.key_identifier(key) if key else None,
             "generation": self.global_generation(conn),
             "sources": {
                 SOURCE_ANU: anu_payload,
