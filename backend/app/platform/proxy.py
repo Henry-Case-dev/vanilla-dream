@@ -225,7 +225,10 @@ async def push_effective_settings_with_retry(
 
 
 def _safe_header_value(value: str) -> str:
-    return str(value).replace("\r", " ").replace("\n", " ")
+    # HTTP/1.x headers are latin-1; artist/station metadata may be UTF-8 and
+    # must never crash the streaming proxy. Keep the valid latin-1 portion.
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    return text.encode("latin-1", "ignore").decode("latin-1")
 
 
 async def proxy_station_request(
