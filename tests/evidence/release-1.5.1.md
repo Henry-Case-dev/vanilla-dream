@@ -5,9 +5,9 @@
 реализация) → `a004d0f` (исправления по первому независимому ревью) →
 `23024e2` + `464f55d` (финальные исправления MONITOR/UI и OPS) →
 `4288b01` + `498247a` (детерминированный тест прокрутки; runtime-код не менялся).
-Коммит с этим evidence-файлом отличается от `498247a` только
-`tests/evidence/`. Production до раскатки остаётся на `9b3c627` / 1.5.0;
-релизный тег `v1.5.1` будет установлен на фактически развёрнутый коммит.
+Коммит `1ad0735` развёрнут в production 2026-12-14 (см. раздел Deployment
+ниже); annotated tag `v1.5.1` опубликован на этот deployed commit. Последующий
+коммит только с этим evidence-файлом не меняет runtime-дерево.
 
 Артефакты независимой исполнительной и визуальной проверки сохранены в
 [`tests/evidence/release-1.5.1/`](release-1.5.1/):
@@ -159,14 +159,53 @@
 после исправлений; MONITOR/UI — APPROVED после исправлений; визуальная приёмка
 подтверждена независимым Browser Use и скриншотами в `release-1.5.1/`.
 
+## Deployment 1.5.1 (production, 2026-12-14)
+
+- Staged release на VPS: `/opt/vanilla-dream-radio/releases/1ad0735e95f0253c1575360d397b06ffff8bc3db`,
+  `git rev-parse HEAD` совпал с кандидатом, `VERSION=1.5.1`. Frontend tar
+  sha256 `856ffd13973f4919b9e6f1dfe85736e754569a844a44bd292686c194e48c86f0`.
+- Запущен собственный staged `deploy/update.sh --sha 1ad0735... --frontend
+  /tmp/vdr-dist-1ad0735....tar.gz`; создан pre-deploy backup
+  `/var/backups/vanilla-dream-radio/pre-deploy/app-20261214T165743Z.db`
+  (2748416 байт, `0600 vdradio:vdradio`), API health-check пройден, rollback не
+  потребовался. `current -> releases/1ad0735...`; engine script/unit unchanged —
+  Liquidsoap/Icecast продолжили эфир без перезапуска; `dns-primary` не
+  перезапускался (ActiveEnterTimestamp до/после совпал).
+- Сервисы `vanilla-dream-radio-api/-icecast/-liquidsoap/-dns-primary`, `caddy`,
+  `admin_bot` active; failed units нет. Таймеры `dns-monitor`, `dnshe-renew`,
+  `backup` active. Adminbot `http://127.0.0.1:8000/healthz` = `200`
+  (`{"status":"ok","version":"2.58.347"}`), настройки/БД Adminbot не менялись.
+- БД: `user_version=6`, `tracks=140`, `playlists=2`, `playlist_tracks=140`,
+  `queue_positions=7`, `settings=49`, `desired_state=playing`; admin row
+  без изменений (`updated_at=2026-11-25T04:41:46.132Z`, hash/salt 64/32);
+  `history=8114`; права `750 vdradio:vdradio` и `app.db*` `600 vdradio:vdradio`.
+- Оба HTTPS origin (`https://vanilla-dream.cc.cd` и
+  `https://vanilladream.duckdns.org`): `/`, `/admin/` = `200`; TLS
+  сертификаты валидны (`Verify return code: 0 (ok)`, SAN совпадает, Let's
+  Encrypt YE1). `/api/public/now-playing` возвращает оба `public_origins`;
+  `/radio.m3u` и `/radio.pls` содержат корректный origin; `/radio.mp3`
+  `ffprobe` — `mp3`, ~128 kbps, `ffmpeg -t 1` декодирует без ошибок на обоих
+  адресах. Icecast mount `/radio.mp3` active (`channels=2; samplerate=44100;
+  bitrate=128`).
+- DNS read-only: delegated NS (`ns2.1984.is`, `ns0.1984.is`,
+  `ns1.ledns.eu`, `ns2.ledns.eu`), SOA serial `3`, A `192.255.209.205`,
+  DuckDNS A `192.255.209.205`; делегирование/зоны не менялись.
+- `registration.json`: `action=not_due`, `error_code=null`, `pending`
+  отсутствует, `charge_unconfirmed=null`, `expires_at=2027-12-14T00:52:32.000Z`;
+  DNSHE POST не выполнялся.
+- Опубликованный тег: `v1.5.1` (annotated tag `57fc4ced...`) →
+  `1ad0735e95f0253c1575360d397b06ffff8bc3db`; `v1.5.0` не перемещался.
+  GitHub Release page не создавалась: Deploy Key не имеет GitHub API
+  полномочий (значения About/Topics/Release подготовлены отдельно).
+
 ## Ограничения
 
 - Реальный POST продления DNSHE не отправлялся (домен вне 180-дневного окна);
   сценарии продления/потери ответа/двойного POST проверены изолированным
   транспортом и crash-subprocess тестом.
-- Реальный production deployment и тег `v1.5.1` выполняются после публикации
-  этого доказательства; фактические deployed SHA/проверки фиксируются в
-  task/delivery record и deployment addendum.
+- Реальный production deployment выполнен на `1ad0735`; последующий коммит с
+  этим evidence-файлом не развёртывался (runtime-дерево идентично deployed).
 - BIND-утилиты/shellcheck в локальном контейнере брались из read-only
-  `/scratch/r0906-tools/bin` (в CI устанавливаются штатно); реальный DNSHE POST
-  и production deployment в локальной проверке не выполнялись.
+  `/scratch/r0906-tools/bin` (в CI устанавливаются штатно).
+- Приватный DNS-архив `…20261214T152649Z.tar.gz` находится вне Git на рабочей
+  машине; владельцу следует скопировать его в дополнительное защищённое место.
