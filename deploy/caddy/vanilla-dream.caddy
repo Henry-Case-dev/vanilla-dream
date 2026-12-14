@@ -1,13 +1,30 @@
-# Vanilla Dream Radio — Caddy site configuration.
+# Vanilla Dream Radio 2.0.0 — Caddy site configuration.
 # Installed as /etc/caddy/sites/vanilla-dream.caddy and imported from /etc/caddy/Caddyfile.
 # Adminbot keeps its own virtual host untouched.
+#
+# Routes:
+#   /api/*                         -> platform gateway (internal API blocked)
+#   /<slug>/radio.mp3|m3u|pls      -> platform gateway (canonical station stream)
+#   /assets/*                      -> built SPA assets
+#   /, /<slug>/, /admin/*, ...     -> SPA index.html fallback
+#   legacy root audio routes       -> 404 (never proxied, never HTML)
+#   any other audio extension      -> 404 (audio must never become SPA HTML)
 
 __HTTPS_HOSTS__ {
 	encode zstd gzip
 
-	# Direct MP3 stream: no buffering, long-lived connections, no caching.
-	handle /radio.mp3 {
-		reverse_proxy 127.0.0.1:8101 {
+	@api_internal path /api/internal/* /internal/*
+	@api path /api/*
+	@station_stream path_regexp station_stream ^/[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?/radio\.(mp3|m3u|pls)$
+	@legacy_audio path_regexp legacy_audio ^/.*\.(mp3|m3u|pls)$
+	@spa_asset path /assets/*
+
+	route {
+		respond @api_internal 404
+		reverse_proxy @api 127.0.0.1:8100 {
+			header_up Host {host}
+		}
+		reverse_proxy @station_stream 127.0.0.1:8100 {
 			flush_interval -1
 			header_up Host {host}
 			transport http {
@@ -15,37 +32,9 @@ __HTTPS_HOSTS__ {
 				write_timeout 0
 			}
 		}
-	}
-
-	handle /radio.m3u {
-		reverse_proxy 127.0.0.1:8100
-	}
-
-	handle /radio.pls {
-		reverse_proxy 127.0.0.1:8100
-	}
-
-	# Public metadata and API (admin routes are authenticated by the backend).
-	handle /api/public/* {
-		reverse_proxy 127.0.0.1:8100
-	}
-	handle /api/admin/* {
-		reverse_proxy 127.0.0.1:8100
-	}
-	handle /api/auth/* {
-		reverse_proxy 127.0.0.1:8100
-	}
-	handle /api/* {
-		respond 404
-	}
-
-	# Static frontend build (public player and admin panel SPA).
-	handle /assets/* {
+		respond @legacy_audio 404
 		root * /opt/vanilla-dream-radio/frontend-dist
-		file_server
-	}
-	handle {
-		root * /opt/vanilla-dream-radio/frontend-dist
+		file_server @spa_asset
 		try_files {path} /index.html
 		file_server
 	}
@@ -57,29 +46,28 @@ __HTTPS_HOSTS__ {
 	}
 }
 
-# Plain HTTP: only the direct MP3 route for players that require HTTP without TLS
-# (Minecraft World Radio). Everything else redirects to HTTPS; the admin panel is
-# never served over plain HTTP.
+# Plain HTTP: canonical public stream routes for players that require HTTP
+# without TLS. Admin, mutations and SPA paths always redirect to HTTPS.
 __HTTP_HOSTS__ {
-	handle /radio.mp3 {
-		reverse_proxy 127.0.0.1:8101 {
-			flush_interval -1
+	@api_internal path /api/internal/* /internal/*
+	@api_public path /api/public/*
+	@station_stream path_regexp station_stream ^/[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?/radio\.(mp3|m3u|pls)$
+	@legacy_audio path_regexp legacy_audio ^/.*\.(mp3|m3u|pls)$
+
+	route {
+		respond @api_internal 404
+		reverse_proxy @api_public 127.0.0.1:8100 {
+			header_up Host {host}
 		}
-	}
-
-	handle /radio.m3u {
-		reverse_proxy 127.0.0.1:8100
-	}
-
-	handle /radio.pls {
-		reverse_proxy 127.0.0.1:8100
-	}
-
-	handle /api/public/* {
-		reverse_proxy 127.0.0.1:8100
-	}
-
-	handle {
+		reverse_proxy @station_stream 127.0.0.1:8100 {
+			flush_interval -1
+			header_up Host {host}
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+		respond @legacy_audio 404
 		redir https://{host}{uri} permanent
 	}
 }

@@ -53,6 +53,9 @@ radio_render_site() {
   }
   radio_load_origins "$release" "$env_file" || return 1
   grep -Fxq '__HTTPS_HOSTS__ {' "$template" && grep -Fxq '__HTTP_HOSTS__ {' "$template" || return 1
+  # Guard against a stale 1.5.1 template being rendered into the new release.
+  grep -Fq '@station_stream path_regexp' "$template" || return 1
+  grep -Fq 'respond @legacy_audio 404' "$template" || return 1
   for host in "${RADIO_HOSTS[@]}"; do
     [[ "$host" =~ ^[a-z0-9.-]+[a-z]$ ]] || return 1
     https_hosts+="${https_hosts:+, }$host"
@@ -63,13 +66,40 @@ radio_render_site() {
 
 # curl does not follow redirects and validates the certificate by default.
 # --resolve keeps the probe local while still exercising the requested Host/SNI.
+radio_caddy_http_raw() {
+  local url="$1" host="$2"
+  curl -q --silent --show-error --noproxy '*' --max-redirs 0 --max-time 8 \
+    --write-out $'\n%{http_code}' --resolve "$host:443:127.0.0.1" \
+    --resolve "$host:80:127.0.0.1" "$url" 2>/dev/null
+}
+
 radio_caddy_http_body() {
   local url="$1" host="$2" result
-  result="$(curl -q --silent --show-error --noproxy '*' --max-redirs 0 --max-time 8 \
-    --write-out $'\n%{http_code}' --resolve "$host:443:127.0.0.1" \
-    --resolve "$host:80:127.0.0.1" "$url" 2>/dev/null)" || return 1
+  result="$(radio_caddy_http_raw "$url" "$host")" || return 1
   [[ "${result##*$'\n'}" == 200 ]] || return 1
   printf '%s' "${result%$'\n'*}"
+}
+
+radio_caddy_http_status() {
+  local url="$1" host="$2"
+  curl -q --silent --show-error --noproxy '*' --max-redirs 0 --max-time 8 \
+    --output /dev/null --write-out '%{http_code}' \
+    --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" "$url" 2>/dev/null
+}
+
+radio_gateway_json_ok() {
+  local release="$1" body="$2" python_bin
+  python_bin="${RELEASE_VENV:-$APP_DIR/venv}/bin/python"
+  [[ -n "$body" ]] || return 1
+  printf '%s' "$body" | "$python_bin" -I -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+if not isinstance(data, (dict, list)):
+    raise SystemExit(1)
+' 2>/dev/null
 }
 
 radio_public_asset_ok() {
@@ -93,36 +123,64 @@ radio_public_asset_ok() {
   rm -f "$bundle"
 }
 
-radio_primary_url() {
-  "${RELEASE_VENV:-$APP_DIR/venv}/bin/python" -I -c '
-import json, sys
-station = json.load(sys.stdin)["station"]
-base = station.get("base_url")
-if base not in {"https://" + host for host in sys.argv[1:]} or station.get("stream_url") != base + "/radio.mp3":
+# Parse the public station list from the gateway. Prints one slug per line;
+# an empty list (zero stations) is a valid state and prints nothing.
+radio_public_slugs() {
+  local body="$1" python_bin
+  python_bin="${RELEASE_VENV:-$APP_DIR/venv}/bin/python"
+  printf '%s' "$body" | "$python_bin" -I -c '
+import json, re, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
     raise SystemExit(1)
-print(base)
-' "${RADIO_HOSTS[@]}" <<<"$1" 2>/dev/null
+if isinstance(data, dict):
+    items = data.get("stations")
+    if items is None:
+        items = data.get("items")
+else:
+    items = data
+if not isinstance(items, list):
+    raise SystemExit(1)
+for item in items:
+    slug = item.get("slug") if isinstance(item, dict) else None
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", slug):
+        raise SystemExit(1)
+    print(slug)
+'
 }
 
 radio_check_origins() {
-  local action="$1" host scheme body expected primary observed ext
+  local action="$1" host scheme body status expected primary observed ext slug
 
-  # The API's primary is selected from trusted settings and is not inferred from
-  # Host. First read that configured value from the local backend.
-  body="$(radio_caddy_http_body http://127.0.0.1:8100/api/public/now-playing 127.0.0.1)" || return 1
-  primary="$(radio_primary_url "$body")" || return 1
+  # The gateway must answer locally even with zero stations.
+  body="$(radio_caddy_http_body http://127.0.0.1:8100/api/public/stations 127.0.0.1)" || return 1
+  radio_gateway_json_ok "$1" "$body" || return 1
+  if ! radio_public_slugs "$body" >/dev/null; then return 1; fi
 
   for host in "${RADIO_HOSTS[@]}"; do
-    for scheme in http https; do
-      body="$(radio_caddy_http_body "$scheme://$host/api/public/now-playing" "$host")" || return 1
-      observed="$(radio_primary_url "$body")" || return 1
-      [[ "$observed" == "$primary" ]] || return 1
+    body="$(radio_caddy_http_body "https://$host/api/public/stations" "$host")" || return 1
+    radio_gateway_json_ok "$1" "$body" || return 1
+    slugs_text="$(radio_public_slugs "$body")" || return 1
+    mapfile -t slugs <<<"$slugs_text"
+    # Legacy single-station root routes must be honest 404s, never audio/HTML.
+    for ext in mp3 m3u pls; do
+      status="$(radio_caddy_http_status "https://$host/radio.$ext" "$host")" || return 1
+      [[ "$status" == 404 ]] || return 1
+      status="$(radio_caddy_http_status "http://$host/radio.$ext" "$host")" || return 1
+      [[ "$status" == 404 ]] || return 1
     done
-    for ext in m3u pls; do
-      body="$(radio_caddy_http_body "https://$host/radio.$ext" "$host")" || return 1
-      expected="https://$host/radio.mp3"
-      [[ "$ext" != pls ]] || expected="File1=$expected"
-      grep -Fxq "$expected" <<<"$body" || return 1
+    # Internal API paths are never exposed through Caddy.
+    status="$(radio_caddy_http_status "https://$host/api/internal/health" "$host")" || return 1
+    [[ "$status" == 404 ]] || return 1
+    # Canonical station-scoped playlists when stations exist.
+    for slug in "${slugs[@]}"; do
+      [[ -n "$slug" ]] || continue
+      body="$(radio_caddy_http_body "https://$host/$slug/radio.m3u" "$host")" || return 1
+      grep -Fxq "#EXTM3U" <<<"$body" || return 1
+      grep -Fq "https://$host/$slug/radio.mp3" <<<"$body" || return 1
+      body="$(radio_caddy_http_body "https://$host/$slug/radio.pls" "$host")" || return 1
+      grep -Fq "File1=https://$host/$slug/radio.mp3" <<<"$body" || return 1
     done
     if [[ "$action" == update || -f "$APP_DIR/frontend-dist/index.html" ]]; then radio_public_asset_ok "$host" || return 1; fi
   done
@@ -133,7 +191,7 @@ radio_adminbot_health_ok() {
 }
 
 radio_restored_site_ok() (
-  local site="$1" action="$2" header host
+  local site="$1" action="$2" header host body
   local -a previous=()
   header="$(awk '/^[[:alnum:]]/ && /\{$/ {print; exit}' "$site")" || return 1
   header=${header%\{}; header=${header//,/ }
@@ -151,8 +209,14 @@ radio_restored_site_ok() (
   ((${#RADIO_HOSTS[@]})) || return 1
   local failed=0 body
   for host in "${RADIO_HOSTS[@]}"; do
-    body="$(radio_caddy_http_body "https://$host/api/public/now-playing" "$host")" &&
-      radio_primary_url "$body" >/dev/null || failed=1
+    # Either the 1.5.1 or the 2.0.0 API endpoint must be healthy after a
+    # rollback; the station list may simply be empty.
+    if ! body="$(radio_caddy_http_body "https://$host/api/public/stations" "$host")"; then
+      if ! body="$(radio_caddy_http_body "https://$host/api/public/now-playing" "$host")"; then
+        failed=1
+      fi
+    fi
+    [[ $failed -eq 0 ]] && radio_gateway_json_ok "restore" "$body" || failed=1
     if [[ "$action" == update || -f "$APP_DIR/frontend-dist/index.html" ]]; then
       radio_public_asset_ok "$host" || failed=1
     fi

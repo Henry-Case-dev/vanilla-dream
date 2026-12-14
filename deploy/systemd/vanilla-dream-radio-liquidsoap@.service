@@ -1,0 +1,42 @@
+[Unit]
+Description=Vanilla Dream Radio Liquidsoap engine %i
+Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
+After=network-online.target vanilla-dream-radio-icecast.service
+Requires=vanilla-dream-radio-icecast.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Same isolation model as the station backend: unique station user/group,
+# not a member of the shared vdradio gateway group; setgid station dirs give
+# newly created runtime files group vdradio with UMask=0007 for gateway access.
+User=vdradio-%i
+Group=vdradio-%i
+UMask=0007
+EnvironmentFile=/etc/vanilla-dream-radio/stations/%i/env
+ExecStartPre=/usr/bin/liquidsoap --check /etc/vanilla-dream-radio/stations/%i/liquidsoap.liq
+ExecStart=/usr/bin/liquidsoap /etc/vanilla-dream-radio/stations/%i/liquidsoap.liq
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+Slice=vanilla-dream-radio.slice
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# The engine reads the release, music and its files, and writes only its own
+# runtime socket/queue state under the station directory.
+ReadWritePaths=/srv/vanilla-dream-radio/stations/%i
+
+# Deliberately not enabled: the platform/station lifecycle starts the engine
+# only when the station wants to be on air. A stopped station stays stopped.
+[Install]
+WantedBy=multi-user.target

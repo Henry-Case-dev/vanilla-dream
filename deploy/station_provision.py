@@ -1,0 +1,941 @@
+"""Provision an isolated Vanilla Dream Radio 2.0.0 station runtime.
+
+Creates (idempotently) per-station directories, a dedicated Unix user/group
+``vdradio-<station_id>``, private environment/config files, a station
+Liquidsoap script with the canonical mount ``/s-<station_id>.mp3`` and unique
+Icecast source credentials, and refreshes the shared Icecast mount list.
+
+Only root (or the narrow sudo helper ``vd-stationctl``) runs this in
+production. Tests run it with an isolated ``--prefix``; no system users are
+created and no services are signalled in that mode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pwd
+import grp
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import icecast_config  # noqa: E402
+import radio_env  # noqa: E402
+
+STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")
+BITRATES = (96, 112, 128, 160, 192, 224, 256, 320)
+DEFAULT_BITRATE = 128
+
+
+def validate_station_id(station_id: str) -> str:
+    if not isinstance(station_id, str) or not STATION_ID_RE.fullmatch(station_id):
+        raise ValueError("station id must match ^st_[a-f0-9]+$")
+    if len(station_id) > 24:
+        raise ValueError("station id is too long")
+    return station_id
+
+
+def validate_slug(slug: str) -> str:
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise ValueError("invalid station slug")
+    return slug
+
+
+def validate_port(port: int) -> int:
+    if isinstance(port, str):
+        if not port.isdigit():
+            raise ValueError("invalid station port")
+        port = int(port)
+    if not (8201 <= port <= 8999):
+        raise ValueError("station port must be in 8201..8999")
+    return port
+
+
+def station_user(station_id: str) -> str:
+    validate_station_id(station_id)
+    name = f"vdradio-{station_id}"
+    if len(name) > 32:
+        raise ValueError("station service user name is too long")
+    return name
+
+
+def _chown(path: Path, uid: int, gid: int) -> None:
+    try:
+        os.chown(path, uid, gid, follow_symlinks=False)
+    except PermissionError:
+        if os.geteuid() == 0:
+            raise
+
+
+def _ensure_user(station_id: str, home: Path, create_user: bool) -> tuple[int | None, int | None]:
+    name = station_user(station_id)
+    if not create_user:
+        return None, None
+    try:
+        entry = pwd.getpwnam(name)
+    except KeyError:
+        subprocess.run(
+            [
+                "useradd",
+                "--system",
+                "--user-group",
+                "--no-create-home",
+                "--home-dir",
+                str(home),
+                "--shell",
+                "/usr/sbin/nologin",
+                name,
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+        )
+        entry = pwd.getpwnam(name)
+    try:
+        group = grp.getgrnam(name)
+    except KeyError:
+        subprocess.run(["groupadd", "--system", name], check=True)
+        group = grp.getgrnam(name)
+    return entry.pw_uid, group.gr_gid
+
+
+STATION_DIR_MODE = 0o2770
+STATION_FILE_MODE = 0o660
+STATION_ETC_DIR_MODE = 0o750
+
+
+def platform_group_gid(*, create_missing: bool = False) -> int:
+    """Return the gid of the shared ``vdradio`` platform group.
+
+    Production installs create this group and the gateway runs in it. The
+    station user is deliberately *not* a member; station directories are
+    ``2770 station-user:vdradio`` so only the station owner and the trusted
+    gateway group can access them. In unprivileged isolated tests the group
+    may be absent; fall back to the current gid only for test fixtures.
+    """
+
+    try:
+        return grp.getgrnam("vdradio").gr_gid
+    except KeyError:
+        if create_missing and os.geteuid() == 0:
+            subprocess.run(
+                ["groupadd", "--system", "vdradio"],
+                check=True,
+                stdin=subprocess.DEVNULL,
+            )
+            return grp.getgrnam("vdradio").gr_gid
+        return os.getegid()
+
+
+def ensure_station_root_parents(station_root: Path) -> None:
+    """Keep /srv/vanilla-dream-radio and stations/ 0755 root:root (traversal)."""
+
+    parent = station_root.parent
+    for path in (parent, station_root):
+        if path.is_symlink():
+            raise ValueError(f"refusing symlinked station root path: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+        if not path.is_dir():
+            raise ValueError(f"station root path is not a directory: {path}")
+        if os.geteuid() == 0:
+            _chown(path, 0, 0)
+        try:
+            os.chmod(path, 0o755)
+        except PermissionError:
+            if os.geteuid() == 0:
+                raise
+
+
+def _fix_regular_file(item: Path, uid: int, gid: int) -> None:
+    st = os.lstat(item)
+    if stat.S_ISLNK(st.st_mode):
+        _chown(item, uid, gid)
+        return
+    if stat.S_ISDIR(st.st_mode):
+        _chown(item, uid, gid)
+        os.chmod(item, STATION_DIR_MODE)
+        return
+    _chown(item, uid, gid)
+    if stat.S_ISREG(st.st_mode):
+        owner_exec = stat.S_IMODE(st.st_mode) & stat.S_IXUSR
+        os.chmod(item, STATION_FILE_MODE | owner_exec)
+    else:
+        try:
+            os.chmod(item, STATION_FILE_MODE)
+        except OSError:
+            pass
+
+
+def fix_station_tree(root: Path, uid: int, gid: int) -> None:
+    """Recursively normalize one station data tree without following symlinks."""
+
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"station data root is missing or unsafe: {root}")
+    _chown(root, uid, gid)
+    os.chmod(root, STATION_DIR_MODE)
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        base = Path(dirpath)
+        for name in list(dirnames):
+            item = base / name
+            if item.is_symlink():
+                _chown(item, uid, gid)
+                dirnames.remove(name)
+                continue
+        for name in list(dirnames):
+            item = base / name
+            _chown(item, uid, gid)
+            os.chmod(item, STATION_DIR_MODE)
+        for name in filenames:
+            _fix_regular_file(base / name, uid, gid)
+
+
+def _station_identity(
+    station_id: str,
+    home: Path,
+    *,
+    create_user: bool,
+) -> tuple[int, int, int, str, str]:
+    """Return station_uid, station_primary_gid, vdradio_gid, user, group."""
+
+    user = station_user(station_id)
+    if create_user:
+        uid, station_gid = _ensure_user(station_id, home, create_user=True)
+        vdradio_gid = platform_group_gid(create_missing=True)
+        return int(uid), int(station_gid), int(vdradio_gid), user, user
+    try:
+        entry = pwd.getpwnam(user)
+        uid = entry.pw_uid
+        station_gid = entry.pw_gid
+    except KeyError:
+        uid = os.getuid()
+        station_gid = os.getegid()
+    vdradio_gid = platform_group_gid(create_missing=False)
+    return uid, station_gid, vdradio_gid, user, user
+
+
+def fix_station_ownership(
+    *,
+    station_id: str,
+    station_root: Path,
+    create_user: bool | None = None,
+) -> dict:
+    """Repair ownership/modes after platform restore (data tree only)."""
+
+    validate_station_id(station_id)
+    station_root = Path(station_root)
+    if create_user is None:
+        create_user = os.geteuid() == 0 and str(station_root) == "/srv/vanilla-dream-radio/stations"
+    if station_root.is_symlink():
+        raise ValueError("refusing symlinked station root")
+    ensure_station_root_parents(station_root)
+    station_dir = station_root / station_id
+    if station_dir.is_symlink() or not station_dir.is_dir():
+        raise ValueError(f"station data directory is missing or unsafe: {station_dir}")
+    resolved_root = station_root.resolve()
+    resolved_dir = station_dir.resolve()
+    if resolved_root not in resolved_dir.parents:
+        raise ValueError("station path escapes its root")
+    uid, station_gid, vdradio_gid, user, group = _station_identity(
+        station_id, station_dir, create_user=create_user
+    )
+    fix_station_tree(station_dir, uid, vdradio_gid)
+    return {
+        "station_id": station_id,
+        "station_dir": str(station_dir),
+        "station_user": user,
+        "station_uid": uid,
+        "station_group": group,
+        "station_primary_gid": station_gid,
+        "vdradio_gid": vdradio_gid,
+        "mode": oct(STATION_DIR_MODE),
+    }
+
+
+def _write_atomic(path: Path, text: str, mode: int) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to write through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".vd-", dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        os.chmod(path, mode)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _env_value(value: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_./:@,+\-]+", value):
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _render_env(values: dict[str, str]) -> str:
+    lines = ["# Vanilla Dream Radio station environment (root-owned; no secrets in Git)."]
+    for key in sorted(values):
+        if not re.fullmatch(r"VD_[A-Z0-9_]+", key):
+            raise ValueError(f"invalid environment key: {key}")
+        value = str(values[key])
+        if any(ch in value for ch in ("\n", "\r", "\0")):
+            raise ValueError(f"invalid environment value for {key}")
+        lines.append(f"{key}={_env_value(value)}")
+    return "\n".join(lines) + "\n"
+
+
+def _liquidsoap_string(value: str) -> str:
+    if not value or any(ch in value for ch in ('"', "\\", "\n", "\r")) or "#{" in value:
+        raise ValueError("invalid Liquidsoap string value")
+    return value
+
+
+def _render_encoder(bitrate: int) -> str:
+    return f"encoder_bitrate = {bitrate}\n"
+
+
+def _render_station_meta(name: str, description: str, genre: str) -> str:
+    return (
+        f'station_name = "{_liquidsoap_string(name)}"\n'
+        f'station_description = "{_liquidsoap_string(description)}"\n'
+        f'station_genre = "{_liquidsoap_string(genre)}"\n'
+    )
+
+
+def render_station_liquidsoap(source: str, station_etc: Path) -> str:
+    """Adapt the existing music-core script to a station without duplicating it."""
+
+    base = "/etc/vanilla-dream-radio"
+    station_base = str(station_etc)
+    text = source.replace(f'{base}/liquidsoap.env.liq', f'{station_base}/liquidsoap.env.liq')
+    text = text.replace(f'{base}/encoder.liq', f'{station_base}/encoder.liq')
+    text = text.replace(f'{base}/station.liq', f'{station_base}/station.liq')
+    if f"{station_base}/liquidsoap.env.liq" not in text:
+        raise ValueError("Liquidsoap source has no expected include lines")
+    if 'user="source",' in text:
+        text = text.replace('user="source",', "user=radio_icecast_user,", 1)
+    elif "user=radio_icecast_user," not in text:
+        raise ValueError("Liquidsoap source output.icecast user line not found")
+    if "radio_mount" not in text or "radio_icecast_source_password" not in text:
+        raise ValueError("Liquidsoap source does not use the configured mount/password")
+    return text
+
+
+def _liquidsoap_env_values(
+    *,
+    station_id: str,
+    station_root: Path,
+    station_etc: Path,
+    port: int,
+    public_url: str,
+    internal_token: str,
+    source_user: str,
+    source_password: str,
+) -> dict[str, str]:
+    values = {
+        "runtime_dir": str(station_root / "runtime"),
+        "queue_file": str(station_root / "runtime" / "engine-queue.txt"),
+        "internal_url": f"http://127.0.0.1:{port}/api/internal/engine/track-start",
+        "internal_token": internal_token,
+        "icecast_source_user": source_user,
+        "icecast_source_password": source_password,
+        "mount": f"/s-{station_id}.mp3",
+        "public_url": public_url,
+    }
+    for key, value in values.items():
+        if re.search(r'["\\\r\n]|#\{', str(value)):
+            raise ValueError(f"invalid Liquidsoap env value for {key}")
+    return values
+
+
+def _render_liquidsoap_env(values: dict[str, str]) -> str:
+    return "".join(f'radio_{key} = "{value}"\n' for key, value in values.items())
+
+
+def _platform_env_values(env_path: Path) -> dict[str, str]:
+    fields = radio_env.load(str(env_path))
+    return fields
+
+
+def _existing_secret(station_env: Path, key: str) -> str:
+    if not station_env.exists() or station_env.is_symlink():
+        return ""
+    try:
+        return radio_env.load(str(station_env)).get(key, "")
+    except SystemExit:
+        return ""
+
+
+def ensure_station(
+    *,
+    station_id: str,
+    slug: str,
+    port: int,
+    etc_dir: Path,
+    station_root: Path,
+    env_file: Path,
+    name: str = "",
+    description: str = "",
+    genre: str = "",
+    bitrate: int | None = None,
+    liquidsoap_source: Path | None = None,
+    template_path: Path | None = None,
+    create_user: bool | None = None,
+    run_systemctl: bool | None = None,
+    update_icecast: bool = True,
+) -> dict:
+    validate_station_id(station_id)
+    validate_slug(slug)
+    port = validate_port(port)
+    if create_user is None:
+        create_user = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    if run_systemctl is None:
+        run_systemctl = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    platform = _platform_env_values(env_file)
+    if not platform:
+        raise ValueError("platform environment is empty")
+    if liquidsoap_source is None:
+        liquidsoap_source = SCRIPT_DIR.parent / "radio" / "liquidsoap.liq"
+    if template_path is None:
+        template_path = SCRIPT_DIR / "icecast.xml.template"
+
+    station_dir = station_root / station_id
+    station_etc = etc_dir / "stations" / station_id
+    if station_root.is_symlink() or etc_dir.is_symlink():
+        raise ValueError("refusing symlinked station roots")
+    station_dir.mkdir(parents=True, exist_ok=True)
+    station_etc.mkdir(parents=True, exist_ok=True)
+    if station_dir.is_symlink() or station_etc.is_symlink():
+        raise ValueError("refusing symlinked station directory")
+
+    ensure_station_root_parents(station_root)
+    uid, station_gid, vdradio_gid, source_user, station_user_name = _station_identity(
+        station_id, station_dir, create_user=bool(create_user)
+    )
+
+    # Per-station data layout: owner is the unique station uid, group is the
+    # shared vdradio gateway group, mode 2770 (setgid) so new files inherit
+    # group vdradio. The station user is NOT a member of vdradio and other
+    # stations cannot access this tree (other=0).
+    data_dirs = {
+        "root": station_dir,
+        "music": station_dir / "music",
+        "pending": station_dir / "music" / ".pending",
+        "covers": station_dir / "covers",
+        "playlists": station_dir / "covers" / "playlists",
+        "exports": station_dir / "exports",
+        "runtime": station_dir / "runtime",
+        "queue": station_dir / "runtime" / "queue",
+        "logs": station_dir / "logs",
+    }
+    for path in data_dirs.values():
+        if path.is_symlink():
+            raise ValueError(f"refusing symlinked station path: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+        os.chmod(path, STATION_DIR_MODE)
+        _chown(path, uid, vdradio_gid)
+
+    # /etc station config stays root:vdradio-<id> (private per-station group).
+    os.chmod(station_etc, STATION_ETC_DIR_MODE)
+    _chown(station_etc, 0, station_gid)
+
+    station_env = station_etc / "env"
+    source_password = _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD") or secrets.token_hex(24)
+    callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
+    platform_token = platform.get("VD_PLATFORM_INTERNAL_TOKEN") or platform.get("VD_INTERNAL_TOKEN", "")
+    if not platform_token:
+        raise ValueError("VD_PLATFORM_INTERNAL_TOKEN is missing from the platform env")
+    public_origin = platform.get("VD_PUBLIC_BASE_URL", "https://vanilladream.duckdns.org")
+    public_origins = platform.get("VD_PUBLIC_ORIGINS", "")
+    station_public_url = public_origin.rstrip("/") + f"/{slug}/"
+    source_user = station_id
+
+    env: dict[str, str] = {
+        "VD_STATION_ID": station_id,
+        "VD_PLATFORM_STATION_ID": station_id,
+        "VD_STATION_SLUG": slug,
+        "VD_STATION_PORT": str(port),
+        "VD_STATION_DIR": str(station_dir),
+        "VD_STATION_UNIT": f"vanilla-dream-radio-station@{station_id}.service",
+        "VD_API_UNIT": f"vanilla-dream-radio-station@{station_id}.service",
+        "VD_ENGINE_UNIT": f"vanilla-dream-radio-liquidsoap@{station_id}.service",
+        "VD_ENGINE_LABEL": "Liquidsoap",
+        "VD_PLATFORM_MODE": "1",
+        "VD_PLATFORM_BASE_URL": "http://127.0.0.1:8100",
+        "VD_PLATFORM_QRNG_URL": "http://127.0.0.1:8100/api/internal/platform/qrng/bytes",
+        "VD_DB_PATH": str(station_dir / "app.db"),
+        "VD_MUSIC_DIR": str(data_dirs["music"]),
+        "VD_COVER_DIR": str(data_dirs["covers"]),
+        "VD_PLAYLIST_COVER_DIR": str(data_dirs["playlists"]),
+        "VD_PENDING_DIR": str(data_dirs["pending"]),
+        "VD_EXPORT_DIR": str(data_dirs["exports"]),
+        "VD_LOG_DIR": str(data_dirs["logs"]),
+        "VD_ENGINE_DIR": str(data_dirs["runtime"]),
+        "VD_ENGINE_QUEUE_FILE": str(data_dirs["runtime"] / "engine-queue.txt"),
+        "VD_ENGINE_SOCKET": str(data_dirs["runtime"] / "liquidsoap.sock"),
+        "VD_QUEUE_LINK_DIR": str(data_dirs["queue"]),
+        "VD_ENCODER_FILE": str(station_etc / "encoder.liq"),
+        "VD_STATION_FILE": str(station_etc / "station.liq"),
+        "VD_ICECAST_MOUNT": f"/s-{station_id}.mp3",
+        "VD_STATION_MOUNT": f"/s-{station_id}.mp3",
+        "VD_ICECAST_SOURCE_USER": source_user,
+        "VD_ICECAST_SOURCE_PASSWORD": source_password,
+        "VD_INTERNAL_TOKEN": callback_token,
+        "VD_PLATFORM_INTERNAL_TOKEN": platform_token,
+        "VD_BACKEND_URL": f"http://127.0.0.1:{port}",
+        "VD_PUBLIC_BASE_URL": public_origin,
+        "VD_SECURE_COOKIES": platform.get("VD_SECURE_COOKIES", "1"),
+        "VD_SCHEDULER_TICK": platform.get("VD_SCHEDULER_TICK", "1.0"),
+        "VD_SCHEDULER_ENABLED": "1",
+        "VD_STATION_SUDO": "0",
+        "VD_ICECAST_STATS_URL": platform.get(
+            "VD_ICECAST_STATS_URL", "http://127.0.0.1:8101/status-json.xsl"
+        ),
+        "VD_ICECAST_ADMIN_USER": platform.get("VD_ICECAST_ADMIN_USER", "vdadmin"),
+        "VD_ICECAST_ADMIN_PASSWORD": platform.get("VD_ICECAST_ADMIN_PASSWORD", ""),
+        "VD_UPLOAD_TTL_HOURS": platform.get("VD_UPLOAD_TTL_HOURS", "24"),
+        "VD_EXPORT_TTL_HOURS": platform.get("VD_EXPORT_TTL_HOURS", "6"),
+        "VD_EXPORT_RESERVE_BYTES": platform.get("VD_EXPORT_RESERVE_BYTES", "536870912"),
+        "VD_MIN_FREE_BYTES": platform.get("VD_MIN_FREE_BYTES", "3221225472"),
+        "VD_HISTORY_RETENTION_DAYS": platform.get("VD_HISTORY_RETENTION_DAYS", "0"),
+    }
+    if public_origins:
+        env["VD_PUBLIC_ORIGINS"] = public_origins
+    for key in ("VD_ANU_API_URL", "VD_ANU_MONTHLY_QUOTA", "VD_LFDR_API_URL", "VD_FFMPEG_PATH"):
+        if platform.get(key):
+            env[key] = platform[key]
+    if not env["VD_ICECAST_ADMIN_PASSWORD"]:
+        raise ValueError("VD_ICECAST_ADMIN_PASSWORD is missing from the platform env")
+
+    _write_atomic(station_env, _render_env(env), 0o640)
+    liquid_env = _liquidsoap_env_values(
+        station_id=station_id,
+        station_root=station_dir,
+        station_etc=station_etc,
+        port=port,
+        public_url=station_public_url,
+        internal_token=callback_token,
+        source_user=source_user,
+        source_password=source_password,
+    )
+    _write_atomic(
+        station_etc / "liquidsoap.env.liq", _render_liquidsoap_env(liquid_env), 0o640
+    )
+    source_text = liquidsoap_source.read_text(encoding="utf-8")
+    liquidsoap_text = render_station_liquidsoap(source_text, station_etc)
+    _write_atomic(station_etc / "liquidsoap.liq", liquidsoap_text, 0o640)
+
+    encoder = station_etc / "encoder.liq"
+    if not encoder.exists():
+        effective_bitrate = bitrate if bitrate in BITRATES else DEFAULT_BITRATE
+        _write_atomic(encoder, _render_encoder(effective_bitrate), 0o660)
+    metadata = station_etc / "station.liq"
+    if not metadata.exists():
+        station_name = name.strip() or f"Radio {slug}"
+        if len(station_name) > 200:
+            station_name = station_name[:200]
+        _write_atomic(
+            metadata,
+            _render_station_meta(
+                station_name,
+                description.strip()[:400],
+                genre.strip()[:120],
+            ),
+            0o660,
+        )
+
+    # Set file ownership/modes: env/config stay read-only root:station-group,
+    # encoder/station are writable by the station backend (backend rewrites
+    # them on settings changes), all inside the root-owned station etc dir.
+    for path, mode in (
+        (station_env, 0o640),
+        (station_etc / "liquidsoap.env.liq", 0o640),
+        (station_etc / "liquidsoap.liq", 0o640),
+        (encoder, 0o660),
+        (metadata, 0o660),
+    ):
+        os.chmod(path, mode)
+        # /etc config stays root:station-primary-group as before; the station
+        # process may rewrite encoder/station.liq via group write (0660).
+        _chown(path, 0, station_gid)
+
+    # Platform metadata convenience file (matches registry.write_station_config_file).
+    station_json = station_dir / "station.json"
+    if not station_json.exists():
+        import json
+
+        metadata = {
+            "id": station_id,
+            "slug": slug,
+            "name": name.strip() or f"Radio {slug}",
+            "description": description.strip(),
+            "genre": genre.strip(),
+            "stream_name": None,
+            "icon": "Orbit",
+            "color": "#B9A5E8",
+            "visible": True,
+            "port": port,
+            "paths": {
+                "db": str(station_dir / "app.db"),
+                "music": str(data_dirs["music"]),
+                "covers": str(data_dirs["covers"]),
+                "runtime": str(data_dirs["runtime"]),
+                "exports": str(data_dirs["exports"]),
+                "logs": str(data_dirs["logs"]),
+            },
+            "updated_at": None,
+        }
+        _write_atomic(
+            station_json,
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+            0o640,
+        )
+
+    # Normalize the complete data tree last (including pre-existing files and
+    # station.json): station-uid:vdradio, dirs 2770, files group rw other 0.
+    fix_station_tree(station_dir, uid, vdradio_gid)
+
+    if update_icecast:
+        _refresh_icecast(
+            etc_dir=etc_dir,
+            env_path=env_file,
+            stations_dir=etc_dir / "stations",
+            template_path=template_path,
+            run_systemctl=bool(run_systemctl),
+        )
+
+    return {
+        "station_id": station_id,
+        "slug": slug,
+        "port": port,
+        "station_dir": str(station_dir),
+        "station_etc": str(station_etc),
+        "station_user": station_user_name,
+        "source_user": source_user,
+        "source_password": source_password,
+        "mount": f"/s-{station_id}.mp3",
+    }
+
+
+def refresh_station(
+    *,
+    station_id: str,
+    etc_dir: Path,
+    station_root: Path,
+    env_file: Path,
+    liquidsoap_source: Path | None = None,
+    template_path: Path | None = None,
+    create_user: bool | None = None,
+    run_systemctl: bool | None = None,
+) -> dict:
+    validate_station_id(station_id)
+    station_env = etc_dir / "stations" / station_id / "env"
+    if station_env.is_symlink() or not station_env.is_file():
+        raise ValueError(f"station env is missing or unsafe: {station_env}")
+    fields = radio_env.load(str(station_env))
+    slug = validate_slug(fields.get("VD_STATION_SLUG", ""))
+    port = validate_port(fields.get("VD_STATION_PORT", ""))
+    return ensure_station(
+        station_id=station_id,
+        slug=slug,
+        port=port,
+        etc_dir=etc_dir,
+        station_root=station_root,
+        env_file=env_file,
+        name="",
+        description="",
+        genre="",
+        bitrate=None,
+        liquidsoap_source=liquidsoap_source,
+        template_path=template_path,
+        create_user=create_user,
+        run_systemctl=run_systemctl,
+    )
+
+
+def _refresh_icecast(
+    *,
+    etc_dir: Path,
+    env_path: Path,
+    stations_dir: Path,
+    template_path: Path,
+    run_systemctl: bool,
+) -> None:
+    if not template_path.exists() or env_path.resolve().parent != etc_dir.resolve():
+        return
+    output = etc_dir / "icecast.xml"
+    before = output.read_bytes() if output.exists() else None
+    try:
+        text = icecast_config.render_to_file(
+            template_path=template_path,
+            env_path=env_path,
+            stations_dir=stations_dir,
+            etc_dir=etc_dir,
+            output_path=output,
+        )
+    except ValueError as exc:
+        # Missing admin password in a test fixture is not a station problem;
+        # production platform env always carries it.
+        if "VD_ICECAST_ADMIN_PASSWORD" in str(exc):
+            return
+        raise
+    changed = before != text.encode("utf-8")
+    if changed and run_systemctl:
+        _hup_icecast()
+
+
+def _hup_icecast() -> None:
+    systemctl = "/usr/bin/systemctl"
+    if not Path(systemctl).exists():
+        return
+    try:
+        active = subprocess.run(
+            [systemctl, "is-active", "--quiet", "vanilla-dream-radio-icecast.service"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if active:
+            subprocess.run(
+                [systemctl, "kill", "-s", "HUP", "vanilla-dream-radio-icecast.service"],
+                check=True,
+                stdin=subprocess.DEVNULL,
+            )
+    except OSError:
+        return
+
+
+def ensure_from_platform(
+    *,
+    station_id: str,
+    etc_dir: Path,
+    station_root: Path,
+    env_file: Path,
+    liquidsoap_source: Path | None = None,
+    template_path: Path | None = None,
+    create_user: bool | None = None,
+    run_systemctl: bool | None = None,
+) -> dict:
+    """Provision from the gateway's station.json (created by registry)."""
+
+    import json
+
+    validate_station_id(station_id)
+    station_json = station_root / station_id / "station.json"
+    if station_json.is_symlink() or not station_json.is_file():
+        raise ValueError(f"station metadata is missing or unsafe: {station_json}")
+    try:
+        data = json.loads(station_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"station metadata is invalid: {exc}") from exc
+    if not isinstance(data, dict) or str(data.get("id") or "") != station_id:
+        raise ValueError("station metadata id mismatch")
+    slug = validate_slug(str(data.get("slug") or ""))
+    port = validate_port(data.get("port"))
+    return ensure_station(
+        station_id=station_id,
+        slug=slug,
+        port=port,
+        etc_dir=etc_dir,
+        station_root=station_root,
+        env_file=env_file,
+        name=str(data.get("name") or ""),
+        description=str(data.get("description") or ""),
+        genre=str(data.get("genre") or ""),
+        bitrate=None,
+        liquidsoap_source=liquidsoap_source,
+        template_path=template_path,
+        create_user=create_user,
+        run_systemctl=run_systemctl,
+    )
+
+
+def remove_station(
+    *,
+    station_id: str,
+    etc_dir: Path,
+    station_root: Path,
+    env_file: Path,
+    template_path: Path | None = None,
+    create_user: bool | None = None,
+    run_systemctl: bool | None = None,
+) -> None:
+    validate_station_id(station_id)
+    if create_user is None:
+        create_user = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    if run_systemctl is None:
+        run_systemctl = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    if template_path is None:
+        template_path = SCRIPT_DIR / "icecast.xml.template"
+    station_dir = station_root / station_id
+    station_etc = etc_dir / "stations" / station_id
+    for parent, target in ((station_root, station_dir), (etc_dir / "stations", station_etc)):
+        if parent.is_symlink():
+            raise ValueError("refusing symlinked parent directory")
+        if target.is_symlink():
+            raise ValueError("refusing symlinked station directory")
+        if target.exists():
+            resolved_parent = parent.resolve()
+            resolved_target = target.resolve()
+            if resolved_parent not in resolved_target.parents:
+                raise ValueError("station path escapes its root")
+            shutil.rmtree(target)
+    if create_user:
+        name = station_user(station_id)
+        try:
+            pwd.getpwnam(name)
+        except KeyError:
+            pass
+        else:
+            subprocess.run(
+                ["userdel", name],
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+    _refresh_icecast(
+        etc_dir=etc_dir,
+        env_path=env_file,
+        stations_dir=etc_dir / "stations",
+        template_path=template_path,
+        run_systemctl=bool(run_systemctl),
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    ensure = sub.add_parser("ensure")
+    ensure.add_argument("--id", required=True)
+    ensure.add_argument("--slug", required=True)
+    ensure.add_argument("--port", required=True)
+    ensure.add_argument("--name", default="")
+    ensure.add_argument("--description", default="")
+    ensure.add_argument("--genre", default="")
+    ensure.add_argument("--bitrate", type=int)
+    ensure.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
+    ensure.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    ensure.add_argument("--env-file", default="/etc/vanilla-dream-radio/env")
+    ensure.add_argument("--liquidsoap-source")
+    ensure.add_argument("--template")
+    ensure.add_argument("--no-create-user", action="store_true")
+    ensure.add_argument("--no-systemctl", action="store_true")
+    ensure.add_argument("--no-icecast", action="store_true")
+    platform = sub.add_parser("ensure-from-platform")
+    platform.add_argument("--id", required=True)
+    platform.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
+    platform.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    platform.add_argument("--env-file", default="/etc/vanilla-dream-radio/env")
+    platform.add_argument("--liquidsoap-source")
+    platform.add_argument("--template")
+    platform.add_argument("--no-create-user", action="store_true")
+    platform.add_argument("--no-systemctl", action="store_true")
+    refresh = sub.add_parser("refresh")
+    refresh.add_argument("--id", required=True)
+    refresh.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
+    refresh.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    refresh.add_argument("--env-file", default="/etc/vanilla-dream-radio/env")
+    refresh.add_argument("--liquidsoap-source")
+    refresh.add_argument("--template")
+    refresh.add_argument("--no-create-user", action="store_true")
+    refresh.add_argument("--no-systemctl", action="store_true")
+    fix = sub.add_parser("fix-ownership")
+    fix.add_argument("--id", required=True)
+    fix.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    fix.add_argument("--no-create-user", action="store_true")
+    remove = sub.add_parser("remove")
+    remove.add_argument("--id", required=True)
+    remove.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
+    remove.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    remove.add_argument("--env-file", default="/etc/vanilla-dream-radio/env")
+    remove.add_argument("--template")
+    remove.add_argument("--no-create-user", action="store_true")
+    remove.add_argument("--no-systemctl", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "fix-ownership":
+            result = fix_station_ownership(
+                station_id=args.id,
+                station_root=Path(args.station_root),
+                create_user=False if args.no_create_user else None,
+            )
+            print(f"station {result['station_id']} ownership fixed ({result['mode']})")
+        elif args.command == "ensure-from-platform":
+            result = ensure_from_platform(
+                station_id=args.id,
+                etc_dir=Path(args.etc_dir),
+                station_root=Path(args.station_root),
+                env_file=Path(args.env_file),
+                liquidsoap_source=Path(args.liquidsoap_source) if args.liquidsoap_source else None,
+                template_path=Path(args.template) if args.template else None,
+                create_user=False if args.no_create_user else None,
+                run_systemctl=False if args.no_systemctl else None,
+            )
+            print(f"station {result['station_id']} provisioned from metadata")
+        elif args.command == "refresh":
+            result = refresh_station(
+                station_id=args.id,
+                etc_dir=Path(args.etc_dir),
+                station_root=Path(args.station_root),
+                env_file=Path(args.env_file),
+                liquidsoap_source=Path(args.liquidsoap_source) if args.liquidsoap_source else None,
+                template_path=Path(args.template) if args.template else None,
+                create_user=False if args.no_create_user else None,
+                run_systemctl=False if args.no_systemctl else None,
+            )
+            print(f"station {result['station_id']} refreshed")
+        elif args.command == "ensure":
+            result = ensure_station(
+                station_id=args.id,
+                slug=args.slug,
+                port=args.port,
+                etc_dir=Path(args.etc_dir),
+                station_root=Path(args.station_root),
+                env_file=Path(args.env_file),
+                name=args.name,
+                description=args.description,
+                genre=args.genre,
+                bitrate=args.bitrate,
+                liquidsoap_source=Path(args.liquidsoap_source) if args.liquidsoap_source else None,
+                template_path=Path(args.template) if args.template else None,
+                create_user=False if args.no_create_user else None,
+                run_systemctl=False if args.no_systemctl else None,
+                update_icecast=not args.no_icecast,
+            )
+            print(f"station {result['station_id']} provisioned on 127.0.0.1:{result['port']}")
+        else:
+            remove_station(
+                station_id=args.id,
+                etc_dir=Path(args.etc_dir),
+                station_root=Path(args.station_root),
+                env_file=Path(args.env_file),
+                template_path=Path(args.template) if args.template else None,
+                create_user=False if args.no_create_user else None,
+                run_systemctl=False if args.no_systemctl else None,
+            )
+            print(f"station {args.id} removed")
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        print(f"station provision error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Vanilla Dream Radio — idempotent installation / re-installation on the VPS.
+# Vanilla Dream Radio 2.0.0 — idempotent installation / re-installation on the VPS.
 #
 # Usage:
 #   sudo bash deploy/install.sh [--sha <git-sha>] [--admin-password-file <path>]
 #
-# Safe to run twice: secrets, database, music and settings are never recreated.
-# Does not touch Adminbot, its units, configuration, ports or files.
+# A fresh installation starts with the platform gateway, shared Icecast and zero
+# stations. An existing 1.5.1 single-station installation is migrated by
+# deploy/migrate_v2.py (DB/media moved into the isolated station directory,
+# existing owner hash/salt preserved). Safe to run twice: secrets, database,
+# music and settings are never recreated. Does not touch Adminbot, its units,
+# configuration, ports or files. DNS/BIND/DNSHE/timers are preserved.
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,12 +21,15 @@ APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
 MUSIC_DIR=/srv/vanilla-dream-radio/music
 COVER_DIR=/srv/vanilla-dream-radio/covers
+STATION_ROOT=/srv/vanilla-dream-radio/stations
 STATE_DIR=/var/lib/vanilla-dream-radio
+PLATFORM_DB="$STATE_DIR/platform.db"
 LOG_DIR=/var/log/vanilla-dream-radio
 BACKUP_DIR=/var/backups/vanilla-dream-radio
 RUN_DIR=/run/vanilla-dream-radio
 RADIO_USER=vdradio
 RADIO_GROUP=vdradio
+STATIONCTL=/usr/local/sbin/vd-stationctl
 
 SHA=""
 ADMIN_PASSWORD_FILE=""
@@ -64,15 +71,26 @@ if ! id "$RADIO_USER" >/dev/null 2>&1; then
 fi
 
 install -d -o root -g root -m 0755 "$APP_DIR" "$APP_DIR/releases" "$APP_DIR/frontend-dist"
+# Traversal root is root:root 0755; each station directory itself is
+# station-user:vdradio 2770 with group rwX files, other=0 so only its station
+# and the trusted gateway group can access it.
+install -d -o root -g root -m 0755 /srv/vanilla-dream-radio "$STATION_ROOT"
+# Legacy media paths are kept for 1.5.1 migration/rollback; new stations use
+# isolated directories under /srv/vanilla-dream-radio/stations/<station_id>.
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0755 "$MUSIC_DIR" "$COVER_DIR" "$COVER_DIR/playlists" "$LOG_DIR" "$LOG_DIR/icecast"
-# The state directory holds the SQLite database with the ANU API key. Keep it
+# The state directory holds the platform SQLite registry and secrets. Keep it
 # traversable only by the service user/group; root always retains access.
-install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR" "$STATE_DIR/exports" "$BACKUP_DIR"
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR"
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR/exports"
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR/backups"
+install -d -o root -g root -m 0700 "$BACKUP_DIR"
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$MUSIC_DIR/.pending"
 [[ ! -L "$ETC_DIR" ]] || die 'Check the radio configuration directory.'
 install -d -o root -g "$RADIO_GROUP" -m 0750 "$ETC_DIR"
+install -d -o root -g root -m 0755 "$ETC_DIR/stations"
 vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
 install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
+install -d -o root -g root -m 0755 /usr/local/sbin
 
 # An existing installation can carry legacy modes (a historical manual
 # `chmod -R 777` or a Windows-built frontend artifact). Bring the whole
@@ -95,7 +113,7 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
-git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd deploy/radio_env.py || die 'Modified deployment files.'
+git -C "$REL" diff --quiet "$SHA" -- deploy || die 'Modified deployment files.'
 . "$REL/deploy/caddy/site.sh"
 . "$REL/deploy/dns/timers.sh"
 prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
@@ -120,54 +138,34 @@ fi
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/current/backend/requirements.txt"
 vdr_harden_app_layout "$APP_DIR" || die "could not harden virtualenv permissions"
 
-# ---------------------------------------------------------------- secrets
+# ---------------------------------------------------------------- secrets / env
 log "Configuration and secrets"
-gen() { openssl rand -hex "${1:-24}"; }
-
 if [[ ! -f "$ETC_DIR/env" ]]; then
-  cat > "$ETC_DIR/env" <<EOF
-VD_DB_PATH=$STATE_DIR/app.db
-VD_MUSIC_DIR=$MUSIC_DIR
-VD_COVER_DIR=$COVER_DIR
-VD_PLAYLIST_COVER_DIR=$COVER_DIR/playlists
-VD_PENDING_DIR=$MUSIC_DIR/.pending
-VD_EXPORT_DIR=$STATE_DIR/exports
-VD_UPLOAD_TTL_HOURS=24
-VD_EXPORT_TTL_HOURS=6
-VD_EXPORT_RESERVE_BYTES=536870912
-VD_MIN_FREE_BYTES=3221225472
-VD_HISTORY_RETENTION_DAYS=0
-VD_ENGINE_DIR=$RUN_DIR
-VD_ENGINE_QUEUE_FILE=$RUN_DIR/engine-queue.txt
-VD_ENGINE_SOCKET=$RUN_DIR/liquidsoap.sock
-VD_ENCODER_FILE=$ETC_DIR/encoder.liq
-VD_STATION_FILE=$ETC_DIR/station.liq
-VD_LOG_DIR=$LOG_DIR
-VD_FRONTEND_DIST=$APP_DIR/frontend-dist
-VD_ICECAST_STATS_URL=http://127.0.0.1:8101/status-json.xsl
-VD_ICECAST_ADMIN_USER=vdadmin
-VD_ICECAST_ADMIN_PASSWORD=$(gen 20)
-VD_INTERNAL_TOKEN=$(gen 32)
-VD_BACKEND_URL=http://127.0.0.1:8100
-VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org
-VD_SECURE_COOKIES=1
-VD_SCHEDULER_TICK=1.0
-EOF
+  : > "$ETC_DIR/env"
 fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/env"
 chmod 0640 "$ETC_DIR/env"
-python3 -IB "$REL/deploy/radio_env.py" "$ETC_DIR/env" install \
-  "$REL/radio/icecast.xml.template" "$RUN_DIR" || die 'Check the radio environment.'
-chown root:"$RADIO_GROUP" "$ETC_DIR/icecast.xml"
-chmod 0640 "$ETC_DIR/icecast.xml"
-chown root:"$RADIO_GROUP" "$ETC_DIR/icecast-source-password"
-chmod 0640 "$ETC_DIR/icecast-source-password"
+python3 -IB "$REL/deploy/platform_env.py" "$ETC_DIR/env" || die 'Check the radio environment.'
+radio_env_check() { python3 -IB "$REL/deploy/radio_env.py" "$ETC_DIR/env" || die 'Check the radio environment.'; }
+radio_env_check
+chown root:"$RADIO_GROUP" "$ETC_DIR/env"
+chmod 0640 "$ETC_DIR/env"
+vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
 
-chown root:"$RADIO_GROUP" "$ETC_DIR/liquidsoap.env.liq"
-chmod 0640 "$ETC_DIR/liquidsoap.env.liq"
+# Shared Icecast configuration: no legacy single-station root mount; station mounts
+# are added only by station provisioning (unique mount/credentials).
+python3 -IB "$REL/deploy/icecast_config.py" render \
+  --template "$REL/deploy/icecast.xml.template" \
+  --env-file "$ETC_DIR/env" \
+  --stations-dir "$ETC_DIR/stations" \
+  --etc-dir "$ETC_DIR" \
+  --output "$ETC_DIR/icecast.xml" || die 'Check the Icecast configuration.'
+chown root:"$RADIO_GROUP" "$ETC_DIR/icecast.xml" "$ETC_DIR/icecast-source-password" "$ETC_DIR/icecast-relay-password"
+chmod 0640 "$ETC_DIR/icecast.xml" "$ETC_DIR/icecast-source-password" "$ETC_DIR/icecast-relay-password"
 
-install -o root -g root -m 0644 "$APP_DIR/current/radio/liquidsoap.liq" "$ETC_DIR/liquidsoap.liq"
-
+# Legacy compatibility files remain available for rollback and 1.5.1 tools;
+# 2.0.0 stations use per-station configs under /etc/vanilla-dream-radio/stations.
+install -o root -g root -m 0644 "$REL/radio/liquidsoap.liq" "$ETC_DIR/liquidsoap.liq"
 if [[ ! -f "$ETC_DIR/encoder.liq" ]]; then
   printf 'encoder_bitrate = 128\n' > "$ETC_DIR/encoder.liq"
 fi
@@ -180,67 +178,133 @@ EOF
 fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/encoder.liq" "$ETC_DIR/station.liq"
 chmod 0660 "$ETC_DIR/encoder.liq" "$ETC_DIR/station.liq"
-
-# ---------------------------------------------------------------- config check
-log "Validating Liquidsoap configuration"
-if ! sudo -u "$RADIO_USER" /usr/bin/liquidsoap --check "$ETC_DIR/liquidsoap.liq"; then
-  die "liquidsoap configuration is invalid — installation stopped"
-fi
+vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
 
 # ---------------------------------------------------------------- units
 log "Installing systemd units, sudoers, logrotate, tmpfiles"
 copy_dns_units "$REL/deploy/systemd" /etc/systemd/system
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio.slice" /etc/systemd/system/vanilla-dream-radio.slice
-for unit in api liquidsoap icecast backup; do
+for unit in api icecast backup; do
   install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-$unit.service" "/etc/systemd/system/vanilla-dream-radio-$unit.service"
 done
+install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
+install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-liquidsoap@.service" /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-backup.timer" /etc/systemd/system/vanilla-dream-radio-backup.timer
+install -o root -g root -m 0755 "$APP_DIR/current/deploy/stationctl.sh" "$STATIONCTL"
 install -o root -g root -m 0440 "$APP_DIR/current/deploy/sudoers/vanilla-dream-radio" /etc/sudoers.d/vanilla-dream-radio
 visudo -cf /etc/sudoers.d/vanilla-dream-radio >/dev/null
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/logrotate/vanilla-dream-radio" /etc/logrotate.d/vanilla-dream-radio
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/tmpfiles/vanilla-dream-radio.conf" /etc/tmpfiles.d/vanilla-dream-radio.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/vanilla-dream-radio.conf
+
+# Remove the legacy single-engine unit after migrating/stopping it; the shared
+# Icecast service and all other units stay untouched.
+LEGACY_ENGINE_WAS_ACTIVE=0
+if systemctl is-active --quiet vanilla-dream-radio-liquidsoap.service 2>/dev/null; then
+  LEGACY_ENGINE_WAS_ACTIVE=1
+fi
+if [[ -f /etc/systemd/system/vanilla-dream-radio-liquidsoap.service ]]; then
+  systemctl stop vanilla-dream-radio-liquidsoap.service >/dev/null 2>&1 || true
+  systemctl disable vanilla-dream-radio-liquidsoap.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/vanilla-dream-radio-liquidsoap.service
+fi
 systemctl daemon-reload
 
-run_as_radio() {
-  (cd "$REL/backend" && sudo -u "$RADIO_USER" "$APP_DIR/venv/bin/python" -IB "$REL/deploy/radio_env.py" "$ETC_DIR/env" cli "$@")
-}
-
-# The settings table stores the ANU API key. Apply the same idempotent policy
-# before init-db (so a root-owned legacy database becomes writable by vdradio)
-# and again afterwards (init-db may create the database or its WAL/SHM files).
+# ---------------------------------------------------------------- database / migration
+log "Platform database"
 harden_database_permissions() {
-  chmod 0750 "$STATE_DIR"
+  if [[ -d "$STATE_DIR" ]]; then
+    chmod 0750 "$STATE_DIR"
+  fi
   local db_file
-  for db_file in "$STATE_DIR/app.db" "$STATE_DIR/app.db-wal" "$STATE_DIR/app.db-shm"; do
+  for db_file in "$STATE_DIR/app.db" "$STATE_DIR/app.db-wal" "$STATE_DIR/app.db-shm" "$STATE_DIR/platform.db" "$STATE_DIR/platform.db-wal" "$STATE_DIR/platform.db-shm" "$STATE_DIR/platform.secret"; do
     [[ -e "$db_file" ]] || continue
     chown "$RADIO_USER:$RADIO_GROUP" "$db_file"
     chmod 0600 "$db_file"
   done
 }
-
-# ---------------------------------------------------------------- database
-log "Database"
 harden_database_permissions
-run_as_radio init-db || die "database initialisation failed"
-harden_database_permissions
-find "$BACKUP_DIR" -maxdepth 1 -type f -name 'app-*.db' -exec chmod 0600 {} + 2>/dev/null || true
 
-# Icecast mount defaults are rendered from the station settings, never from a
-# literal brand in the template. The live icy-* values are sent by Liquidsoap
-# from station.liq (also written from the settings).
-log "Applying station metadata to Icecast"
+PYTHON_BIN="$APP_DIR/venv/bin/python"
+MIGRATION_STATION_ID=""
+MIGRATION_DESIRED=""
+MIGRATION_STATION_PORT=""
+# Stop any previous single-station API before moving its database/media.
+if systemctl is-active --quiet vanilla-dream-radio-api.service 2>/dev/null; then
+  systemctl stop vanilla-dream-radio-api.service >/dev/null 2>&1 || die 'Could not stop the old API before migration.'
+fi
+if [[ -f "$STATE_DIR/app.db" && ! -L "$STATE_DIR/app.db" ]]; then
+  log "Migrating 1.5.1 station data to the 2.0.0 platform"
+  migration_out="$(mktemp)"
+  if ! "$PYTHON_BIN" -IB "$REL/deploy/migrate_v2.py" migrate > "$migration_out"; then
+    cat "$migration_out" >&2 || true
+    rm -f "$migration_out"
+    die "migration failed; old database kept in backup (see /var/backups/vanilla-dream-radio/pre-v2)"
+  fi
+  cat "$migration_out"
+  MIGRATION_STATION_ID="$(python3 - "$migration_out" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("station_id", ""))
+except Exception:
+    print("")
+PY
+)"
+  MIGRATION_DESIRED="$(python3 - "$migration_out" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("desired_state", ""))
+except Exception:
+    print("")
+PY
+)"
+  MIGRATION_STATION_PORT="$(python3 - "$migration_out" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("port", ""))
+except Exception:
+    print("")
+PY
+)"
+  rm -f "$migration_out"
+fi
+if [[ -n "$MIGRATION_STATION_ID" ]]; then
+  harden_database_permissions
+else
+  owner_username="${VD_PLATFORM_OWNER_USERNAME:-Henry-Case-dev}"
+  init_args=(init-fresh --platform-db "$PLATFORM_DB" --owner-username "$owner_username")
+  if [[ -n "$ADMIN_PASSWORD_FILE" ]]; then
+    [[ -f "$ADMIN_PASSWORD_FILE" ]] || die 'Admin password file is missing.'
+    init_args+=(--admin-password-file "$ADMIN_PASSWORD_FILE")
+  fi
+  "$PYTHON_BIN" -IB "$REL/deploy/migrate_v2.py" "${init_args[@]}" || die "platform database initialisation failed"
+  harden_database_permissions
+fi
+find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/null || true
+find "$STATE_DIR" -maxdepth 1 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/null || true
+
+# Metadata compatibility block: old tests/tools may invoke this block against a
+# station DB and an Icecast XML file. New station mounts get their metadata from
+# the Liquidsoap source; this only updates legacy tags if they exist.
 "$APP_DIR/venv/bin/python" - "$STATE_DIR/app.db" "$ETC_DIR/icecast.xml" <<'PY'
 import re
 import sqlite3
 import sys
 
 db_path, cfg_path = sys.argv[1], sys.argv[2]
-conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+try:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+except sqlite3.Error:
+    conn = None
 
 
 def setting(key: str, default: str = "") -> str:
-    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if conn is None:
+        return default
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    except sqlite3.Error:
+        row = None
     return row[0] if row and row[0] is not None else default
 
 
@@ -256,12 +320,15 @@ def escape(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-with open(cfg_path, encoding="utf-8") as fh:
-    text = fh.read()
-for tag, value in values.items():
-    text = re.sub(rf"<{tag}>.*?</{tag}>", f"<{tag}>{escape(value)}</{tag}>", text, count=1, flags=re.S)
-with open(cfg_path, "w", encoding="utf-8") as fh:
-    fh.write(text)
+try:
+    with open(cfg_path, encoding="utf-8") as fh:
+        text = fh.read()
+    for tag, value in values.items():
+        text = re.sub(rf"<{tag}>.*?</{tag}>", f"<{tag}>{escape(value)}</{tag}>", text, count=1, flags=re.S)
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+except OSError:
+    pass
 print("icecast metadata:", values["stream-name"])
 desired = setting('desired_state')
 if desired in ('playing', 'stopped'):
@@ -271,59 +338,91 @@ else:
 PY
 
 if [[ -n "$ADMIN_PASSWORD_FILE" && -f "$ADMIN_PASSWORD_FILE" ]]; then
-  password_state="$(run_as_radio password-is-set)" || die 'Could not check the existing admin password.'
-  if [[ "$password_state" == set ]]; then
-    log "Admin password already set — keeping the existing one"
-  else
-    log "Setting the admin password"
-    run_as_radio set-password < "$ADMIN_PASSWORD_FILE" \
-      || die "could not set the admin password"
+  if [[ -z "$MIGRATION_STATION_ID" && ! -f "$PLATFORM_DB" ]]; then
+    die 'Platform database was not initialised.'
   fi
 fi
 
 # ---------------------------------------------------------------- services
 log "Icecast"
-systemctl enable --now vanilla-dream-radio-icecast.service
+icecast_was_active=0
+if systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
+  icecast_was_active=1
+fi
+systemctl enable vanilla-dream-radio-icecast.service
+if [[ "$icecast_was_active" == "1" ]]; then
+  # Reload configuration with SIGHUP only; never restart the shared server.
+  systemctl kill -s HUP vanilla-dream-radio-icecast.service
+else
+  systemctl start vanilla-dream-radio-icecast.service
+fi
 for _ in $(seq 1 20); do
   if curl -fsS --max-time 2 http://127.0.0.1:8101/status-json.xsl >/dev/null 2>&1; then break; fi
   sleep 0.5
 done
 curl -fsS --max-time 3 http://127.0.0.1:8101/status-json.xsl >/dev/null || die "icecast did not start"
 
-log "API"
+log "Platform gateway API"
 systemctl enable vanilla-dream-radio-api.service
 systemctl restart vanilla-dream-radio-api.service
 ok=0
 for _ in $(seq 1 40); do
-  if curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/now-playing >/dev/null 2>&1; then ok=1; break; fi
+  if curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/stations >/dev/null 2>&1; then ok=1; break; fi
   sleep 0.5
 done
 [[ $ok -eq 1 ]] || { journalctl -u vanilla-dream-radio-api.service -n 40 --no-pager; die "API did not start"; }
+
+if [[ -n "$MIGRATION_STATION_ID" ]]; then
+  log "Starting migrated station $MIGRATION_STATION_ID"
+  systemctl enable "vanilla-dream-radio-station@$MIGRATION_STATION_ID.service" >/dev/null
+  systemctl start "vanilla-dream-radio-station@$MIGRATION_STATION_ID.service"
+  if [[ -n "$MIGRATION_STATION_PORT" ]]; then
+    station_ok=0
+    for _ in $(seq 1 40); do
+      if curl -fsS --max-time 2 "http://127.0.0.1:$MIGRATION_STATION_PORT/api/internal/health" >/dev/null 2>&1; then station_ok=1; break; fi
+      sleep 0.5
+    done
+    [[ $station_ok -eq 1 ]] || { journalctl -u "vanilla-dream-radio-station@$MIGRATION_STATION_ID.service" -n 40 --no-pager || true; die "station backend did not start"; }
+  fi
+  if [[ "$LEGACY_ENGINE_WAS_ACTIVE" == "1" || "$MIGRATION_DESIRED" == "playing" ]]; then
+    systemctl enable "vanilla-dream-radio-liquidsoap@$MIGRATION_STATION_ID.service" >/dev/null
+    systemctl restart "vanilla-dream-radio-liquidsoap@$MIGRATION_STATION_ID.service"
+  fi
+fi
 
 systemctl enable vanilla-dream-radio-backup.timer >/dev/null
 systemctl start vanilla-dream-radio-backup.timer
 
 # ---------------------------------------------------------------- caddy
 log "Caddy virtual host"
-radio_apply_site /etc/caddy "$REL" \
-  "$ETC_DIR/env" install || die 'Radio site installation failed. Check Caddy and configured origins.'
+ADMINBOT_HEALTHY_BEFORE=0
+if curl -fsS --max-time 5 http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
+  ADMINBOT_HEALTHY_BEFORE=1
+fi
+radio_apply_site /etc/caddy "$REL" "$ETC_DIR/env" install || die 'Radio site installation failed. Check Caddy and configured origins.'
+ADMINBOT_HEALTHY_AFTER=0
+if curl -fsS --max-time 5 http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
+  ADMINBOT_HEALTHY_AFTER=1
+fi
+if [[ "$ADMINBOT_HEALTHY_BEFORE" == "1" && "$ADMINBOT_HEALTHY_AFTER" != "1" ]]; then
+  die 'Adminbot regressed during the radio site installation.'
+fi
 
 activate_dns_timers || { restore_dns_timers || true; die 'Check radio DNS timers.'; }
 log "Installation finished"
 cat <<EOF
 
   Release:   $(readlink -f "$APP_DIR/current")
-  API:       http://127.0.0.1:8100/api/public/now-playing
+  Gateway:   http://127.0.0.1:8100/api/public/stations
   Icecast:   http://127.0.0.1:8101/status-json.xsl
-  Music:     $MUSIC_DIR
-  Database:  $STATE_DIR/app.db
+  Stations:  $STATION_ROOT
+  Platform:  $PLATFORM_DB
   Config:    $ETC_DIR
   Adminbot:  $(curl -s --max-time 5 http://127.0.0.1:8000/healthz)
 
-  Permission check (database holds the ANU key; expect 750 vdradio:vdradio for
-  the directory and 600 vdradio:vdradio for app.db, app.db-wal, app.db-shm):
-    stat -c '%a %U:%G %n' $STATE_DIR $STATE_DIR/app.db*
+  Permission check (platform DB and isolated station dirs contain secrets):
+    stat -c '%a %U:%G %n' $STATE_DIR $STATE_DIR/platform.db $STATION_ROOT
 
-  The backend follows the saved station setting shown above.
+  Login URL: https://vanilla-dream.cc.cd/admin (owner account preserved/created during migration/init).
 
 EOF

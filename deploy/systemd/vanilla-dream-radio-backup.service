@@ -1,14 +1,23 @@
 [Unit]
-Description=Vanilla Dream Radio compact backup (database and configuration)
+Description=Vanilla Dream Radio compact infrastructure backup (registry and station databases; no music)
 
 [Service]
 Type=oneshot
-User=vdradio
-Group=vdradio
-# Backups contain the settings table with the ANU API key.
+# Root is only used to read every isolated station database and write a small
+# 0600 backup; the script never follows symlinks and never archives music.
+User=root
+Group=root
 UMask=0077
 WorkingDirectory=/opt/vanilla-dream-radio/current/backend
 EnvironmentFile=/etc/vanilla-dream-radio/env
-ExecStart=/opt/vanilla-dream-radio/venv/bin/python -m app.cli backup --dest /var/backups/vanilla-dream-radio
+ExecStart=/opt/vanilla-dream-radio/venv/bin/python -B /opt/vanilla-dream-radio/current/deploy/backup_v2.py
 Nice=10
 IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/backups/vanilla-dream-radio
