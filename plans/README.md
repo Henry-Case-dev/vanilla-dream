@@ -8,6 +8,12 @@ screenshots, dumps and raw transcripts stay private.
 
 - [`VD-RADIO-REPOSITORY-11.md`](VD-RADIO-REPOSITORY-11.md) — exact owner mandate for
   parallel repository maintenance (kept at its canonical path).
+- [`VD-RADIO-NETWORK-08.md`](VD-RADIO-NETWORK-08.md) — approved revision 4 owner
+  mandate for the 2.0.0 multi-station platform (stations, ACL, URLs,
+  inheritance, QRNG/logos, backups, migration/rollout constraints).
+- [`features/NETWORK-08-implementation.md`](features/NETWORK-08-implementation.md) —
+  engineering contract fixing shared runtime/API/ops boundaries for the
+  NETWORK-08 implementation; source of truth remains `VD-RADIO-NETWORK-08.md`.
 - [`current_task.md`](current_task.md) — canonical VD-RADIO-DNS-FAILOVER-09 mandate.
   The public copy differs from the protected original only by replacing the known
   VPS IPv4 with `<VPS_IPV4>`.

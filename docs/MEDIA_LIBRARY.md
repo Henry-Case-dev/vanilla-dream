@@ -1,15 +1,39 @@
 # Media library
 
-This document describes the media library, import, duplicate handling,
-replacement, metadata/covers, deletion and export contracts. Storage layout and
-runtime configuration are summarized in [`RUNBOOK.md`](RUNBOOK.md); queue and
-playback semantics are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+This document describes the per-station media library, import, duplicate
+handling, replacement, metadata/covers, deletion and export contracts. Storage
+layout and runtime configuration are summarized in [`RUNBOOK.md`](RUNBOOK.md)
+and [`PLATFORM.md`](PLATFORM.md); queue and playback semantics are in
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+## Station independence
+
+In 2.0.0 every station has its own independent library, storage tree and system
+playlist:
+
+- Files live under `/srv/vanilla-dream-radio/stations/<station_id>/music/`,
+  covers under `.../covers/` (+ `playlists/`), exports under `.../exports/`, and
+  the catalog/history in `.../app.db`. There is no shared music directory,
+  global deduplication or cross-station reference counting.
+- The same file name, SHA-256 hash and tags may exist in two stations as
+  separate objects. Replacing, deleting, editing, exporting, restoring or
+  backing up in one station never changes files/records of another.
+- «Вся медиатека» is the system playlist of exactly that station and contains
+  every available track of that station's library. It cannot be deleted or
+  edited by membership; deleting music is done in the station library.
+- All admin endpoints below are reached through the platform gateway under
+  `/api/admin/stations/<slug>/...` (for example
+  `GET /api/admin/stations/vanilla-dream/tracks`). The gateway enforces the
+  platform session, CSRF token and ACL, then proxies to that station's runtime
+  `/api/admin/...` preserving streaming/multipart/Range behavior. Public
+  covers/history are exposed only through the canonical station-scoped public
+  routes (`/api/public/stations/<slug>/...`).
 
 ## Supported media and limits
 
 - Accepted library formats are `.mp3`, `.flac`, `.ogg` and `.m4a`. The public
-  stream is always encoded as MP3 by Liquidsoap; source files are never
-  transcoded in the library.
+  stream is always encoded as MP3 by the station's Liquidsoap; source files are
+  never transcoded in the library.
 - Upload size is controlled by the `max_upload_mb` station setting (default
   300 MB); library quota is controlled by `max_library_gb` (0 means no library
   quota). The shared disk guard reserves `VD_MIN_FREE_BYTES` plus
@@ -24,19 +48,21 @@ playback semantics are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Two-phase import
 
-1. `POST /api/admin/tracks/upload` streams the file into `music/.pending/`
-   (staged, invisible to the library, playlists, queue and public API).
+1. `POST /api/admin/stations/<slug>/tracks/upload` streams the file into that
+   station's `music/.pending/` (staged, invisible to the library, playlists,
+   queue and public API).
 2. The staged file is probed for tags/covers, decoded end-to-end with FFmpeg
    (to the null muxer, no stored output) and hashed with SHA-256. Decodes run
-   outside SQLite write transactions, at most two at a time, so uploads cannot
-   starve the broadcast encoder. The timeout is a runaway guard, not a short
-   duration cap.
+   outside SQLite write transactions, at most two at a time per station, so
+   uploads cannot starve the broadcast encoder. The timeout is a runaway guard,
+   not a short duration cap.
 3. A file with valid tags but undecodable audio is rejected with 422
    `corrupt_audio`. Other files in the same batch continue independently.
-4. A file with no duplicate match is promoted to `music/<track_id><ext>` and
-   becomes visible immediately; its system-playlist membership is applied to
-   the current cycle at the next queue application (batch imports coalesce
-   additions into one application instead of syncing per file).
+4. A file with no duplicate match in that station is promoted to
+   `music/<track_id><ext>` and becomes visible immediately; its system-playlist
+   membership is applied to the current cycle at the next queue application
+   (batch imports coalesce additions into one application instead of syncing
+   per file).
 
 Upload errors and duplicate decisions are reported per item; a batch can contain
 added, pending, replaced, skipped and error entries.
@@ -44,8 +70,8 @@ added, pending, replaced, skipped and error entries.
 ## Duplicate detection and decisions
 
 A matching file is not silently rejected or overwritten. It stays pending with
-its own pending id and the owner reviews the matches in the «Обнаружены
-совпадения» dialog:
+its own pending id and the station admin reviews the matches in the «Обнаружены
+совпадения» dialog. Duplicate checks compare only within the same station:
 
 - **Content match** — identical SHA-256; this always takes precedence.
 - **Tag match** — normalized title and artist match, and the normalized album
@@ -57,24 +83,27 @@ its own pending id and the owner reviews the matches in the «Обнаружен
 Pending files are invisible to the library, «Вся медиатека», the queue and the
 public API. A decision is one of:
 
-- **Save copy** — creates an independent library record and file. The record is
-  marked with `duplicate_of` / `duplicate_kind` and confirmed timestamp; the
-  original is untouched. Confirmation is idempotent and safe after retries.
+- **Save copy** — creates an independent library record and file in the same
+  station. The record is marked with `duplicate_of` / `duplicate_kind` and
+  confirmed timestamp; the original is untouched. Confirmation is idempotent and
+  safe after retries.
 - **Skip** — discards the pending file and its staged cover.
 - **Replace** — replaces an existing candidate track (see below). This is
   available only for a non-identical pending file with a matching candidate;
-  if multiple candidates exist the owner must choose the target explicitly.
+  if multiple candidates exist the admin must choose the target explicitly.
 
-`GET /api/admin/uploads/{batch_id}` reports batch progress and per-item state.
-`POST /api/admin/uploads/{pending_id}/decide` and
-`POST /api/admin/uploads/batch/{batch_id}/decide` apply decisions; cancelling a
-remaining batch (`POST .../cancel`) preserves tracks that already completed.
-A pending cover is served from `GET /api/admin/uploads/{pending_id}/cover` for
-review without exposing it publicly.
+`GET /api/admin/stations/<slug>/uploads/{batch_id}` reports batch progress and
+per-item state. `POST /api/admin/stations/<slug>/uploads/{pending_id}/decide`
+and `POST /api/admin/stations/<slug>/uploads/batch/{batch_id}/decide` apply
+decisions; cancelling a remaining batch (`POST .../cancel`) preserves tracks
+that already completed. A pending cover is served from
+`GET /api/admin/stations/<slug>/uploads/{pending_id}/cover` for review without
+exposing it publicly.
 
 ## Replacement semantics
 
-Replacing a track uses a staged copy and a snapshot of the reviewed match:
+Replacing a track uses a staged copy and a snapshot of the reviewed match within
+the same station:
 
 - The target must still match the snapshot (file hash/path and not already
   marked for deletion); a changed match returns 409 `stale_match` with fresh
@@ -85,49 +114,54 @@ Replacing a track uses a staged copy and a snapshot of the reviewed match:
   corrupt or missing-FFmpeg replacement fails without displacing the working
   file.
 - Display metadata fields (`title`, `artist`, `album`, `genre`) are updated
-  from the new file only where the owner had not overridden the previous
-  display value; an edited value is preserved. Because there is no historical
+  from the new file only where the admin had not overridden the previous display
+  value; an edited value is preserved. Because there is no historical
   `source_year`, a non-empty year is treated as a user edit and only a blank
   year is filled from the new file. Original tag snapshots (`source_*`) are
   updated for the new file.
 - Extracted covers get a fresh unique filename; custom covers are owned by the
   editor endpoints and are not overwritten by replacement. The database switch
   is atomic with the new file and metadata.
-- The old file is retained in `retained_files` until no current engine
-  instance, prepared queue release, active download lease (`file_holds`),
-  export snapshot or unresolved queue sync still needs that concrete version.
-  Cleanup runs after queue changes and on startup, and never deletes a file
-  that a current consumer holds.
+- The old file is retained in that station's `retained_files` until no current
+  engine instance, prepared queue release, active download lease (`file_holds`),
+  export snapshot or unresolved queue sync of that station needs that concrete
+  version. Cleanup runs after queue changes and on startup, and never deletes a
+  file that a current consumer holds.
 - The running instance keeps the duration captured at its start, so replacing a
   long track with a shorter one does not make the current playback appear
   finished; future positions and downloads use the new version.
 
+Replacing or deleting a track in one station never affects another station that
+contains the same source file or hash.
+
 ## Editing metadata and covers
 
-`PATCH /api/admin/tracks/{track_id}` updates display metadata (`title`,
-`artist`, `album`, `genre`, `year`). `PUT /api/admin/tracks/{track_id}` applies
-title/artist/album and an optional custom cover atomically (`cover_action=keep`,
-`replace` or `revert`); the panel editor uses this all-or-nothing form. Source
-audio files are never rewritten by the editor. Custom covers live under
-`covers/custom/` and are referenced from SQLite; a custom cover can be reverted
-to the extracted original cover, which is kept until then. Display values are
-separate from `source_*` values, so the original tags remain inspectable in the
-admin API. Edits do not restart the engine.
+`PATCH /api/admin/stations/<slug>/tracks/{track_id}` updates display metadata
+(`title`, `artist`, `album`, `genre`, `year`).
+`PUT /api/admin/stations/<slug>/tracks/{track_id}` applies title/artist/album and
+an optional custom cover atomically (`cover_action=keep`, `replace` or
+`revert`); the panel editor uses this all-or-nothing form. Source audio files are
+never rewritten by the editor. Custom covers live under the station's
+`covers/custom/` and are referenced from its SQLite; a custom cover can be
+reverted to the extracted original cover, which is kept until then. Display
+values are separate from `source_*` values, so the original tags remain
+inspectable in the station admin API. Edits do not restart the engine.
 
-Playlist covers are separate: `POST|DELETE /api/admin/playlists/{id}/cover`
-stores a custom playlist cover (or falls back to an automatic cover derived
-from playlist tracks); playlist deletion removes only its own cover. Track
-covers are never touched by playlist operations.
+Playlist covers are separate: `POST|DELETE
+/api/admin/stations/<slug>/playlists/{id}/cover` stores a custom playlist cover
+(or falls back to an automatic cover derived from that playlist's station
+tracks); playlist deletion removes only its own cover. Track covers are never
+touched by playlist operations.
 
 ## Deletion
 
-`DELETE /api/admin/tracks/{track_id}` accepts `mode=after` (default) or
-`mode=now`; `POST /api/admin/tracks/bulk-delete` accepts up to 500 ids with the
-same modes.
+`DELETE /api/admin/stations/<slug>/tracks/{track_id}` accepts `mode=after`
+(default) or `mode=now`; `POST .../tracks/bulk-delete` accepts up to 500 ids
+with the same modes.
 
-- Deleting marks the track unavailable immediately and removes it from
-  playlists and future/prepared queue positions; «Вся медиатека» updates
-  membership automatically.
+- Deleting marks the track unavailable immediately and removes it from the
+  station's playlists and future/prepared queue positions; «Вся медиатека» of
+  that station updates membership automatically.
 - `mode=after` lets the current instance finish; physical removal is deferred
   until the engine has released it and queue sync is confirmed.
 - `mode=now` on a playing current track skips to the next available track after
@@ -136,20 +170,24 @@ same modes.
   leases, export snapshots, unresolved queue sync, current playback or future
   prepared positions. Failed unlinks keep the record so a later cleanup pass
   can retry. The action is irreversible once the file is purged.
+- Deleting a whole station is a separate owner-only action managed by the
+  platform gateway (`DELETE /api/admin/stations/<slug>` with confirm-name; see
+  [`PLATFORM.md`](PLATFORM.md)); it removes only that station's directory/DB
+  after stopping its services and creates no automatic full backup.
 
 ## Direct downloads and exports
 
-Single-track download (`GET /api/admin/tracks/{track_id}/download?mode=tags|original`)
-streams the current concrete file version:
+Single-track download (`GET /api/admin/stations/<slug>/tracks/{track_id}/download?mode=tags|original`)
+streams the current concrete file version from that station:
 
 - `mode=tags` produces a temporary copy with current display metadata and cover
   written into ID3/APIC tags (no re-encoding), and removes the temporary copy
   after the response.
 - `mode=original` streams the stored file bytes unchanged.
 
-Batch exports (`POST /api/admin/exports`) use a background job snapshotted at
-creation time so later edits, replacements or deletes do not change an existing
-job:
+Batch exports (`POST /api/admin/stations/<slug>/exports`) use a background job
+snapshotted at creation time so later edits, replacements or deletes do not
+change an existing job:
 
 - `scope=playlist` or `scope=library` with `format=zip` builds a `ZIP_STORED`
   archive containing `<NNN> - Artist - Title.ext` entries and a UTF-8
@@ -158,20 +196,24 @@ job:
   versions; in `metadata=tags` mode the snapshotted cover is embedded into the
   rewritten tags when present.
 - `scope=tracks` with `format=files` returns per-file download descriptors; the
-  owner downloads each through the single-track endpoint. `format=zip` is also
+  admin downloads each through the single-track endpoint. `format=zip` is also
   available for selected tracks.
 - `metadata=tags|original` selects rewritten display tags or original files.
-- One archive is built at a time, free space is checked before starting, and
-  archives expire (`VD_EXPORT_TTL_HOURS`, default 6) after an idle finished
-  period. Active archive transfers hold independent leases
+- One archive is built at a time per station, free space is checked before
+  starting, and archives expire (`VD_EXPORT_TTL_HOURS`, default 6) after an idle
+  finished period. Active archive transfers hold independent leases
   (`active_downloads`), so finishing one download does not free another job's
   lease or delete a file in use.
 - Missing tracks/files are reported as `missing` records and `complete=false`
   instead of silently producing an incomplete archive. Jobs can be inspected
-  (`GET /api/admin/exports/{job_id}`), cancelled, retried and downloaded via
-  `GET /api/admin/exports/{job_id}/archive`.
+  (`GET .../exports/{job_id}`), cancelled, retried and downloaded via
+  `GET .../exports/{job_id}/archive`.
 
-The admin library UI exposes the same operations: upload progress, duplicate
-decisions, preview/stream, editor, download menu, bulk selection/export and
-delete dialog. All admin endpoints require an authenticated session and CSRF
-token for mutations (see [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md)).
+The station admin UI exposes the same operations scoped to the selected station:
+upload progress, duplicate decisions, preview/stream, editor, download menu,
+bulk selection/export and delete dialog. All admin endpoints require an
+authenticated platform session, CSRF token for mutations and ACL for that
+station (see [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md)). Exports and
+downloads are never shared across stations; full-station backups (`full` type,
+off by default) are a separate owner-only feature described in
+[`PLATFORM.md`](PLATFORM.md).
