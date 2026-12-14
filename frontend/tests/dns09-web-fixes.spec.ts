@@ -382,9 +382,20 @@ test('registration states separate an automatic renewal from a blocking problem'
   await expect(section).toContainText('Не настроено');
   await expect(section).not.toContainText('Нет свежих данных');
 
-  registration = { state: 'no_data', auto_renew: null, checked_at: null };
+  // Real backend DTO for a missing/unreadable worker state: no observation is
+  // not a confirmed problem and must not raise an alert.
+  registration = {
+    state: 'no_data',
+    auto_renew: null,
+    checked_at: null,
+    last_success_at: null,
+    error: 'Нет свежих данных DNSHE.',
+    error_code: 'unavailable',
+  };
   await refresh.click();
   await expect(section).toContainText('Нет свежих данных');
+  await expect(section).not.toContainText('Требует внимания');
+  await expect(section.getByRole('alert')).toHaveCount(0);
 
   registration = { state: 'not_required', never_expires: true, auto_renew: null };
   await refresh.click();

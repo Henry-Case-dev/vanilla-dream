@@ -299,13 +299,14 @@ def _empty_topology(settings) -> dict:
 def primary_verified(settings, origin: str, now) -> bool | None:
     """Whether a configured monitor confirms this origin as a healthy HTTPS site.
 
-    ``None`` means the domain monitor is not configured, so the request cannot be
-    judged here and the UI remains responsible for hiding the action. With an
-    active monitor, only a fresh online observation with both the API and the
-    public page at 200 and a verified certificate is eligible.
+    ``None`` means the monitor is not configured at all, so the request cannot be
+    judged here and the UI remains responsible for hiding the action. Any
+    partial configuration is treated as active and fails closed: only a fresh
+    online observation with both the API and the public page at 200 and a
+    verified certificate is eligible.
     """
 
-    if not (settings.dns_domain and settings.dns_ipv4):
+    if not settings.dns_domain and not settings.dns_ipv4:
         return None
     data = _load(settings)
     observation = (data.get("origins") or {}).get(origin)

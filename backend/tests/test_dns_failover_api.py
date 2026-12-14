@@ -219,6 +219,16 @@ def test_broadcast_faults_do_not_change_domain_availability(monkeypatch):
     assert detail["broadcast"]["state"] == "unknown"
 
 
+def test_missing_registration_state_is_no_data_without_a_problem(tmp_path, clock):
+    result = dnshe.registration(
+        "radio.example.test", tmp_path / "missing-registration.json", clock.now()
+    )
+    assert result["state"] == "no_data"
+    assert result["checked_at"] is None
+    assert result["error_code"] == "unavailable"
+    assert result["error"] == "Нет свежих данных DNSHE."
+
+
 def test_never_expires_can_still_report_attention_or_stale(tmp_path, clock):
     path = tmp_path / "registration.json"
     now = clock.now()
@@ -478,6 +488,103 @@ def test_primary_switch_requires_a_fresh_verified_https_observation(
         assert db.get_setting(conn, "public_base_url") == target
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(
+    "dns_domain,dns_ipv4",
+    [("radio.example.test", ""), ("", "8.8.4.4")],
+)
+def test_primary_switch_partial_monitor_configuration_fails_closed(
+    env, admin, monkeypatch, clock, dns_domain, dns_ipv4
+):
+    from dataclasses import replace
+
+    settings = replace(
+        env.settings, dns_domain=dns_domain, dns_ipv4=dns_ipv4
+    )
+    monkeypatch.setattr(env.app.state, "settings", settings)
+    target = "https://reserve.example.test"
+    path = env.settings.db_path.parent / "dns-observations.json"
+
+    def switch(origin):
+        return env.client.put("/api/admin/settings", json={"public_base_url": origin})
+
+    def expect_denied():
+        response = switch(target)
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "primary_not_verified"
+
+    def observe(status, checked, page=200):
+        path.write_text(json.dumps({
+            "profile": dns_status._profile(settings),
+            "checked_at": checked,
+            "origins": {target: {
+                "status": status, "checked_at": checked,
+                "detail": {
+                    "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                    "https": {
+                        "http_status": 200, "page_status": page,
+                        "certificate_status": "valid",
+                        "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+                    },
+                },
+            }},
+            "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+            "providers": [],
+            "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+        }))
+
+    stamp = clock.now().isoformat()
+    # A partial configuration is active, not disabled: no observation or a
+    # broken page must never be promoted.
+    expect_denied()
+    observe("https_error", stamp, page=503)
+    expect_denied()
+    observe("unknown", stamp)
+    expect_denied()
+
+    observe("online", stamp)
+    allowed = switch(target)
+    assert allowed.status_code == 200, allowed.text
+
+
+def test_primary_verified_is_disabled_only_without_any_monitor_configuration(
+    settings, clock
+):
+    from dataclasses import replace
+
+    target = "https://reserve.example.test"
+    origin = dns_status.primary_verified
+    assert origin(replace(settings, dns_domain="", dns_ipv4=""), target, clock.now()) is None
+    assert origin(
+        replace(settings, dns_domain="radio.example.test", dns_ipv4=""), target, clock.now()
+    ) is False
+    assert origin(
+        replace(settings, dns_domain="", dns_ipv4="8.8.4.4"), target, clock.now()
+    ) is False
+
+
+def test_dns_domain_only_origin_check_stays_unverified(settings, monkeypatch):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_domain="radio.example.test", dns_ipv4="",
+                       dns_resolvers=())
+
+    async def fake_addresses(_host, _server, _semaphore):
+        return {"A": {"status": "online", "addresses": ["192.0.2.15"]},
+                "AAAA": {"status": "offline", "addresses": []}}
+
+    async def unexpected(*_args):
+        raise AssertionError("HTTPS cannot be verified without VD_DNS_IPV4")
+
+    monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+    monkeypatch.setattr(dns_probes, "website", unexpected)
+    result = asyncio.run(
+        dns_status._check_origin("https://radio.example.test", settings, asyncio.Semaphore(2))
+    )
+    assert result["status"] == "unknown"
+    assert result["detail"]["broadcast"]["state"] == "unknown"
+    assert "https" not in result["detail"]
 
 
 def test_dns_addresses_carry_configured_resolver_identity(monkeypatch):

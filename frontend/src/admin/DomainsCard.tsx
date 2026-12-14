@@ -157,8 +157,7 @@ export function primaryEligible(origin: PublicOrigin, stale: boolean): boolean {
     && origin.httpsChecked
     && origin.httpsStatusCode === 200
     && origin.pageStatusCode === 200
-    && origin.certificateStatus !== 'invalid'
-    && origin.certificateStatus !== 'expired';
+    && (origin.certificateStatus === 'valid' || origin.certificateStatus === 'expiring');
 }
 
 interface BroadcastCopy {
@@ -283,6 +282,12 @@ export function renewalCopy(
         : (registration.chargeUnconfirmed ? CHARGE_WARNING : 'Проверка продления не завершена.'),
     };
   }
+  // No observation at all (the real backend DTO also carries
+  // error='Нет свежих данных DNSHE.'/error_code='unavailable' here) is a
+  // neutral absence, not a confirmed problem.
+  if (!registration.checkedAt || state === 'no_data') {
+    return { label: 'Нет свежих данных', tone: 'neutral', note: null, error: null };
+  }
   if (error && !unsupported && !window) {
     return {
       label: 'Требует внимания',
@@ -293,9 +298,6 @@ export function renewalCopy(
   }
   // Only a confirmed current read may claim that renewal is unnecessary or
   // that a closed window keeps automatic renewal enabled.
-  if (!registration.checkedAt || state === 'no_data') {
-    return { label: 'Нет свежих данных', tone: 'neutral', note: null, error: null };
-  }
   // A closed renewal window is a normal scheduling state, not an error.
   if (window) {
     return { label: 'Автопродление включено', tone: 'success', note: null, error: null };

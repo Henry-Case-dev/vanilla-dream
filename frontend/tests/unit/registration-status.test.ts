@@ -51,6 +51,20 @@ describe('registration auto-renew copy', () => {
       .toBe('Нет свежих данных');
   });
 
+  it('keeps the real no_data DTO neutral instead of raising an alert', () => {
+    const result = renewalCopy(registration({
+      state: 'no_data',
+      checkedAt: null,
+      lastSuccessAt: null,
+      error: 'Нет свежих данных DNSHE.',
+      errorCode: 'unavailable',
+      autoRenew: null,
+    }), false);
+    expect(result.label).toBe('Нет свежих данных');
+    expect(result.error).toBeNull();
+    expect(result.note).toBeNull();
+  });
+
   it('reports a permanent registration as not requiring renewal', () => {
     expect(renewalCopy(registration({
       state: 'not_required', neverExpires: true, autoRenew: null,
@@ -162,7 +176,11 @@ describe('origin status helpers', () => {
     expect(primaryEligible(origin({ pageStatusCode: 503, status: 'https_error' }), false)).toBe(false);
     expect(primaryEligible(origin({ httpsStatusCode: 502 }), false)).toBe(false);
     expect(primaryEligible(origin(), true)).toBe(false);
+    expect(primaryEligible(origin({ certificateStatus: 'expiring' }), false)).toBe(true);
     expect(primaryEligible(origin({ certificateStatus: 'invalid' }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateStatus: 'expired' }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateStatus: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateStatus: 'unknown' }), false)).toBe(false);
     expect(primaryEligible(origin({ checkedAt: '2020-01-01T00:00:00.000Z' }), false)).toBe(false);
   });
 
