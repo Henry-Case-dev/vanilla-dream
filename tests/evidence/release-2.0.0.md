@@ -112,3 +112,39 @@ commit/SHA and version, migration result and preserved data before/after,
 canonical URLs on both origins, service/Adminbot health, Caddy/domain checks,
 backup state and any real limitations observed. Do not fill from local build or
 push alone._
+
+## Production deployment 2.0.0 (2026-12-14)
+
+Deployed commit: `8f9a2b0988ba78d0bc676aa261cd70f165abb488` (main).
+Tag: `v2.0.0` (annotated, points to the deployed commit).
+
+- Migration 1.5.1 → 2.0.0 executed by the staged `deploy/update.sh`; station
+  `st_105239ab2e39`, slug `vanilla-dream`, owner account `Henry-Case-dev`
+  (existing scrypt hash/salt preserved, sessions invalidated), platform DB
+  `0600 vdradio:vdradio`. Preserved: tracks 140, playlists 2, history 8204,
+  queue_positions 7, desired_state `playing`; station DB has no `_qrng*`/
+  `_platform*` key rows; pre-migration DB backup and rollback manifest retained
+  under `/var/backups/vanilla-dream-radio/`.
+- Services active: gateway API, shared Icecast, station backend, station
+  Liquidsoap, DNS primary, Caddy, `admin_bot`, DNS monitor/renewal/backup timers;
+  Adminbot `/healthz` = 200 and its service/config/DB were untouched.
+- Both origins `https://vanilla-dream.cc.cd` and
+  `https://vanilladream.duckdns.org`: `/` and `/vanilla-dream/` = 200; canonical
+  `/vanilla-dream/radio.m3u` and `/vanilla-dream/radio.pls` = 200 with canonical
+  same-station URL; `/vanilla-dream/radio.mp3` = 200 `audio/mpeg` and decodes
+  with `ffmpeg -t 1`; `/api/public/stations` and
+  `/api/public/stations/vanilla-dream/now-playing` = 200; legacy `/radio.mp3`,
+  `/radio.m3u`, `/radio.pls`, `/api/public/now-playing`,
+  `/api/public/history` = 404. Icecast shared mount
+  `/s-st_105239ab2e39.mp3` active (channels=2, samplerate=44100, bitrate=128).
+- DNS delegation/SOA/A and DuckDNS A unchanged; `registration.json` remains
+  `not_due` without POST; `v1.5.0`/`v1.5.1` tags untouched.
+- Notes: three early migration attempts rolled back automatically due
+  root-owned platform DB permissions, Liquidsoap source-user/env variable and
+  Icecast source credentials; each rollback restored the prior 1.5.1 service and
+  data before the final successful deployment. Station engine was started on the
+  final config; desired_state playing kept.
+- Evidence from the independent pre-review executor (base candidate `6218edf`)
+  and delta runs is stored under `tests/evidence/release-2.0.0/`. Local mock
+  Browser Use/Playwright evidence covers UI; production verification is
+  endpoint/stream/database/service-level as recorded above.
