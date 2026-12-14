@@ -4,21 +4,22 @@
 # Runs on the BIND host (as root) or through `ssh host 'bash -s -- --stdout'`.
 # The archive contains the TSIG secret, the DNSHE API credentials, the renewal
 # state and the radio environment (monitor settings), so it is written 0600 and
-# never printed. Keep it in the
-# owner's protected storage; see docs/DNS.md.
+# never printed. Keep it in the owner's protected storage; see docs/DNS.md.
 set -euo pipefail
 umask 077
 
 usage() {
   cat <<'EOF'
 Usage:
-  backup_primary.sh --output FILE
+  backup_primary.sh --output FILE [--force]
   backup_primary.sh --stdout
   backup_primary.sh --output FILE --base DIR --unit FILE --radio-env FILE
                      --renew-env FILE --state FILE
 
 Options:
   --output FILE       write the archive here (0600) plus FILE.sha256
+  --force             replace an existing archive and checksum; without it an
+                      existing file is a hard error
   --stdout            write the archive to standard output; messages go to stderr
   --base DIR          versioned configuration root (default /etc/bind/vanilla-dream)
   --unit FILE         systemd unit of the hidden primary
@@ -41,12 +42,14 @@ STATE=/var/lib/vanilla-dream-dns/registration.json
 ROOT_PREFIX=
 output=
 to_stdout=0
+force=0
 
 while (($#)); do
   case $1 in
     --output)
       (($# >= 2)) || die '--output needs a path'
       output=$2; shift 2 ;;
+    --force) force=1; shift ;;
     --stdout) to_stdout=1; shift ;;
     --base)
       (($# >= 2)) || die '--base needs a path'
@@ -79,16 +82,24 @@ if [[ $to_stdout == 0 && -z $output ]]; then
   die 'choose --output FILE or --stdout'
 fi
 
+version_name() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  [[ $1 != current && $1 != . && $1 != .. ]]
+}
+
 [[ -d $BASE && ! -L $BASE ]] || die "$BASE is missing or a symlink"
 [[ -f $BASE/current/primary.conf ]] || die "$BASE/current/primary.conf is missing"
 current=$(readlink -f -- "$BASE/current")
 version=${current#"$BASE"/}
-[[ $version != "$current" && $version != current && $version != */* ]] \
-  || die "current does not point at a version directory below $BASE"
+[[ $version != "$current" ]] || die "current does not point at a version directory below $BASE"
+version_name "$version" || die "current points at an unexpected version name: '$version'"
 # shellcheck disable=SC2016  # the sed program, not the shell, reads $ORIGIN
 zone=$(sed -n '1s/^\$ORIGIN \(.*\)\.$/\1/p' "$BASE/current/radio.zone")
 serial=$(sed -n 's/.*( \([0-9]\{1,10\}\) .*/\1/p' "$BASE/current/radio.zone")
 primary=$(sed -n 's/^listen-on port 53 { \([^;]*\); };$/\1/p' "$BASE/current/primary.options.conf")
+if [[ -z $primary || $primary == none ]]; then
+  primary=$(sed -n 's/^listen-on-v6 port 53 { \([^;]*\); };$/\1/p' "$BASE/current/primary.options.conf")
+fi
 [[ -n $zone ]] || die 'the active zone has no ORIGIN line'
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vd-dns-backup.XXXXXX")
@@ -140,7 +151,13 @@ done
   printf 'files=%s\n' "${#members[@]}"
 } > "$tmp/MANIFEST.txt"
 
-(cd "${ROOT_PREFIX:-/}" && sha256sum -- "${members[@]}") > "$tmp/MANIFEST.sha256"
+# The manifest covers its own header as well, so a restore verifies every file
+# it later reads, including MANIFEST.txt.
+{
+  (cd "${ROOT_PREFIX:-/}" && sha256sum -- "${members[@]}")
+  (cd "$tmp" && sha256sum -- MANIFEST.txt)
+} > "$tmp/MANIFEST.sha256"
+
 tar --create --gzip --file "$archive" --owner=0 --group=0 --numeric-owner --sort=name \
   -C "${ROOT_PREFIX:-/}" "${members[@]}" -C "$tmp" MANIFEST.txt MANIFEST.sha256
 chmod 0600 "$archive"
@@ -153,10 +170,42 @@ if [[ $to_stdout == 1 ]]; then
 fi
 
 [[ $output == /* ]] || die '--output must be an absolute path'
-[[ ! -e $output || -f $output ]] || die "$output already exists and is not a regular file"
-install -m 0600 -- "$archive" "$output"
-printf '%s  %s\n' "$digest" "$(basename -- "$output")" > "$output.sha256"
-chmod 0600 "$output.sha256"
+out_dir=$(dirname -- "$output")
+[[ -d $out_dir && ! -L $out_dir ]] || die "the output directory is missing or a symlink: $out_dir"
+
+# A previous copy is never replaced silently. Symlinks and dangling symlinks are
+# refused as well, so the redirect cannot be followed by a write.
+check_target() {
+  local path=$1
+  if [[ -L $path ]]; then
+    die "$path is a symlink; remove it first, --force never follows links"
+  elif [[ -e $path ]]; then
+    [[ -f $path ]] || die "$path exists and is not a regular file"
+    [[ $force == 1 ]] || die "$path already exists; pass --force to overwrite"
+  fi
+}
+
+# Write through a fresh file in the same directory and rename it into place:
+# the target path itself is never opened for writing, so a planted symlink is
+# replaced rather than followed.
+write_file() {
+  local source=$1 target=$2 staging
+  staging=$(mktemp "$out_dir/.vd-dns-backup.XXXXXX")
+  chmod 0600 "$staging"
+  if [[ $source == - ]]; then
+    cat > "$staging"
+  else
+    cp -- "$source" "$staging"
+  fi
+  chmod 0600 "$staging"
+  mv -Tf -- "$staging" "$target"
+}
+
+check_target "$output"
+check_target "$output.sha256"
+write_file "$archive" "$output"
+printf '%s  %s\n' "$digest" "$(basename -- "$output")" | write_file - "$output.sha256"
+
 log "Wrote $output (0600, ${#members[@]} files, zone $zone serial $serial)"
 log "Checksum: $output.sha256 ($digest)"
 log 'Keep the archive outside Git and off the BIND host; see docs/DNS.md'

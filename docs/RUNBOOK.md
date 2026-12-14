@@ -163,7 +163,7 @@ The only copy of the TSIG secret, the DNSHE API credentials, the renewal
 snapshot and `/etc/vanilla-dream-radio/env` (the `VD_DNS_*` monitor settings and
 `VD_PUBLIC_ORIGINS`, needed to restore the DNS/HTTPS monitor) is the private
 archive, never in Git. The current one is
-`/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T142859Z.tar.gz`
+`/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T152649Z.tar.gz`
 (`0600`, with a `.sha256` next to it, alongside the existing
 `dns-credentials.txt`). After a host loss, upload it and restore:
 
@@ -174,12 +174,19 @@ dig +short @<secondary> vanilla-dream.cc.cd SOA   # transfers still work
 rm /root/dns-backup.tar.gz                         # do not leave it on the host
 ```
 
-`--restore-state` writes `renew.env`, `registration.json` and the radio env only
-when they are absent or identical; a differing live file stops the restore so
-real settings are never overwritten. Compare and merge it by hand, then re-run.
+The `.sha256` next to the archive is required: without it the restore stops. The
+archive is parsed strictly (regular files and directories only, known paths only,
+every file covered by the manifest), so symlinks, foreign paths and unlisted
+files are refused. `--restore-state` runs after the configuration is active and
+writes `renew.env`, `registration.json` and the radio env only when they are
+absent or identical; a symlink or a differing live file stops it before any state
+is written. Compare and merge it by hand, then re-run. `--check-only` never
+touches state.
 
 Refresh the archive with `deploy/dns/backup_primary.sh` from the checkout after
-a zone, TSIG or renewal change and copy it off the workstation as well.
+a zone, TSIG or renewal change and copy it off the workstation as well. The
+script refuses to replace an existing archive or checksum without `--force`, and
+refuses symlinked output paths; keep the `.tar.gz` and its `.sha256` together.
 
 After a `bind9` package upgrade check that `named.service` stayed disabled and
 that the hidden primary is active. The versioned configuration and the `current`

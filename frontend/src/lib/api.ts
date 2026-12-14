@@ -564,6 +564,7 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       origin, primary: data.primary, status: originStatus,
       checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
       httpsChecked: isObject(detail.https), httpsStatusCode: asNumber(https.http_status),
+      pageStatusCode: asNumber(https.page_status),
       certificateExpiresAt: expiry && Number.isFinite(Date.parse(expiry)) ? expiry : null,
       certificateStatus,
       broadcast: normalizeOriginBroadcast(detail.broadcast),

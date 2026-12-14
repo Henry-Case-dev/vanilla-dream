@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ApiError, api, errorMessage, normalizeNowPlaying, remapPublicCoverUrl } from './api';
 import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
-import type { NowPlaying, StationState } from './types';
+import type { HistoryEntry, NowPlaying, StationState } from './types';
 
 export type FeedState = 'connecting' | 'live' | 'polling';
 
@@ -79,6 +79,15 @@ export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp)
  */
 export const PUBLIC_API_TIMEOUT_MS = 3500;
 
+/**
+ * Пауза перед повторным обходом origins после полного отказа.
+ *
+ * Без неё интервал опроса (6 с) короче полного обхода зависших адресов
+ * (3×3.5 с), очередь перезапусков не пустеет и цикл идёт непрерывно.
+ * После успешного ответа задержка сбрасывается.
+ */
+export const PUBLIC_FEED_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000] as const;
+
 /** Попытка не уложилась в отведённое время; переходим к следующему origin. */
 export class PublicFeedTimeoutError extends Error {
   constructor() {
@@ -134,6 +143,9 @@ export class PublicFeed {
   private queued = false;
   private disposed = false;
   private active: AbortController | null = null;
+  private backoffIndex = 0;
+  private backoffTimer: number | null = null;
+  private backoffResolve: (() => void) | null = null;
 
   constructor(options: PublicFeedOptions) {
     this.options = options;
@@ -163,23 +175,56 @@ export class PublicFeed {
     this.queued = false;
     this.active?.abort();
     this.active = null;
+    if (this.backoffTimer !== null) {
+      this.cancel(this.backoffTimer);
+      this.backoffTimer = null;
+    }
+    const resolve = this.backoffResolve;
+    this.backoffResolve = null;
+    resolve?.();
+  }
+
+  private waitBackoff(delay: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.backoffResolve = resolve;
+      this.backoffTimer = this.schedule(() => {
+        this.backoffTimer = null;
+        this.backoffResolve = null;
+        resolve();
+      }, delay);
+    });
   }
 
   private async run(): Promise<void> {
     try {
-      do {
+      for (;;) {
         this.queued = false;
-        await this.poll();
-      } while (this.queued && !this.disposed);
+        const accepted = await this.poll();
+        if (this.disposed) return;
+        if (accepted) {
+          this.backoffIndex = 0;
+          // Успешный ответ и пришедший во время него запрос — сразу обновляемся.
+          if (!this.queued) return;
+          continue;
+        }
+        // Все origins недоступны: сохраняем снимок и выдерживаем паузу.
+        // Запросы во время паузы не запускают цикл немедленно, а коалесцируются.
+        const delay = PUBLIC_FEED_BACKOFF_MS[
+          Math.min(this.backoffIndex, PUBLIC_FEED_BACKOFF_MS.length - 1)
+        ];
+        this.backoffIndex += 1;
+        await this.waitBackoff(delay);
+        if (this.disposed) return;
+      }
     } finally {
       this.running = null;
     }
   }
 
-  private async poll(): Promise<void> {
+  private async poll(): Promise<boolean> {
     let lastError: unknown;
     for (const origin of this.options.candidates()) {
-      if (this.disposed) return;
+      if (this.disposed) return false;
       const controller = new AbortController();
       this.active = controller;
       let timedOut = false;
@@ -189,22 +234,22 @@ export class PublicFeed {
       }, this.timeoutMs);
       try {
         const snapshot = await this.options.load(origin, controller.signal);
-        if (this.disposed) return;
+        if (this.disposed) return false;
         if (controller.signal.aborted) {
           if (timedOut) {
             lastError = new PublicFeedTimeoutError();
             continue;
           }
-          return;
+          return false;
         }
         if (this.options.accept(snapshot, origin)) {
           this.options.onOrigin?.(origin);
-          return;
+          return true;
         }
       } catch (caught) {
-        if (this.disposed) return;
+        if (this.disposed) return false;
         // Внешняя отмена — только dispose; таймаут переводит на следующий origin.
-        if (!timedOut && controller.signal.aborted) return;
+        if (!timedOut && controller.signal.aborted) return false;
         lastError = timedOut ? new PublicFeedTimeoutError() : caught;
       } finally {
         this.cancel(timer);
@@ -213,7 +258,75 @@ export class PublicFeed {
     }
     // Все адреса недоступны: последний снимок остаётся, цикл повторится позже.
     if (!this.disposed && lastError !== undefined) this.options.onError?.(lastError);
+    return false;
   }
+}
+
+/** Ошибка отмены попытки: устаревший запрос не должен попасть в состояние. */
+function feedAbortError(): DOMException {
+  return new DOMException('Запрос отменён', 'AbortError');
+}
+
+export interface PublicHistoryFallbackOptions {
+  timeoutMs?: number;
+  load?: (origin: string, signal: AbortSignal) => Promise<HistoryEntry[]>;
+  setTimeout?: (handler: () => void, delay: number) => number;
+  clearTimeout?: (id: number) => void;
+}
+
+/**
+ * Публичная история с последовательным fallback по тому же пулу origins.
+ *
+ * Каждая попытка ограничена своим таймаутом; при ошибке/зависании/невалидном
+ * ответе берётся следующий origin. Внешняя отмена (новый запрос, размонтирование)
+ * обрывает текущую попытку. Последний снимок хранит вызывающая сторона.
+ */
+export async function loadPublicHistory(
+  candidates: string[],
+  signal: AbortSignal,
+  options: PublicHistoryFallbackOptions = {},
+): Promise<HistoryEntry[]> {
+  const timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
+  const load = options.load ??
+    ((origin, attemptSignal) =>
+      api.public.history(6, origin || window.location.origin, attemptSignal));
+  const schedule = options.setTimeout ?? ((handler, delay) => window.setTimeout(handler, delay));
+  const cancel = options.clearTimeout ?? ((id) => window.clearTimeout(id));
+  let lastError: unknown;
+
+  for (const origin of candidates) {
+    if (signal.aborted) throw feedAbortError();
+    const controller = new AbortController();
+    const abortAttempt = () => controller.abort();
+    signal.addEventListener('abort', abortAttempt, { once: true });
+    // Сигнал мог быть отменён между проверкой и подпиской.
+    if (signal.aborted) controller.abort();
+    let timedOut = false;
+    const timer = schedule(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const data = await load(origin, controller.signal);
+      if (signal.aborted) throw feedAbortError();
+      if (controller.signal.aborted) {
+        if (timedOut) {
+          lastError = new PublicFeedTimeoutError();
+          continue;
+        }
+        throw feedAbortError();
+      }
+      return data;
+    } catch (caught) {
+      if (signal.aborted) throw feedAbortError();
+      if (!timedOut && controller.signal.aborted) throw feedAbortError();
+      lastError = timedOut ? new PublicFeedTimeoutError() : caught;
+    } finally {
+      signal.removeEventListener('abort', abortAttempt);
+      cancel(timer);
+    }
+  }
+  throw lastError ?? new PublicFeedTimeoutError();
 }
 
 /** Единый источник текущего эфира и состояния управления. */

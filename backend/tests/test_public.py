@@ -160,6 +160,27 @@ def test_history_endpoint(env, admin):
     assert limited["items"][0]["track_id"] == second_position["track"]["id"]
 
 
+def test_history_cover_url_follows_the_requested_allowed_origin(env, admin):
+    _setup_playing(env, admin)
+    primary = env.settings.public_base_url
+    reserve = "https://reserve.example.test"
+    assert reserve in env.settings.public_origins
+
+    default_items = env.client.get("/api/public/history").json()["items"]
+    default_cover = next(item["cover_url"] for item in default_items if item["cover_url"])
+    assert default_cover.startswith(primary + "/api/public/cover/")
+
+    routed_items = env.client.get(
+        "/api/public/history", headers={"Host": "reserve.example.test"}
+    ).json()["items"]
+    routed_cover = next(item["cover_url"] for item in routed_items if item["cover_url"])
+    assert routed_cover.startswith(reserve + "/api/public/cover/")
+
+    # A syntactically valid but unconfigured Host never becomes a cover origin.
+    denied = env.client.get("/api/public/history", headers={"Host": "evil.example.test"})
+    assert denied.status_code == 421
+
+
 def test_player_link_files(env, admin):
     _setup_playing(env, admin)
     base = env.settings.public_base_url

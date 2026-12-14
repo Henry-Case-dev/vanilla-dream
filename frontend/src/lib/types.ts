@@ -129,7 +129,10 @@ export interface PublicOrigin {
   records: OriginDnsRecord[];
   observers: OriginObserver[];
   httpsChecked: boolean;
+  /** Response from /api/public/now-playing. */
   httpsStatusCode: number | null;
+  /** Response from the public page, which is checked separately. */
+  pageStatusCode: number | null;
   certificateExpiresAt: string | null;
   certificateStatus: OriginCertificateStatus | null;
   broadcast: OriginBroadcast | null;

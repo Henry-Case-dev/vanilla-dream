@@ -54,19 +54,27 @@ def configured_origins(
     member. Duplicating the current layout silently would hide a real
     configuration drift. Only installations without that variable keep the
     historical DuckDNS default (plus their configured seed) for compatibility.
+    An empty or whitespace-only value is treated as absent, so an empty
+    EnvironmentFile assignment cannot produce a different pool than Caddy and
+    the backend.
     """
 
     if seed is not None and normalize_origin(seed) != seed:
         raise ValueError("Invalid VD_PUBLIC_BASE_URL")
+    if isinstance(raw, str):
+        values = raw.split(",")
+        if not any(value.strip(" ") for value in values):
+            raw = None
+    elif raw is not None:
+        values = list(raw)
+        if not any(str(value).strip(" ") for value in values):
+            raw = None
     if raw is None:
         values = [DEFAULT_PUBLIC_ORIGINS]
         if seed and seed not in values:
             values.append(seed)
     else:
         values = raw.split(",") if isinstance(raw, str) else list(raw)
-        if not values or all(not str(value).strip(" ") for value in values):
-            raise ValueError("VD_PUBLIC_ORIGINS requires at least one HTTPS hostname")
-        values = list(values)
     origins = []
     for value in values:
         origin = normalize_origin(value.strip(" "))

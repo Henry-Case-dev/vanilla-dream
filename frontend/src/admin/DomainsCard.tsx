@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import { Button, Panel } from '../components/ui';
 import { ErrorState, LoadingState } from '../components/States';
 import { CopyButton } from '../components/CopyButton';
+import { ConfirmDialog } from '../components/Modal';
 import { useToast } from '../components/Toasts';
 import { api, errorMessage, observerServer } from '../lib/api';
 import { notifyDataChanged } from '../lib/refresh';
@@ -51,7 +52,7 @@ function observerTone(observer: PublicOrigin['observers'][number], origin: Publi
   return a.addresses.join(',') !== (localA?.addresses ?? []).join(',') ? 'degraded' : 'online';
 }
 
-function domainStatus(origin: PublicOrigin, stale: boolean): string {
+export function domainStatus(origin: PublicOrigin, stale: boolean): string {
   if (stale || origin.status === 'stale') return 'Нет свежих данных';
   if (!origin.checkedAt || !Number.isFinite(Date.parse(origin.checkedAt))) return 'Не проверено';
   if (expired(origin.checkedAt)) return 'Нет свежих данных';
@@ -60,7 +61,7 @@ function domainStatus(origin: PublicOrigin, stale: boolean): string {
   if (origin.status === 'https_error') return 'Ошибка HTTPS';
   if (origin.status === 'offline') return 'Недоступен';
   if (origin.status === 'degraded') return 'Доступность различается';
-  return 'Нет результата';
+  return 'Не проверено';
 }
 
 function delegationStatus(status: string | null | undefined) {
@@ -85,7 +86,7 @@ function serverStatus(status: string | null): string {
   }
 }
 
-function safeReason(reason: string | null): string | null {
+export function safeReason(reason: string | null): string | null {
   if (!reason) return null;
   switch (reason) {
     case 'query_failed': return 'Не удалось получить DNS-ответ.';
@@ -93,6 +94,10 @@ function safeReason(reason: string | null): string | null {
     case 'primary_serial_unknown': return 'Serial исходной зоны не получен.';
     case 'serial_mismatch': return 'Serial зоны не совпадает с исходной.';
     case 'ns_rrset_mismatch': return 'Список NS отличается от ожидаемого.';
+    case 'ns_rrset_missing': return 'Сервер не вернул список NS.';
+    case 'apex_a_mismatch': return 'A-запись apex отличается от ожидаемого адреса.';
+    case 'apex_address_unconfigured': return 'Ожидаемый IPv4 станции не настроен.';
+    case 'soa_owner_mismatch': return 'SOA не принадлежит ожидаемой зоне.';
     case 'service_inactive': return 'Служба остановлена.';
     case 'zone_file_unavailable': return 'Файл зоны недоступен.';
     case 'check_timeout': return 'Время проверки истекло.';
@@ -140,6 +145,22 @@ function providerReady(provider: AuthoritativeDnsProvider): boolean {
   return provider.status === 'synchronized' && provider.delegated === true;
 }
 
+/**
+ * Owner §13.4: only a currently verified HTTPS origin may become primary.
+ * An unknown, stale, DNS-error or page-error address cannot be promoted.
+ */
+export function primaryEligible(origin: PublicOrigin, stale: boolean): boolean {
+  return !stale
+    && Boolean(origin.checkedAt)
+    && !expired(origin.checkedAt)
+    && origin.status === 'online'
+    && origin.httpsChecked
+    && origin.httpsStatusCode === 200
+    && origin.pageStatusCode === 200
+    && origin.certificateStatus !== 'invalid'
+    && origin.certificateStatus !== 'expired';
+}
+
 interface BroadcastCopy {
   label: string;
   tone: string;
@@ -160,17 +181,30 @@ function broadcastCopy(broadcast: OriginBroadcast | null, stale: boolean): Broad
 function httpsCopy(origin: PublicOrigin, stale: boolean): BroadcastCopy {
   if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
   if (!origin.httpsChecked) return { label: 'Не проверено', tone: 'neutral' };
+  if (origin.status === 'https_error') {
+    if (origin.pageStatusCode !== null && origin.pageStatusCode !== 200) {
+      return { label: `Ошибка страницы (${origin.pageStatusCode})`, tone: 'danger' };
+    }
+    if (origin.httpsStatusCode !== null && origin.httpsStatusCode !== 200) {
+      return { label: `Ошибка API (${origin.httpsStatusCode})`, tone: 'danger' };
+    }
+    return { label: 'Ошибка HTTPS', tone: 'danger' };
+  }
   if (origin.httpsStatusCode === null) return { label: 'Нет ответа', tone: 'danger' };
-  return {
-    label: String(origin.httpsStatusCode),
-    tone: origin.httpsStatusCode === 200 ? 'success' : 'danger',
-  };
+  if (origin.httpsStatusCode !== 200) {
+    return { label: `API: ${origin.httpsStatusCode}`, tone: 'danger' };
+  }
+  if (origin.pageStatusCode !== null && origin.pageStatusCode !== 200) {
+    return { label: `Страница: ${origin.pageStatusCode}`, tone: 'danger' };
+  }
+  return { label: '200', tone: 'success' };
 }
 
 function certificateCopy(
   status: OriginCertificateStatus | null,
   expiresAt: string | null,
   stale: boolean,
+  siteError: boolean,
 ): BroadcastCopy {
   if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
   if (!status) return { label: 'Не проверено', tone: 'neutral' };
@@ -178,7 +212,11 @@ function certificateCopy(
     ? `, до ${formatDateTime(expiresAt)}`
     : '';
   switch (status) {
-    case 'valid': return { label: `Действителен${suffix}`, tone: 'success' };
+    case 'valid':
+      return {
+        label: `Действителен${suffix}`,
+        tone: siteError ? 'warning' : 'success',
+      };
     case 'expiring': return { label: `Истекает${suffix}`, tone: 'warning' };
     case 'expired': return { label: 'Истёк', tone: 'danger' };
     case 'invalid': return { label: 'Недействителен', tone: 'danger' };
@@ -215,27 +253,19 @@ export function renewalCopy(
   if (state === 'manual') {
     return { label: 'Не настроено', tone: 'neutral', note: null, error: null };
   }
-  if (state === 'not_required' || registration.neverExpires === true) {
-    return { label: 'Продление не требуется', tone: 'neutral', note: null, error: null };
-  }
-  // A closed renewal window is a normal scheduling state, not an error.
   const window = code === 'window' || error === 'window'
     || error === RENEWAL_WINDOW_MESSAGE;
-  if (window) {
-    return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
-  }
-  if (stale || !registration.checkedAt || state === 'no_data' || state === 'stale') {
+  const unsupported = code === 'renewal_unsupported' || error === 'renewal_unsupported';
+  // A stale observation or a confirmed stale state wins over every claim of
+  // health, including a permanent domain.
+  if (stale || state === 'stale') {
     return { label: 'Нет свежих данных', tone: 'neutral', note: null, error: null };
   }
-  if (registration.errorCode === 'renewal_unsupported' || error === 'renewal_unsupported') {
-    return {
-      label: 'Не настроено',
-      tone: 'neutral',
-      note: 'Автопродление не поддерживается.',
-      error: null,
-    };
-  }
+  // A real problem must never be hidden by neverExpires or "not required".
   if (state === 'attention') {
+    if (window) {
+      return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
+    }
     if (registration.chargeUnconfirmed && !error) {
       return {
         label: 'Требует внимания',
@@ -253,11 +283,7 @@ export function renewalCopy(
         : (registration.chargeUnconfirmed ? CHARGE_WARNING : 'Проверка продления не завершена.'),
     };
   }
-  if (state === 'automatic') {
-    return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
-  }
-  // Snapshots without the extended `state` field keep the previous contract.
-  if (error) {
+  if (error && !unsupported && !window) {
     return {
       label: 'Требует внимания',
       tone: 'warning',
@@ -265,6 +291,30 @@ export function renewalCopy(
       error: registrationError(error),
     };
   }
+  // Only a confirmed current read may claim that renewal is unnecessary or
+  // that a closed window keeps automatic renewal enabled.
+  if (!registration.checkedAt || state === 'no_data') {
+    return { label: 'Нет свежих данных', tone: 'neutral', note: null, error: null };
+  }
+  // A closed renewal window is a normal scheduling state, not an error.
+  if (window) {
+    return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
+  }
+  if (state === 'not_required' || registration.neverExpires === true) {
+    return { label: 'Продление не требуется', tone: 'neutral', note: null, error: null };
+  }
+  if (unsupported) {
+    return {
+      label: 'Не настроено',
+      tone: 'neutral',
+      note: 'Автопродление не поддерживается.',
+      error: null,
+    };
+  }
+  if (state === 'automatic') {
+    return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
+  }
+  // Snapshots without the extended `state` field keep the previous contract.
   if (registration.autoRenew === true) {
     return { label: 'Автопродление включено', tone: 'success', note: null, error: null };
   }
@@ -294,12 +344,14 @@ function OriginRow({
   stale,
   busy,
   primaryBusy,
+  canPromote,
   onPrimary,
 }: {
   origin: PublicOrigin;
   stale: boolean;
   busy: boolean;
   primaryBusy: boolean;
+  canPromote: boolean;
   onPrimary: (origin: PublicOrigin) => void;
 }) {
   const toast = useToast();
@@ -316,7 +368,7 @@ function OriginRow({
       <span className="domain-row__status" role="status"
         data-tone={tone(origin.checkedAt ? origin.status : null, stale)}>{domainStatus(origin, stale)}</span>
       <div className="domain-row__actions">
-        {!origin.primary && (
+        {!origin.primary && canPromote && (
           <Button size="sm" variant="ghost" disabled={primaryBusy}
             aria-label={`Сделать ${origin.label} основным адресом`}
             onClick={() => onPrimary(origin)}>
@@ -339,6 +391,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
   const [status, setStatus] = useState<AdminOriginsStatus | null>(null);
   const [checking, setChecking] = useState(false);
   const [primaryBusy, setPrimaryBusy] = useState<string | null>(null);
+  const [primaryTarget, setPrimaryTarget] = useState<PublicOrigin | null>(null);
   const [error, setError] = useState<string | null>(null);
   const active = useRef<{ controller: AbortController; manual: boolean } | null>(null);
   // Background refreshes must not replace the visible tree with an identical
@@ -403,6 +456,13 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
     }
   }, [load, toast]);
 
+  const confirmPrimary = useCallback(async () => {
+    const target = primaryTarget;
+    if (!target) return;
+    await makePrimary(target);
+    setPrimaryTarget(null);
+  }, [makePrimary, primaryTarget]);
+
   const origins = status?.origins ?? null;
   const checked = latestTimestamp(status);
   const providers = status?.providers ?? null;
@@ -435,6 +495,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
     : 'Нет данных';
   const renewalNote = renewal.note
     ?? (registration?.chargeUnconfirmed ? registration.warning : null);
+  const currentPrimaryLabel = origins?.find((origin) => origin.primary)?.label ?? null;
 
   return (
     <Panel className="settings-panel domains-card">
@@ -455,7 +516,8 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
                 <OriginRow key={origin.origin} origin={origin} stale={originStale(origin)}
                   busy={primaryBusy === origin.origin}
                   primaryBusy={primaryBusy !== null}
-                  onPrimary={(item) => void makePrimary(item)} />
+                  canPromote={primaryEligible(origin, originStale(origin))}
+                  onPrimary={setPrimaryTarget} />
               ))}
             </div>
             <p className="domains-note">
@@ -468,9 +530,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
             <h3 className="domains-section__title">DNS-провайдеры</h3>
             <p className="domains-note" data-tone={staleTopology ? 'warning' : !observed ? 'neutral'
               : readyProviders === providers?.length ? 'success' : 'warning'}>{dnsSummary}</p>
-            {!providers ? <p className="domains-note">Не проверено</p>
-              : providers.length === 0 ? <p className="domains-note">Не настроено</p>
-              : (
+            {providers && providers.length > 0 && (
                 <div className="dns-provider-list">
                   {providers.map((provider) => {
                     const stale = providerStale(provider);
@@ -542,13 +602,6 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
             <summary>Технические подробности</summary>
             <p className="domain-detail__hint">HTTPS проверяется с сервера станции.</p>
             <div className="domain-detail">
-              <strong>Регистрация домена</strong>
-              <p data-tone={renewal.tone}>Автопродление: {renewal.label}</p>
-              {renewalNote && <p>{renewalNote}</p>}
-              {registration?.lastSuccessAt
-                && <p>Последняя успешная проверка: {formatDateTime(registration.lastSuccessAt)}</p>}
-            </div>
-            <div className="domain-detail">
               <strong>Исходная зона (Hidden Primary)</strong>
               <p data-tone={tone(status?.hiddenPrimary?.status, hiddenPrimaryStale)}>
                 Состояние: {hiddenPrimaryStale ? 'Нет свежих данных'
@@ -573,7 +626,12 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
             {origins.map((origin) => {
               const stale = originStale(origin);
               const https = httpsCopy(origin, stale);
-              const certificate = certificateCopy(origin.certificateStatus, origin.certificateExpiresAt, stale);
+              const certificate = certificateCopy(
+                origin.certificateStatus,
+                origin.certificateExpiresAt,
+                stale,
+                origin.status === 'https_error' || https.tone === 'danger',
+              );
               const broadcast = broadcastCopy(origin.broadcast, stale);
               return (
                 <div className="domain-detail" key={origin.origin}>
@@ -603,6 +661,12 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
                     );
                   })}
                   <p data-tone={https.tone}>HTTPS: {https.label}</p>
+                  {(origin.httpsStatusCode !== null || origin.pageStatusCode !== null) && (
+                    <p>
+                      Ответы HTTPS: API {origin.httpsStatusCode ?? 'нет ответа'}, страница{' '}
+                      {origin.pageStatusCode ?? 'нет ответа'}
+                    </p>
+                  )}
                   <p data-tone={certificate.tone}>Сертификат: {certificate.label}</p>
                   {origin.checkedAt && <p>Проверено: {formatDateTime(origin.checkedAt)}</p>}
                 </div>
@@ -612,6 +676,23 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
           </details>
         </div>
       )}
+      <ConfirmDialog
+        open={primaryTarget !== null}
+        title="Сделать адрес основным?"
+        description={primaryTarget ? (
+          <>
+            Адрес {primaryTarget.label} станет основным.
+            {' '}
+            {currentPrimaryLabel ? `${currentPrimaryLabel} останется резервным.` : 'Прежний адрес останется резервным.'}
+            {' '}
+            Эфир не изменится.
+          </>
+        ) : null}
+        confirmLabel="Сделать основным"
+        busy={primaryBusy !== null}
+        onConfirm={() => void confirmPrimary()}
+        onCancel={() => setPrimaryTarget(null)}
+      />
     </Panel>
   );
 }

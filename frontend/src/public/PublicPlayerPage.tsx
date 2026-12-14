@@ -9,9 +9,9 @@ import { EmptyState, InlineError, LoadingState } from '../components/States';
 import { IconButton, MetaRow, ProgressBar } from '../components/ui';
 import { VolumeControl } from '../components/VolumeControl';
 import { useAudio } from '../lib/audio';
-import { useLive, PUBLIC_API_TIMEOUT_MS } from '../lib/live';
+import { useLive, feedCandidates, loadPublicHistory } from '../lib/live';
 import { useResource } from '../lib/hooks';
-import { api, linksByOrigin, publicLinksFromStation } from '../lib/api';
+import { linksByOrigin, publicLinksFromStation } from '../lib/api';
 import { formatDuration, formatTime, formatUntil, effectiveSourceName, pluralRu } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
 
@@ -26,10 +26,17 @@ export function PublicPlayerPage() {
   const station = now?.station ?? null;
   const track = now?.track ?? null;
   const historySignal = now?.historyRevision ?? track?.startedAt ?? null;
+  const historyOrigins = now?.station.publicOrigins.map((item) => item.origin) ?? [];
+  const historyOriginsKey = historyOrigins.join('|');
+  // История идёт по тому же пулу адресов, что и метаданные: отказ только
+  // /api/public/history не должен привязывать её к недоступному origin.
   const history = useResource(
-    (signal) => api.public.history(6, publicOrigin || window.location.origin, signal),
-    [historySignal, publicOrigin],
-    { timeoutMs: PUBLIC_API_TIMEOUT_MS, retryMs: 6000 },
+    (signal) => loadPublicHistory(
+      feedCandidates(publicOrigin, historyOrigins, window.location.origin),
+      signal,
+    ),
+    [historySignal, publicOrigin, historyOriginsKey],
+    { retryMs: 6000 },
   );
   // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
   // только что выбранный/ожидающий источник, пока старый трек доигрывает.

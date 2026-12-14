@@ -4,8 +4,9 @@ import {
   PublicFeed,
   PublicFeedTimeoutError,
   feedCandidates,
+  loadPublicHistory,
 } from '../../src/lib/live';
-import type { NowPlaying } from '../../src/lib/types';
+import type { HistoryEntry, NowPlaying } from '../../src/lib/types';
 
 /** Ручные таймеры: цикл опроса проверяется без реальных задержек. */
 class ManualClock {
@@ -147,8 +148,10 @@ describe('PublicFeed', () => {
       clock.advance(PUBLIC_API_TIMEOUT_MS);
       await tick();
     }
-    await done;
     expect(failure).toBeInstanceOf(PublicFeedTimeoutError);
+    // После неудачного обхода цикл ждёт backoff, а не крутится сразу.
+    feed.dispose();
+    await done;
   });
 
   it('keeps one request in flight and reruns once for repeated callers', async () => {
@@ -222,7 +225,8 @@ describe('PublicFeed', () => {
     expect(origins).toEqual(['https://valid']);
   });
 
-  it('keeps the last snapshot and reports one error when all origins fail', async () => {
+  it('keeps the last snapshot, reports one error and backs off after every origin fails', async () => {
+    const clock = new ManualClock();
     const calls: string[] = [];
     const failures: unknown[] = [];
     const feed = new PublicFeed({
@@ -233,13 +237,72 @@ describe('PublicFeed', () => {
       },
       accept: () => true,
       onError: (caught) => failures.push(caught),
-      ...inertTimers,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
     });
 
-    await feed.request();
+    const done = feed.request();
+    await tick();
     expect(calls).toEqual(['https://a', 'https://b']);
     expect(failures).toHaveLength(1);
     expect((failures[0] as Error).message).toBe('offline https://b');
+
+    // Повторные polling/visibility/reload во время backoff не запускают цикл.
+    feed.request();
+    feed.request();
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b']);
+
+    clock.advance(999);
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b']);
+    clock.advance(1);
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b', 'https://a', 'https://b']);
+    expect(failures).toHaveLength(2);
+
+    feed.dispose();
+    await done;
+  });
+
+  it('resets the backoff after a successful sweep', async () => {
+    const clock = new ManualClock();
+    const calls: string[] = [];
+    const script = ['fail', 'fail', 'ok', 'fail', 'fail', 'ok'];
+    let index = 0;
+    const feed = new PublicFeed({
+      candidates: () => ['https://a', 'https://b'],
+      load: (origin) => {
+        calls.push(origin);
+        const step = script[index++] ?? 'ok';
+        return step === 'fail'
+          ? Promise.reject(new Error('offline'))
+          : Promise.resolve(snapshot('ok'));
+      },
+      accept: () => true,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    });
+
+    const first = feed.request();
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b']); // первый обход упал, backoff 1s
+    clock.advance(1000);
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b', 'https://a']); // успех сбрасывает backoff
+    await first;
+
+    const second = feed.request();
+    await tick();
+    expect(calls).toEqual(['https://a', 'https://b', 'https://a', 'https://a', 'https://b']);
+    // После успеха снова ждём 1s, а не 2s.
+    clock.advance(999);
+    await tick();
+    expect(calls).toHaveLength(5);
+    clock.advance(1);
+    await tick();
+    expect(calls).toHaveLength(6);
+    await second;
   });
 
   it('aborts the active attempt on dispose without reporting a failure', async () => {
@@ -261,5 +324,79 @@ describe('PublicFeed', () => {
     await done;
     expect(aborted).toBe(true);
     expect(failures).toEqual([]);
+  });
+});
+
+describe('loadPublicHistory', () => {
+  const entry = (title: string): HistoryEntry => ({ title } as HistoryEntry);
+  const signal = () => new AbortController().signal;
+
+  it('falls back to the next origin when history fails on the working one', async () => {
+    const calls: string[] = [];
+    const data = await loadPublicHistory(
+      ['https://primary', 'https://reserve'],
+      signal(),
+      {
+        load: (origin) => {
+          calls.push(origin);
+          return origin === 'https://primary'
+            ? Promise.reject(new Error('503'))
+            : Promise.resolve([entry('Reserve')]);
+        },
+        ...inertTimers,
+      },
+    );
+    expect(calls).toEqual(['https://primary', 'https://reserve']);
+    expect(data[0].title).toBe('Reserve');
+  });
+
+  it('times out a silent history origin and continues to the next one', async () => {
+    const clock = new ManualClock();
+    const calls: string[] = [];
+    const done = loadPublicHistory(
+      ['https://slow', 'https://fast'],
+      signal(),
+      {
+        timeoutMs: 1000,
+        load: (origin, attempt) => {
+          calls.push(origin);
+          return origin === 'https://slow'
+            ? hanging(attempt)
+            : Promise.resolve([entry('Fast')]);
+        },
+        setTimeout: clock.setTimeout,
+        clearTimeout: clock.clearTimeout,
+      },
+    );
+    await tick();
+    expect(calls).toEqual(['https://slow']);
+    clock.advance(1000);
+    const data = await done;
+    expect(calls).toEqual(['https://slow', 'https://fast']);
+    expect(data[0].title).toBe('Fast');
+  });
+
+  it('reports the last failure when every history origin is unavailable', async () => {
+    await expect(
+      loadPublicHistory(['https://a', 'https://b'], signal(), {
+        load: (origin) => Promise.reject(new Error(`offline ${origin}`)),
+        ...inertTimers,
+      }),
+    ).rejects.toThrow('offline https://b');
+  });
+
+  it('aborts the current history attempt when the caller aborts', async () => {
+    const abort = new AbortController();
+    let aborted = false;
+    const pending = loadPublicHistory(['https://slow'], abort.signal, {
+      load: (_origin, attempt) => hanging(attempt, () => {
+        aborted = true;
+      }),
+      ...inertTimers,
+    });
+    await tick();
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(aborted).toBe(true);
   });
 });

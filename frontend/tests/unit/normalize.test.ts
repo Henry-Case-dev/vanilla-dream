@@ -435,6 +435,7 @@ describe('configured public origins', () => {
         ...primary.detail,
         https: {
           http_status: 200,
+          page_status: 503,
           certificate_status: 'expiring',
           certificate_expires_at: '2027-01-05T00:00:00.000Z',
         },
@@ -444,6 +445,8 @@ describe('configured public origins', () => {
       },
     }, reserve]);
     expect(origins[0]?.status).toBe('online');
+    expect(origins[0]?.httpsStatusCode).toBe(200);
+    expect(origins[0]?.pageStatusCode).toBe(503);
     expect(origins[0]?.certificateStatus).toBe('expiring');
     expect(origins[0]?.certificateExpiresAt).toBe('2027-01-05T00:00:00.000Z');
     expect(origins[0]?.broadcast).toEqual({

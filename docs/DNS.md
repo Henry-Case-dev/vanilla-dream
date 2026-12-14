@@ -68,6 +68,8 @@ restore the Hidden Primary. Run it from the checkout or, on the host, from
 `/opt/vanilla-dream-radio/current/deploy/dns/`; both use the same release files.
 It is standalone tooling: neither `install.sh` nor `update.sh` calls it, and
 `deploy/dns/timers.sh` deliberately keeps the primary unit out of `DNS_UNITS`.
+With `--prefix` the script only prepares files in that tree: it never calls
+systemd and never restores state files outside the prefix.
 
 1. Put the TSIG include in the new version directory first
    (`keys/<name>.conf`, `0600` while staging, `0640 root:bind` in service).
@@ -135,13 +137,14 @@ environment existed only on the VPS; the archive below is their backup.
 `/etc/vanilla-dream-dns/renew.env` and
 `/var/lib/vanilla-dream-dns/registration.json`, with a `MANIFEST.txt` (zone,
 serial, active version, host, BIND version, unit state, presence of the state
-files) and a `MANIFEST.sha256`. It prints no file contents.
+files) and a `MANIFEST.sha256` that also covers `MANIFEST.txt`. It prints no file
+contents.
 
 The current private copy is
-`/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T142859Z.tar.gz`
+`/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T152649Z.tar.gz`
 (`0600`, adjacent `.sha256`, 42 files, zone `vanilla-dream.cc.cd` serial 3,
-`current=v3`) and was verified by a full restore round-trip. The earlier archive
-`…20261214T141403Z.tar.gz` is kept beside it. This is the owner's protected local
+`current=v3`) and was verified by a full restore round-trip. The earlier archives
+`…20261214T142859Z.tar.gz` and `…20261214T141403Z.tar.gz` are kept beside it. This is the owner's protected local
 storage, outside Git, and already holds `dns-credentials.txt` (`0600`). Copy the
 archive off the workstation as well; rotate it whenever the zone, the TSIG, the
 radio environment or the renewal state changes, and keep the previous one until
@@ -159,11 +162,20 @@ chmod 0600 "$dir/vanilla-dream-dns-backup-$stamp.tar.gz"
   && chmod 0600 "vanilla-dream-dns-backup-$stamp.tar.gz.sha256")
 ```
 
-Restore on the same or a rebuilt host. The script verifies the `.sha256` sidecar
-and the embedded manifest, refuses `../` members, a group/world-readable archive
-or different existing content, restores the active version into its original
-directory (the configuration embeds absolute paths), fixes modes and activates
-it exactly like an install:
+`backup_primary.sh --output` never replaces a previous copy on its own: an
+existing archive or checksum is an error until `--force` is given, and a symlink
+or dangling symlink at either path is refused outright. The checksum is written
+next to the archive and the pair must stay together.
+
+Restore on the same or a rebuilt host. The `.sha256` sidecar is mandatory and
+must name the archive itself; without it the restore stops. The archive is read
+by a strict parser, not by `tar`: only regular files and directories inside the
+known layout are accepted, so `../`, absolute paths, symlinks, hardlinks, devices,
+fifos, duplicate names and foreign paths are refused before anything is written.
+Every file of the selected version must be covered by `MANIFEST.sha256`, and only
+listed files are copied into the version directory. The configuration is restored
+into its original directory (it embeds absolute paths), modes are fixed and it is
+activated exactly like an install:
 
 ```bash
 sudo deploy/dns/install_primary.sh --restore /root/dns-backup.tar.gz --restore-state
@@ -172,12 +184,14 @@ sudo deploy/dns/install_primary.sh --restore /root/dns-backup.tar.gz --restore-s
 `--restore-state` also restores the radio env
 (`/etc/vanilla-dream-radio/env`, `0750` directory, `0640 root:vdradio`),
 `renew.env` (`0700` directory, `0600` file) and `registration.json`
-(`2750 vdrenew:vdradio`, `0640`). Each of these is written only when the file is
-absent or byte-identical; if a live file differs, the restore stops with an
-instruction to compare and merge it by hand instead of overwriting real settings.
-Without `--restore-state` only the BIND configuration is restored. Delete the
-copy you uploaded to the host afterwards; never leave the archive in Git, a
-shared directory or the checkout.
+(`2750 vdrenew:vdradio`, `0640`). It runs only after the configuration was
+validated and activated, and never with `--check-only`. All three targets are
+checked first: a symlink (including a dangling one) at the file or any parent
+path, an unexpected file type or different content stops the restore before any
+state file is written. Absent files are created and byte-identical files get
+their mode and owner back. Without `--restore-state` only the BIND configuration
+is restored. Delete the copy you uploaded to the host afterwards; never leave the
+archive in Git, a shared directory or the checkout.
 
 ## Ordinary releases do not touch BIND
 
@@ -292,7 +306,9 @@ The shared Caddyfile must already import `sites/*.caddy`. After DNS, CAA and
 ACME reachability checks, configure `VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org`
 in the radio env. An explicit `VD_PUBLIC_ORIGINS` list is authoritative and is not
 augmented with DuckDNS; without the variable, older installations keep DuckDNS as
-the default plus their seed. Keep both production addresses during this release.
+the default plus their seed. An empty or whitespace-only value is treated as
+absent by both the backend and the Caddy helper, so `VD_PUBLIC_ORIGINS=` keeps
+the legacy default instead of producing an empty host list. Keep both production addresses during this release.
 Run the staged update, verify both certificates, playlists and real MP3
 externally, then select the new primary through the authenticated station
 settings. SQLite selects the preferred member. `VD_PUBLIC_BASE_URL` seeds new

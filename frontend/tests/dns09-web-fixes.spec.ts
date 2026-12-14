@@ -403,8 +403,8 @@ test('registration states separate an automatic renewal from a blocking problem'
   await expect(section).toContainText('Требует внимания');
   await expect(section).toContainText('бесплатность не подтверждена');
   await expect(section.getByRole('alert')).toHaveCount(0);
-  await expect(details).toContainText('Регистрация домена');
-  await expect(details).toContainText('бесплатность не подтверждена');
+  // Technical details must not repeat the registration section.
+  await expect(details).not.toContainText('Автопродление');
 
   registration = {
     state: 'attention',

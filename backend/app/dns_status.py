@@ -296,6 +296,32 @@ def _empty_topology(settings) -> dict:
     }
 
 
+def primary_verified(settings, origin: str, now) -> bool | None:
+    """Whether a configured monitor confirms this origin as a healthy HTTPS site.
+
+    ``None`` means the domain monitor is not configured, so the request cannot be
+    judged here and the UI remains responsible for hiding the action. With an
+    active monitor, only a fresh online observation with both the API and the
+    public page at 200 and a verified certificate is eligible.
+    """
+
+    if not (settings.dns_domain and settings.dns_ipv4):
+        return None
+    data = _load(settings)
+    observation = (data.get("origins") or {}).get(origin)
+    if not isinstance(observation, dict) or not _is_fresh(observation.get("checked_at"), now):
+        return False
+    if observation.get("status") != "online":
+        return False
+    detail = _safe_detail(observation.get("detail", {}))
+    https = detail.get("https") or {}
+    return (
+        https.get("http_status") == 200
+        and https.get("page_status") == 200
+        and https.get("certificate_status") in {"valid", "expiring"}
+    )
+
+
 def snapshot(settings, entries, now) -> dict:
     """Build the frontend DTO from fresh observations only; never probe on GET."""
 

@@ -1847,6 +1847,14 @@ radio_render_site "$1" "$2"
     assert 'new.example.test' in legacy.stdout
     assert 'vanilladream.duckdns.org' in legacy.stdout
 
+    blank = render(
+        'VD_PUBLIC_BASE_URL=https://new.example.test\n'
+        'VD_PUBLIC_ORIGINS=\n'
+    )
+    assert blank.returncode == 0, blank.stderr
+    assert 'new.example.test' in blank.stdout
+    assert 'vanilladream.duckdns.org' in blank.stdout
+
     invalid = render(
         'VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org\n'
         'VD_PUBLIC_ORIGINS=https://new.example.test\n'

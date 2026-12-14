@@ -8,7 +8,8 @@ hosting account with something one person can run on a single VPS. Current versi
 - **FastAPI + SQLite** owns the library, playlists, rotation, schedule, queue
   and station state. One process, no broker, no second database.
 - **React + Vite** (static build) provides the public player and the admin panel.
-- Everything is served from one domain through Caddy with automatic HTTPS.
+- Every configured station address (one primary plus reserves) is served by the
+  same Caddy instance with automatic HTTPS.
 
 ## Features
 
@@ -87,7 +88,8 @@ Runtime configuration is environment based (`VD_*`, see `.env.example`) and is
 written to `/etc/vanilla-dream-radio/env` on the server. Station name,
 description, genre and bitrate are editable in the panel; a bitrate change
 restarts the engine. `VD_PUBLIC_ORIGINS` is the explicit allowed address pool;
-when omitted, the legacy DuckDNS default is kept for older installations.
+when omitted or empty, the legacy DuckDNS default is kept for older
+installations.
 DNSHE renewal configuration lives in `/etc/vanilla-dream-dns/renew.env` and is
 described in [`docs/DNS.md`](docs/DNS.md).
 

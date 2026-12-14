@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from app import api_admin, db, dns_probes, dns_status
+from app import api_admin, db, dns_probes, dns_status, dnshe
 from app.config import Settings
 from app.public_origins import (
     DEFAULT_PUBLIC_ORIGINS,
@@ -52,8 +52,11 @@ def test_explicit_origin_pool_never_adds_the_duckdns_default():
         configured_origins(main, duck)
     with pytest.raises(ValueError, match="VD_PUBLIC_BASE_URL"):
         configured_origins((main,), duck)
-    with pytest.raises(ValueError):
-        configured_origins(" , ", main)
+    # Empty and whitespace-only are the same as an absent EnvironmentFile key.
+    assert configured_origins("", main) == (duck, main)
+    assert configured_origins("   ", main) == (duck, main)
+    assert configured_origins(" , ", main) == (duck, main)
+    assert configured_origins((), main) == (duck, main)
     with pytest.raises(ValueError):
         configured_origins("http://radio.example.test", "http://radio.example.test")
     with pytest.raises(ValueError):
@@ -72,7 +75,13 @@ def test_settings_from_env_distinguishes_absent_and_explicit_origin_pools(monkey
     # An explicit single-host pool must not re-add DuckDNS behind the operator's back.
     monkeypatch.setenv("VD_PUBLIC_ORIGINS", main)
     assert Settings.from_env().public_origins == (main,)
+    # An empty EnvironmentFile assignment behaves like an absent variable in
+    # both the backend and the Caddy helper.
+    monkeypatch.setenv("VD_PUBLIC_ORIGINS", "   ")
+    monkeypatch.setenv("VD_PUBLIC_BASE_URL", main)
+    assert Settings.from_env().public_origins == (duck, main)
     monkeypatch.setenv("VD_PUBLIC_BASE_URL", duck)
+    monkeypatch.setenv("VD_PUBLIC_ORIGINS", main)
     with pytest.raises(ValueError, match="VD_PUBLIC_BASE_URL"):
         Settings.from_env()
 
@@ -210,6 +219,36 @@ def test_broadcast_faults_do_not_change_domain_availability(monkeypatch):
     assert detail["broadcast"]["state"] == "unknown"
 
 
+def test_never_expires_can_still_report_attention_or_stale(tmp_path, clock):
+    path = tmp_path / "registration.json"
+    now = clock.now()
+
+    def state(**patch):
+        payload = {
+            "domain": "radio.example.test",
+            "checked_at": now.isoformat(),
+            "last_success_at": now.isoformat(),
+            "never_expires": True,
+            "auto_renew": None,
+            "error_code": None,
+        }
+        payload.update(patch)
+        path.write_text(json.dumps(payload))
+
+    state(error_code="credentials")
+    attention = dnshe.registration("radio.example.test", path, now)
+    assert attention["state"] == "attention"
+    assert attention["error_code"] == "credentials"
+    assert attention["never_expires"] is True
+
+    old = (now - timedelta(hours=40)).isoformat()
+    state(checked_at=old, last_success_at=old)
+    stale = dnshe.registration("radio.example.test", path, now)
+    assert stale["state"] == "stale"
+    assert stale["error_code"] == "unavailable"
+    assert stale["never_expires"] is True
+
+
 def test_certificate_status_distinguishes_valid_expiring_and_expired():
     from datetime import datetime, timezone
 
@@ -218,6 +257,29 @@ def test_certificate_status_distinguishes_valid_expiring_and_expired():
     assert dns_probes.certificate_status(to_iso(now + timedelta(days=90))) == "valid"
     assert dns_probes.certificate_status(to_iso(now + timedelta(days=5))) == "expiring"
     assert dns_probes.certificate_status(to_iso(now - timedelta(days=1))) == "expired"
+
+
+def test_page_failure_is_not_reported_as_successful_https(monkeypatch):
+    def broken_page(host, address, path, limit):
+        if path == "/api/public/now-playing":
+            return (200, "application/json",
+                    b'{"station":{"desired":"stopped","status":"off"}}',
+                    "2030-01-01T00:00:00Z")
+        return 503, "text/html", b"<html>maintenance</html>", None
+
+    monkeypatch.setattr(dns_probes, "_fetch", broken_page)
+    status, detail = asyncio.run(
+        dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(1))
+    )
+    assert status == "https_error"
+    assert detail["http_status"] == 200
+    assert detail["page_status"] == 503
+    assert detail["certificate_status"] == "valid"
+    # The DTO keeps both statuses so the UI can name the failed page instead
+    # of showing a green HTTPS: 200.
+    safe = dns_status._safe_detail({"https": detail})
+    assert safe["https"]["http_status"] == 200
+    assert safe["https"]["page_status"] == 503
 
 
 def test_invalid_certificate_is_reported_without_inventing_broadcast_state(monkeypatch):
@@ -359,6 +421,61 @@ def test_unknown_primary_is_rejected_before_database_or_runtime_change(env, admi
     conn = db.open_db(env.settings)
     try:
         assert db.get_setting(conn, "public_base_url") == original
+    finally:
+        conn.close()
+
+
+def test_primary_switch_requires_a_fresh_verified_https_observation(
+    env, admin, monkeypatch, clock
+):
+    from dataclasses import replace
+
+    settings = replace(env.settings, dns_domain="radio.example.test", dns_ipv4="8.8.4.4")
+    monkeypatch.setattr(env.app.state, "settings", settings)
+    target = "https://reserve.example.test"
+
+    def switch(origin):
+        return env.client.put("/api/admin/settings", json={"public_base_url": origin})
+
+    denied = switch(target)
+    assert denied.status_code == 409
+    assert denied.json()["detail"]["code"] == "primary_not_verified"
+
+    path = env.settings.db_path.parent / "dns-observations.json"
+
+    def observe(status, checked, http=200, page=200):
+        path.write_text(json.dumps({
+            "profile": dns_status._profile(settings),
+            "checked_at": checked,
+            "origins": {target: {
+                "status": status, "checked_at": checked,
+                "detail": {
+                    "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                    "https": {
+                        "http_status": http, "page_status": page,
+                        "certificate_status": "valid",
+                        "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+                    },
+                },
+            }},
+            "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+            "providers": [],
+            "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+        }))
+
+    stamp = clock.now().isoformat()
+    # A fresh page error and a stale healthy record are both rejected.
+    observe("https_error", stamp, page=503)
+    assert switch(target).json()["detail"]["code"] == "primary_not_verified"
+    observe("online", (clock.now() - timedelta(minutes=20)).isoformat())
+    assert switch(target).json()["detail"]["code"] == "primary_not_verified"
+
+    observe("online", stamp)
+    allowed = switch(target)
+    assert allowed.status_code == 200, allowed.text
+    conn = db.open_db(env.settings)
+    try:
+        assert db.get_setting(conn, "public_base_url") == target
     finally:
         conn.close()
 

@@ -2536,6 +2536,16 @@ def put_settings(
         body = body["settings"]
     values = _validate_settings(conn, body, now, settings.public_origins)
     previous = db.all_settings(conn)
+    if "public_base_url" in values:
+        current = previous.get("public_base_url") or settings.public_base_url
+        target = values["public_base_url"]
+        if target != current and dns_status.primary_verified(settings, target, now) is False:
+            raise ApiError(
+                409,
+                "primary_not_verified",
+                "Основным можно сделать только проверенный HTTPS-адрес. "
+                "Запустите проверку адресов и повторите.",
+            )
     engine_values = {
         key: values.get(key, previous.get(key, "")) for key in ENGINE_SETTING_KEYS
     }

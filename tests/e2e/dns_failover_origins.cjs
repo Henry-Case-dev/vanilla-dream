@@ -424,29 +424,33 @@ async function exercise(context, password) {
       nowPlaying: window.__vdNowPlaying.requests.length,
       history: window.__vdNowPlaying.history.length,
     }));
-    hangApis.add(`${reserve} /api/public/now-playing`);
+    // Only /api/public/history on the working metadata origin fails: history
+    // must move to another allowed origin while now-playing stays put.
     hangApis.add(`${reserve} /api/public/history`);
-    // Keep the page polling while the fallback history request is silent.
-    hangApis.add(`${primary} /api/public/history`);
-    // visibility/reload-style refresh must queue, not abort the pending fallback.
-    await hangPage.bringToFront();
-    await hangPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
-      window.__vdNowPlaying.requests.slice(index).includes(expected),
-    [mark.nowPlaying, origin(primary)]), {timeout:16000}).toBe(true);
-    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
-    await expect(hangPage.locator('.public-hero img'))
-      .toHaveAttribute('src', new RegExp('^' + origin(primary).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/api/public/cover/'));
-    await expect(hangPage.locator('.public-history')).toContainText('Не удалось обновить историю.', {timeout:12000});
-    // The previous history stays visible while the silent attempt times out.
-    await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    console.log('NEXT'); // new track start triggers the history refetch
     await expect.poll(() => hangPage.evaluate(([index, expected]) =>
       window.__vdNowPlaying.history.slice(index).includes(expected),
-    [mark.history, origin(primary)]), {timeout:12000}).toBe(true);
+    [mark.history, origin(primary)]), {timeout:20000}).toBe(true);
+    await expect(hangPage.locator('.public-history')).not.toContainText('Не удалось обновить историю.');
+    await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
+    await expect(hangPage.locator('.public-hero img'))
+      .toHaveAttribute('src', new RegExp('^' + origin(reserve).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/api/public/cover/'));
+    // now-playing keeps polling the working reserve origin.
+    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
+      window.__vdNowPlaying.requests.slice(index).includes(expected),
+    [mark.nowPlaying, origin(reserve)]), {timeout:12000}).toBe(true);
 
-    // Restore history: the bounded timeout retries by itself, without reload.
-    hangApis.delete(`${primary} /api/public/history`);
-    await expect(hangPage.locator('.public-history')).not.toContainText('Не удалось обновить историю.', {timeout:16000});
+    // All history origins silent: keep the previous rows and show the error,
+    // then recover by the bounded retry without reloading.
+    for (const host of hosts) hangApis.add(`${host} /api/public/history`);
+    console.log('NEXT'); // new track start changes historyRevision
+    await expect(hangPage.locator('.public-history')).toContainText('Не удалось обновить историю.', {timeout:25000});
+    await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
+    for (const host of hosts) hangApis.delete(`${host} /api/public/history`);
+    await expect(hangPage.locator('.public-history')).not.toContainText('Не удалось обновить историю.', {timeout:25000});
+
     assert.equal(streams.length, fallbackStreams);
     assert.equal(active.size, 1);
     assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume), hangVolume);
@@ -454,7 +458,7 @@ async function exercise(context, password) {
     assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.paused), false);
     assert.equal(await hangPage.evaluate(() => window.__vdNoReload), true);
     assert.equal(await hangPage.evaluate(() => window.__vdNowPlaying.peak), 1, 'parallel now-playing requests');
-    console.log('PASS silent metadata API times out, falls back with history/cover and keeps reserve audio');
+    console.log('PASS history falls back per-origin and recovers without touching reserve audio');
 
     // Every origin silent at once: keep the last snapshot, then recover by itself.
     const outageStreams = streams.length;
@@ -466,11 +470,18 @@ async function exercise(context, password) {
     await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
     assert.equal(streams.length, outageStreams);
     assert.equal(active.size, 1);
+    // A visibility refresh during backoff must not start an immediate sweep.
+    const outageMark = await hangPage.evaluate(() => window.__vdNowPlaying.requests.length);
+    await hangPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await delay(200);
+    assert.equal(await hangPage.evaluate(() => window.__vdNowPlaying.requests.length), outageMark,
+      'polling must respect backoff');
     await screenshots(hangPage, 'metadata-unavailable');
     hangApis.clear();
     releaseHung();
     await expect(hangPage.locator('p[role="status"]')).toHaveCount(0, {timeout:25000});
     await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    await expect(hangPage.locator('.public-history')).not.toContainText('Не удалось обновить историю.', {timeout:25000});
     assert.equal(streams.length, outageStreams);
     assert.equal(active.size, 1);
     assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume), hangVolume);

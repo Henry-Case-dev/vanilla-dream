@@ -408,7 +408,9 @@ def history(
     settings = request.app.state.settings
     generation = scheduler.ensure_data_generation(conn)
     conn.commit()
-    base = public_base(conn, settings)
+    # Cover URLs follow the explicitly allowed request origin so a reserve
+    # domain does not keep pointing images at the unavailable primary.
+    base = request_public_base(request, conn, settings)
     rows = conn.execute(
         "SELECT h.*, COALESCE(t.custom_cover_path, t.cover_path) AS cover_path, "
         "t.cover_path AS track_cover_path, t.custom_cover_path AS track_custom_cover_path, "

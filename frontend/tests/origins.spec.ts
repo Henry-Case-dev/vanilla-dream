@@ -233,13 +233,53 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
 }
 
 for (const [width, height] of [[1366, 768], [390, 844]]) {
-  test(`a reserve address becomes primary through the settings API at ${width}`, async ({ page }) => {
+  test(`a reserve address becomes primary only after verification at ${width}`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     await page.setViewportSize({ width, height });
-    await page.request.get(`${local}/api/mock/origins`);
+    type ReserveState = 'unknown' | 'error' | 'healthy';
+    let reserveState: ReserveState = 'unknown';
+    let primaryHost = 'radio.example';
     let savedPrimary: string | null = null;
+    const stamp = new Date().toISOString();
+    const entry = (host: string, state: ReserveState) => {
+      const primary = host === primaryHost;
+      const healthy = primary || state === 'healthy';
+      const failed = primary || state === 'error';
+      return {
+        id: host, label: host, origin: `https://${host}`, primary,
+        status: healthy ? 'online' : failed ? 'https_error' : 'unknown',
+        checked_at: healthy || failed ? stamp : null,
+        detail: healthy || failed ? {
+          A: { status: 'online', addresses: ['192.0.2.10'] },
+          AAAA: { status: 'offline', addresses: [] },
+          https: {
+            http_status: 200,
+            page_status: healthy ? 200 : 503,
+            certificate_status: 'valid',
+            certificate_expires_at: '2027-12-14T00:00:00.000Z',
+          },
+          broadcast: { state: 'stopped', desired: 'stopped', status: 'off', stream_ok: null },
+        } : {},
+      };
+    };
+    const payload = () => ({
+      config_only: true,
+      primary_id: primaryHost,
+      origins: [entry('radio.example', 'healthy'), entry('reserve.example', reserveState)],
+      registration: { domain: 'radio.example', auto_renew: true, checked_at: stamp },
+      hidden_primary: null,
+      providers: [],
+      delegation: null,
+    });
+    await page.route('**/api/admin/settings/origins', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ json: payload() });
+    });
     await page.route('**/api/admin/settings', async (route) => {
       if (route.request().method() !== 'PUT') {
         await route.continue();
@@ -248,14 +288,44 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
       const body = await route.request().postDataJSON() as { public_base_url?: string };
       savedPrimary = body.public_base_url ?? null;
       const response = await route.fetch();
-      await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
+      primaryHost = 'reserve.example';
       await route.fulfill({ response });
     });
     await page.goto('/admin/settings');
     const card = page.locator('.domains-card');
+    const details = card.locator('.domain-card__details');
+    const promote = card.getByRole('button', { name: 'Сделать reserve.example основным адресом' });
+    const refresh = page.getByRole('button', { name: 'Обновить', exact: true }).first();
     await expect(card.locator('.domain-row')).toHaveCount(2);
     await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
-    await card.getByRole('button', { name: 'Сделать reserve.example основным адресом' }).click();
+    // Unknown/unchecked addresses offer no promotion action.
+    await expect(promote).toHaveCount(0);
+    await details.locator('summary').press('Enter');
+
+    reserveState = 'error';
+    await refresh.click();
+    await expect(promote).toHaveCount(0);
+    await expect(details).toContainText('HTTPS: Ошибка страницы (503)');
+    await expect(details).toContainText('Ответы HTTPS: API 200, страница 503');
+    await expect(details.locator('p[data-tone="warning"]').filter({ hasText: 'Сертификат: Действителен' }))
+      .toBeVisible();
+    if (shots) await card.screenshot({ path: `${shots}/primary-page-error-${width}.png` });
+
+    reserveState = 'healthy';
+    await refresh.click();
+    await expect(promote).toBeVisible();
+    await promote.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('reserve.example станет основным');
+    await expect(dialog).toContainText('radio.example останется резервным');
+    await expect(dialog).toContainText('Эфир не изменится');
+    if (shots) await page.screenshot({ path: `${shots}/primary-confirm-${width}.png` });
+    await dialog.getByRole('button', { name: 'Отмена' }).click();
+    expect(savedPrimary).toBeNull();
+    await expect(promote).toBeVisible();
+
+    await promote.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Сделать основным' }).click();
     await expect.poll(() => savedPrimary).toBe('https://reserve.example');
     await expect(page.getByText('Основной адрес: reserve.example')).toBeVisible();
     await expect(card.locator('.domain-row').first()).toContainText('reserve.example');
@@ -368,7 +438,9 @@ for (const entry of [primary, reserve]) {
     await expect(page.locator('details .link-group__title').first()).toHaveText('radio.example');
     snapshot.station.public_origins = origins.map(item => ({ ...item, primary: item.origin === extra }));
     snapshot.station.base_url = extra;
-    snapshot.station.state_revision++;
+    // The page may already have applied a newer revision while the reserve
+    // stream was starting; jump forward so this fixture is unambiguously newer.
+    snapshot.station.state_revision = (snapshot.station.state_revision ?? 0) + 1000;
     await expect(page.locator('details .link-group__title').first()).toHaveText(new URL(extra).hostname);
     await expect(page.locator('details .link-group__title').first()).toBeVisible();
     await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
