@@ -1,0 +1,358 @@
+# Platform gateway (`app.platform`)
+
+The multi-station control plane for Vanilla Dream Radio 2.0.0. It owns the
+platform SQLite registry (`accounts`, sessions, invitations, password resets,
+stations/ACL, defaults/overrides, shared QRNG, backups, resources and routing),
+serves the public station API and station-admin proxy, and never runs inside a
+station runtime.
+
+Entry point: `uvicorn app.platform_main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1`.
+The station runtime remains `app.main:app` on its own loopback port.
+
+## Environment
+
+Existing radio environment names are reused where possible; `Settings`-like
+DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
+`app.dns_probes` and `app.dnshe` are reused without copying credentials.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VD_PLATFORM_DB` | `/var/lib/vanilla-dream-radio/platform.db` | Platform SQLite registry |
+| `VD_PLATFORM_DATA_DIR` (fallback `VD_PLATFORM_STATION_ROOT`) | `/srv/vanilla-dream-radio/stations` | Station directories root (matches `station_provision.py` / `stationctl.sh`) |
+| `VD_PLATFORM_BACKUPS_DIR` | `<db dir>/backups` | Backup archives and staging |
+| `VD_PUBLIC_BASE_URL` | `https://vanilladream.duckdns.org` | Primary public origin |
+| `VD_PUBLIC_ORIGINS` | derived by `app.public_origins` | Allowed HTTPS origin pool |
+| `VD_SECURE_COOKIES` | `1` | Session cookie `Secure` flag (set `0` only for isolated local HTTP stands) |
+| `VD_PLATFORM_INTERNAL_TOKEN` (fallback `VD_INTERNAL_TOKEN`) | empty (fails closed) | Shared gateway↔station service token (`X-VD-Platform-Token`) |
+| `VD_PLATFORM_STATION_PORT_START` | `8201` | First station backend port |
+| `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | `/opt/vanilla-dream-radio/current/deploy/stationctl.sh` | Narrow lifecycle helper: `<cmd> start\|stop\|restart <station_id>` |
+| `VD_PLATFORM_STATION_HOST` | `127.0.0.1` | Station backend bind host used by gateway |
+| `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` | Shared Icecast base URL |
+| `VD_MIN_FREE_BYTES` | `3221225472` | Disk reserve checked for create/backup/restore |
+| `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | empty | One-time seed for the encrypted global ANU key (stored encrypted on first start; never returned) |
+| `VD_ANU_API_URL`, `VD_LFDR_API_URL` | upstream ANU/LfDR URLs | Provider endpoints |
+| `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` | Monthly ANU request budget per key identity |
+| `VD_PLATFORM_BACKUP_TICK` | `60` | Backup scheduler tick (seconds) |
+| `VD_PLATFORM_BACKUP_SCHEDULER` | `1` | Enable in-process backup scheduler |
+| `VD_PLATFORM_STATION_GROUP` | `vdradio` | Shared group for station dirs/files (2770/0660) |
+
+A per-installation `platform.secret` (0600) in the platform DB directory is
+used for authenticated at-rest encryption of stored ANU keys.
+
+## Platform DB schema (idempotent `init_db`, WAL, `user_version = 1`)
+
+- `accounts(id, username, username_lower UNIQUE, password_hash, salt, role owner/admin, can_create, created_at, updated_at, revoked_at, revision)`
+- `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)`
+- `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
+- `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `station_admins(account_id, station_id, granted_at)`
+- `platform_settings(key, value, updated_at)` — `default_bitrate`,
+  `default_schedule_timezone`, `default_transition`, `backup_policy`,
+  `backup_next_run_at`, `backup_last_auto_run_at`, encrypted global ANU key,
+  CSRF pepper
+- `backups(id, station_id, type settings_data/full, trigger_type manual/auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
+- `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
+- `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
+- `audit_log(id, at, actor_id, action, station_id, details)`
+
+Passwords use `app.auth.hash_password/verify_password` (scrypt). Session,
+invitation and reset tokens are stored only as SHA-256 hashes. Audit rows never
+contain tokens, passwords or ANU keys.
+
+## Authentication, cookies and CSRF
+
+- Cookie: `vd_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when
+  `VD_SECURE_COOKIES=1`, 7-day TTL.
+- CSRF: header `X-CSRF-Token`; token returned by login/me/accept/change-password
+  as HMAC(pepper, sha256(session token)). Required on every authenticated
+  mutation (including proxied station mutations and all owner mutations).
+- `POST /api/auth/login {username,password}` → `{ok,user,csrf_token,stations}`;
+  per-IP 5 failures/60 s rate limit → 429.
+- `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`
+  (`current_password`/`current`, `new_password`/`new`, optional confirm).
+  Password change/reset and account revocation delete all old sessions.
+- Roles: `owner` (all stations + platform endpoints) and `admin` (only
+  `station_admins` assignments; `can_create` adds station creation and automatic
+  ACL on created stations). Last active owner cannot be demoted or revoked.
+- Owner accounts: `GET /api/platform/admins` (accounts + invitations, no
+  hashes/tokens), `PATCH/DELETE /api/platform/accounts/{id}` (`PATCH` requires
+  current `revision`; stale revision → 409 with `detail.current`),
+  `POST /api/platform/accounts/{id}/reset-password`.
+
+## Invitations and password reset
+
+- Owner `POST /api/platform/invitations {station_ids?, can_create?, ttl_hours?}`
+  (TTL 24/72/168, default 72; empty stations allowed only with `can_create`),
+  `GET/DELETE /api/platform/invitations[/{id}]` (DELETE = revoke pending).
+  Creation/reset responses return `token`, `url`, `primary_url`, `reserve_url`,
+  `expires_at` and `links {token, primary, reserve, primary_url, reserve_url,
+  api_url, primary_link, reserve_link, all}` for the **same token** on both
+  configured origins (`primary`/`reserve` are copyable page URLs; `all` keeps
+  per-origin page/API entries).
+- Public `GET /api/invitations/{token}` (pending metadata) and
+  `POST /api/invitations/{token}[/accept] {username,password,password_confirm?}`.
+  Token consumption and account creation are one `BEGIN IMMEDIATE` transaction:
+  username conflict/validation failure leaves the invitation usable; concurrent
+  or repeated accept yields 410. Successful accept creates an admin account,
+  grants assigned station ACL and sets the session cookie.
+- Owner `POST /api/platform/accounts/{id}/reset-password` creates a single-use
+  1-hour token; `GET/POST /api/password-reset/{token}`; successful reset marks
+  used, changes the password, invalidates all sessions and revokes other
+  pending reset tokens. Copyable page URLs use `/invite/<token>` and
+  `/reset/<token>` (API endpoints are `/api/invitations/<token>` and
+  `/api/password-reset/<token>`).
+
+## Public endpoints
+
+- `GET /api/public/stations` → `{stations:[...]}` visible only, stable order
+  (`order_index, created_at, id`); hidden stations are omitted.
+- `GET /api/public/stations/{slug}` → public station object (hidden direct link
+  allowed; unknown slug 404). Includes `id, slug, name, description, genre,
+  stream_name, icon, color, urls, origins`; `urls` uses the requested allowed
+  origin when `Host` is one of `VD_PUBLIC_ORIGINS`, otherwise primary.
+- `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|playlist-cover/{id}`
+  proxies to the station backend `/api/public/...`. JSON payloads have
+  station identity/URLs and cover URLs rewritten to canonical station-scoped
+  routes on the requested origin; SSE `data:` snapshots are rewritten line by
+  line. Unknown station/sub-path → 404 JSON; station unreachable → 502 JSON.
+- `GET /{slug}/radio.m3u|radio.pls`: canonical `{origin}/{slug}/radio.mp3`
+  inside, using the requested allowed origin and station `stream_name` (or
+  name). Content types `audio/x-mpegurl`, `audio/x-scpls`.
+- `GET|HEAD /{slug}/radio.mp3`: streams the shared Icecast mount
+  `/s-<station_id>.mp3` (streaming response, `Accept-Encoding: identity`,
+  upstream `icy-*` headers preserved); never buffers the stream and never
+  redirects audio to HTML. Missing mount → JSON 404/503.
+- Legacy single-station root routes (`/radio.mp3`, `/radio.m3u`, `/radio.pls`,
+  `/api/public/now-playing`, `/api/public/history`) are not registered (404).
+
+## Station admin endpoints
+
+`GET /api/admin/stations` lists owner=all / admin=assigned, including hidden.
+`POST /api/admin/stations` requires owner or `can_create`; when the runtime
+runner exposes `provision`/`deprovision` (the production
+`vd-stationctl provision|deprovision` helper) station directories, systemd
+enablement and Icecast mount synchronization are performed through that narrow
+helper; otherwise (tests/local stands) the gateway creates the directory layout
+itself. Body `name` (required),
+optional `slug` (else transliterated unique auto slug), `description`, `genre`,
+`stream_name`, `visible` (default `true`), `icon`+`color` (both or neither;
+neither uses shared QRNG) and optional `Idempotency-Key` header or
+`idempotency_key` field. Creates `st_` + 12 hex id, next free port from
+`VD_PLATFORM_STATION_PORT_START`, `stations/<id>/{music,covers,covers/playlists,runtime,exports,logs}`
+and `station.json`; empty + `desired_state=stopped`; creator gets ACL; any
+failure rolls back row/directories; repeated same idempotency key+body returns
+the stored 201 response, different body → 409.
+
+`GET/PUT /api/admin/stations/{slug}/config`:
+- `GET` returns `{station, metadata, settings{bitrate,timezone,transition,anu},
+  effective, defaults, revision, supported, urls, origins}`. `settings.*`
+  contains `override/default/effective/inherited`; `effective.stream_name` is
+  `stream_name or name`; `effective.anu` never contains keys.
+- `PUT` requires `revision` (missing → 422, stale → 409 with `detail.current`).
+  Fields: `name, slug, description, genre, stream_name, visible, icon, color,
+  bitrate, timezone|schedule_timezone, transition|default_transition,
+  anu_mode, anu_api_key|anu_key` (the response includes both the explicit
+  `metadata/settings/effective/defaults` sections and the flat fields the admin
+  UI reads from `station`). `null` clears a bitrate/timezone/transition override;
+  `slug` changes are validated (`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`, reserved
+  words rejected, collisions 409) atomically, return `slug_changed`,
+  `previous_slug`, `slug_warning`, and old slug immediately stops resolving.
+  Save returns `runtime_apply` and increments revision (saving with only the
+  current revision returns current config with `no_changes`).
+  After commit the gateway pushes effective settings to the station backend.
+- Defaults: `GET/PUT /api/platform/defaults` (owner). PUT updates only stations
+  whose effective value changed via inheritance, returns `affected_stations`,
+  `restart_required`/`restart_stations` (when bitrate changed and station
+  backend reports restart), and `apply_results`. Works with zero stations.
+- Logos: `POST /api/admin/logo/random` (owner or `can_create`) and
+  `POST /api/admin/stations/{slug}/logo/random` (station ACL) choose from the
+  54-icon × 10-color allowlist (`constants.py`), excluding existing station
+  combinations while available, and return only `{icon,color}`. They never
+  mutate station data (draft only), never touch music RNG/shuffle state, and
+  support `Idempotency-Key` replay/coalescing.
+- ANU: `POST /api/admin/stations/{slug}/anu/check` (`{api_key?}`; validates the
+  candidate or the effective key without saving). Global:
+  `GET/PUT/DELETE /api/platform/anu`, `POST /api/platform/anu/check` (owner).
+  Keys are validated with a provider request before saving; a rejected key
+  leaves the previous configuration untouched; keys are stored encrypted and
+  never returned; switching `anu_mode=inherit` removes only the local override
+  and keeps spent quota ledger entries.
+- Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
+  narrow runtime helper (`stationctl.sh`); `skip` proxies to the station
+  backend `/api/admin/station/skip`. Lifecycle failure returns 502 and records
+  `last_lifecycle_error` without changing desired state.
+- Delete: `GET /api/admin/stations/{slug}/delete-preview` and
+  `DELETE /api/admin/stations/{slug} {confirm_name}` are owner-only. Preview
+  returns `data_bytes`, `file_count`, `active_stream`, `confirm_name`.
+  Mismatched confirm name → 422. Deletion marks `deleting=1`, stops the station
+  via the helper, removes its directories, then deletes the registry row (and
+  ACL rows). Interrupted deletions are resumed on startup/recovery; no backup
+  is created automatically.
+- Catch-all proxy `ANY /api/admin/stations/{slug}/{rest}` → station backend
+  `/api/admin/{rest}` preserving query string, JSON, multipart/streaming
+  uploads, file downloads, Range headers and SSE. Every request rechecks
+  session+CSRF+station ACL; client `Cookie`, `X-CSRF-Token`, `Authorization` and
+  `X-VD-*`/`X-Internal-*` headers are stripped and replaced with
+  `X-VD-Platform-Token: <internal token>`, `X-VD-Account-Id`,
+  `X-VD-Account-Role`, `X-VD-Station-Id`, `X-VD-Station-Slug`,
+  `X-VD-Public-Origin`. Streaming responses (SSE, downloads, assets) recheck
+  account/ACL/station presence at start and every second, terminating when
+  access is revoked. Ordinary admins receive 403 `platform_endpoint_forbidden`
+  for legacy global-only station paths `settings/origins*`, `settings/anu*`,
+  `settings/qrng`; owner requests are proxied.
+
+## Station backend integration (for station runtime Builder / D)
+
+- Every station backend call from the gateway carries
+  `X-VD-Platform-Token` equal to `VD_PLATFORM_INTERNAL_TOKEN` (plus
+  `X-VD-Account-Id`, `X-VD-Account-Role`, `X-VD-Station-Id`,
+  `X-VD-Station-Slug`, `X-VD-Public-Origin`). Station auth dependencies should
+  accept this token in place of station-local session/CSRF and trust the
+  station identity from the registry/path rather than client headers.
+- Effective settings are pushed as JSON `POST` to
+  `/api/internal/station/effective-settings` (station runtime also exposes
+  `/api/internal/platform/effective-settings`; both are accepted by the
+  current runtime), sent with `X-VD-Platform-Token` and `X-Internal-Token`.
+  Payload includes `station_id, slug, name, description, genre, stream_name
+  (effective), stream_name_override, icon, color, visible, bitrate,
+  schedule_timezone/timezone, default_transition/transition, public_base_url,
+  public_origins, urls, origins, revision`, and a status-only nested `anu`
+  object (`mode, configured, has_key, has_own_key, own_configured,
+  effective_configured, state, last_error, last_check_at, quota, ...`) with
+  **no key material**. The station runtime turns that status into a synthetic
+  `__platform__:...` identity and requests bytes from the shared QRNG
+  endpoint, which resolves the real own/global key server-side. Station backend
+  should apply metadata/ICY config, schedule timezone and bitrate, return
+  `{ok:true, applied:true, restart_required:boolean}`; it owns restarting only
+  its own engine/backend, never resets active playlist/shuffle/repeat, and never
+  touches other stations or shared Icecast. The gateway pushes effective
+  settings after config updates, after owner default changes (affected
+  inheriting stations), and on `start`/`restart` (with a short retry while the
+  newly started backend becomes ready). Legacy station lifecycle paths
+  `/api/admin/stations/{slug}/station/start|stop|restart` are routed through
+  the same gateway runner; `.../station/skip` proxies to the station backend.
+- Station runtime expects `GET /api/public/now-playing|history|events` and
+  `GET /api/public/cover/{id}`, `playlist-cover/{id}` (old root shapes are
+  rewritten by the gateway), and old admin `/api/admin/*` endpoints from the
+  existing app. Gateway exposes them only under station-scoped public/admin
+  routes.
+- Shared QRNG internal endpoint (canonical path):
+  ```
+  POST /internal/platform/qrng/bytes
+  Header: X-VD-Platform-Token: <VD_PLATFORM_INTERNAL_TOKEN>   (X-Internal-Token also accepted)
+  Content-Type: application/json
+  Body: {"station_id": "st_...", "length": 64}                (station_id optional -> global config)
+  ```
+  Response JSON: `{"ok":true,"station_id":...,"source":"anu"|"lfdr"|"system",
+  "source_label":...,"length":64,"encoding":"base64","bytes":"..."}`.
+  With `Accept: application/octet-stream` or `raw=true` the body is raw bytes
+  (`Content-Type: application/octet-stream`, header `X-VD-QRNG-Source`).
+  Aliases: `POST /api/internal/platform/qrng/bytes` and
+  `GET /internal/platform/qrng/bytes?length=&station_id=&raw=1`.
+  Missing/wrong service token → 403; unknown station → 404; length 1..65536
+  (422 otherwise). ANU → LfDR → SystemRandom is attempted per operation for the
+  station's effective key (own key failure never falls back to the global key;
+  it goes to LfDR). Bytes are popped from shared per-key buffers and never
+  reused; ANU provider calls atomically reserve from the shared
+  `quota_ledger` keyed by SHA-256 of the key (same key in global and station
+  own scope shares one quota bucket). Validation/logos use the same service
+  and ledger but never touch station queue/shuffle state.
+- Run station runtime with `VD_PLATFORM_INTERNAL_TOKEN` matching the gateway;
+  station backends bind only loopback; Caddy must never expose `/internal/*` or
+  `/api/internal/*`.
+- Each station directory has `app.db`, `music/`, `covers/` (with `playlists/`),
+  `runtime/`, `exports/`, `logs/`, and a convenience `station.json`
+  (`id, slug, name, port, paths, updated_at`). The gateway allocates immutable
+  `id`/`port` and creates dirs/config; the station runtime creates/initializes
+  its own `app.db` and systemd units via the provisioning/runtime helper.
+
+### Deployment permission model (OPS contract)
+
+Station directories under `VD_PLATFORM_DATA_DIR` are owned by the station UID
+(`vdradio-<id>`), group `vdradio`, mode `2770` (setgid); station files/units
+use group rw (`0660`/UMask `0007`) while the gateway user `vdradio` is in the
+shared `vdradio` group with `ReadWritePaths=/srv/vanilla-dream-radio/stations`.
+The gateway can therefore create/read/backup/restore station files without
+root. After an offline restore, once files and `station.json` are written by
+the gateway and before the backend/engine starts, the gateway invokes
+`vd-stationctl fix-ownership <station_id>` via the narrow runner
+(`runner("fix_ownership", id)`). A failed ownership repair fails the restore
+with 502 `restore_ownership_failed`, rolls back the changed files/database
+transaction (and removes a newly restored station), and leaves the previous
+state intact. Normal station creation/layout writes directories with
+`2770`/`0660` group modes best-effort and delegates full ownership to
+`vd-stationctl provision`; `station.json` rewrites use mode `0660` so the
+station UID can read it via the shared group.
+
+## Backups and resources
+
+- Policy default `{auto_backups:false, type:"settings_data", station_ids:"all",
+  interval_hours:24, retention_keep:1}`; the API also exposes UI aliases
+  `schedule` (`daily`/`weekly`/`monthly` ↔ 24/168/720 h), `retention`, and
+  `station_ids` as the currently selected station ids (`station_ids_mode` says
+  whether the stored scope is `all` or `selected`). PUT accepts the echoed
+  read-only response keys plus `schedule`/`retention` and maps an all-stations
+  selection back to `all`. `GET/PUT /api/platform/backups/policy`
+  does not create an archive on enable; auto backups run from the in-process
+  scheduler only when enabled and due. `retention_keep` prunes older
+  successful **automatic** archives of the same station/type only after a new
+  archive is verified; manual archives are never auto-pruned; failed/cancelled
+  jobs never remove the previous success and clean their staging directory.
+- `GET /api/platform/backups/estimate?station_id=|slug=&type=` returns
+  `estimate_bytes/free_bytes/remaining_after_bytes/fits`. `POST /api/platform/backups
+  {station_id|slug, type}` returns 202 after a pre-start disk reserve check
+  (`free >= min_free + estimate`); the worker rechecks the reserve before
+  writing and fails with `insufficient_disk` on ENOSPC/guard failure.
+  `GET /api/platform/backups`, `GET .../{id}/download` (streamed chunks,
+  `application/gzip`), `DELETE .../{id}` (cancel active / delete finished) and
+  `POST .../{id}/restore {confirm:true}` are owner-only.
+- Archive format: `.tar.gz` with `manifest.json`, `station.json`, sanitized
+  `app.db` (consistent SQLite backup; `settings._qrng*`, sessions and old
+  `admin` rows scrubbed), plus `music/**` and `covers/**` for `full` only.
+  `settings_data` has no audio/covers; restoring it restores DB/config and
+  keeps existing audio/covers, so it cannot recover deleted audio files.
+- Restore validates archive paths/types, manifest station/backup/type identity,
+  SQLite `PRAGMA integrity_check`, slug collision, disk reserve, stops the
+  target station via the runtime helper, extracts to an isolated temp dir, swaps
+  only that station's DB/files with rollback on failure, restores metadata from
+  manifest (keeping current ANU key; restoring deleted station provisions the
+  station helper and reuses the same id/slug), rewrites `station.json`, invokes
+  `fix_ownership` **before** starting backend/engine (failure rolls back files
+  and DB and deprovisions a newly restored station), keeps a non-playing
+  station stopped (only its management backend is started), restarts if it was
+  playing, pushes effective settings, and leaves all other stations and
+  platform accounts untouched. Corrupt/foreign archives return 422
+  `restore_validation_failed` before any mutation.
+- `GET /api/platform/resources` returns real `shutil.disk_usage` values,
+  `/proc/meminfo` memory, CPU count/load, per-station path-based breakdowns
+  (`music/covers/exports/database/runtime/other`), backup archive/temp bytes and
+  separate platform DB bytes; disk used/free are filesystem-level and path
+  breakdowns are not double-counted. Disk errors return 503
+  `disk_check_failed` rather than fake zeros.
+- `GET /api/platform/backups/{id}/cancel` (or `DELETE .../{id}` on an active
+  job) requests safe cancellation; the worker removes staging and marks
+  `cancelled` without touching older successful archives.
+- Runtime runner actions: `start|stop|restart`, legacy unit forms
+  (`stop_backend`/`start_backend`), and `fix_ownership` →
+  `vd-stationctl fix-ownership <station_id>`; only validated `st_<hex>` ids are
+  accepted.
+- `GET /api/platform/domains` returns the existing sanitized DNS/topology DTO
+  plus configured origins (`requires_station:false`); `POST
+  /api/platform/domains/check` performs the platform-safe probe (`/` + SPA root
+  and `/api/public/stations` on the pinned IP, plus reused topology probes) and
+  works with zero stations and no old single-station routes.
+- `GET /api/platform/services` lists gateway, shared Icecast and per-station
+  backend/engine unit states via a read-only injectable inspector; zero
+  stations is a normal state.
+
+## Tests
+
+Focused tests live in `backend/tests/test_platform_*.py` (not part of the
+station tests) and use isolated tmp directories, a fake station/icecast ASGI
+transport, fake lifecycle runner and deterministic provider stubs — no network
+and no production ANU quota:
+
+```bash
+cd backend && python -m pytest -q tests/test_platform_*.py
+```

@@ -1,0 +1,1157 @@
+"""VD-RADIO-NETWORK-08 ops/deploy/migration tests (isolated temp dirs only).
+
+Covers:
+* systemd/caddy/sudoers deployment topology and zero-station install/update;
+* shared Icecast 2.4 per-mount unique source credentials and station liquidsoap
+  config generation without duplicating the music core;
+* narrow stationctl validation and lifecycle/provisioning;
+* idempotent 1.5.1 -> 2.0.0 migration with preserved rows/credentials/ANU
+  quota, safe rerun and explicit rollback/fail-closed cases;
+* compact database-only infrastructure backup;
+* deploy helper syntax and shellcheck (when installed).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DEPLOY = ROOT / "deploy"
+MIGRATE = DEPLOY / "migrate_v2.py"
+STATION_PROVISION = DEPLOY / "station_provision.py"
+ICECAST_CONFIG = DEPLOY / "icecast_config.py"
+PLATFORM_ENV = DEPLOY / "platform_env.py"
+BACKUP_V2 = DEPLOY / "backup_v2.py"
+STATIONCTL = DEPLOY / "stationctl.sh"
+SITE_TEMPLATE = DEPLOY / "caddy" / "vanilla-dream.caddy"
+
+
+def _bash() -> str | None:
+    for candidate in ("/bin/bash", shutil.which("bash")):
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
+
+
+def _posix(path: Path) -> str:
+    return str(path)
+
+
+def _expected_vdradio_gid() -> int:
+    import grp
+
+    try:
+        return grp.getgrnam("vdradio").gr_gid
+    except KeyError:
+        return os.getegid()
+
+
+def _run(argv, **kwargs):
+    return subprocess.run(
+        [str(item) for item in argv],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        **kwargs,
+    )
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _password_hash(password: str, salt: bytes) -> str:
+    return hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        maxmem=64 * 1024 * 1024,
+        dklen=32,
+    ).hex()
+
+
+def _make_platform_env(root: Path, *, public_base: str = "https://vanilla-dream.cc.cd") -> Path:
+    env_dir = root / "etc" / "vanilla-dream-radio"
+    env_dir.mkdir(parents=True, exist_ok=True)
+    env_file = env_dir / "env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "# preserved DNS settings",
+                "VD_PUBLIC_BASE_URL=" + public_base,
+                "VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
+                "VD_INTERNAL_TOKEN=migrated-platform-token",
+                "VD_ICECAST_ADMIN_PASSWORD=test-icecast-admin-secret",
+                "VD_ANU_API_KEY=anu-secret-key-for-test",
+                "VD_ANU_MONTHLY_QUOTA=250",
+                "VD_LFDR_API_URL=https://lfdr.example.invalid/qrng",
+                "VD_DNS_DOMAIN=vanilla-dream.cc.cd",
+                "VD_DNS_PROVIDERS='[]'",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return env_file
+
+
+def _make_legacy_installation(root: Path) -> dict:
+    schema_sql = (ROOT / "backend" / "app" / "schema.sql").read_text(encoding="utf-8")
+    state = root / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True, exist_ok=True)
+    db_path = state / "app.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(schema_sql)
+        salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+        password_hash = _password_hash("correct-horse-9", salt)
+        conn.execute(
+            "INSERT INTO admin(id, password_hash, salt, updated_at) VALUES(1, ?, ?, '2026-01-01T00:00:00+00:00')",
+            (password_hash, salt.hex()),
+        )
+        conn.execute(
+            "INSERT INTO sessions(id, token_hash, created_at, expires_at, last_seen) "
+            "VALUES('old-session', 'old-hash', '2026-01-01T00:00:00+00:00', "
+            "'2099-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        settings = {
+            "station_name": "Vanilla Dream",
+            "station_description": "Existing station",
+            "station_genre": "Eclectic",
+            "public_base_url": "https://vanilla-dream.cc.cd",
+            "bitrate": "192",
+            "timezone": "Europe/Moscow",
+            "default_transition": "after_track",
+            "desired_state": "playing",
+            "playback_mode": "playlist",
+            "selected_playlist_id": "library",
+            "_qrng_anu_key_ui": "0",
+            "admin_password_set": "1",
+        }
+        conn.executemany(
+            "INSERT INTO settings(key, value) VALUES(?, ?)", settings.items()
+        )
+        conn.execute(
+            "INSERT INTO tracks(id, sha256, path, ext, title, artist, album, duration, size, play_count, "
+            "created_at, updated_at) VALUES('track-1', 'hash-1', 'track-1.mp3', '.mp3', "
+            "'Track One', 'Artist', 'Album', 12.0, 100, 3, '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO playlists(id, name, description, cover_path, shuffle, repeat_mode, system, "
+            "created_at, updated_at) VALUES('library', 'Вся медиатека', '', NULL, 1, 'all', 1, "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute("INSERT INTO playlist_tracks(playlist_id, track_id, position) VALUES('library', 'track-1', 0)")
+        conn.execute(
+            "INSERT INTO queue_positions(id, track_id, source_kind, source_ref, manual, seq, state, "
+            "created_at, engine_ref) VALUES('pos-1', 'track-1', 'library', 'library', 0, 1, 'pending', "
+            "'2026-01-01T00:00:00+00:00', NULL)"
+        )
+        conn.execute(
+            "INSERT INTO schedule_rules(id, name, playlist_id, rotation, days, start_min, end_min, "
+            "enabled, priority, transition, created_at, updated_at) VALUES('sched-1', 'Main', "
+            "'library', 1, '1,2,3,4,5,6,7', 0, 1440, 1, 0, 'after_track', "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO rotations(id, name, mode, updated_at) VALUES('rot-1', 'Cycle', 'sequential', "
+            "'2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO rotation_items(id, rotation_id, playlist_id, position, enabled, track_count) "
+            "VALUES('item-1', 'rot-1', 'library', 0, 1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO history(track_id, position_id, started_at, ended_at, source_kind, source_ref, "
+            "title, artist, album) VALUES('track-1', 'pos-1', '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:12+00:00', 'library', 'library', 'Track One', 'Artist', 'Album')"
+        )
+        exports_dir = state / "exports" / "job-1"
+        exports_dir.mkdir(parents=True)
+        archive = exports_dir / "archive.zip"
+        archive.write_bytes(b"zip-bytes")
+        conn.execute(
+            "INSERT INTO export_jobs(id, scope, scope_ref, track_ids, metadata_mode, format, state, "
+            "processed, total, archive_path, archive_name, size, created_at, updated_at) "
+            "VALUES('export-1', 'library', 'library', '[\"track-1\"]', 'tags', 'zip', 'ready', 1, 1, "
+            "?, 'archive.zip', 9, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            (str(archive),),
+        )
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
+    finally:
+        conn.close()
+    music = root / "srv" / "vanilla-dream-radio" / "music"
+    (music / ".pending").mkdir(parents=True)
+    (music / "track-1.mp3").write_bytes(b"audio-track-one")
+    (music / ".pending" / "pending-1.mp3").write_bytes(b"pending-audio")
+    covers = root / "srv" / "vanilla-dream-radio" / "covers"
+    (covers / "playlists").mkdir(parents=True)
+    (covers / "track-1.jpg").write_bytes(b"cover-image")
+    (covers / "playlists" / "library.jpg").write_bytes(b"playlist-cover")
+    key_digest = hashlib.sha256(b"anu-secret-key-for-test").hexdigest()
+    quota = {"version": 2, "month": "2026-12", "buckets": {key_digest: 7}}
+    (state / "qrng-quota.json").write_text(json.dumps(quota), encoding="utf-8")
+    env_file = _make_platform_env(root)
+    # Add platform aliases normally ensured by platform_env.py.
+    with env_file.open("a", encoding="utf-8") as handle:
+        handle.write("VD_PLATFORM_INTERNAL_TOKEN=migrated-platform-token\n")
+        handle.write("VD_PLATFORM_MODE=1\n")
+    return {
+        "root": root,
+        "env_file": env_file,
+        "db": db_path,
+        "music": music,
+        "covers": covers,
+        "exports": state / "exports",
+        "quota": state / "qrng-quota.json",
+        "password_hash": password_hash,
+        "salt": salt.hex(),
+        "key": "anu-secret-key-for-test",
+        "archive": archive,
+    }
+
+
+def _migrate(root: Path, *extra: str, env_file: Path | None = None):
+    return _run(
+        [
+            sys.executable,
+            MIGRATE,
+            "migrate",
+            "--prefix",
+            root,
+            "--owner-username",
+            "Henry-Case-dev",
+            "--liquidsoap-source",
+            ROOT / "radio" / "liquidsoap.liq",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            *extra,
+        ],
+        env={**os.environ, **({"VDR_TEST_ENV": str(env_file)} if env_file else {})},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Deployment topology / units / caddy / helpers
+# ---------------------------------------------------------------------------
+
+
+def test_shell_scripts_have_valid_bash_syntax_and_shellcheck_if_available():
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    scripts = [
+        DEPLOY / "install.sh",
+        DEPLOY / "update.sh",
+        DEPLOY / "stationctl.sh",
+        DEPLOY / "caddy" / "site.sh",
+        DEPLOY / "permissions.sh",
+        DEPLOY / "radio_env.py",
+    ]
+    for script in scripts:
+        if script.suffix == ".py":
+            result = _run([sys.executable, "-m", "py_compile", script])
+        else:
+            result = _run([bash, "-n", script])
+        assert result.returncode == 0, (script, result.stderr)
+    shellcheck = shutil.which("shellcheck")
+    if shellcheck:
+        for script in (STATIONCTL, DEPLOY / "install.sh", DEPLOY / "update.sh", DEPLOY / "caddy" / "site.sh"):
+            result = _run([shellcheck, "-S", "error", script])
+            assert result.returncode == 0, (script, result.stdout, result.stderr)
+
+
+def test_systemd_units_topology_and_hardening():
+    api = (DEPLOY / "systemd" / "vanilla-dream-radio-api.service").read_text()
+    assert "app.platform_main:app" in api
+    assert "--port 8100" in api
+    assert "EnvironmentFile=/etc/vanilla-dream-radio/env" in api
+    assert "User=vdradio" in api
+    assert "ProtectSystem=strict" in api and "PrivateTmp=yes" in api
+    api_writable = next(
+        line for line in api.splitlines() if line.startswith("ReadWritePaths=")
+    )
+    assert "/opt/vanilla-dream-radio" not in api_writable
+    assert "/srv/vanilla-dream-radio/stations" in api_writable
+
+    station = (DEPLOY / "systemd" / "vanilla-dream-radio-station@.service").read_text()
+    assert "User=vdradio-%i" in station and "Group=vdradio-%i" in station
+    assert "SupplementaryGroups" not in station
+    assert "UMask=0007" in station
+    assert "EnvironmentFile=/etc/vanilla-dream-radio/stations/%i/env" in station
+    assert "--port ${VD_STATION_PORT}" in station
+    assert "NoNewPrivileges=yes" in station
+    assert "ProtectSystem=strict" in station and "ProtectHome=yes" in station
+    assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in station
+    assert "/etc/vanilla-dream-radio/stations/%i/encoder.liq" in station
+    assert "/etc/vanilla-dream-radio/stations/%i/station.liq" in station
+    assert "app.main:app" in station
+
+    engine = (DEPLOY / "systemd" / "vanilla-dream-radio-liquidsoap@.service").read_text()
+    assert "User=vdradio-%i" in engine and "Group=vdradio-%i" in engine
+    assert "SupplementaryGroups" not in engine
+    assert "UMask=0007" in engine
+    assert "EnvironmentFile=/etc/vanilla-dream-radio/stations/%i/env" in engine
+    assert "/etc/vanilla-dream-radio/stations/%i/liquidsoap.liq" in engine
+    assert "NoNewPrivileges=yes" in engine and "ProtectSystem=strict" in engine
+    assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in engine
+
+    icecast = (DEPLOY / "systemd" / "vanilla-dream-radio-icecast.service").read_text()
+    assert "icecast2 -c /etc/vanilla-dream-radio/icecast.xml" in icecast
+    assert "NoNewPrivileges=yes" in icecast
+
+    backup = (DEPLOY / "systemd" / "vanilla-dream-radio-backup.service").read_text()
+    assert "UMask=0077" in backup and "backup_v2.py" in backup and "ProtectSystem=strict" in backup
+    exec_line = next(line for line in backup.splitlines() if line.startswith("ExecStart="))
+    assert "backup_v2.py" in exec_line and "music" not in exec_line
+    argv = exec_line.split()
+    assert "tar" not in argv and not any("tar." in item for item in argv)
+
+
+def test_sudoers_only_allows_narrow_helper():
+    text = (DEPLOY / "sudoers" / "vanilla-dream-radio").read_text()
+    active = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    assert active == [
+        "Defaults:vdradio !requiretty",
+        "vdradio ALL=(root) NOPASSWD: /usr/local/sbin/vd-stationctl",
+    ]
+    assert "/usr/bin/systemctl" not in text
+    assert "ALL=(ALL)" not in text and "NOPASSWD: ALL" not in text
+
+
+def test_stationctl_validates_inputs_and_only_builds_fixed_units(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n"
+        "case \"$1\" in is-active) echo active; exit 0;; esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake, 0o755)
+    env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_SYSTEMCTL": str(fake),
+    }
+    # Explicit station/engine form.
+    result = _run([bash, STATIONCTL, "start", "engine", "st_0123456789ab"], env=env)
+    assert result.returncode == 0, result.stderr
+    result = _run([bash, STATIONCTL, "restart", "station", "st_0123456789ab"], env=env)
+    assert result.returncode == 0, result.stderr
+    result = _run([bash, STATIONCTL, "status", "engine", "st_0123456789ab"], env=env)
+    assert result.returncode == 0 and result.stdout.strip() == "active"
+    lines = log.read_text().splitlines()
+    assert "start vanilla-dream-radio-liquidsoap@st_0123456789ab.service" in lines
+    assert "restart vanilla-dream-radio-station@st_0123456789ab.service" in lines
+    assert "is-active vanilla-dream-radio-liquidsoap@st_0123456789ab.service" in lines
+
+    before = len(lines)
+    for bad in (
+        ["shell", "st_0123456789ab"],
+        ["start", "engine", "../../etc/passwd"],
+        ["start", "other", "st_0123456789ab"],
+        ["start", "engine", "st_ABCDEF"],
+        ["start", "engine", "st_"],
+        ["start", "engine", "st_0123456789ab", "extra"],
+        ["provision", "st_0123456789ab", "Bad Slug", "8201", "x"],
+        ["provision", "st_0123456789ab", "ok", "80", "x"],
+        ["deprovision", "st_bad!"],
+    ):
+        result = _run([bash, STATIONCTL, *bad], env=env)
+        assert result.returncode != 0, bad
+    assert len(log.read_text().splitlines()) == before
+    text = STATIONCTL.read_text()
+    assert "STATION_ID_RE='^st_[a-f0-9]+$'" in text
+    assert "eval " not in text
+    assert "vanilla-dream-radio-station@%s.service" in text
+    assert "vanilla-dream-radio-liquidsoap@%s.service" in text
+
+
+def test_stationctl_platform_contract_two_arg_lifecycle(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+    fake.write_text("#!/usr/bin/env bash\n" f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n" "exit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    # Pre-provision a station env (no platform station.json needed for stop).
+    etc = tmp_path / "etc" / "vanilla-dream-radio"
+    env_file = etc / "env"
+    etc.mkdir(parents=True)
+    env_file.write_text(
+        "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd\n"
+        "VD_INTERNAL_TOKEN=platform-token\n"
+        "VD_ICECAST_ADMIN_PASSWORD=admin-secret\n",
+        encoding="utf-8",
+    )
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_root.mkdir(parents=True)
+    station_id = "st_0123456789ab"
+    station_dir = station_root / station_id
+    station_dir.mkdir(parents=True)
+    (station_dir / "station.json").write_text(
+        json.dumps({
+            "id": station_id,
+            "slug": "vanilla-dream",
+            "name": "Test",
+            "description": "Desc",
+            "genre": "Rock",
+            "port": 8201,
+        }),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_SYSTEMCTL": str(fake),
+        "VDR_PYTHON": sys.executable,
+        "VDR_RELEASE_DIR": str(ROOT),
+    }
+    # start auto-provisions and starts the station backend + engine
+    result = _run([bash, STATIONCTL, "start", station_id], env=env)
+    assert result.returncode == 0, result.stderr
+    lines = log.read_text().splitlines()
+    assert f"start vanilla-dream-radio-station@{station_id}.service" in lines
+    assert f"start vanilla-dream-radio-liquidsoap@{station_id}.service" in lines
+    assert (etc / "stations" / station_id / "env").is_file()
+    # stop (not deleting) stops only the engine and leaves backend active
+    log.write_text("", encoding="utf-8")
+    result = _run([bash, STATIONCTL, "stop", station_id], env=env)
+    assert result.returncode == 0, result.stderr
+    text = log.read_text()
+    assert "disable --now" in text
+    assert f"disable --now vanilla-dream-radio-liquidsoap@{station_id}.service" in text
+    assert "stop vanilla-dream-radio-station@" not in text
+    # deleting flag makes stop deprovision/deprovision the isolated station data
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    platform_db = state / "platform.db"
+    conn = sqlite3.connect(platform_db)
+    conn.execute("CREATE TABLE stations(id TEXT PRIMARY KEY, deleting INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("INSERT INTO stations VALUES(?, 1)", (station_id,))
+    conn.commit()
+    conn.close()
+    log.write_text("", encoding="utf-8")
+    result = _run([bash, STATIONCTL, "stop", station_id], env=env)
+    assert result.returncode == 0, result.stderr
+    assert not (station_root / station_id).exists()
+    assert not (etc / "stations" / station_id).exists()
+
+
+def test_stationctl_fix_ownership_repairs_restore_tree_without_following_symlinks(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    station_id = "st_0123456789ab"
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_dir = station_root / station_id
+    (station_dir / "music" / "nested").mkdir(parents=True)
+    (station_dir / "covers").mkdir()
+    (station_dir / "runtime").mkdir()
+    (station_dir / "station.json").write_text('{"id": "%s"}\n' % station_id, encoding="utf-8")
+    db_file = station_dir / "app.db"
+    db_file.write_bytes(b"sqlite-placeholder")
+    track = station_dir / "music" / "nested" / "track.mp3"
+    track.write_bytes(b"audio")
+    os.chmod(station_dir, 0o755)
+    os.chmod(station_dir / "music", 0o755)
+    os.chmod(station_dir / "music" / "nested", 0o700)
+    os.chmod(db_file, 0o600)
+    os.chmod(track, 0o600)
+    os.chmod(station_dir / "station.json", 0o640)
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("outside", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    link = station_dir / "music" / "link.mp3"
+    link.symlink_to(outside)
+    etc_env = tmp_path / "etc" / "vanilla-dream-radio" / "stations" / station_id / "env"
+    etc_env.parent.mkdir(parents=True)
+    etc_env.write_text("VD_STATION_ID=%s\n" % station_id, encoding="utf-8")
+    os.chmod(etc_env, 0o640)
+
+    fake = tmp_path / "fake-systemctl"
+    fake.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_RELEASE_DIR": str(ROOT),
+        "VDR_SYSTEMCTL": str(fake),
+        "VDR_PYTHON": sys.executable,
+    }
+    result = _run([bash, STATIONCTL, "fix-ownership", station_id], env=env)
+    assert result.returncode == 0, result.stderr
+    assert "ownership fixed" in result.stdout
+    expected_gid = _expected_vdradio_gid()
+    for directory in (
+        station_dir,
+        station_dir / "music",
+        station_dir / "music" / "nested",
+        station_dir / "covers",
+        station_dir / "runtime",
+    ):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o2770, directory
+        assert directory.stat().st_uid == os.getuid()
+        assert directory.stat().st_gid == expected_gid
+        assert (directory.stat().st_mode & 0o007) == 0
+    for path in (db_file, track, station_dir / "station.json"):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert mode == 0o660, (path, oct(mode))
+        assert path.stat().st_uid == os.getuid()
+        assert path.stat().st_gid == expected_gid
+        assert (mode & 0o007) == 0
+    assert link.is_symlink()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert outside.read_text() == "outside"
+    assert stat.S_IMODE(etc_env.stat().st_mode) == 0o640
+    assert etc_env.read_text() == f"VD_STATION_ID={station_id}\n"
+    assert stat.S_IMODE((tmp_path / "srv" / "vanilla-dream-radio").stat().st_mode) == 0o755
+    assert stat.S_IMODE(station_root.stat().st_mode) == 0o755
+    # Validation remains narrow.
+    for bad in ("fix-ownership", "fix-ownership ../etc", "fix-ownership st_ABCDEF", "fix-ownership st_0123456789ab extra"):
+        args = [bash, STATIONCTL, *bad.split()]
+        result = _run(args, env=env)
+        assert result.returncode != 0, bad
+
+
+def test_platform_env_preserves_legacy_settings_and_adds_platform_defaults(tmp_path):
+    etc = tmp_path / "etc" / "vanilla-dream-radio"
+    etc.mkdir(parents=True)
+    env_file = etc / "env"
+    original_lines = [
+        "# preserved comment",
+        "VD_DNS_DOMAIN=vanilla-dream.cc.cd",
+        "VD_DNS_PROVIDERS='[{\"name\":\"Example DNS\", \"servers\":[]}]'",
+        "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd",
+        "VD_INTERNAL_TOKEN=legacy-shared-token",
+        "VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
+    ]
+    env_file.write_text("\n".join(original_lines) + "\n", encoding="utf-8")
+    result = _run([sys.executable, PLATFORM_ENV, env_file])
+    assert result.returncode == 0, result.stderr
+    text = env_file.read_text()
+    assert "# preserved comment" in text
+    assert "VD_DNS_DOMAIN=vanilla-dream.cc.cd" in text
+    assert "VD_DNS_PROVIDERS='[{\"name\":\"Example DNS\", \"servers\":[]}]'" in text
+    fields = _load_module("radio_env_check", DEPLOY / "radio_env.py").load(str(env_file))
+    assert fields["VD_PLATFORM_INTERNAL_TOKEN"] == "legacy-shared-token"
+    assert fields["VD_PLATFORM_DATA_DIR"] == "/srv/vanilla-dream-radio/stations"
+    assert fields["VD_PLATFORM_DB"] == "/var/lib/vanilla-dream-radio/platform.db"
+    assert "vd-stationctl" in fields["VD_PLATFORM_RUNTIME_COMMAND"]
+    assert fields["VD_ICECAST_ADMIN_PASSWORD"]
+    first = env_file.read_text()
+    result = _run([sys.executable, PLATFORM_ENV, env_file])
+    assert result.returncode == 0, result.stderr
+    assert env_file.read_text() == first
+
+
+def test_caddy_template_has_platform_routes_and_no_legacy_root_proxy(tmp_path):
+    template = SITE_TEMPLATE.read_text()
+    assert "__HTTPS_HOSTS__ {" in template and "__HTTP_HOSTS__ {" in template
+    assert "@api_internal path /api/internal/* /internal/*" in template
+    assert "respond @api_internal 404" in template
+    assert "reverse_proxy @api 127.0.0.1:8100" in template
+    assert "@station_stream path_regexp station_stream" in template
+    assert "radio\\.(mp3|m3u|pls)$" in template
+    assert "reverse_proxy @station_stream 127.0.0.1:8100" in template
+    assert "respond @legacy_audio 404" in template
+    assert "try_files {path} /index.html" in template
+    assert "handle /radio.mp3" not in template
+    assert "reverse_proxy 127.0.0.1:8101" not in template
+    # Ordering inside route blocks: internal block, API, canonical stream,
+    # legacy audio 404, then SPA file serving.
+    https_section = template.split("__HTTPS_HOSTS__ {", 1)[1].split("__HTTP_HOSTS__", 1)[0]
+    assert (
+        https_section.index("respond @api_internal 404")
+        < https_section.index("reverse_proxy @api 127.0.0.1:8100")
+        < https_section.index("reverse_proxy @station_stream")
+        < https_section.index("respond @legacy_audio 404")
+        < https_section.index("try_files {path} /index.html")
+    )
+    # Render with both origins using the real release helper.
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    env_file = tmp_path / "env"
+    env_file.write_text(
+        "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd\n"
+        "VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org\n",
+        encoding="utf-8",
+    )
+    program = """
+set -Eeuo pipefail
+. "$1/deploy/caddy/site.sh"
+radio_render_site "$1" "$2"
+"""
+    result = _run(
+        [bash, "-s", "--", ROOT, env_file],
+        input=program,
+        env={**os.environ, "APP_DIR": str(ROOT), "RELEASE_VENV": sys.prefix},
+    )
+    assert result.returncode == 0, result.stderr
+    rendered = result.stdout
+    assert "vanilla-dream.cc.cd, vanilladream.duckdns.org {" in rendered
+    assert "http://vanilla-dream.cc.cd, http://vanilladream.duckdns.org {" in rendered
+    assert "__" not in rendered
+
+
+def test_deploy_scripts_wire_gateway_station_templates_and_zero_station_health():
+    install = (DEPLOY / "install.sh").read_text()
+    update = (DEPLOY / "update.sh").read_text()
+    for text in (install, update):
+        assert "vanilla-dream-radio-station@.service" in text
+        assert "vanilla-dream-radio-liquidsoap@.service" in text
+        assert "/usr/local/sbin/vd-stationctl" in text
+        assert "deploy/stationctl.sh" in text
+        assert 'install -d -o root -g root -m 0755 /srv/vanilla-dream-radio "$STATION_ROOT"' in text
+        assert "migrate_v2.py" in text
+        assert "platform_env.py" in text
+        assert "icecast_config.py" in text
+        assert "icecast.xml.template" in text
+        assert "/api/public/stations" in text
+        assert "/api/public/now-playing" not in text or "rollback" in text
+        assert "radio_apply_site /etc/caddy" in text
+    assert "app.platform_main:app" in (DEPLOY / "systemd" / "vanilla-dream-radio-api.service").read_text()
+    # Fresh zero-station health probes the public stations list.
+    assert "http://127.0.0.1:8100/api/public/stations" in install
+    assert "api_gateway_healthy" in update
+    # Update performs migration before API start and no whole-music backup.
+    assert update.index("migrate_v2.py") < update.index('log "Starting API"')
+    assert "rsync" not in update.split("log \"Backup before migration\"", 1)[1].split("log \"Preparing release virtualenv\"", 1)[0]
+    assert "tar" not in update.split("log \"Backup before migration\"", 1)[1].split("log \"Preparing release virtualenv\"", 1)[0]
+    # Active station services restart; stopped ones are not started.
+    assert 'station_was_active' in update and 'systemctl restart "vanilla-dream-radio-station@$sid.service"' in update
+    assert 'engine_was_active' in update
+    assert "systemctl restart vanilla-dream-radio-icecast" not in install
+    assert "systemctl restart vanilla-dream-radio-icecast" not in update
+    assert "Adminbot" in install and "Adminbot" in update
+
+
+# ---------------------------------------------------------------------------
+# Icecast / station config generation
+# ---------------------------------------------------------------------------
+
+
+def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
+    env_file = _make_platform_env(tmp_path)
+    etc = env_file.parent
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_root.mkdir(parents=True)
+    results = []
+    for index, slug in enumerate(("station-a", "station-b"), start=1):
+        station_id = f"st_00000000000{index}"
+        result = _run(
+            [
+                sys.executable,
+                STATION_PROVISION,
+                "ensure",
+                "--id",
+                station_id,
+                "--slug",
+                slug,
+                "--port",
+                str(8200 + index),
+                "--name",
+                f"Station {index}",
+                "--description",
+                "Test station",
+                "--genre",
+                "Rock",
+                "--bitrate",
+                "192",
+                "--etc-dir",
+                etc,
+                "--station-root",
+                station_root,
+                "--env-file",
+                env_file,
+                "--liquidsoap-source",
+                ROOT / "radio" / "liquidsoap.liq",
+                "--template",
+                DEPLOY / "icecast.xml.template",
+                "--no-create-user",
+                "--no-systemctl",
+            ]
+        )
+        assert result.returncode == 0, result.stderr
+        results.append((station_id, slug))
+    radio_env = _load_module("radio_env_test", DEPLOY / "radio_env.py")
+    env_a = radio_env.load(str(etc / "stations" / "st_000000000001" / "env"))
+    env_b = radio_env.load(str(etc / "stations" / "st_000000000002" / "env"))
+    assert env_a["VD_STATION_ID"] == "st_000000000001"
+    assert env_a["VD_STATION_DIR"] == str(station_root / "st_000000000001")
+    assert env_a["VD_PLATFORM_MODE"] == "1"
+    assert env_a["VD_PLATFORM_BASE_URL"] == "http://127.0.0.1:8100"
+    assert env_a["VD_PLATFORM_INTERNAL_TOKEN"] == "migrated-platform-token"
+    assert env_a["VD_ICECAST_MOUNT"] == "/s-st_000000000001.mp3"
+    assert env_a["VD_PLATFORM_QRNG_URL"].endswith("/api/internal/platform/qrng/bytes")
+    assert env_a["VD_API_UNIT"] == "vanilla-dream-radio-station@st_000000000001.service"
+    assert env_a["VD_ENGINE_UNIT"] == "vanilla-dream-radio-liquidsoap@st_000000000001.service"
+    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] != env_b["VD_ICECAST_SOURCE_PASSWORD"]
+    assert env_a["VD_INTERNAL_TOKEN"] != env_b["VD_INTERNAL_TOKEN"]
+    assert env_a["VD_ICECAST_ADMIN_PASSWORD"] == "test-icecast-admin-secret"
+
+    station_etc = etc / "stations" / "st_000000000001"
+    liq_text = (station_etc / "liquidsoap.liq").read_text()
+    assert f'%include "{station_etc}/liquidsoap.env.liq"' in liq_text
+    assert "user=radio_icecast_user," in liq_text
+    assert "radio_mount" in liq_text and "radio_icecast_source_password" in liq_text
+    assert (station_etc / "encoder.liq").read_text() == "encoder_bitrate = 192\n"
+    station_data = station_root / "st_000000000001"
+    expected_gid = _expected_vdradio_gid()
+    for name in ("music", "covers", "covers/playlists", "runtime", "runtime/queue", "exports", "logs"):
+        path = station_data / name
+        assert path.is_dir() and stat.S_IMODE(path.stat().st_mode) == 0o2770, name
+        assert path.stat().st_uid == os.getuid()
+        assert path.stat().st_gid == expected_gid
+        assert (path.stat().st_mode & 0o007) == 0
+    assert stat.S_IMODE(station_data.stat().st_mode) == 0o2770
+    assert stat.S_IMODE((station_etc / "env").stat().st_mode) == 0o640
+    assert stat.S_IMODE((station_etc / "encoder.liq").stat().st_mode) == 0o660
+    assert (station_etc / "env").stat().st_uid == os.getuid()
+    station_json = station_data / "station.json"
+    assert stat.S_IMODE(station_json.stat().st_mode) == 0o660
+    assert station_json.stat().st_gid == expected_gid
+    assert (station_root.parent.stat().st_mode & 0o777) == 0o755
+    assert (station_root.stat().st_mode & 0o777) == 0o755
+    station_json = json.loads((station_data / "station.json").read_text())
+    assert station_json["id"] == "st_000000000001" and station_json["slug"] == "station-a"
+    assert station_json["port"] == 8201
+
+    xml = (etc / "icecast.xml").read_text()
+    assert "/s-st_000000000001.mp3" in xml and "/s-st_000000000002.mp3" in xml
+    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] in xml
+    assert env_b["VD_ICECAST_SOURCE_PASSWORD"] in xml
+    assert "<mount-name>/radio.mp3</mount-name>" not in xml
+    assert "__" not in xml
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(xml)
+    mounts = {node.text: node for node in root.findall(".//mount-name")}
+    assert set(mounts) == {"/s-st_000000000001.mp3", "/s-st_000000000002.mp3"}
+    assert root.find(".//sources").text.strip() == "64"
+    # Credentials are preserved idempotently on refresh and a changed metadata
+    # file does not touch Icecast config unexpectedly.
+    before = xml
+    result = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "refresh",
+            "--id",
+            "st_000000000001",
+            "--etc-dir",
+            etc,
+            "--station-root",
+            station_root,
+            "--env-file",
+            env_file,
+            "--liquidsoap-source",
+            ROOT / "radio" / "liquidsoap.liq",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            "--no-create-user",
+            "--no-systemctl",
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    assert radio_env.load(str(station_etc / "env"))["VD_ICECAST_SOURCE_PASSWORD"] == env_a["VD_ICECAST_SOURCE_PASSWORD"]
+    assert (etc / "icecast.xml").read_text() == before
+
+    # Reject malformed/mismatched mount env and legacy template.
+    bad_env = etc / "stations" / "st_000000000001" / "env"
+    original = bad_env.read_text()
+    bad_env.write_text(original.replace("VD_ICECAST_MOUNT=/s-st_000000000001.mp3", "VD_ICECAST_MOUNT=/s-st_other.mp3"))
+    result = _run(
+        [
+            sys.executable,
+            ICECAST_CONFIG,
+            "render",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            "--env-file",
+            env_file,
+            "--stations-dir",
+            etc / "stations",
+            "--etc-dir",
+            etc,
+            "--output",
+            etc / "icecast.xml",
+        ]
+    )
+    assert result.returncode != 0
+    bad_env.write_text(original)
+    legacy_template = tmp_path / "legacy.xml"
+    legacy_template.write_text(
+        "<icecast><mount type=\"normal\"><mount-name>/radio.mp3</mount-name></mount>__STATION_MOUNTS__</icecast>"
+    )
+    result = _run(
+        [
+            sys.executable,
+            ICECAST_CONFIG,
+            "render",
+            "--template",
+            legacy_template,
+            "--env-file",
+            env_file,
+            "--stations-dir",
+            etc / "stations",
+            "--etc-dir",
+            etc,
+            "--output",
+            tmp_path / "out.xml",
+        ]
+    )
+    assert result.returncode != 0
+
+
+# ---------------------------------------------------------------------------
+# Migration 1.5.1 -> 2.0.0
+# ---------------------------------------------------------------------------
+
+
+def test_migration_preserves_data_owner_anu_quota_and_is_idempotent(tmp_path):
+    legacy = _make_legacy_installation(tmp_path)
+    root = tmp_path
+    # Dry-run performs no writes or moves.
+    result = _migrate(root, "--dry-run")
+    assert result.returncode == 0, result.stderr
+    dry = json.loads(result.stdout)
+    assert dry["status"] == "dry-run" and dry["slug"] == "vanilla-dream"
+    assert not (root / "var" / "lib" / "vanilla-dream-radio" / "platform.db").exists()
+    assert legacy["db"].exists() and (legacy["music"] / "track-1.mp3").exists()
+
+    result = _migrate(root)
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    station_id = summary["station_id"]
+    assert re.fullmatch(r"st_[0-9a-f]{12}", station_id)
+    assert summary["slug"] == "vanilla-dream" and summary["port"] == 8201
+    assert summary["desired_state"] == "playing"
+    assert summary["owner_username"] == "Henry-Case-dev"
+    assert "anu-secret-key" not in result.stdout
+
+    state = root / "var" / "lib" / "vanilla-dream-radio"
+    platform_db = state / "platform.db"
+    data_dir = root / "srv" / "vanilla-dream-radio" / "stations" / station_id
+    assert summary["data_dir"] == str(data_dir)
+    assert platform_db.is_file() and stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    conn = sqlite3.connect(platform_db)
+    conn.row_factory = sqlite3.Row
+    try:
+        account = conn.execute("SELECT * FROM accounts WHERE username = ?", ("Henry-Case-dev",)).fetchone()
+        assert account is not None
+        assert account["username_lower"] == "henry-case-dev"
+        assert account["role"] == "owner" and int(account["can_create"]) == 1
+        assert account["password_hash"] == legacy["password_hash"]
+        assert account["salt"] == legacy["salt"]
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        station = conn.execute("SELECT * FROM stations WHERE id = ?", (station_id,)).fetchone()
+        assert station is not None
+        assert station["slug"] == "vanilla-dream"
+        assert station["name"] == "Vanilla Dream"
+        assert station["description"] == "Existing station"
+        assert station["genre"] == "Eclectic"
+        assert int(station["port"]) == 8201
+        assert station["desired_state"] == "playing"
+        assert station["icon"] in {"Orbit", "Radio"} and station["color"] == "#B9A5E8"
+        assert conn.execute(
+            "SELECT COUNT(*) FROM station_admins WHERE account_id = ? AND station_id = ?",
+            (account["id"], station_id),
+        ).fetchone()[0] == 1
+        settings = dict(conn.execute("SELECT key, value FROM platform_settings").fetchall())
+        assert settings["default_bitrate"] == "192"
+        assert settings["default_schedule_timezone"] == "Europe/Moscow"
+        assert settings["default_transition"] == "after_track"
+        policy = json.loads(settings["backup_policy"])
+        assert policy["auto_backups"] is False
+        assert settings["anu_global_key_encrypted"].startswith("v1:")
+        assert legacy["key"] not in settings["anu_global_key_encrypted"]
+        assert settings["anu_global_key_digest"] == hashlib.sha256(legacy["key"].encode()).hexdigest()
+        # Verify platform crypto compatibility.
+        crypto = _load_module("platform_crypto_test", ROOT / "backend" / "app" / "platform" / "crypto.py")
+        secret = crypto.load_or_create_secret(platform_db)
+        assert crypto.decrypt_secret(secret, settings["anu_global_key_encrypted"]) == legacy["key"]
+        secret_file = state / "platform.secret"
+        assert secret_file.is_file() and stat.S_IMODE(secret_file.stat().st_mode) == 0o600
+        quota_digest = hashlib.sha256(legacy["key"].encode()).hexdigest()
+        quota_row = conn.execute(
+            "SELECT month, used FROM quota_ledger WHERE key_digest = ?", (quota_digest,)
+        ).fetchone()
+        assert quota_row is not None and quota_row["month"] == "2026-12" and int(quota_row["used"]) == 7
+    finally:
+        conn.close()
+
+    # Old paths are moved, not duplicated; backups/manifest retain rollback info.
+    assert not legacy["db"].exists()
+    assert not legacy["music"].exists() and not legacy["covers"].exists()
+    assert not legacy["exports"].exists()
+    backup_dir = state.parent.parent / "backups" / "vanilla-dream-radio" / "pre-v2"
+    backups = list(backup_dir.glob("app-*.db"))
+    assert len(backups) == 1
+    bak_conn = sqlite3.connect(backups[0])
+    try:
+        assert bak_conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+        assert bak_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        bak_conn.close()
+
+    assert (data_dir / "app.db").is_file()
+    conn = sqlite3.connect(data_dir / "app.db")
+    conn.row_factory = sqlite3.Row
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("SELECT COUNT(*) FROM tracks WHERE id='track-1'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM queue_positions WHERE id='pos-1'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM schedule_rules WHERE id='sched-1'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM rotation_items WHERE id='item-1'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM playlist_tracks").fetchone()[0] == 1
+        assert conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone()[0] == "playing"
+        assert conn.execute("SELECT value FROM settings WHERE key='bitrate'").fetchone()[0] == "192"
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0
+        export_row = conn.execute("SELECT archive_path FROM export_jobs WHERE id='export-1'").fetchone()
+        assert export_row["archive_path"] == str(data_dir / "exports" / "job-1" / "archive.zip")
+    finally:
+        conn.close()
+    assert (data_dir / "music" / "track-1.mp3").read_bytes() == b"audio-track-one"
+    assert (data_dir / "music" / ".pending" / "pending-1.mp3").read_bytes() == b"pending-audio"
+    assert (data_dir / "covers" / "track-1.jpg").read_bytes() == b"cover-image"
+    assert (data_dir / "covers" / "playlists" / "library.jpg").read_bytes() == b"playlist-cover"
+    assert (data_dir / "exports" / "job-1" / "archive.zip").is_file()
+    assert (data_dir / "qrng-quota.json").is_file()
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o2770
+    assert (data_dir / "music").stat().st_gid == _expected_vdradio_gid()
+    assert stat.S_IMODE((data_dir / "app.db").stat().st_mode) == 0o660
+    assert stat.S_IMODE((data_dir / "music" / "track-1.mp3").stat().st_mode) == 0o660
+
+    # Station runtime env/config and Icecast mount.
+    env_file = root / "etc" / "vanilla-dream-radio" / "env"
+    radio_env = _load_module("radio_env_migrate", DEPLOY / "radio_env.py")
+    station_env = radio_env.load(str(root / "etc" / "vanilla-dream-radio" / "stations" / station_id / "env"))
+    assert station_env["VD_ICECAST_MOUNT"] == f"/s-{station_id}.mp3"
+    assert station_env["VD_DB_PATH"] == str(data_dir / "app.db")
+    assert station_env["VD_STATION_SLUG"] == "vanilla-dream"
+    station_etc = root / "etc" / "vanilla-dream-radio" / "stations" / station_id
+    assert f"%include \"{station_etc}/liquidsoap.env.liq\"" in (station_etc / "liquidsoap.liq").read_text()
+    assert "encoder_bitrate = 192" in (station_etc / "encoder.liq").read_text()
+    assert "station_name = \"Vanilla Dream\"" in (station_etc / "station.liq").read_text()
+    station_json = json.loads((data_dir / "station.json").read_text())
+    assert station_json["id"] == station_id and station_json["slug"] == "vanilla-dream"
+    icecast = (root / "etc" / "vanilla-dream-radio" / "icecast.xml").read_text()
+    assert f"<mount-name>/s-{station_id}.mp3</mount-name>" in icecast
+    assert "<mount-name>/radio.mp3</mount-name>" not in icecast
+    assert station_env["VD_ICECAST_SOURCE_PASSWORD"] in icecast
+
+    manifest_path = Path(summary["manifest"])
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["status"] == "complete" and manifest["old_db_backup"] == str(backups[0])
+    assert manifest["station_id"] == station_id
+
+    # Idempotent rerun keeps IDs/credentials/rows and does not create a new
+    # database backup.
+    password_before = station_env["VD_ICECAST_SOURCE_PASSWORD"]
+    result = _migrate(root)
+    assert result.returncode == 0, result.stderr
+    again = json.loads(result.stdout)
+    assert again["status"] == "already-migrated"
+    assert again["station_id"] == station_id
+    assert radio_env.load(str(station_etc / "env"))["VD_ICECAST_SOURCE_PASSWORD"] == password_before
+    assert len(list(backup_dir.glob("app-*.db"))) == 1
+    conn = sqlite3.connect(platform_db)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0] == 1
+        assert conn.execute("SELECT password_hash, salt FROM accounts").fetchone() == (
+            legacy["password_hash"],
+            legacy["salt"],
+        )
+    finally:
+        conn.close()
+
+
+def test_migration_refuses_unsafe_states(tmp_path):
+    legacy = _make_legacy_installation(tmp_path)
+    # Missing admin credentials: refuse without creating platform DB/moving data.
+    conn = sqlite3.connect(legacy["db"])
+    conn.execute("DELETE FROM admin")
+    conn.commit()
+    conn.close()
+    result = _migrate(tmp_path)
+    assert result.returncode != 0
+    assert "refusing" in result.stderr or "migration error" in result.stderr
+    assert not (tmp_path / "var" / "lib" / "vanilla-dream-radio" / "platform.db").exists()
+    assert legacy["db"].exists() and (legacy["music"] / "track-1.mp3").exists()
+
+    # Symlinked database is refused.
+    legacy2 = _make_legacy_installation(tmp_path / "second")
+    real = legacy2["db"].with_name("real.db")
+    legacy2["db"].rename(real)
+    legacy2["db"].symlink_to(real)
+    result = _migrate(tmp_path / "second")
+    assert result.returncode != 0
+    assert "symlink" in result.stderr
+
+
+def test_migration_rollback_restores_legacy_layout_and_preserves_platform_db(tmp_path):
+    legacy = _make_legacy_installation(tmp_path)
+    result = _migrate(tmp_path)
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    manifest = summary["manifest"]
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    platform_db = state / "platform.db"
+    data_dir = Path(summary["data_dir"])
+    rollback_helper = _load_module("migrate_v2_test", MIGRATE)
+    # Post-migration extra account makes rollback refuse without --force.
+    conn = sqlite3.connect(platform_db)
+    conn.execute(
+        "INSERT INTO accounts(id, username, username_lower, password_hash, salt, role, can_create, "
+        "created_at, updated_at, revision) VALUES('acc_extra', 'other', 'other', 'h', 's', 'admin', 0, "
+        "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 1)"
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(Exception) as excinfo:
+        rollback_helper.rollback_manifest(Path(manifest))
+    assert "refused" in str(excinfo.value)
+    assert platform_db.exists() and data_dir.exists()
+
+    conn = sqlite3.connect(platform_db)
+    conn.execute("DELETE FROM accounts WHERE id='acc_extra'")
+    conn.commit()
+    conn.close()
+    result = rollback_helper.rollback_manifest(Path(manifest))
+    assert result["status"] == "rolled-back"
+    assert legacy["db"].is_file() and (legacy["music"] / "track-1.mp3").is_file()
+    assert (legacy["covers"] / "track-1.jpg").is_file()
+    assert (legacy["exports"] / "job-1" / "archive.zip").is_file()
+    assert not platform_db.exists()
+    assert Path(result["platform_db_preserved"]).is_file()
+    conn = sqlite3.connect(legacy["db"])
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+    finally:
+        conn.close()
+    # Migration can run again after explicit rollback.
+    result = _migrate(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] in ("migrated", "already-migrated")
+
+
+def test_init_fresh_platform_and_backup_v2(tmp_path):
+    platform_db = tmp_path / "var" / "lib" / "vanilla-dream-radio" / "platform.db"
+    password_file = tmp_path / "admin-password"
+    password_file.write_text("fresh-owner-password-1\n", encoding="utf-8")
+    result = _run(
+        [
+            sys.executable,
+            MIGRATE,
+            "init-fresh",
+            "--platform-db",
+            platform_db,
+            "--owner-username",
+            "Henry-Case-dev",
+            "--admin-password-file",
+            password_file,
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["owner_created"] is True and "fresh-owner-password" not in result.stdout
+    assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    conn = sqlite3.connect(platform_db)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT * FROM accounts WHERE username='Henry-Case-dev'").fetchone()
+        assert row["username_lower"] == "henry-case-dev"
+        assert row["role"] == "owner"
+        assert _password_hash("fresh-owner-password-1", bytes.fromhex(row["salt"])) == row["password_hash"]
+        settings = dict(conn.execute("SELECT key, value FROM platform_settings").fetchall())
+        assert settings["default_bitrate"] == "128"
+        assert json.loads(settings["backup_policy"])["auto_backups"] is False
+    finally:
+        conn.close()
+    # Rerun does not reset the owner password or duplicate settings.
+    password_file.write_text("different-password-2\n", encoding="utf-8")
+    result = _run(
+        [
+            sys.executable,
+            MIGRATE,
+            "init-fresh",
+            "--platform-db",
+            platform_db,
+            "--owner-username",
+            "Henry-Case-dev",
+            "--admin-password-file",
+            password_file,
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["owner_created"] is False
+
+    # Compact infrastructure backup copies only databases (no music/covers).
+    station_id = "st_0123456789ab"
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    (station_root / station_id / "music").mkdir(parents=True)
+    (station_root / station_id / "music" / "song.mp3").write_bytes(b"audio" * 100)
+    station_db = station_root / station_id / "app.db"
+    conn = sqlite3.connect(station_db)
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO settings VALUES ('station_name', 'A')")
+    conn.commit()
+    conn.close()
+    backups = tmp_path / "backups"
+    result = _run(
+        [
+            sys.executable,
+            BACKUP_V2,
+            "--platform-db",
+            platform_db,
+            "--station-root",
+            station_root,
+            "--dest",
+            backups,
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    files = sorted(path.name for path in backups.iterdir())
+    assert len(files) == 2 and any(name.startswith("platform-") for name in files)
+    assert any(name.startswith(f"station-{station_id}-") for name in files)
+    assert all(path.stat().st_size < 1024 * 1024 for path in backups.iterdir())
+    for path in backups.iterdir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        check = sqlite3.connect(path)
+        try:
+            assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            check.close()
+    assert not list(backups.rglob("*.mp3"))

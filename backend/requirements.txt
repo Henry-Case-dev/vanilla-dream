@@ -4,3 +4,4 @@ mutagen==1.48.1
 Pillow==13.0.0
 python-multipart==0.0.34
 tzdata==2026.6
+httpx==0.28.1

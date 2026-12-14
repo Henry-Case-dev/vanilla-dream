@@ -1,0 +1,876 @@
+"""Platform owner API: defaults, ANU, domains, resources, services, backups,
+accounts, invitations and password resets."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import shutil
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from app.config import SUPPORTED_BITRATES
+from app.models import TRANSITIONS
+from app.util import ApiError, Clock, to_iso
+
+from . import (
+    accounts,
+    backups,
+    db,
+    domains,
+    proxy,
+    resources,
+    services,
+)
+from .constants import BACKUP_TYPE_LABELS, BACKUP_TYPES
+from .registry import (
+    defaults_payload,
+    get_station_by_id,
+    get_station_by_slug,
+    runtime_effective_payload,
+)
+from .runtime import make_runner, make_service_inspector
+from .security import (
+    get_clock,
+    get_conn,
+    require_owner,
+    require_owner_read,
+)
+from .urls import token_links
+
+router = APIRouter(tags=["platform"])
+
+DEFAULTS_KEYS = {
+    "bitrate",
+    "schedule_timezone",
+    "timezone",
+    "default_transition",
+    "transition",
+    "revision",
+}
+
+
+def _defaults_revision(conn) -> int:
+    try:
+        return max(1, int(db.get_setting(conn, "defaults_revision", "1") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        raise ApiError(400, "invalid_body", "Некорректный запрос.") from None
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_body", "Некорректный запрос.")
+    return body
+
+
+def _disk_summary(settings) -> dict:
+    target = settings.data_dir
+    backups_bytes = resources.backups_usage(settings)["total_bytes"]
+    try:
+        usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
+        usage = usage_fn(target)
+        free = int(usage.free)
+        total = int(usage.total)
+        min_free = int(getattr(settings, "min_free_bytes", 0) or 0)
+        return {
+            "available": True,
+            "total_bytes": total,
+            "used_bytes": max(0, total - free),
+            "free_bytes": free,
+            "min_free_bytes": min_free,
+            "reserve_ok": free >= min_free,
+            "backups_bytes": backups_bytes,
+        }
+    except OSError:
+        return {
+            "available": False,
+            "error": "Не удалось проверить место",
+            "total_bytes": None,
+            "used_bytes": None,
+            "free_bytes": None,
+            "min_free_bytes": int(getattr(settings, "min_free_bytes", 0) or 0),
+            "backups_bytes": backups_bytes,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Defaults
+# ---------------------------------------------------------------------------
+
+
+def _validate_timezone(value: str) -> str:
+    text = str(value or "").strip()
+    try:
+        ZoneInfo(text)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        raise ApiError(
+            422,
+            "invalid_timezone",
+            "Неизвестный часовой пояс.",
+            {"timezone": "Выберите пояс из списка IANA."},
+        ) from None
+    if not text:
+        raise ApiError(422, "invalid_timezone", "Укажите часовой пояс.")
+    return text
+
+
+@router.get("/api/platform/defaults")
+def get_defaults(
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    defaults = defaults_payload(conn)
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE deleting = 0 ORDER BY order_index ASC, created_at ASC, id ASC"
+    ).fetchall()
+    revision = _defaults_revision(conn)
+    return {
+        "defaults": defaults,
+        **defaults,
+        "revision": revision,
+        "supported": {"bitrates": list(SUPPORTED_BITRATES), "transitions": list(TRANSITIONS)},
+        "stations": [
+            {
+                "id": row["id"],
+                "slug": row["slug"],
+                "name": row["name"],
+                "bitrate_override": row["bitrate_override"],
+                "timezone_override": row["timezone_override"],
+                "transition_override": row["transition_override"],
+            }
+            for row in rows
+        ],
+        "affected_count": len(rows),
+    }
+
+
+@router.put("/api/platform/defaults")
+async def put_defaults(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    unknown = sorted(set(body) - DEFAULTS_KEYS)
+    if unknown:
+        raise ApiError(
+            422,
+            "unknown_setting",
+            "Неизвестный параметр настроек по умолчанию.",
+            {key: "Неизвестный параметр." for key in unknown},
+        )
+    current_revision = _defaults_revision(conn)
+    if "revision" in body and body.get("revision") is not None:
+        raw_revision = body.get("revision")
+        if isinstance(raw_revision, bool):
+            raise ApiError(422, "invalid_revision", "Некорректная ревизия настроек.")
+        try:
+            provided_revision = int(raw_revision)
+        except (TypeError, ValueError):
+            raise ApiError(422, "invalid_revision", "Некорректная ревизия настроек.") from None
+        if provided_revision != current_revision:
+            current = defaults_payload(conn)
+            raise ApiError(
+                409,
+                "revision_conflict",
+                "Настройки по умолчанию уже изменились. Обновите форму и повторите.",
+                extra={
+                    "current": {
+                        "defaults": current,
+                        **current,
+                        "revision": current_revision,
+                    }
+                },
+            )
+    previous = defaults_payload(conn)
+    updates = {}
+    if "bitrate" in body:
+        raw = body["bitrate"]
+        if raw is None:
+            bitrate = 128
+        else:
+            if isinstance(raw, bool):
+                raise ApiError(422, "invalid_bitrate", "Некорректный битрейт.")
+            try:
+                bitrate = int(raw)
+            except (TypeError, ValueError):
+                raise ApiError(422, "invalid_bitrate", "Битрейт должен быть числом.") from None
+            if bitrate not in SUPPORTED_BITRATES:
+                raise ApiError(
+                    422,
+                    "invalid_bitrate",
+                    "Недопустимый битрейт. Доступны: "
+                    + ", ".join(str(v) for v in SUPPORTED_BITRATES)
+                    + " кбит/с.",
+                    {"bitrate": "Недопустимое значение."},
+                )
+        updates["default_bitrate"] = str(bitrate)
+    if "timezone" in body or "schedule_timezone" in body:
+        if "timezone" in body and "schedule_timezone" in body and body["timezone"] != body["schedule_timezone"]:
+            raise ApiError(422, "conflicting_timezone", "Указаны разные значения часового пояса.")
+        raw = body["schedule_timezone"] if "schedule_timezone" in body else body["timezone"]
+        updates["default_schedule_timezone"] = _validate_timezone(raw)
+    if "transition" in body or "default_transition" in body:
+        if "transition" in body and "default_transition" in body and body["transition"] != body["default_transition"]:
+            raise ApiError(422, "conflicting_transition", "Указаны разные значения перехода.")
+        raw = body["default_transition"] if "default_transition" in body else body["transition"]
+        transition = str(raw or "").strip()
+        if transition not in TRANSITIONS:
+            raise ApiError(
+                422,
+                "invalid_transition",
+                "Недопустимый режим перехода.",
+                {"transition": "Недопустимое значение."},
+            )
+        updates["default_transition"] = transition
+    if not updates:
+        raise ApiError(422, "no_changes", "Нет изменений для сохранения.")
+    stamp = to_iso(clock.now()) or ""
+    with db.transaction(conn):
+        for key, value in updates.items():
+            db.set_setting(conn, key, value, stamp)
+        db.set_setting(conn, "defaults_revision", str(current_revision + 1), stamp)
+        db.log_audit(
+            conn,
+            stamp,
+            session["account_id"],
+            "platform.defaults.update",
+            None,
+            {"fields": sorted(updates.keys())},
+        )
+    new_defaults = defaults_payload(conn)
+    changed_fields = []
+    if previous["bitrate"] != new_defaults["bitrate"]:
+        changed_fields.append("bitrate")
+    if previous["schedule_timezone"] != new_defaults["schedule_timezone"]:
+        changed_fields.append("schedule_timezone")
+    if previous["default_transition"] != new_defaults["default_transition"]:
+        changed_fields.append("default_transition")
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE deleting = 0 ORDER BY order_index ASC, created_at ASC, id ASC"
+    ).fetchall()
+    affected = []
+    for row in rows:
+        inherited_changed = (
+            ("bitrate" in changed_fields and row["bitrate_override"] is None)
+            or ("schedule_timezone" in changed_fields and row["timezone_override"] is None)
+            or ("default_transition" in changed_fields and row["transition_override"] is None)
+        )
+        if inherited_changed or not changed_fields:
+            affected.append(row)
+    apply_results = []
+    for row in affected:
+        payload = runtime_effective_payload(conn, request.app.state.settings, row, request.app.state.qrng)
+        result = await proxy.push_effective_settings(request.app, row, payload)
+        apply_results.append(
+            {
+                "station_id": row["id"],
+                "slug": row["slug"],
+                "name": row["name"],
+                **result,
+            }
+        )
+    restart_stations = [
+        item["slug"]
+        for item in apply_results
+        if ("bitrate" in changed_fields)
+        and item.get("restart_required", True)
+        and any(row["id"] == item["station_id"] and row["bitrate_override"] is None for row in affected)
+    ]
+    return {
+        "ok": True,
+        "defaults": new_defaults,
+        **new_defaults,
+        "revision": current_revision + 1,
+        "changed": changed_fields,
+        "affected_stations": [
+            {"id": row["id"], "slug": row["slug"], "name": row["name"]} for row in affected
+        ],
+        "affected_count": len(affected),
+        "restart_required": bool(restart_stations),
+        "restart_stations": restart_stations,
+        "apply_results": apply_results,
+        "supported": {"bitrates": list(SUPPORTED_BITRATES), "transitions": list(TRANSITIONS)},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Global ANU
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/platform/anu")
+def get_global_anu(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    status = request.app.state.qrng.status(None, conn)
+    return {"status": status, **status}
+
+
+@router.put("/api/platform/anu")
+async def put_global_anu(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    candidate = str(body.get("api_key") or "").strip()
+    if not candidate:
+        raise ApiError(
+            422,
+            "anu_key_missing",
+            "Введите ключ ANU.",
+            {"api_key": "Обязательное поле."},
+        )
+    if len(candidate) > 512:
+        raise ApiError(422, "invalid_anu_key", "Ключ ANU слишком длинный.")
+    qrng = request.app.state.qrng
+    check = qrng.validate_key(candidate)
+    if not check.get("ok"):
+        if check.get("category") in ("auth", "invalid_response", "invalid_request"):
+            raise ApiError(
+                422,
+                "anu_key_rejected",
+                "ANU не принял этот ключ. Сохранённый ключ не изменён.",
+                {"api_key": "Проверьте ключ ANU."},
+            )
+        raise ApiError(
+            503,
+            "anu_unavailable",
+            "Не удалось проверить ключ ANU. Сохранённый ключ не изменён.",
+        )
+    qrng.set_global_key(candidate, conn)
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.anu.update",
+            None,
+            {"configured": True},
+        )
+    status = qrng.status(None, conn)
+    return {"ok": True, "status": status, **status}
+
+
+@router.delete("/api/platform/anu")
+def delete_global_anu(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    qrng = request.app.state.qrng
+    qrng.clear_global_key()
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.anu.clear",
+            None,
+            {},
+        )
+    status = qrng.status(None, conn)
+    return {"ok": True, "status": status, **status}
+
+
+@router.post("/api/platform/anu/check")
+async def check_global_anu(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = {}
+    if request.headers.get("content-length") not in (None, "0") or await request.body():
+        try:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        except Exception:  # noqa: BLE001
+            raise ApiError(400, "invalid_body", "Некорректный запрос.") from None
+    qrng = request.app.state.qrng
+    candidate = str(body.get("api_key") or "").strip()
+    if not candidate:
+        candidate = qrng.get_global_key(conn)
+    if not candidate:
+        raise ApiError(
+            422,
+            "anu_key_missing",
+            "Введите ключ ANU или сохраните его перед проверкой.",
+            {"api_key": "Ключ не задан."},
+        )
+    result = qrng.validate_key(candidate)
+    status = qrng.status(None, conn)
+    return {
+        "ok": bool(result.get("ok")),
+        "category": result.get("category"),
+        "cached": bool(result.get("cached")),
+        "retryable": bool(result.get("retryable")),
+        "status": status,
+        **status,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Domains / DNS monitor
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/platform/domains")
+def get_domains(
+    request: Request,
+    session: dict = Depends(require_owner_read),
+    clock: Clock = Depends(get_clock),
+):
+    return domains.snapshot(request.app.state.settings, clock.now())
+
+
+@router.post("/api/platform/domains/check")
+async def check_domains(
+    request: Request,
+    session: dict = Depends(require_owner),
+    clock: Clock = Depends(get_clock),
+):
+    await domains.collect(request.app.state.settings, clock.now())
+    return domains.snapshot(request.app.state.settings, clock.now())
+
+
+# ---------------------------------------------------------------------------
+# Resources and services
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/platform/resources")
+def get_resources(
+    request: Request,
+    session: dict = Depends(require_owner_read),
+):
+    return resources.resources_payload(request.app.state.settings)
+
+
+@router.get("/api/platform/services")
+def get_services(
+    request: Request,
+    session: dict = Depends(require_owner_read),
+):
+    inspector = make_service_inspector(
+        request.app.state.settings, getattr(request.app.state, "service_inspector", None)
+    )
+    return services.services_payload(request.app.state.settings, inspector)
+
+
+# ---------------------------------------------------------------------------
+# Backups
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/platform/backups/policy")
+def get_backup_policy(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    payload = backups.policy_payload(conn)
+    return {
+        **payload,
+        "types": [
+            {"id": key, "label": BACKUP_TYPE_LABELS[key]} for key in BACKUP_TYPES
+        ],
+        "disk": _disk_summary(request.app.state.settings),
+    }
+
+
+@router.put("/api/platform/backups/policy")
+async def put_backup_policy(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    payload = backups.save_policy(conn, clock, body)
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.backups.policy",
+            None,
+            {"auto_backups": payload["policy"]["auto_backups"]},
+        )
+    return {
+        **payload,
+        "types": [{"id": key, "label": BACKUP_TYPE_LABELS[key]} for key in BACKUP_TYPES],
+        "disk": _disk_summary(request.app.state.settings),
+    }
+
+
+@router.get("/api/platform/backups")
+def list_backups(
+    request: Request,
+    station_id: str | None = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    if station_id:
+        rows = conn.execute(
+            "SELECT * FROM backups WHERE station_id = ? ORDER BY created_at DESC, id DESC",
+            (station_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM backups ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+    items = []
+    for row in rows:
+        station = get_station_by_id(conn, row["station_id"], include_deleting=True)
+        item = backups.backup_payload(row, station)
+        item["station"] = (
+            {"id": station["id"], "slug": station["slug"], "name": station["name"]}
+            if station is not None
+            else None
+        )
+        items.append(item)
+    policy_info = backups.policy_payload(conn)
+    return {
+        "backups": items,
+        "items": items,
+        "policy": policy_info,
+        "next_run_at": policy_info.get("next_run_at"),
+        "last_auto_run_at": policy_info.get("last_auto_run_at"),
+        "disk": _disk_summary(request.app.state.settings),
+    }
+
+
+@router.get("/api/platform/backups/estimate")
+def estimate_backup_endpoint(
+    request: Request,
+    station_id: str | None = Query(default=None),
+    slug: str | None = Query(default=None),
+    type: str = Query(default="settings_data"),
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    if type not in BACKUP_TYPES:
+        raise ApiError(422, "invalid_backup_type", "Недопустимый тип резервной копии.")
+    station = None
+    if station_id:
+        station = get_station_by_id(conn, station_id)
+    elif slug:
+        station = get_station_by_slug(conn, slug)
+    if station is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+    estimate = backups.estimate_backup(conn, request.app.state.settings, station, type)
+    return {
+        "station": {"id": station["id"], "slug": station["slug"], "name": station["name"]},
+        "estimate": estimate,
+        **estimate,
+    }
+
+
+@router.post("/api/platform/backups")
+async def create_backup(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = await _json_body(request)
+    station_id = body.get("station_id")
+    slug = body.get("slug")
+    station = None
+    if station_id:
+        station = get_station_by_id(conn, str(station_id))
+    elif slug:
+        station = get_station_by_slug(conn, str(slug))
+    if station is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+    backup_type = body.get("type", "settings_data")
+    manager = request.app.state.backup_manager
+    payload = manager.create_record(
+        conn,
+        station,
+        backup_type,
+        trigger="manual",
+        actor_id=session["account_id"],
+    )
+    return JSONResponse({"backup": payload}, status_code=202)
+
+
+@router.post("/api/platform/backups/{backup_id}/cancel")
+def cancel_backup(
+    backup_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    result = request.app.state.backup_manager.cancel(conn, backup_id)
+    return result
+
+
+@router.get("/api/platform/backups/{backup_id}/download")
+def download_backup(
+    backup_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    row = conn.execute("SELECT * FROM backups WHERE id = ?", (backup_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "backup_not_found", "Резервная копия не найдена.")
+    if row["state"] != "success" or not row["file_name"]:
+        raise ApiError(409, "backup_not_downloadable", "Файл резервной копии недоступен.")
+    path = backups.backup_path(request.app.state.settings, row["file_name"])
+    size = path.stat().st_size
+    filename = path.name
+
+    def _iter_file():
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(backups.CHUNK)
+                if not chunk:
+                    break
+                yield chunk
+
+    response = StreamingResponse(_iter_file(), media_type="application/gzip")
+    response.headers["Content-Length"] = str(size)
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.delete("/api/platform/backups/{backup_id}")
+def delete_backup(
+    backup_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    result = request.app.state.backup_manager.delete(conn, backup_id)
+    return JSONResponse(result, status_code=202 if result.get("cancelling") else 200)
+
+
+def _restore_worker(app, backup_id: str, body: dict, actor_id: str):
+    settings = app.state.settings
+    clock = app.state.clock
+    qrng = app.state.qrng
+    conn = db.open_db(settings)
+    try:
+        runner = make_runner(settings, getattr(app.state, "runtime_runner", None))
+        result = app.state.backup_manager.restore(
+            conn, qrng, runner, backup_id, body, actor_id
+        )
+        station_row = get_station_by_id(conn, result["restored_station_id"])
+        payload = (
+            runtime_effective_payload(conn, settings, station_row, qrng)
+            if station_row is not None
+            else None
+        )
+        station_info = dict(station_row) if station_row is not None else None
+        return result, station_info, payload
+    finally:
+        conn.close()
+
+
+@router.post("/api/platform/backups/{backup_id}/restore")
+async def restore_backup_endpoint(
+    backup_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    result, station_info, payload = await asyncio.to_thread(
+        _restore_worker, request.app, backup_id, body, session["account_id"]
+    )
+    if station_info is not None and payload is not None:
+        try:
+            push = await proxy.push_effective_settings_with_retry(
+                request.app, station_info, payload, attempts=4, delay=0.3
+            )
+            if result.get("runtime", {}).get("error") in (None, "skipped"):
+                result["runtime"] = push
+            else:
+                result["effective_settings_push"] = push
+        except Exception:  # noqa: BLE001 - restore itself already succeeded
+            result["effective_settings_push"] = {"applied": False, "error": "push_failed"}
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Admins, invitations, accounts
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/platform/admins")
+def get_admins(
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+    session: dict = Depends(require_owner_read),
+):
+    return accounts.list_admins(conn, clock)
+
+
+@router.post("/api/platform/invitations", status_code=201)
+async def create_invitation_endpoint(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    invitation, token = accounts.create_invitation(conn, clock, session["account_id"], body)
+    links = token_links(
+        request.app.state.settings,
+        token,
+        "invite",
+        f"/api/invitations/{token}",
+    )
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.invitation.create",
+            None,
+            {"invitation_id": invitation["id"]},
+        )
+    return {
+        "invitation": invitation,
+        "token": token,
+        "url": links.get("primary"),
+        "primary_url": links.get("primary"),
+        "reserve_url": links.get("reserve"),
+        "expires_at": invitation.get("expires_at"),
+        "links": links,
+    }
+
+
+@router.get("/api/platform/invitations")
+def list_invitations(
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+    session: dict = Depends(require_owner_read),
+):
+    rows = conn.execute(
+        "SELECT * FROM invitations ORDER BY created_at DESC, id DESC"
+    ).fetchall()
+    return {
+        "invitations": [accounts.invitation_payload(conn, clock, row) for row in rows]
+    }
+
+
+@router.get("/api/platform/invitations/{invitation_id}")
+def get_invitation(
+    invitation_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+    session: dict = Depends(require_owner_read),
+):
+    row = conn.execute(
+        "SELECT * FROM invitations WHERE id = ?", (invitation_id,)
+    ).fetchone()
+    if row is None:
+        raise ApiError(404, "invitation_not_found", "Приглашение не найдено.")
+    return {"invitation": accounts.invitation_payload(conn, clock, row)}
+
+
+@router.delete("/api/platform/invitations/{invitation_id}")
+def delete_invitation(
+    invitation_id: str,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    invitation = accounts.revoke_invitation(conn, clock, invitation_id)
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.invitation.revoke",
+            None,
+            {"invitation_id": invitation_id},
+        )
+    return {"ok": True, "invitation": invitation}
+
+
+@router.patch("/api/platform/accounts/{account_id}")
+async def patch_account(
+    account_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body(request)
+    result = accounts.update_account(
+        conn, clock, account_id, body, session["account_id"]
+    )
+    return {"ok": True, **result}
+
+
+@router.delete("/api/platform/accounts/{account_id}")
+def delete_account(
+    account_id: str,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    result = accounts.revoke_account(conn, clock, account_id, session["account_id"])
+    return result
+
+
+@router.post("/api/platform/accounts/{account_id}/reset-password", status_code=201)
+def create_password_reset_endpoint(
+    account_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    row = accounts.account_row_by_id(conn, account_id)
+    if row is None:
+        raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+    if row["revoked_at"]:
+        raise ApiError(409, "account_revoked", "Аккаунт отозван.")
+    reset, token = accounts.create_password_reset(
+        conn, clock, row, session["account_id"]
+    )
+    links = token_links(
+        request.app.state.settings,
+        token,
+        "reset",
+        f"/api/password-reset/{token}",
+    )
+    with db.transaction(conn):
+        db.log_audit(
+            conn,
+            to_iso(clock.now()) or "",
+            session["account_id"],
+            "platform.account.reset.create",
+            None,
+            {"account_id": account_id},
+        )
+    return {
+        "ok": True,
+        "reset": reset,
+        "username": row["username"],
+        "token": token,
+        "url": links.get("primary"),
+        "primary_url": links.get("primary"),
+        "reserve_url": links.get("reserve"),
+        "expires_at": reset.get("expires_at"),
+        "links": links,
+    }

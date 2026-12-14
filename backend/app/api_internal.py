@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
 import hmac
+import json
+import re
 import sqlite3
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 
-from . import db, queue_engine
+from . import __version__, db, queue_engine, randomness, scheduler
 from .auth import get_conn
-from .util import ApiError, epoch_to_dt
+from .config import DEFAULT_BITRATE, SUPPORTED_BITRATES
+from .models import TRANSITIONS
+from .util import ApiError, atomic_write_text, epoch_to_dt, escape_liq_string
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+PLATFORM_TOKEN_HEADER = "X-VD-Platform-Token"
 UNKNOWN_POSITION_WARNING_INTERVAL = 300.0
 UNKNOWN_POSITION_WARNING_LIMIT = 1024
 
@@ -176,6 +183,510 @@ def _handle_with_retry(
 def internal_health(request: Request):
     _require_local(request)
     return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Platform gateway service endpoints (shared token, loopback peer)
+# ---------------------------------------------------------------------------
+
+
+def _require_platform_service(request: Request) -> None:
+    settings = request.app.state.settings
+    expected = str(getattr(settings, "platform_internal_token", "") or "")
+    provided = request.headers.get(PLATFORM_TOKEN_HEADER) or ""
+    if (
+        not expected
+        or not provided
+        or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+    ):
+        raise ApiError(403, "forbidden", "Неверный служебный токен платформы.")
+    host = request.client.host if request.client else ""
+    if host not in LOCAL_HOSTS:
+        raise ApiError(404, "not_found", "Не найдено.")
+
+
+def _platform_payload(body: dict) -> dict:
+    payload = dict(body)
+    for key in ("effective", "settings", "values"):
+        nested = body.get(key)
+        if isinstance(nested, dict):
+            payload = {**payload, **nested}
+    return payload
+
+
+def _parse_effective_bitrate(payload: dict) -> int | None:
+    if "bitrate" not in payload:
+        return None
+    raw = payload["bitrate"]
+    if raw is None or raw == "":
+        return DEFAULT_BITRATE
+    if isinstance(raw, bool):
+        raise ApiError(422, "invalid_bitrate", "Битрейт должен быть числом.")
+    try:
+        bitrate = int(raw)
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_bitrate", "Битрейт должен быть числом.")
+    if bitrate not in SUPPORTED_BITRATES:
+        raise ApiError(
+            422,
+            "invalid_bitrate",
+            "Недопустимый битрейт. Доступны: "
+            + ", ".join(str(value) for value in SUPPORTED_BITRATES)
+            + " кбит/с.",
+            {"bitrate": "Недопустимое значение."},
+        )
+    return bitrate
+
+
+def _parse_effective_timezone(payload: dict) -> str | None:
+    if "timezone" not in payload and "schedule_timezone" not in payload:
+        return None
+    raw = payload.get("timezone")
+    if raw is None:
+        raw = payload.get("schedule_timezone")
+    if raw is None or str(raw).strip() == "":
+        raw = db.DEFAULT_SETTINGS["timezone"]
+    timezone_name = str(raw).strip()
+    if not scheduler.valid_timezone(timezone_name):
+        raise ApiError(
+            422,
+            "invalid_timezone",
+            "Неизвестный часовой пояс.",
+            {"timezone": "Выберите пояс из списка IANA."},
+        )
+    return timezone_name
+
+
+def _parse_effective_transition(payload: dict) -> str | None:
+    if "default_transition" not in payload and "transition" not in payload:
+        return None
+    raw = payload.get("default_transition")
+    if raw is None:
+        raw = payload.get("transition")
+    transition = str(raw or "after_track").strip()
+    if transition not in TRANSITIONS:
+        raise ApiError(422, "invalid_transition", "Недопустимый режим перехода.")
+    return transition
+
+
+def _parse_effective_slug(payload: dict) -> str | None:
+    if "slug" not in payload or payload.get("slug") is None:
+        return None
+    slug = str(payload.get("slug") or "").strip()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", slug):
+        raise ApiError(422, "invalid_slug", "Недопустимый адрес станции.")
+    return slug
+
+
+def _parse_effective_metadata(payload: dict) -> dict[str, str]:
+    values: dict[str, str] = {}
+    name_value = payload.get("name", payload.get("station_name"))
+    if "name" in payload or "station_name" in payload:
+        name = str(name_value or "").strip()
+        if not name:
+            raise ApiError(
+                422,
+                "invalid_station_name",
+                "Укажите название станции.",
+                {"station_name": "Обязательное поле."},
+            )
+        if len(name) > 100:
+            raise ApiError(422, "invalid_station_name", "Название станции слишком длинное.")
+        values["station_name"] = name
+    if "description" in payload or "station_description" in payload:
+        description = str(
+            payload.get("description", payload.get("station_description")) or ""
+        ).strip()
+        if len(description) > 300:
+            raise ApiError(422, "invalid_station_description", "Описание слишком длинное.")
+        values["station_description"] = description
+    if "genre" in payload or "station_genre" in payload:
+        genre = str(payload.get("genre", payload.get("station_genre")) or "").strip()
+        if len(genre) > 60:
+            raise ApiError(422, "invalid_station_genre", "Жанр слишком длинный.")
+        values["station_genre"] = genre
+    if "stream_name" in payload:
+        stream_name = str(payload.get("stream_name") or "").strip()
+        if len(stream_name) > 100:
+            raise ApiError(422, "invalid_stream_name", "Название в потоке слишком длинное.")
+        values["_platform_stream_name"] = stream_name
+    return values
+
+
+def _parse_effective_anu(
+    payload: dict, station_id: str = ""
+) -> tuple[bool, str | None, str | None, str | None, str | None]:
+    """Parse optional effective ANU config without trusting any secret echo.
+
+    Accepts an explicit effective key (``key``/``api_key``) or the platform
+    status shape (``configured``/``has_key``/``mode`` without a secret). In the
+    status-only shape a non-secret synthetic identity is used for the station's
+    local buffer generation; the gateway's shared QRNG service resolves the
+    real key by station identity. A mode without any key/status never leaves a
+    stale own key active.
+    """
+
+    present = False
+    mode: str | None = None
+    key: str | None = None
+    api_url: str | None = None
+    status_enabled: bool | None = None
+    nested_digest = ""
+
+    flat_mode = payload.get("anu_mode") if "anu_mode" in payload else None
+    flat_key_field = (
+        "anu_key"
+        if "anu_key" in payload
+        else ("anu_api_key" if "anu_api_key" in payload else None)
+    )
+    nested_present = "anu" in payload or "anu_config" in payload
+    if (
+        flat_key_field is None
+        and not nested_present
+        and "key" in payload
+        and (flat_mode is not None or payload.get("mode") is not None)
+    ):
+        flat_key_field = "key"
+        if flat_mode is None and payload.get("mode") is not None:
+            flat_mode = payload.get("mode")
+    if flat_mode is not None or flat_key_field is not None or nested_present:
+        present = True
+    if flat_mode is not None:
+        mode = str(flat_mode).strip().lower() or "none"
+    if flat_key_field is not None:
+        key = str(payload[flat_key_field] or "").strip()
+    if nested_present:
+        nested = payload["anu"] if "anu" in payload else payload["anu_config"]
+        if nested is None:
+            mode = mode or "none"
+            if key is None:
+                key = ""
+        elif isinstance(nested, dict):
+            if nested.get("mode") is not None:
+                mode = str(nested["mode"]).strip().lower() or "none"
+            if nested.get("key_digest") is not None:
+                nested_digest = str(nested.get("key_digest") or "")
+            key_field = next(
+                (
+                    field
+                    for field in ("key", "api_key", "effective_key", "anu_key")
+                    if field in nested
+                ),
+                None,
+            )
+            if key_field is not None:
+                key = str(nested[key_field] or "").strip()
+            else:
+                if "configured" in nested:
+                    status_enabled = bool(nested.get("configured"))
+                elif "has_key" in nested:
+                    status_enabled = bool(nested.get("has_key"))
+                if status_enabled is False:
+                    key = ""
+                elif status_enabled is True:
+                    owner = str(payload.get("station_id") or station_id or "")
+                    if key is None:
+                        key = (
+                            f"__platform__:{owner}:{mode or 'inherit'}:"
+                            f"{bool(nested.get('has_own_key'))}:"
+                            f"{payload.get('revision', '')}:{nested_digest}"
+                        )
+                elif mode is not None and key is None:
+                    key = ""
+            if nested.get("api_url"):
+                api_url = str(nested["api_url"]).strip()
+        else:
+            raise ApiError(422, "invalid_anu", "Некорректная конфигурация ANU.")
+
+    if present and key is None and mode is not None:
+        key = ""
+    if mode is not None:
+        allowed = {
+            "inherit",
+            "global",
+            "own",
+            "station",
+            "none",
+            "disabled",
+            "shared",
+            "custom",
+        }
+        if mode not in allowed:
+            raise ApiError(422, "invalid_anu_mode", "Недопустимый режим ANU.")
+    if key is not None and len(key) > 512:
+        raise ApiError(422, "invalid_anu_key", "Ключ ANU слишком длинный.")
+    if api_url is not None and not re.match(r"^https?://[^\s]+$", api_url):
+        raise ApiError(422, "invalid_anu_url", "Некорректный адрес ANU.")
+    return present, mode, key, api_url, status_enabled
+
+
+async def _read_json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - malformed client JSON
+        raise ApiError(400, "invalid_body", "Некорректный запрос.")
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_body", "Некорректный запрос.")
+    return body
+
+
+@router.post("/platform/effective-settings")
+@router.post("/station/effective-settings", include_in_schema=False)
+async def platform_effective_settings(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    """Apply gateway-computed effective station settings.
+
+    The gateway owns inheritance/override resolution and sends the effective
+    values. This endpoint never changes the active playlist, shuffle or repeat
+    state. A bitrate change while playing writes the encoder config and marks
+    that an engine restart is required; the gateway decides when to restart the
+    station unit.
+    """
+
+    _require_platform_service(request)
+    body = await _read_json_object(request)
+    payload = _platform_payload(body)
+    state = request.app.state
+    bitrate = _parse_effective_bitrate(payload)
+    timezone_name = _parse_effective_timezone(payload)
+    transition = _parse_effective_transition(payload)
+    metadata = _parse_effective_metadata(payload)
+    slug_update = _parse_effective_slug(payload)
+    anu_present, anu_mode, anu_key, anu_url, _anu_status = _parse_effective_anu(
+        payload, str(getattr(state.settings, "station_id", "") or "")
+    )
+    settings = state.settings
+    replace_preview: dict = {}
+    if slug_update is not None and slug_update != settings.station_slug:
+        replace_preview["station_slug"] = slug_update
+    if "public_base_url" in payload and payload.get("public_base_url"):
+        replace_preview["public_base_url"] = str(payload["public_base_url"])
+        origins_value = payload.get("public_origins")
+        if isinstance(origins_value, (list, tuple)) and origins_value:
+            replace_preview["public_origins"] = tuple(
+                str(origin) for origin in origins_value if str(origin).strip()
+            )
+        try:
+            dataclasses.replace(settings, **replace_preview)
+        except ValueError:
+            raise ApiError(
+                422,
+                "invalid_public_url",
+                "Некорректный публичный адрес станции.",
+                {"public_base_url": "Недопустимый адрес."},
+            )
+    now = state.clock.now()
+    previous = db.all_settings(conn, include_internal=True)
+    changed: list[str] = []
+    updates: dict[str, str] = {}
+    bitrate_changed = False
+
+    if bitrate is not None:
+        updates["bitrate"] = str(bitrate)
+        if previous.get("bitrate", str(DEFAULT_BITRATE)) != str(bitrate):
+            bitrate_changed = True
+            changed.append("bitrate")
+        if bitrate_changed or not settings.encoder_file.exists():
+            try:
+                atomic_write_text(
+                    settings.encoder_file, f"encoder_bitrate = {int(bitrate)}\n"
+                )
+            except OSError:
+                raise ApiError(
+                    500,
+                    "engine_config_write_failed",
+                    "Не удалось записать конфигурацию движка. Изменения не сохранены.",
+                )
+    if timezone_name is not None:
+        updates["timezone"] = timezone_name
+        if previous.get("timezone", db.DEFAULT_SETTINGS["timezone"]) != timezone_name:
+            changed.append("timezone")
+    if transition is not None:
+        updates["default_transition"] = transition
+        if (
+            previous.get("default_transition", db.DEFAULT_SETTINGS["default_transition"])
+            != transition
+        ):
+            changed.append("default_transition")
+    if slug_update is not None:
+        if previous.get("_platform_station_slug", "") != slug_update:
+            changed.append("slug")
+        updates["_platform_station_slug"] = slug_update
+    if "public_base_url" in replace_preview:
+        updates["public_base_url"] = replace_preview["public_base_url"]
+        if previous.get("public_base_url", "") != replace_preview["public_base_url"]:
+            changed.append("public_base_url")
+    if "public_origins" in replace_preview:
+        updates["_platform_public_origins"] = json.dumps(
+            list(replace_preview["public_origins"]), ensure_ascii=False
+        )
+    metadata_changed = any(
+        previous.get(key, db.DEFAULT_SETTINGS.get(key, "")) != value
+        for key, value in metadata.items()
+    )
+    for key, value in metadata.items():
+        updates[key] = value
+    if metadata_changed:
+        changed.append("metadata")
+    if metadata:
+        # Rewrite Liquidsoap metadata include once with the full effective
+        # values (name/description/genre/stream_name).
+        station_name = updates.get(
+            "station_name", previous.get("station_name", "Vanilla Dream Radio")
+        )
+        description = updates.get(
+            "station_description", previous.get("station_description", "")
+        )
+        genre = updates.get("station_genre", previous.get("station_genre", ""))
+        stream_name = updates.get(
+            "_platform_stream_name",
+            previous.get("_platform_stream_name", "") or station_name,
+        )
+        icy_name = stream_name or station_name
+        try:
+            atomic_write_text(
+                settings.station_file,
+                f'station_name = "{escape_liq_string(icy_name)}"\n'
+                f'station_description = "{escape_liq_string(description)}"\n'
+                f'station_genre = "{escape_liq_string(genre)}"\n',
+            )
+        except OSError:
+            raise ApiError(
+                500,
+                "engine_config_write_failed",
+                "Не удалось записать конфигурацию движка. Изменения не сохранены.",
+            )
+
+    old_settings = state.settings
+    new_key: str | None = None
+    if anu_present:
+        new_key = old_settings.anu_api_key if anu_key is None else anu_key
+        old_mode = previous.get("_platform_effective_anu_mode", "")
+        effective_mode = anu_mode if anu_mode is not None else old_mode
+        if (
+            new_key != old_settings.anu_api_key
+            or previous.get("_platform_effective_anu_applied") != "1"
+            or (anu_mode is not None and effective_mode != old_mode)
+        ):
+            changed.append("anu")
+        updates["_platform_effective_anu_applied"] = "1"
+        updates["_platform_effective_anu_mode"] = effective_mode or ""
+        updates["_platform_effective_anu_key"] = new_key
+
+    with state.settings_lock:
+        if updates:
+            with db.transaction(conn):
+                for key, value in updates.items():
+                    db.set_setting(conn, key, value)
+        replace_values: dict = dict(replace_preview)
+        if anu_present:
+            replace_values["anu_api_key"] = new_key or ""
+            if anu_url:
+                replace_values["anu_api_url"] = anu_url
+        if replace_values:
+            updated_settings = dataclasses.replace(state.settings, **replace_values)
+            state.settings = state.station.settings = state.scheduler.settings = updated_settings
+            if getattr(state, "icecast", None) is not None and hasattr(
+                state.icecast, "settings"
+            ):
+                state.icecast.settings = updated_settings
+            effective_settings = updated_settings
+        else:
+            effective_settings = state.settings
+
+    if anu_present:
+        if new_key:
+            randomness.activate_anu_key(effective_settings, new_key)
+        else:
+            randomness.deactivate_anu_key()
+
+    desired = state.station.desired(conn)
+    if bitrate_changed:
+        if desired == "playing":
+            db.set_setting(conn, "_platform_bitrate_restart_required", "1")
+            conn.commit()
+        else:
+            db.delete_setting(conn, "_platform_bitrate_restart_required")
+            conn.commit()
+    restart_required = (
+        db.get_setting(conn, "_platform_bitrate_restart_required") == "1"
+    )
+
+    if "timezone" in changed or "default_transition" in changed:
+        wake = getattr(state.scheduler, "wake", None)
+        if callable(wake):
+            wake()
+
+    status = state.station.status(conn, now)
+    current = db.all_settings(conn, include_internal=True)
+    configured_anu = bool(getattr(effective_settings, "anu_api_key", ""))
+    anu_digest = (
+        hashlib.sha256(str(effective_settings.anu_api_key).encode("utf-8")).hexdigest()[:16]
+        if configured_anu
+        else None
+    )
+    applied = {
+        "bitrate": int(current.get("bitrate", str(DEFAULT_BITRATE)) or DEFAULT_BITRATE),
+        "timezone": current.get("timezone", db.DEFAULT_SETTINGS["timezone"]),
+        "default_transition": current.get(
+            "default_transition", db.DEFAULT_SETTINGS["default_transition"]
+        ),
+        "anu": {
+            "mode": current.get("_platform_effective_anu_mode") or ("own" if configured_anu else "none"),
+            "configured": configured_anu,
+            "key_digest": anu_digest,
+        },
+    }
+    return {
+        "ok": True,
+        "applied": applied,
+        "applied_fields": changed,
+        "changed": changed,
+        "bitrate_changed": bitrate_changed,
+        "restart_required": bool(restart_required),
+        "engine_restarted": False,
+        "qrng": randomness.status(effective_settings),
+        "station": {
+            "id": getattr(effective_settings, "station_id", ""),
+            "slug": getattr(effective_settings, "station_slug", ""),
+            "mount": getattr(effective_settings, "icecast_mount", "/radio.mp3"),
+        },
+        "revision": payload.get("revision"),
+        "status": status,
+    }
+
+
+@router.get("/platform/health")
+def platform_health(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    _require_platform_service(request)
+    settings = request.app.state.settings
+    now = request.app.state.clock.now()
+    status = request.app.state.station.status(conn, now)
+    return {
+        "ok": True,
+        "status": "ok",
+        "healthy": True,
+        "service": "station",
+        "version": __version__,
+        "platform_mode": bool(getattr(settings, "platform_mode", False)),
+        "station": {
+            "id": getattr(settings, "station_id", ""),
+            "slug": getattr(settings, "station_slug", ""),
+            "mount": getattr(settings, "icecast_mount", "/radio.mp3"),
+            "state": status.get("state"),
+            "desired": status.get("desired"),
+            "mount_present": status.get("mount_present"),
+            "unit_active": status.get("unit_active"),
+        },
+        "state": status.get("state"),
+        "desired": status.get("desired"),
+        "reason": status.get("reason"),
+        "mount_present": status.get("mount_present"),
+        "unit_active": status.get("unit_active"),
+        "listeners": status.get("listeners"),
+        "detail": status,
+    }
 
 
 @router.get("/engine/status")

@@ -140,6 +140,11 @@ def public_read(request) -> bool:
     return request.method == "GET" and (
         path in {"/api/public/now-playing", "/api/public/history"}
         or re.fullmatch(r"/api/public/(?:playlist-)?cover/[^/]+", path) is not None
+        or re.fullmatch(
+            r"/api/public/stations/[^/]+/(?:now-playing|history|(?:playlist-)?cover/[^/]+)",
+            path,
+        )
+        is not None
     )
 
 

@@ -22,6 +22,7 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_MAXMEM = 64 * 1024 * 1024
 CSRF_HEADER = "X-CSRF-Token"
+PLATFORM_TOKEN_HEADER = "X-VD-Platform-Token"
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_MAX_FAILURES = 5
 MIN_PASSWORD_LENGTH = 8
@@ -182,11 +183,35 @@ def clock(request: Request) -> Clock:
     return request.app.state.clock
 
 
+def platform_principal(request: Request) -> dict | None:
+    """Trusted gateway principal when the shared service token matches.
+
+    This is only accepted in explicit platform mode. An absent, empty or wrong
+    token never authenticates and cannot be combined with client-supplied role
+    or station headers.
+    """
+
+    settings = getattr(getattr(request, "app", None), "state", None)
+    settings = getattr(settings, "settings", None)
+    if settings is None or not bool(getattr(settings, "platform_mode", False)):
+        return None
+    expected = str(getattr(settings, "platform_internal_token", "") or "")
+    provided = request.headers.get(PLATFORM_TOKEN_HEADER) or ""
+    if not expected or not provided:
+        return None
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        return None
+    return {"platform": True, "id": "platform", "token": ""}
+
+
 def optional_session(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
     clk: Clock = Depends(clock),
 ) -> dict | None:
+    platform = platform_principal(request)
+    if platform is not None:
+        return platform
     token = request.cookies.get(COOKIE_NAME)
     now = clk.now()
     row = find_session(conn, token, now)
@@ -216,6 +241,9 @@ def require_csrf(
     session: dict = Depends(require_session),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> dict:
+    if session.get("platform"):
+        # The gateway enforces platform session/CSRF/ACL before proxying.
+        return session
     provided = request.headers.get(CSRF_HEADER) or request.headers.get("x-csrf-token")
     if not provided or not hmac.compare_digest(provided, csrf_expected(conn, session)):
         raise ApiError(403, "csrf_failed", "Неверный или отсутствующий CSRF-токен.")
@@ -319,6 +347,8 @@ def me(
 ):
     if session is None:
         return {"authenticated": False}
+    if session.get("platform"):
+        return {"authenticated": True, "csrf_token": "", "platform": True}
     return {
         "authenticated": True,
         "csrf_token": csrf_token_for(conn, session["token"]),
@@ -360,6 +390,7 @@ def change_password(
 __all__ = [
     "COOKIE_NAME",
     "CSRF_HEADER",
+    "PLATFORM_TOKEN_HEADER",
     "Clock",
     "admin_credentials",
     "clear_session_cookie",
@@ -370,6 +401,7 @@ __all__ = [
     "find_session",
     "get_conn",
     "hash_password",
+    "platform_principal",
     "purge_expired_sessions",
     "require_csrf",
     "require_session",

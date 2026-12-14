@@ -1693,7 +1693,7 @@ def test_rollback_gate_is_wired_before_restore_and_keeps_backup_contract():
 
 @pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
 @pytest.mark.parametrize('mode', ['install', 'update', 'missing', 'validate', 'reload', 'health',
-                                  'tls', 'redirect', 'metadata', 'playlist', 'asset', 'invalid',
+                                  'tls', 'redirect', 'asset', 'invalid',
                                   'html', 'wrongjs', 'wrongmime', 'partial', 'css_only'])
 def test_radio_site_transaction(tmp_path, mode):
     action = 'install' if mode in ('install', 'missing') else 'update'
@@ -1737,26 +1737,31 @@ systemctl() {
   return 0
 }
 curl() {
-  local url=${!#} host primary=vanilla-dream.cc.cd status=200
+  local url=${!#} host status=200
   echo "$url" >> calls
   host=${url#*://}; host=${host%%/*}
   if [[ -f restoring ]]; then
     [[ $MODE != partial || $url != https://vanilladream.duckdns.org/* ]] || return 60
-    primary=vanilladream.duckdns.org
     MODE=restored
   fi
-  [[ $MODE != install ]] || primary=vanilladream.duckdns.org
+  if [[ "$*" == *"--write-out '%{http_code}'"* || "$*" == *"--output /dev/null"* ]]; then
+    if [[ $url == https://*/radio.* || $url == http://*/radio.* || $url == https://*/api/internal/* ]]; then
+      printf '404'
+    elif [[ $url == https://*/api/public/stations || $url == https://*/api/public/now-playing ]]; then
+      printf '200'
+    else
+      printf '%s' "$status"
+    fi
+    return 0
+  fi
   if [[ $host == vanilladream.duckdns.org ]]; then
     [[ $MODE != tls || $url != https:* ]] || return 60
     [[ $MODE != redirect ]] || status=302
-    [[ $MODE != metadata ]] || primary=$host
-    [[ $MODE != playlist ]] || host=$primary
   fi
   case "$url" in
-    */healthz) [[ $MODE != health ]] || status=503 ;;
-    */now-playing) printf '{"station":{"base_url":"https://%s","stream_url":"https://%s/radio.mp3"}}' "$primary" "$primary" ;;
-    */radio.m3u) printf '#EXTM3U\nhttps://%s/radio.mp3' "$host" ;;
-    */radio.pls) printf '[playlist]\nFile1=https://%s/radio.mp3' "$host" ;;
+    */healthz) [[ $MODE != health ]] || status=503; printf '\n%s' "$status" ;;
+    */api/public/stations|*/api/public/now-playing)
+      printf '{"stations":[]}\n%s' "$status" ;;
     */assets/app.js)
       while [[ $1 != --output ]]; do shift; done
       printf 'alert(1)' > "$2"
@@ -1768,11 +1773,9 @@ curl() {
         *) printf '200 application/javascript' ;;
       esac
       return 0 ;;
-    */) printf '<link href="/assets/app.css">'; [[ $MODE == css_only ]] || printf '<script src="/assets/app.js"></script>' ;;
+    */) printf '<link href="/assets/app.css">'; [[ $MODE == css_only ]] || printf '<script src="/assets/app.js"></script>'; printf '\n%s' "$status" ;;
     *) return 1 ;;
   esac
-  [[ "$*" == *'--output /dev/null'* ]] || printf '\n'
-  printf '%s' "$status"
 }
 ''' + source + '\n' + call + ' || exit $?\n'
     result = subprocess.run(['bash', '-s'], input=program, cwd=tmp_path, text=True,
@@ -1789,7 +1792,8 @@ curl() {
         rendered = site.read_text()
         assert '__' not in rendered and 'vanilladream.duckdns.org {' in rendered
         assert ('vanilla-dream.cc.cd' in rendered) == (mode == 'update')
-        assert 'https://vanilladream.duckdns.org/radio.pls' in calls
+        assert '@station_stream path_regexp' in rendered
+        assert 'respond @legacy_audio 404' in rendered
         assert calls[:2] == ['validate', 'reload caddy']
     else:
         assert result.returncode == (2 if mode == 'partial' else 1), result.stderr
@@ -1797,12 +1801,10 @@ curl() {
         assert ('rollback incomplete' in result.stderr) == (mode == 'partial'), result.stderr
         if mode != 'validate':
             after = calls[len(calls) - calls[::-1].index('reload caddy'):]
-            assert 'https://vanilladream.duckdns.org/api/public/now-playing' in after
+            assert 'https://vanilladream.duckdns.org/api/public/stations' in after
             if mode == 'partial':
-                assert 'https://old.radio.test/api/public/now-playing' in after
+                assert 'https://old.radio.test/api/public/stations' in after
                 assert 'https://old.radio.test/assets/app.js' in after
-        if mode in ('partial', 'html'):
-            print(mode, 'exit', result.returncode, result.stderr)
         assert calls.count('reload caddy') == (0 if mode == 'validate' else 2)
         for index, entry in enumerate(calls):
             if entry == 'reload caddy':
@@ -2023,3 +2025,31 @@ prepare_registration_status "$PWD"
     migrate(False)
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in (private, lock))
     assert private.read_text() == 'private'
+
+def test_shared_group_setgid_ownership_topology_for_gateway_and_stations():
+    install = (SCRIPT.parent / "install.sh").read_text(encoding="utf-8")
+    update = SCRIPT.read_text(encoding="utf-8")
+    for text in (install, update):
+        assert 'install -d -o root -g root -m 0755 /srv/vanilla-dream-radio "$STATION_ROOT"' in text
+        assert 'install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$STATE_DIR"' in text or 'install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio' in text
+    deploy = SCRIPT.parent
+    api = (deploy / "systemd/vanilla-dream-radio-api.service").read_text(encoding="utf-8")
+    api_writable = next(line for line in api.splitlines() if line.startswith("ReadWritePaths=")).split()
+    assert "/srv/vanilla-dream-radio/stations" in api_writable
+    assert "/opt/vanilla-dream-radio" not in " ".join(api_writable)
+    station = (deploy / "systemd/vanilla-dream-radio-station@.service").read_text(encoding="utf-8")
+    assert "User=vdradio-%i" in station and "Group=vdradio-%i" in station
+    assert "SupplementaryGroups" not in station
+    assert "UMask=0007" in station
+    assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in station
+    provision = (deploy / "station_provision.py").read_text(encoding="utf-8")
+    assert "STATION_DIR_MODE = 0o2770" in provision
+    assert "STATION_FILE_MODE = 0o660" in provision
+    assert "SupplementaryGroups" not in provision
+    migration = (deploy / "migrate_v2.py").read_text(encoding="utf-8")
+    assert "0o2770" in migration
+    stationctl = (deploy / "stationctl.sh").read_text(encoding="utf-8")
+    assert "fix-ownership" in stationctl
+    sudoers = (deploy / "sudoers/vanilla-dream-radio").read_text(encoding="utf-8")
+    assert "NOPASSWD: /usr/local/sbin/vd-stationctl" in sudoers
+    assert "/usr/bin/systemctl" not in sudoers

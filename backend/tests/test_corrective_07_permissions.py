@@ -39,8 +39,22 @@ def test_radio_config_migration_and_engine_writes(tmp_path):
         assert 'radio_env.py' in text and 'set -a' not in text
     unit = (DEPLOY / 'systemd/vanilla-dream-radio-api.service').read_text()
     writable = next(line for line in unit.splitlines() if line.startswith('ReadWritePaths=')).split()
-    assert {path for path in writable if path.startswith('/etc/')} == {
-        '/etc/vanilla-dream-radio/encoder.liq', '/etc/vanilla-dream-radio/station.liq'}
+    # The 2.0.0 gateway does not write station config files; it accesses the
+    # isolated station data tree via the shared vdradio group for backups and
+    # restore. Each station backend can update only its own /etc files.
+    assert {path for path in writable if path.startswith('/etc/')} == set()
+    assert '/srv/vanilla-dream-radio/stations' in writable
+    assert '/opt/vanilla-dream-radio' not in ' '.join(writable)
+    station_unit = (DEPLOY / 'systemd/vanilla-dream-radio-station@.service').read_text()
+    station_writable = next(
+        line for line in station_unit.splitlines() if line.startswith('ReadWritePaths=')
+    ).split()
+    assert {
+        path for path in station_writable if path.startswith('/etc/')
+    } == {
+        '/etc/vanilla-dream-radio/stations/%i/encoder.liq',
+        '/etc/vanilla-dream-radio/stations/%i/station.liq',
+    }
     # The harness runs unprivileged. Check the requested owner and real mode changes separately.
     script = '''source "$1"
 chown() { [[ $1 == root:vdradio ]]; }
