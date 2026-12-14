@@ -88,15 +88,20 @@ Production при этом не разворачивался заново: пр�
     infrastructure/secret-scan, backend job failure.
   - `49342316399` на main `1a7a2e7`: success для frontend/Playwright/
     infrastructure/secret-scan, backend job failure.
-  - `49343857224` на main `ad3ee3c`: все 5 jobs completed **success**
-    (Backend tests, Frontend typecheck/unit/build, Frontend Playwright mock
-    suite, Shell/deploy/DNS checks, Secret scan). Логи Actions без входа в
-    GitHub недоступны, поэтому точная причина двух предыдущих backend-
-    падений не извлечена; локальные полные прогоны на ветке (`820 passed,
-    1 skipped`) и финальном 1.5.1 (`847 passed, 1 skipped`) проходили. В
-    `ad3ee3c` добавлен шаг, публикующий имена упавших pytest-нод в GitHub
-    annotations при будущем сбое.
-  - `49343857224`: https://github.com/Henry-Case-dev/vanilla-dream/actions/runs/49343857224
+  - `49343857224` на main `ad3ee3c`: все 5 jobs completed **success**.
+  - `49345293930` на `d2daf74` и `49347046941` на `4671b19`: backend job
+    падал на `test_stability_05_engine_cold_start.py`; добавленные в `ad3ee3c`
+    annotations показали лишний `0.001` в списке `sleeps` в трёх cold-start
+    тестах. Причина — monkeypatch глобального `time.sleep` перехватывал
+    посторонний короткий sleep окружения. В `d216f37` ожидание сокета в
+    `station.py` переведено на тонкую обёртку `_sleep`, а тесты патчат
+    `station_module._sleep`; production-поведение не изменено. Локальные
+    полные прогоны: `820 passed, 1 skipped` (ветка) и `847 passed, 1 skipped`
+    (1.5.1).
+  - `49348561944` на main `d216f37`: все 5 jobs **success** (Backend tests,
+    Frontend typecheck/unit/build, Frontend Playwright mock suite, Shell/deploy/
+    DNS checks, Secret scan). После этого — только evidence-файл docs-only.
+  - `49348561944`: https://github.com/Henry-Case-dev/vanilla-dream/actions/runs/49348561944
 
 ## GitHub-метаданные и релизы
 
@@ -119,8 +124,9 @@ Production при этом не разворачивался заново: пр�
 
 - Ветка/коммиты и remote: `chore/repository-maintenance` → `fb74ee8` (исходные
   коммиты), merge → `46c161c`, follow-ups → `1a7a2e7`, `61d18f2`, `1db453c`,
-  `ad3ee3c`; remote `main` синхронизирован после push. Этот evidence-файл
-  добавлен docs-only коммитом поверх `ad3ee3c` (runtime/CI-код не менялся).
+  `ad3ee3c`, `d2daf74`, `4671b19`, `d216f37`; remote `main` синхронизирован
+  после push. Финальный runtime/CI-коммит `d216f37` проверен hosted CI
+  `49348561944` (все 5 jobs green); последующий evidence-коммит — docs-only.
 - Независимые ревью: DOCS, PLANS, CI, CODE — `APPROVED` (для PLANS после
   обезличивания `61d18f2`, для DOCS после уточнений `1db453c`).
 - Секретный скан: реальных ключей/токенов/credentials в новых и опубликованных
