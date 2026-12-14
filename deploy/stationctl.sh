@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# Narrow privileged helper for the Vanilla Dream Radio platform service.
+#
+# Installed root-owned as /usr/local/sbin/vd-stationctl. The platform service
+# user may invoke only this helper through sudo (see deploy/sudoers). It accepts
+# a fixed vocabulary, validates station IDs with ^st_[a-f0-9]+$, constructs
+# systemd unit names itself and never evaluates caller-provided shell/systemctl
+# arguments or arbitrary paths.
+#
+# Unit operations:
+#   vd-stationctl start|stop|restart|status station <station_id>
+#   vd-stationctl start|stop|restart|status engine  <station_id>
+#   (the two positional arguments kind/id may also be supplied as id/kind)
+#
+# Provisioning operations (called by the platform gateway for station lifecycle):
+#   vd-stationctl provision <station_id> <slug> <port> <name>
+#   vd-stationctl deprovision <station_id>
+#   vd-stationctl fix-ownership <station_id>
+#   vd-stationctl sync-icecast
+#
+# fix-ownership repairs only /srv/vanilla-dream-radio/stations/<id> after a
+# platform restore: recursive chown -R station_uid:vdradio_gid (without
+# following symlinks), dirs 2770, files group rw with other=0; /etc config is
+# not touched.
+#
+# VDR_PREFIX/VDR_SYSTEMCTL are honored only for isolated verification; sudo
+# resets the environment in production.
+set -Eeuo pipefail
+
+STATION_ID_RE='^st_[a-f0-9]+$'
+SLUG_RE='^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'
+ACTION_RE='^(start|stop|restart|status)$'
+
+prefix="${VDR_PREFIX:-}"
+if [[ -n "$prefix" ]]; then
+  [[ "$prefix" == /* && ! -L "$prefix" ]] || { echo "invalid test prefix" >&2; exit 2; }
+  ETC_DIR="$prefix/etc/vanilla-dream-radio"
+  STATION_ROOT="$prefix/srv/vanilla-dream-radio/stations"
+  APP_DIR="$prefix/opt/vanilla-dream-radio"
+  RELEASE_DIR="${VDR_RELEASE_DIR:-$APP_DIR/current}"
+  SYSTEMCTL_BIN="${VDR_SYSTEMCTL:-/usr/bin/systemctl}"
+  PYTHON_BIN="${VDR_PYTHON:-python3}"
+else
+  ETC_DIR=/etc/vanilla-dream-radio
+  STATION_ROOT=/srv/vanilla-dream-radio/stations
+  APP_DIR=/opt/vanilla-dream-radio
+  RELEASE_DIR="$APP_DIR/current"
+  SYSTEMCTL_BIN=/usr/bin/systemctl
+  PYTHON_BIN=/usr/bin/python3
+fi
+
+die() { printf 'vd-stationctl: %s\n' "$*" >&2; exit 2; }
+
+require_root() {
+  if [[ -z "$prefix" && $EUID -ne 0 ]]; then
+    die "must be run as root"
+  fi
+}
+
+validate_id() {
+  local id="$1"
+  [[ "$id" =~ $STATION_ID_RE ]] || die "invalid station id"
+  ((${#id} <= 24)) || die "station id is too long"
+  [[ "$id" != *$'\n'* && "$id" != *$'\r'* ]] || die "invalid station id"
+}
+
+validate_slug() {
+  [[ "$1" =~ $SLUG_RE ]] || die "invalid station slug"
+}
+
+validate_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] || die "invalid station port"
+  ((10#$1 >= 8201 && 10#$1 <= 8999)) || die "station port out of range"
+}
+
+validate_name() {
+  local name="$1"
+  ((${#name} <= 200)) || die "station name is too long"
+  [[ "$name" != *$'\n'* && "$name" != *$'\r'* && "$name" != *'"'* && "$name" != *'\'* && "$name" != *'#{'* ]] \
+    || die "invalid station name"
+}
+
+unit_for() {
+  local kind="$1" id="$2"
+  case "$kind" in
+    station) printf 'vanilla-dream-radio-station@%s.service' "$id" ;;
+    engine) printf 'vanilla-dream-radio-liquidsoap@%s.service' "$id" ;;
+    *) die "invalid unit kind" ;;
+  esac
+}
+
+run_systemctl() {
+  [[ -x "$SYSTEMCTL_BIN" ]] || die "systemctl is unavailable"
+  "$SYSTEMCTL_BIN" "$@"
+}
+
+provision_python() {
+  local script="$RELEASE_DIR/deploy/station_provision.py"
+  [[ -f "$script" && ! -L "$script" ]] || die "station provision helper is missing"
+  "$PYTHON_BIN" -IB "$script" "$@"
+}
+
+if (($# < 1)); then
+  die "usage: vd-stationctl <start|stop|restart|status|provision|deprovision|fix-ownership|sync-icecast> ..."
+fi
+
+action="$1"
+shift
+
+station_deleting() {
+  local id="$1" db="${prefix}/var/lib/vanilla-dream-radio/platform.db"
+  [[ -f "$db" ]] || return 1
+  "$PYTHON_BIN" - "$db" "$id" <<'PY'
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=3)
+    row = conn.execute("SELECT deleting FROM stations WHERE id = ?", (sys.argv[2],)).fetchone()
+    raise SystemExit(0 if row and int(row[0] or 0) and int(row[0]) == 1 else 1)
+except Exception:
+    raise SystemExit(1)
+PY
+}
+
+auto_provision() {
+  local id="$1" env_path="$ETC_DIR/stations/$1/env"
+  if [[ ! -f "$env_path" ]]; then
+    provision_python ensure-from-platform \
+      --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
+      --env-file "$ETC_DIR/env"
+  fi
+}
+
+fix_ownership() {
+  local id="$1"
+  local -a extra=()
+  if [[ -n "$prefix" ]]; then extra+=(--no-create-user); fi
+  provision_python fix-ownership --id "$id" --station-root "$STATION_ROOT" "${extra[@]}"
+}
+
+station_mark_desired() {
+  local id="$1" desired="$2" db="$STATION_ROOT/$1/app.db"
+  [[ -f "$db" ]] || return 0
+  "$PYTHON_BIN" - "$db" "$desired" <<'PY'
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1], timeout=5)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    with conn:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('desired_state', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (sys.argv[2],),
+        )
+        conn.execute("DELETE FROM settings WHERE key IN ('_engine_suspect_since','_engine_recovery_blocked')")
+except Exception:
+    pass
+PY
+}
+
+case "$action" in
+  start|stop|restart|status)
+    # Platform runtime contract: vd-stationctl start|stop|restart <station_id>.
+    # Explicit per-unit form is kept for deploy/recovery:
+    #   vd-stationctl start|stop|restart|status station|engine <station_id>
+    if (($# == 1)); then
+      id="$1"
+      validate_id "$id"
+      require_root
+      if [[ "$action" == status ]]; then
+        exec "$SYSTEMCTL_BIN" is-active "vanilla-dream-radio-station@$id.service"
+      fi
+      if [[ "$action" == start || "$action" == restart ]]; then
+        auto_provision "$id"
+        fix_ownership "$id" >/dev/null
+        station_mark_desired "$id" playing
+        run_systemctl enable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+        run_systemctl "$action" "vanilla-dream-radio-station@$id.service"
+        run_systemctl enable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+        if [[ "$action" == start ]]; then
+          run_systemctl start "vanilla-dream-radio-liquidsoap@$id.service"
+        else
+          run_systemctl restart "vanilla-dream-radio-liquidsoap@$id.service"
+        fi
+        exit 0
+      fi
+      # stop: stop only the encoder/stream so management stays available;
+      # a station being deleted also stops its backend and removes only its
+      # own isolated runtime data/config/mount through the provisioning helper.
+      run_systemctl disable --now "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+      if station_deleting "$id"; then
+        run_systemctl stop "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+        run_systemctl disable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+        provision_python remove \
+          --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
+          --env-file "$ETC_DIR/env" >>/dev/null 2>&1 || true
+        exit 0
+      fi
+      station_mark_desired "$id" stopped
+      exit 0
+    fi
+    (($# == 2)) || die "usage: vd-stationctl $action <station|engine> <station_id>"
+    a="$1"; b="$2"
+    if [[ "$a" == station || "$a" == engine ]]; then
+      kind="$a"; id="$b"
+    elif [[ "$b" == station || "$b" == engine ]]; then
+      kind="$b"; id="$a"
+    else
+      die "invalid unit kind"
+    fi
+    validate_id "$id"
+    require_root
+    unit="$(unit_for "$kind" "$id")"
+    if [[ "$action" == status ]]; then
+      exec "$SYSTEMCTL_BIN" is-active "$unit"
+    fi
+    exec "$SYSTEMCTL_BIN" "$action" "$unit"
+    ;;
+  provision)
+    (($# == 4)) || die "usage: vd-stationctl provision <station_id> <slug> <port> <name>"
+    id="$1"; slug="$2"; port="$3"; name="$4"
+    validate_id "$id"; validate_slug "$slug"; validate_port "$port"; validate_name "$name"
+    require_root
+    provision_python ensure \
+      --id "$id" --slug "$slug" --port "$port" --name "$name" \
+      --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
+      --env-file "$ETC_DIR/env"
+    if [[ -n "$prefix" ]]; then
+      run_systemctl enable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+    else
+      run_systemctl enable "vanilla-dream-radio-station@$id.service" >/dev/null
+    fi
+    ;;
+  deprovision)
+    (($# == 1)) || die "usage: vd-stationctl deprovision <station_id>"
+    id="$1"
+    validate_id "$id"
+    require_root
+    run_systemctl stop "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+    run_systemctl stop "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+    run_systemctl disable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+    run_systemctl disable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+    provision_python remove \
+      --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
+      --env-file "$ETC_DIR/env" --no-systemctl
+    ;;
+  fix-ownership)
+    (($# == 1)) || die "usage: vd-stationctl fix-ownership <station_id>"
+    id="$1"
+    validate_id "$id"
+    require_root
+    fix_ownership "$id"
+    ;;
+  sync-icecast)
+    (($# == 0)) || die "usage: vd-stationctl sync-icecast"
+    require_root
+    script="$RELEASE_DIR/deploy/icecast_config.py"
+    template="$RELEASE_DIR/deploy/icecast.xml.template"
+    [[ -f "$script" && ! -L "$script" && -f "$template" && ! -L "$template" ]] \
+      || die "Icecast configuration helper is missing"
+    "$PYTHON_BIN" -IB "$script" render \
+      --template "$template" --env-file "$ETC_DIR/env" \
+      --stations-dir "$ETC_DIR/stations" --etc-dir "$ETC_DIR" \
+      --output "$ETC_DIR/icecast.xml"
+    if [[ -x "$SYSTEMCTL_BIN" ]] && "$SYSTEMCTL_BIN" is-active --quiet vanilla-dream-radio-icecast.service; then
+      "$SYSTEMCTL_BIN" kill -s HUP vanilla-dream-radio-icecast.service
+    fi
+    ;;
+  *)
+    die "action not allowed"
+    ;;
+esac

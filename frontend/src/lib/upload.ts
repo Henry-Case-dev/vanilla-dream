@@ -3,6 +3,7 @@ import {
   getCsrfToken,
   handleUnauthorized,
   normalizeUploadResponse,
+  stationAdminPath,
 } from './api';
 import type { UploadResponse } from './types';
 
@@ -13,6 +14,7 @@ export interface UploadHandle {
 
 interface UploadOptions {
   batchId?: string | null;
+  stationSlug?: string | null;
   onProgress?: (percent: number) => void;
 }
 
@@ -28,7 +30,7 @@ export function uploadTrack(file: File, options: UploadOptions = {}): UploadHand
     form.append('file', file, file.name);
     if (options.batchId) form.append('batch_id', options.batchId);
 
-    xhr.open('POST', '/api/admin/tracks/upload', true);
+    xhr.open('POST', stationAdminPath('/tracks/upload', options.stationSlug ?? null), true);
     xhr.withCredentials = true;
     const token = getCsrfToken();
     if (token) xhr.setRequestHeader('X-CSRF-Token', token);

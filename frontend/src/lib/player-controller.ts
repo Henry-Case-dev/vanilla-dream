@@ -51,6 +51,8 @@ export interface PlaybackAdapter {
 }
 
 export interface StationSignal {
+  /** Идентификатор контекста станции (режим+slug); смена закрывает старый поток. */
+  stationKey?: string;
   desired: 'playing' | 'stopped';
   status: string;
   streamUrl: string;
@@ -120,6 +122,7 @@ export class PlaybackController {
   private intentionalUntil = 0;
   private started = false;
   private lastStation: StationSignal | null = null;
+  private lastStationKey = '';
 
   constructor(options: PlaybackControllerOptions) {
     this.adapter = options.adapter;
@@ -281,12 +284,81 @@ export class PlaybackController {
     this.emit({ intent: 'idle', state: 'idle', error: null, attempts: 0, confirmedUrl: undefined });
   }
 
+  /**
+   * Немедленно отвязать текущую станцию при смене URL/контекста, не сбрасывая
+   * намерение слушателя. Старый поток закрывается, новый подключится после
+   * получения данных выбранной станции.
+   */
+  switchAway(): void {
+    this.attemptId += 1;
+    this.clearRetry();
+    this.clearSlow();
+    this.clearWatchdog();
+    this.retryIndex = 0;
+    this.currentUrl = '';
+    this.activeSourceUrl = '';
+    this.acceptSourceEvents = false;
+    this.lastStation = null;
+    this.intentional();
+    if (this.snapshot.intent === 'idle') {
+      this.adapter.pause();
+      this.adapter.reset();
+      return;
+    }
+    if (this.snapshot.state === 'blocked') {
+      this.adapter.pause();
+      this.adapter.reset();
+      return;
+    }
+    this.adapter.pause();
+    this.adapter.reset();
+    this.emit({ state: 'connecting', error: null, attempts: 0, confirmedUrl: undefined });
+  }
+
+  private switchStation(next: StationSignal): void {
+    this.attemptId += 1;
+    this.clearRetry();
+    this.clearSlow();
+    this.clearWatchdog();
+    this.retryIndex = 0;
+    this.currentUrl = '';
+    this.activeSourceUrl = '';
+    this.acceptSourceEvents = false;
+    this.intentional();
+    if (next.desired !== 'playing') {
+      this.adapter.pause();
+      this.adapter.reset();
+      this.emit({ state: 'station_off', error: null, attempts: 0, confirmedUrl: undefined });
+      this.scheduleSlowCheck();
+      return;
+    }
+    if (!next.streamUrl) {
+      this.adapter.pause();
+      this.adapter.reset();
+      this.emit({ state: 'unavailable', error: null, attempts: 0, confirmedUrl: undefined });
+      return;
+    }
+    this.adapter.pause();
+    this.adapter.reset();
+    this.emit({ state: 'connecting', error: null, attempts: 0, confirmedUrl: undefined });
+    this.connect(false);
+  }
+
   /** Новое состояние станции; не трогает трек/очередь/SSE. */
   setStation(next: StationSignal): void {
     const previous = this.lastStation;
+    const previousKey = previous?.stationKey ?? this.lastStationKey;
+    const nextKey = next.stationKey ?? '';
+    const keyed = next.stationKey !== undefined || previous?.stationKey !== undefined;
+    const stationChanged = keyed && nextKey !== previousKey;
+    this.lastStationKey = nextKey;
     this.lastStation = next;
     const intent = this.snapshot.intent;
     if (intent === 'idle' || this.snapshot.state === 'blocked') return;
+    if (stationChanged) {
+      this.switchStation(next);
+      return;
+    }
     if (next.desired === 'stopped') {
       this.attemptId += 1;
       this.clearRetry();
@@ -304,6 +376,11 @@ export class PlaybackController {
     }
     if (!next.streamUrl) {
       this.emit({ state: 'unavailable', error: null });
+      return;
+    }
+    if (previous !== null && !previous.streamUrl && next.streamUrl && next.desired === 'playing') {
+      this.clearSlow();
+      this.accelerate();
       return;
     }
     const cameOnAir =

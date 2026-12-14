@@ -1,5 +1,5 @@
 [Unit]
-Description=Vanilla Dream Radio API (FastAPI/Uvicorn)
+Description=Vanilla Dream Radio platform gateway API (FastAPI/Uvicorn)
 Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
 After=network-online.target vanilla-dream-radio-icecast.service
 Wants=network-online.target vanilla-dream-radio-icecast.service
@@ -12,26 +12,30 @@ WorkingDirectory=/opt/vanilla-dream-radio/current/backend
 EnvironmentFile=/etc/vanilla-dream-radio/env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-# New SQLite files (database, WAL, SHM) and other API-created files are private
-# to the service user; the settings table contains the ANU API key.
+# Platform DB and backups contain secrets (ANU key, account hashes, source
+# credentials). Keep newly created files private to the platform service.
 UMask=0077
-ExecStart=/opt/vanilla-dream-radio/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 2
+ExecStart=/opt/vanilla-dream-radio/venv/bin/uvicorn app.platform_main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 2
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
 Slice=vanilla-dream-radio.slice
 
-# sudo is used for the exact allow-listed systemctl calls, so no
-# NoNewPrivileges here; everything else is sandboxed.
+# The narrow root helper /usr/local/sbin/vd-stationctl is invoked through sudo
+# for station lifecycle, so setuid cannot be blocked with NoNewPrivileges here.
+# Everything else is sandboxed read-only.
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
 # The release tree and the frontend build are read-only for the service: the
-# backend only writes state, logs, music/covers, runtime files and the two
-# .liq files in /etc. Never re-open /opt/vanilla-dream-radio for writing here,
-# even if its on-disk mode is corrected, so ProtectSystem=strict stays a second
-# barrier against a regressed permission.
-ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /srv/vanilla-dream-radio /run/vanilla-dream-radio /etc/vanilla-dream-radio/encoder.liq /etc/vanilla-dream-radio/station.liq
+# gateway only writes the platform registry, backups, logs and runtime files.
+# Never re-open /opt/vanilla-dream-radio for writing here.
+ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /var/backups/vanilla-dream-radio /run/vanilla-dream-radio /srv/vanilla-dream-radio/stations
 
 [Install]
 WantedBy=multi-user.target

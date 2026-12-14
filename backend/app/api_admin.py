@@ -18,7 +18,13 @@ from starlette.background import BackgroundTask
 
 from . import api_exports, db, dns_status, exports, media, playlists, queue_engine, randomness, scheduler, uploads
 from .auth import get_conn, require_csrf, require_session
-from .config import SUPPORTED_BITRATES, SYSTEM_PLAYLIST_ID, Settings
+from .config import (
+    SUPPORTED_BITRATES,
+    SYSTEM_PLAYLIST_ID,
+    Settings,
+    public_api_prefix,
+    public_stream_prefix,
+)
 from .models import (
     REPEAT_MODES,
     ROTATION_MODES,
@@ -2784,7 +2790,9 @@ def admin_history(
 def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     settings = _settings(request)
     base = request_public_base(request, conn, settings)
-    stream = f"{base}/radio.mp3"
+    stream_prefix = public_stream_prefix(settings)
+    api_prefix = public_api_prefix(settings)
+    stream = f"{base}{stream_prefix}/radio.mp3"
     items = [
         {
             "key": "mp3",
@@ -2799,7 +2807,7 @@ def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
             {
                 "key": "http_mp3",
                 "label": "HTTP-поток",
-                "url": f"{settings.public_http_base_url}/radio.mp3",
+                "url": f"{settings.public_http_base_url}{stream_prefix}/radio.mp3",
                 "description": "Дополнительная HTTP-ссылка на тот же аудиопоток",
             }
         )
@@ -2808,25 +2816,25 @@ def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
             {
                 "key": "player",
                 "label": "Публичный плеер",
-                "url": f"{base}/",
+                "url": f"{base}{stream_prefix}/",
                 "description": "Страница прослушивания в браузере",
             },
             {
                 "key": "m3u",
                 "label": "Плейлист M3U",
-                "url": f"{base}/radio.m3u",
+                "url": f"{base}{stream_prefix}/radio.m3u",
                 "description": "Файл плейлиста для VLC и других плееров",
             },
             {
                 "key": "pls",
                 "label": "Плейлист PLS",
-                "url": f"{base}/radio.pls",
+                "url": f"{base}{stream_prefix}/radio.pls",
                 "description": "Файл плейлиста PLS для совместимых плееров",
             },
             {
                 "key": "metadata",
                 "label": "Метаданные эфира",
-                "url": f"{base}/api/public/now-playing",
+                "url": f"{base}{api_prefix}/now-playing",
                 "description": "Текущий трек, источник и статистика станции в JSON",
             },
         ]
@@ -2843,11 +2851,11 @@ def links(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
                 "label": entry["label"],
                 "primary": entry["primary"],
                 "urls": {
-                    "stream": f"{origin_base}/radio.mp3",
-                    "m3u": f"{origin_base}/radio.m3u",
-                    "pls": f"{origin_base}/radio.pls",
-                    "player": f"{origin_base}/",
-                    "metadata": f"{origin_base}/api/public/now-playing",
+                    "stream": f"{origin_base}{stream_prefix}/radio.mp3",
+                    "m3u": f"{origin_base}{stream_prefix}/radio.m3u",
+                    "pls": f"{origin_base}{stream_prefix}/radio.pls",
+                    "player": f"{origin_base}{stream_prefix}/",
+                    "metadata": f"{origin_base}{api_prefix}/now-playing",
                 },
             }
         )

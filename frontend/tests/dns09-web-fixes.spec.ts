@@ -95,7 +95,7 @@ test('an already listening visitor can stop after an external station shutdown',
     }
 
     await fab.click();
-    await expect(title).toHaveText('Прослушивание недоступно');
+    await expect(title).toHaveText('Не в эфире');
     await expect(fab).toBeDisabled();
     await expect(footer).toBeDisabled();
     expect(
@@ -171,7 +171,7 @@ test('an open admin overview drops a stale runtime stop after the station resume
   const errors = collectErrors(page);
   const runtimeStates: string[] = [];
   page.on('response', async (response) => {
-    if (!response.url().endsWith('/api/admin/station/status') || !response.ok()) return;
+    if (!response.url().endsWith('/api/admin/stations/vanilla-dream/station/status') || !response.ok()) return;
     try {
       const body = (await response.json()) as { state?: string };
       if (body.state) runtimeStates.push(body.state);
@@ -257,7 +257,7 @@ test('stale or failed autorenew checks are not presented as a current fact', asy
   const staleAt = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
   let mode: 'stale' | 'fresh' | 'error' = 'stale';
 
-  await page.route('**/api/admin/settings/origins', async (route) => {
+  await page.route('**/api/platform/domains', async (route) => {
     if (route.request().method() !== 'GET') {
       await route.continue();
       return;
@@ -288,7 +288,7 @@ test('stale or failed autorenew checks are not presented as a current fact', asy
     });
   });
 
-  await page.goto('/admin/settings');
+  await page.goto('/admin/platform');
   const card = page.locator('.domains-card');
   const registration = card.locator('.domains-section--registration');
   await card.locator('.domain-card__details > summary').press('Enter');
@@ -332,7 +332,7 @@ test('registration states separate an automatic renewal from a blocking problem'
   const checkedAt = new Date().toISOString();
   let registration: Record<string, unknown> = {};
 
-  await page.route('**/api/admin/settings/origins', async (route) => {
+  await page.route('**/api/platform/domains', async (route) => {
     if (route.request().method() !== 'GET') {
       await route.continue();
       return;
@@ -361,7 +361,7 @@ test('registration states separate an automatic renewal from a blocking problem'
     });
   });
 
-  await page.goto('/admin/settings');
+  await page.goto('/admin/platform');
   const card = page.locator('.domains-card');
   const section = card.locator('.domains-section--registration');
   const details = card.locator('.domain-card__details');

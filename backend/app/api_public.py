@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 from . import db, media, queue_engine, scheduler
 from .auth import get_conn
+from .config import public_stream_prefix
 from .models import (
     STATE_LABELS,
     playlist_auto_cover,
@@ -355,6 +356,7 @@ def build_now_playing(
     state_block = queue_engine.station_state(
         conn, settings, now, status=status, public=True
     )
+    stream_prefix = public_stream_prefix(settings)
     return {
         "data_generation": generation,
         "queue_revision": queue_engine.queue_revision(conn),
@@ -369,9 +371,9 @@ def build_now_playing(
             "effective_source": state_block.get("effective_source"),
             "state_revision": state_block.get("state_revision"),
             "desired": status.get("desired", db.get_setting(conn, "desired_state")),
-            "stream_url": f"{base}/radio.mp3",
-            "m3u_url": f"{base}/radio.m3u",
-            "pls_url": f"{base}/radio.pls",
+            "stream_url": f"{base}{stream_prefix}/radio.mp3",
+            "m3u_url": f"{base}{stream_prefix}/radio.m3u",
+            "pls_url": f"{base}{stream_prefix}/radio.pls",
             "base_url": base,
             "public_origins": public_origins,
             "bitrate": bitrate,
@@ -603,21 +605,95 @@ def _stream_links(request: Request, conn: sqlite3.Connection, settings) -> tuple
 
 @router.get("/radio.m3u")
 def m3u(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    base, name = _stream_links(request, conn, request.app.state.settings)
-    body = f"#EXTM3U\n#EXTINF:-1,{name}\n{base}/radio.mp3\n"
+    settings = request.app.state.settings
+    base, name = _stream_links(request, conn, settings)
+    prefix = public_stream_prefix(settings)
+    body = f"#EXTM3U\n#EXTINF:-1,{name}\n{base}{prefix}/radio.mp3\n"
     return PlainTextResponse(body, media_type="audio/x-mpegurl")
 
 
 @router.get("/radio.pls")
 def pls(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    base, name = _stream_links(request, conn, request.app.state.settings)
+    settings = request.app.state.settings
+    base, name = _stream_links(request, conn, settings)
+    prefix = public_stream_prefix(settings)
     body = (
         "[playlist]\n"
         "NumberOfEntries=1\n"
-        f"File1={base}/radio.mp3\n"
+        f"File1={base}{prefix}/radio.mp3\n"
         f"Title1={name}\n"
         "Length1=-1\n"
         "Version=2\n"
     )
     return PlainTextResponse(body, media_type="audio/x-scpls")
+
+
+# Station-scoped public aliases. The gateway normally strips
+# /api/public/stations/<slug> before proxying to the internal old routes, but
+# the station runtime can also answer its canonical prefix directly in tests
+# and isolated deployments. The old internal routes above remain unchanged.
+def _require_station_slug(request: Request, slug: str) -> None:
+    configured = str(getattr(request.app.state.settings, "station_slug", "") or "")
+    if not configured or slug != configured:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+
+
+@router.get("/api/public/stations/{slug}/now-playing")
+def station_now_playing(
+    slug: str, request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    _require_station_slug(request, slug)
+    return now_playing(request, conn)
+
+
+@router.get("/api/public/stations/{slug}/history")
+def station_history(
+    slug: str,
+    request: Request,
+    limit: int = 20,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_slug(request, slug)
+    return history(request, limit, conn)
+
+
+@router.get("/api/public/stations/{slug}/events")
+async def station_events(slug: str, request: Request):
+    _require_station_slug(request, slug)
+    return await events(request)
+
+
+@router.get("/api/public/stations/{slug}/cover/{track_id}")
+def station_cover(
+    slug: str,
+    track_id: str,
+    request: Request,
+    source: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_slug(request, slug)
+    return public_cover(track_id, request, source, conn)
+
+
+@router.get("/api/public/stations/{slug}/playlist-cover/{playlist_id}")
+def station_playlist_cover(
+    slug: str,
+    playlist_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_slug(request, slug)
+    return playlist_cover(playlist_id, request, conn)
+
+
+@router.get("/{slug}/radio.m3u")
+def station_m3u(slug: str, request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    _require_station_slug(request, slug)
+    return m3u(request, conn)
+
+
+@router.get("/{slug}/radio.pls")
+def station_pls(slug: str, request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    _require_station_slug(request, slug)
+    return pls(request, conn)
 

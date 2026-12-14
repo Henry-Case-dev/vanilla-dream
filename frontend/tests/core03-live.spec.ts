@@ -11,7 +11,7 @@ test.beforeEach(async ({ context, request }) => {
 test('stale HTTP now-playing never overwrites a newer SSE revision', async ({ page }) => {
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   await page.request.get(`${BASE}/api/mock/station?desired=playing`);
-  const fresh = (await (await page.request.get(`${BASE}/api/public/now-playing`)).json()) as Record<
+  const fresh = (await (await page.request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)).json()) as Record<
     string,
     unknown
   >;
@@ -22,7 +22,7 @@ test('stale HTTP now-playing never overwrites a newer SSE revision', async ({ pa
   old.station.state_revision = 1;
   old.track = { ...(old.track ?? {}), id: 'old', title: 'СТАРЫЙ HTTP', artist: 'Old' };
 
-  await page.route('**/api/public/now-playing', (route) =>
+  await page.route('**/api/public/stations/vanilla-dream/now-playing', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(old) }),
   );
   await page.goto('/admin');
@@ -34,7 +34,7 @@ test('stale HTTP now-playing never overwrites a newer SSE revision', async ({ pa
 });
 
 test('SSE down keeps polling as a fallback', async ({ page }) => {
-  await page.route('**/api/public/events', (route) => route.abort());
+  await page.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
   await page.goto('/');
   await expect(page.locator('.public-hero__title')).toBeVisible();
   await expect(page.locator('.public__footer')).toContainText('Vanilla Dream Radio');
@@ -84,7 +84,7 @@ test('queue revision refetches the nearest queue on a real track start', async (
   await expect(page.locator('.queue-row--current')).toContainText('Тихий сигнал', {
     timeout: 8000,
   });
-  const snapshot = (await (await page.request.get(`${BASE}/api/admin/queue`)).json()) as {
+  const snapshot = (await (await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/queue`)).json()) as {
     state_revision: number;
   };
   expect(snapshot.state_revision).toBeGreaterThan(0);
@@ -93,8 +93,8 @@ test('queue revision refetches the nearest queue on a real track start', async (
 test('settings change in another tab does not steal focus or typing', async ({ page, context }) => {
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   const other = await context.newPage();
-  await page.goto('/admin/playlists/p1');
-  await other.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await other.goto('/admin/stations/vanilla-dream/playlists/p1');
   await page.locator('.playlist-head__cover-button').click();
   const dialog = page.getByRole('dialog', { name: 'Изменить плейлист' });
   const name = dialog.getByLabel('Название');

@@ -12,6 +12,7 @@ They are never used as a seed for a pseudo-random generator.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -157,9 +158,38 @@ def _digest(value: str) -> bytes:
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
+def _platform_mode(settings) -> bool:
+    return bool(getattr(settings, "platform_mode", False))
+
+
+def _platform_qrng_config(settings) -> tuple[str, str]:
+    """Return ``(endpoint, service_token)`` for the shared platform QRNG."""
+
+    if settings is None or not _platform_mode(settings):
+        return "", ""
+    url = str(getattr(settings, "platform_qrng_url", "") or "").strip()
+    if not url:
+        base = str(getattr(settings, "platform_base_url", "") or "").strip().rstrip("/")
+        if base:
+            url = f"{base}/api/internal/platform/qrng"
+    token = str(getattr(settings, "platform_internal_token", "") or "")
+    if not url or not token:
+        return "", ""
+    return url, token
+
+
+def _anu_provider_url(settings, key: str = "") -> str:
+    if not key:
+        return ""
+    if _platform_mode(settings):
+        url, _token = _platform_qrng_config(settings)
+        return url
+    return str(getattr(settings, "anu_api_url", "") or "")
+
+
 def _anu_config(settings) -> tuple[str, str]:
     key = str(getattr(settings, "anu_api_key", "") or "")
-    url = str(getattr(settings, "anu_api_url", "") or "")
+    url = _anu_provider_url(settings, key)
     return (key, url) if key and url else ("", "")
 
 
@@ -383,6 +413,18 @@ def _reserve_anu_request(settings, key: str | None = None) -> bool:
 
 
 def _quota_snapshot(settings) -> dict:
+    if _platform_mode(settings):
+        # Quota is enforced atomically by the platform shared QRNG service;
+        # the station must not keep or report a separate standalone counter.
+        return {
+            "provider": SOURCE_ANU,
+            "scope": "platform",
+            "limit": None,
+            "used": None,
+            "remaining": None,
+            "month": _month_key(),
+            "persisted": False,
+        }
     limit = _quota_limit(settings)
     payload = _read_quota(settings)
     bucket = _current_quota_bucket(settings)
@@ -590,6 +632,168 @@ def _fetch_anu(key: str, url: str, length: int) -> bytes:
             raise RandomSourceError("invalid ANU data value", "invalid_response")
         result.append(value)
     return bytes(result)
+
+
+def _parse_platform_qrng_payload(payload, length: int) -> bytes:
+    """Validate a shared-QRNG response without trusting its declared length."""
+
+    if not isinstance(payload, dict):
+        raise RandomSourceError("invalid platform QRNG response", "invalid_response")
+    # Accept either byte list forms (ANU-like) or hex forms (LfDR-like). The
+    # gateway service uses the same raw bytes contract; accepting both keeps the
+    # station compatible with a direct ANU-shaped or hex-shaped shared service.
+    raw = payload.get("data")
+    if isinstance(raw, list):
+        if len(raw) != length:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        result = bytearray()
+        for value in raw:
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+                raise RandomSourceError("invalid platform QRNG data value", "invalid_response")
+            result.append(value)
+        return bytes(result)
+    b64_value = None
+    for field in ("base64", "bytes_b64", "data_b64"):
+        if isinstance(payload.get(field), str):
+            b64_value = payload.get(field)
+            break
+    if b64_value is not None:
+        try:
+            result = base64.b64decode(b64_value, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise RandomSourceError("invalid platform QRNG base64", "invalid_response") from exc
+        if len(result) != length:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        return result
+    raw_bytes = payload.get("bytes")
+    if isinstance(raw_bytes, str):
+        # Could be hex or base64 depending on the JSON encoder.
+        if len(raw_bytes) == length * 2:
+            try:
+                result = bytes.fromhex(raw_bytes)
+                if len(result) == length:
+                    return result
+            except ValueError:
+                pass
+        try:
+            result = base64.b64decode(raw_bytes, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise RandomSourceError("invalid platform QRNG bytes", "invalid_response") from exc
+        if len(result) != length:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        return result
+    if isinstance(raw_bytes, list):
+        if len(raw_bytes) != length:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        result = bytearray()
+        for value in raw_bytes:
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+                raise RandomSourceError("invalid platform QRNG data value", "invalid_response")
+            result.append(value)
+        return bytes(result)
+    hex_value = None
+    if isinstance(payload.get("data"), str):
+        hex_value = payload.get("data")
+    elif isinstance(payload.get("qrn"), str):
+        hex_value = payload.get("qrn")
+    elif isinstance(payload.get("hex"), str):
+        hex_value = payload.get("hex")
+    if hex_value is not None:
+        if len(hex_value) != length * 2:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        try:
+            result = bytes.fromhex(hex_value)
+        except ValueError as exc:
+            raise RandomSourceError("invalid platform QRNG hex", "invalid_response") from exc
+        if len(result) != length:
+            raise RandomSourceError("invalid platform QRNG data length", "invalid_response")
+        return result
+    raise RandomSourceError("invalid platform QRNG response", "invalid_response")
+
+
+def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
+    """Request raw ANU bytes from the gateway's shared quota service."""
+
+    if not (1 <= length <= MAX_PROVIDER_BYTES):
+        raise RandomSourceError("invalid ANU request length", "invalid_request")
+    url, token = _platform_qrng_config(settings)
+    if not url or not token:
+        raise RandomSourceError("platform QRNG is not configured", "not_configured")
+    station_id = str(getattr(settings, "station_id", "") or "")
+    # A status-only effective payload marks ANU as available without exposing
+    # the secret; the gateway resolves the real key by station identity.
+    shared_key = key.startswith("__platform__:")
+    key_value = "" if shared_key else key
+    key_id = _quota_bucket(key_value) if key_value else ""
+    payload = {
+        "source": SOURCE_ANU,
+        "length": length,
+        "key": key_value,
+        "api_key": key_value,
+        "key_digest": key_id,
+        "station_id": station_id,
+    }
+    headers = {
+        "X-VD-Platform-Token": token,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if station_id:
+        headers["X-VD-Station-Id"] = station_id
+    slug = str(getattr(settings, "station_slug", "") or "")
+    if slug:
+        headers["X-VD-Station-Slug"] = slug
+    candidate_urls = [url]
+    parsed_path = urlparse(url).path.rstrip("/")
+    if parsed_path.endswith("/api/internal/platform/qrng") or parsed_path.endswith(
+        "/internal/platform/qrng"
+    ):
+        candidate_urls.append(url.rstrip("/") + "/bytes")
+    body = None
+    last_error: RandomSourceError | None = None
+    for index, candidate in enumerate(candidate_urls):
+        request = Request(
+            candidate,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        try:
+            with _urlopen(request, DEFAULT_TIMEOUT) as response:
+                status = _status_code(response)
+                if status is not None and status != 200:
+                    if status in (404, 405) and index + 1 < len(candidate_urls):
+                        last_error = RandomSourceError(
+                            f"platform QRNG HTTP {status}", "http_error"
+                        )
+                        continue
+                    category = "auth" if status in (401, 403) else (
+                        "rate_limited" if status == 429 else "http_error"
+                    )
+                    raise RandomSourceError(f"platform QRNG HTTP {status}", category)
+                body = _read_limited(response)
+            break
+        except HTTPError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            if code in (404, 405) and index + 1 < len(candidate_urls):
+                last_error = _classify_http_error(exc)
+                continue
+            raise _classify_http_error(exc) from exc
+        except RandomSourceError:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - external source must fail over
+            raise _classify_exception(exc) from exc
+    if body is None:
+        raise last_error or RandomSourceError("platform QRNG request failed", "network")
+    try:
+        parsed = json.loads(body)
+    except (TypeError, ValueError) as exc:
+        # A binary shared endpoint may return raw bytes of exactly the
+        # requested length; accept it without inventing padding or reuse.
+        if len(body) == length:
+            return body
+        raise RandomSourceError("invalid platform QRNG JSON", "invalid_response") from exc
+    return _parse_platform_qrng_payload(parsed, length)
 
 
 def _fetch_lfdr(url: str, length: int) -> bytes:
@@ -841,13 +1045,17 @@ def _refill_source(
             ):
                 category = "stale"
                 break
-        if source == SOURCE_ANU and not _reserve_anu_request(settings, key):
+        platform_request = source == SOURCE_ANU and _platform_mode(settings)
+        if source == SOURCE_ANU and not platform_request and not _reserve_anu_request(settings, key):
             category = "quota"
             _record_source_error(source, category, generation=generation)
             break
         try:
             if source == SOURCE_ANU:
-                data = _fetch_anu(key, url, block)
+                if platform_request:
+                    data = _fetch_platform_anu(settings, key, block)
+                else:
+                    data = _fetch_anu(key, url, block)
             else:
                 data = _fetch_lfdr(url, block)
         except RandomSourceError as exc:
@@ -1204,7 +1412,11 @@ def _configured(settings, source: str) -> bool:
 def _source_state(buf: _SourceBuffer, configured: bool, quota: dict | None) -> str:
     if not configured:
         return "not_configured"
-    if quota is not None and quota.get("remaining", 1) <= 0:
+    if (
+        quota is not None
+        and quota.get("remaining") is not None
+        and quota.get("remaining") <= 0
+    ):
         return "quota_exhausted"
     if buf.last_error and (
         not buf.last_success_at or (buf.last_error_at or "") >= buf.last_success_at
@@ -1382,7 +1594,7 @@ def activate_anu_key(settings, key: str) -> None:
     """Install the configured ANU key through the only authorised path."""
 
     key = str(key or "")
-    url = str(getattr(settings, "anu_api_url", "") or "")
+    url = _anu_provider_url(settings, key)
     digest = _digest(key) if key else b""
     with _LOCK:
         buf = _BUFFERS[SOURCE_ANU]

@@ -8,6 +8,7 @@ import logging
 import time
 import urllib.request
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from .config import Settings
 
@@ -64,7 +65,9 @@ class IcecastClient:
             result = self._empty(False, "stats_unavailable")
             self._cached, self._cached_at = result, now
             return result
-        result = self._parse(data)
+        result = self._parse(
+            data, getattr(self.settings, "icecast_mount", MOUNT) or MOUNT
+        )
         self._cached, self._cached_at = result, now
         return result
 
@@ -73,7 +76,7 @@ class IcecastClient:
         self._cached_at = 0.0
 
     @staticmethod
-    def _parse(data: Any) -> dict:
+    def _parse(data: Any, mount: str = MOUNT) -> dict:
         sources: list[dict] = []
         if isinstance(data, dict):
             icestats = data.get("icestats") if "icestats" in data else data
@@ -84,7 +87,7 @@ class IcecastClient:
                 elif isinstance(source, dict):
                     sources = [source]
         if not sources:
-            result = {
+            return {
                 "available": True,
                 "mount_present": False,
                 "listeners": 0,
@@ -92,13 +95,25 @@ class IcecastClient:
                 "title": None,
                 "error": None,
             }
-            return result
-        chosen = sources[0]
+        wanted = mount if str(mount).startswith("/") else "/" + str(mount)
+        chosen = None
         for item in sources:
-            mount = str(item.get("listenurl") or item.get("mount") or "")
-            if mount.endswith(MOUNT):
+            raw = str(item.get("listenurl") or item.get("mount") or "")
+            path = urlsplit(raw).path if "://" in raw else raw
+            if path == wanted:
                 chosen = item
                 break
+        if chosen is None:
+            # Statistics are scoped strictly to this station's mount: never
+            # report another stream's listeners/bitrate as a fallback.
+            return {
+                "available": True,
+                "mount_present": False,
+                "listeners": 0,
+                "bitrate": None,
+                "title": None,
+                "error": None,
+            }
         return {
             "available": True,
             "mount_present": True,

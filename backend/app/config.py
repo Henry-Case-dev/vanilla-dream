@@ -30,6 +30,37 @@ SYSTEM_PLAYLIST_DESCRIPTION = "Все треки медиатеки. Обнов�
 UNIT_LIQUIDSOAP = "vanilla-dream-radio-liquidsoap.service"
 UNIT_ICECAST = "vanilla-dream-radio-icecast.service"
 UNIT_API = "vanilla-dream-radio-api.service"
+UNIT_LIQUIDSOAP_TEMPLATE = "vanilla-dream-radio-liquidsoap@{}.service"
+UNIT_STATION_TEMPLATE = "vanilla-dream-radio-station@{}.service"
+DEFAULT_ICECAST_MOUNT = "/radio.mp3"
+
+_STATION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_STATION_SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+_MOUNT_RE = re.compile(r"(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+")
+_UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]*")
+
+
+def normalize_icecast_mount(value: str | None) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return DEFAULT_ICECAST_MOUNT
+    if not _MOUNT_RE.fullmatch(raw) or ".." in raw.split("/"):
+        raise ValueError("Invalid VD_ICECAST_MOUNT")
+    return raw
+
+
+def public_stream_prefix(settings) -> str:
+    """Canonical ``/<slug>`` prefix; empty for legacy single-station tests."""
+
+    slug = str(getattr(settings, "station_slug", "") or "").strip()
+    return f"/{slug}" if slug else ""
+
+
+def public_api_prefix(settings) -> str:
+    """Canonical public API prefix (``/api/public`` for legacy installs)."""
+
+    slug = str(getattr(settings, "station_slug", "") or "").strip()
+    return f"/api/public/stations/{slug}" if slug else "/api/public"
 
 
 def _env(name: str, default: str | None = None) -> str | None:
@@ -85,7 +116,7 @@ class Settings:
     scheduler_enabled: bool = True
     unit_state_ttl: float = 3.0
     public_http_base_url: str = ""
-    engine_unit: str = UNIT_LIQUIDSOAP
+    engine_unit: str = ""
     station_sudo: bool = True
     engine_label: str = "Liquidsoap"
     playlist_cover_dir: Path | None = None
@@ -111,8 +142,54 @@ class Settings:
     dns_ipv4: str = ""
     dns_resolvers: tuple[str, ...] = ()
     dns_registration_file: Path | None = None
+    station_id: str = ""
+    station_slug: str = ""
+    station_dir: Path | None = None
+    platform_mode: bool = False
+    platform_internal_token: str = ""
+    icecast_mount: str = DEFAULT_ICECAST_MOUNT
+    platform_base_url: str = ""
+    platform_qrng_url: str = ""
+    api_unit: str = ""
 
     def __post_init__(self) -> None:
+        if self.station_id and not _STATION_ID_RE.fullmatch(self.station_id):
+            raise ValueError("Invalid VD_STATION_ID")
+        if self.station_slug and not _STATION_SLUG_RE.fullmatch(self.station_slug):
+            raise ValueError("Invalid VD_STATION_SLUG")
+        if not self.engine_unit:
+            unit = (
+                UNIT_LIQUIDSOAP_TEMPLATE.format(self.station_id)
+                if self.station_id
+                else UNIT_LIQUIDSOAP
+            )
+            object.__setattr__(self, "engine_unit", unit)
+        if not _UNIT_RE.fullmatch(self.engine_unit or ""):
+            raise ValueError("Invalid VD_ENGINE_UNIT")
+        if not self.api_unit:
+            unit = (
+                UNIT_STATION_TEMPLATE.format(self.station_id)
+                if self.station_id
+                else UNIT_API
+            )
+            object.__setattr__(self, "api_unit", unit)
+        if not _UNIT_RE.fullmatch(self.api_unit or ""):
+            raise ValueError("Invalid VD_API_UNIT")
+        object.__setattr__(
+            self, "icecast_mount", normalize_icecast_mount(self.icecast_mount)
+        )
+        base = str(self.platform_base_url or "").strip().rstrip("/")
+        if base:
+            parsed = re.match(r"^https?://[^\s/]+", base)
+            if not parsed:
+                raise ValueError("Invalid VD_PLATFORM_BASE_URL")
+        object.__setattr__(self, "platform_base_url", base)
+        qrng = str(self.platform_qrng_url or "").strip()
+        if not qrng and self.platform_mode and base:
+            qrng = f"{base}/api/internal/platform/qrng"
+        if qrng and not re.match(r"^https?://[^\s]+$", qrng):
+            raise ValueError("Invalid VD_PLATFORM_QRNG_URL")
+        object.__setattr__(self, "platform_qrng_url", qrng)
         seed = normalize_public_base(self.public_base_url, allow_local_http=not self.secure_cookies)
         if not seed:
             raise ValueError("VD_PUBLIC_BASE_URL requires an HTTPS hostname")
@@ -159,8 +236,58 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        engine_dir = Path(_env("VD_ENGINE_DIR", "/run/vanilla-dream-radio") or "/run/vanilla-dream-radio")
-        cover_dir = Path(_env("VD_COVER_DIR", "/srv/vanilla-dream-radio/covers") or "")
+        station_dir_raw = _env("VD_STATION_DIR")
+        station_dir = Path(station_dir_raw) if station_dir_raw else None
+        station_id = (
+            _env("VD_STATION_ID", "")
+            or _env("VD_PLATFORM_STATION_ID", "")
+            or ""
+        )
+        station_slug = _env("VD_STATION_SLUG", "") or ""
+        platform_token = _env("VD_PLATFORM_INTERNAL_TOKEN", "") or ""
+        mode_raw = os.environ.get("VD_PLATFORM_MODE")
+        if mode_raw is None or mode_raw == "":
+            # A provisioned station carries both its immutable station id and
+            # the shared gateway token; single-station installs have neither.
+            platform_mode = bool(station_id and platform_token)
+        else:
+            platform_mode = _env_bool("VD_PLATFORM_MODE", False)
+        root = station_dir if station_dir is not None else None
+
+        def _default_path(env_name: str, station_default: str, shared_default: str) -> Path:
+            fallback = str((root / station_default) if root is not None else shared_default)
+            return Path(_env(env_name, fallback) or fallback)
+
+        db_path = _default_path(
+            "VD_DB_PATH", "app.db", "/var/lib/vanilla-dream-radio/app.db"
+        )
+        music_dir = _default_path(
+            "VD_MUSIC_DIR", "music", "/srv/vanilla-dream-radio/music"
+        )
+        cover_dir = _default_path(
+            "VD_COVER_DIR", "covers", "/srv/vanilla-dream-radio/covers"
+        )
+        engine_dir = _default_path(
+            "VD_ENGINE_DIR", "runtime", "/run/vanilla-dream-radio"
+        )
+        log_dir = _default_path(
+            "VD_LOG_DIR", "logs", "/var/log/vanilla-dream-radio"
+        )
+        encoder_file = _default_path(
+            "VD_ENCODER_FILE", "etc/encoder.liq", "/etc/vanilla-dream-radio/encoder.liq"
+        )
+        station_file = _default_path(
+            "VD_STATION_FILE", "etc/station.liq", "/etc/vanilla-dream-radio/station.liq"
+        )
+        # Legacy default keeps old tests/clients on /radio.mp3; the platform
+        # gateway provisions the unique station mount (/s-<station_id>.mp3)
+        # through VD_ICECAST_MOUNT (VD_STATION_MOUNT accepted as alias).
+        icecast_mount = normalize_icecast_mount(
+            _env("VD_ICECAST_MOUNT") or _env("VD_STATION_MOUNT")
+        )
+        platform_base_url = _env("VD_PLATFORM_BASE_URL", "") or (
+            "http://127.0.0.1:8100" if platform_mode else ""
+        )
         try:
             dns_parents = json.loads(_env("VD_DNS_PARENT_SERVERS", "[]") or "[]")
             dns_providers = json.loads(_env("VD_DNS_PROVIDERS", "[]") or "[]")
@@ -169,8 +296,8 @@ class Settings:
         if not isinstance(dns_parents, list) or not isinstance(dns_providers, list):
             raise ValueError("DNS server configuration must be JSON arrays")
         return cls(
-            db_path=Path(_env("VD_DB_PATH", "/var/lib/vanilla-dream-radio/app.db") or ""),
-            music_dir=Path(_env("VD_MUSIC_DIR", "/srv/vanilla-dream-radio/music") or ""),
+            db_path=db_path,
+            music_dir=music_dir,
             cover_dir=cover_dir,
             playlist_cover_dir=Path(
                 _env("VD_PLAYLIST_COVER_DIR", str(cover_dir / "playlists")) or ""
@@ -185,8 +312,8 @@ class Settings:
             queue_link_dir=Path(
                 _env("VD_QUEUE_LINK_DIR", str(engine_dir / "queue")) or ""
             ),
-            encoder_file=Path(_env("VD_ENCODER_FILE", "/etc/vanilla-dream-radio/encoder.liq") or ""),
-            station_file=Path(_env("VD_STATION_FILE", "/etc/vanilla-dream-radio/station.liq") or ""),
+            encoder_file=encoder_file,
+            station_file=station_file,
             internal_token=_env("VD_INTERNAL_TOKEN", "") or "",
             public_base_url=_env("VD_PUBLIC_BASE_URL", DEFAULT_PUBLIC_ORIGINS),
             backend_url=(_env("VD_BACKEND_URL", "http://127.0.0.1:8100") or "").rstrip("/"),
@@ -196,22 +323,21 @@ class Settings:
             secure_cookies=_env_bool("VD_SECURE_COOKIES", False),
             scheduler_tick=_env_float("VD_SCHEDULER_TICK", 5.0),
             frontend_dist=Path(_env("VD_FRONTEND_DIST", "/opt/vanilla-dream-radio/frontend-dist") or ""),
-            log_dir=Path(_env("VD_LOG_DIR", "/var/log/vanilla-dream-radio") or ""),
+            log_dir=log_dir,
             min_free_bytes=_env_int("VD_MIN_FREE_BYTES", 3 * 1024 * 1024 * 1024),
             scheduler_enabled=_env_bool("VD_SCHEDULER_ENABLED", True),
             unit_state_ttl=_env_float("VD_UNIT_STATE_TTL", 3.0),
             public_http_base_url=(_env("VD_PUBLIC_HTTP_BASE_URL", "") or "").rstrip("/"),
-            engine_unit=_env("VD_ENGINE_UNIT", UNIT_LIQUIDSOAP) or UNIT_LIQUIDSOAP,
+            engine_unit=_env("VD_ENGINE_UNIT", "") or "",
+            api_unit=_env("VD_API_UNIT", "") or _env("VD_STATION_UNIT", "") or "",
             station_sudo=_env_bool("VD_STATION_SUDO", True),
             engine_label=_env("VD_ENGINE_LABEL", "Liquidsoap") or "Liquidsoap",
             engine_start_grace=_env_float("VD_ENGINE_START_GRACE", 10.0),
             pending_dir=Path(
-                _env("VD_PENDING_DIR", str(Path(_env("VD_MUSIC_DIR", "/srv/vanilla-dream-radio/music")) / ".pending"))
-                or ""
+                _env("VD_PENDING_DIR", str(music_dir / ".pending")) or ""
             ),
             export_dir=Path(
-                _env("VD_EXPORT_DIR", str(Path(_env("VD_DB_PATH", "/var/lib/vanilla-dream-radio/app.db")).parent / "exports"))
-                or ""
+                _env("VD_EXPORT_DIR", str(db_path.parent / "exports")) or ""
             ),
             upload_ttl_hours=_env_float("VD_UPLOAD_TTL_HOURS", 24.0),
             export_ttl_hours=_env_float("VD_EXPORT_TTL_HOURS", 6.0),
@@ -234,6 +360,14 @@ class Settings:
             dns_ipv4=_env("VD_DNS_IPV4", "") or "",
             dns_resolvers=tuple(filter(None, (_env("VD_DNS_RESOLVERS", "") or "").split(","))),
             dns_registration_file=Path(_env("VD_DNS_REGISTRATION_FILE", "/var/lib/vanilla-dream-dns/registration.json")),
+            station_id=station_id,
+            station_slug=station_slug,
+            station_dir=station_dir,
+            platform_mode=platform_mode,
+            platform_internal_token=platform_token,
+            icecast_mount=icecast_mount,
+            platform_base_url=platform_base_url,
+            platform_qrng_url=_env("VD_PLATFORM_QRNG_URL", "") or "",
         )
 
     def ensure_directories(self) -> None:

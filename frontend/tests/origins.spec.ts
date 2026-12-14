@@ -5,6 +5,13 @@ const primary = 'https://radio.example';
 const reserve = 'https://reserve.example';
 const extra = 'https://a-very-long-reserve-domain-for-a-small-screen.radio.example';
 const shots = process.env.VD_WEB_SHOTS;
+const ADMIN_PATH = '/admin/stations/vanilla-dream';
+const PUBLIC_SUFFIXES = ['/vanilla-dream/radio.mp3', '/vanilla-dream/radio.m3u', '/vanilla-dream/radio.pls'];
+const ADMIN_SUFFIXES = [
+  ...PUBLIC_SUFFIXES,
+  '/vanilla-dream/',
+  '/api/public/stations/vanilla-dream/now-playing',
+];
 const origins = [primary, reserve, extra].map((origin) => ({
   origin, id: new URL(origin).hostname, label: new URL(origin).hostname, primary: origin === primary,
 }));
@@ -15,12 +22,12 @@ test.beforeEach(async ({ context, request }) => {
 });
 
 async function station(page: Page) {
-  const snapshot = await (await page.request.get(`${local}/api/public/now-playing`)).json();
+  const snapshot = await (await page.request.get(`${local}/api/public/stations/vanilla-dream/now-playing`)).json();
   snapshot.station.public_origins = origins;
   snapshot.station.base_url = primary;
-  snapshot.station.stream_url = `${primary}/radio.mp3`;
-  snapshot.station.m3u_url = `${primary}/radio.m3u`;
-  snapshot.station.pls_url = `${primary}/radio.pls`;
+  snapshot.station.stream_url = `${primary}/vanilla-dream/radio.mp3`;
+  snapshot.station.m3u_url = `${primary}/vanilla-dream/radio.m3u`;
+  snapshot.station.pls_url = `${primary}/vanilla-dream/radio.pls`;
   return snapshot;
 }
 
@@ -35,11 +42,11 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     await page.setViewportSize({ width, height });
     const snapshot = await station(page);
-    await page.route('**/api/public/events', (route) => route.fulfill({
+    await page.route('**/api/public/stations/vanilla-dream/events', (route) => route.fulfill({
       contentType: 'text/event-stream', body: ': connected\n\n',
     }));
-    await page.route('**/api/public/now-playing', (route) => route.fulfill({ json: snapshot }));
-    for (const path of ['/', '/admin']) {
+    await page.route('**/api/public/stations/vanilla-dream/now-playing', (route) => route.fulfill({ json: snapshot }));
+    for (const path of ['/', ADMIN_PATH]) {
       await page.goto(path);
       const block = page.locator('.link-groups');
       await expect(block.locator('.link-group__role')).toHaveText('Основной адрес');
@@ -47,12 +54,9 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
       await expect(details.locator('.link-group').first()).toBeHidden();
       await details.locator('summary').press('Enter');
       await expect(details.locator('.link-group')).toHaveCount(2);
-      const paths = ['/radio.mp3', '/radio.m3u', '/radio.pls'];
+      const urls = path === ADMIN_PATH ? ADMIN_SUFFIXES : PUBLIC_SUFFIXES;
       for (const [index, base] of [primary, reserve, extra].entries()) {
         const group = block.locator('.link-group').nth(index);
-        const urls = [...paths];
-        if (path === '/admin' || index > 0) urls.push('/');
-        if (path === '/admin') urls.push('/api/public/now-playing');
         await expect(group.locator('.link-row')).toHaveCount(urls.length);
         for (const suffix of urls) {
           const row = group.locator('.link-row').filter({ has: page.getByText(base + suffix, { exact: true }) });
@@ -142,19 +146,19 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
         : ['Secondary A', 'Secondary B', 'Secondary C'].map(name => ({ name, status: 'unknown', servers: [] })),
       delegation: observed ? { status: 'synchronized', ns: ['ns1.example'], ds_present: false, checked_at: new Date().toISOString() } : null,
     });
-    await page.route('**/api/admin/settings/origins', async (route) => {
+    await page.route('**/api/platform/domains', async (route) => {
       await hold;
       const data = adminStatus(state === 'stale');
       if (state === 'stale') data.origins[0].status = 'stale';
       await route.fulfill({ json: state === 'error' ? {} : data });
     });
-    await page.route('**/api/admin/settings/origins/check', async (route) => {
+    await page.route('**/api/platform/domains/check', async (route) => {
       expect(route.request().method()).toBe('POST');
-      expect(route.request().url()).toBe(`${local}/api/admin/settings/origins/check`);
+      expect(route.request().url()).toBe(`${local}/api/platform/domains/check`);
       posts++;
       await route.fulfill({ json: adminStatus(true) });
     });
-    await page.goto('/admin/settings');
+    await page.goto('/admin/platform');
     const card = page.locator('.domains-card');
     await expect(card).toContainText('Загружаем адреса');
     if (shots) await card.screenshot({ path: `${shots}/loading-${width}.png` });
@@ -169,7 +173,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     state = 'ready';
     await update.click();
     await expect(card.locator('.domain-row')).toHaveCount(3);
-    const draft = page.getByLabel('Название станции');
+    const draft = page.getByLabel('Поиск: Часовой пояс расписания по умолчанию');
     await draft.fill('Черновик');
     await expect(card.locator('.domains-section--providers')).toContainText('не проверено');
     await expect(card).not.toContainText('0 из 3');
@@ -194,7 +198,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await expect(card).toContainText('Эфир: Поток не отвечает');
     await expect(card).toContainText('Сертификат: Действителен');
     await expect(card).toContainText('Сертификат: Истекает');
-    await expect(card).toContainText('HTTPS проверяется с сервера станции.');
+    await expect(card).toContainText('HTTPS проверяется с сервера платформы.');
     await card.locator('.dns-provider__details summary').first().press('Enter');
     await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
     await expect(card.getByText(/Новые адреса/)).toBeVisible();
@@ -237,7 +241,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
 }
 
 for (const [width, height] of [[1366, 768], [390, 844]]) {
-  test(`a reserve address becomes primary only after verification at ${width}`, async ({ page }) => {
+  test(`domains are config-only and a reserve becomes primary only from server config at ${width}`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -245,7 +249,6 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     type ReserveState = 'unknown' | 'error' | 'healthy';
     let reserveState: ReserveState = 'unknown';
     let primaryHost = 'radio.example';
-    let savedPrimary: string | null = null;
     const stamp = new Date().toISOString();
     const entry = (host: string, state: ReserveState) => {
       const primary = host === primaryHost;
@@ -271,40 +274,39 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     const payload = () => ({
       config_only: true,
       primary_id: primaryHost,
-      origins: [entry('radio.example', 'healthy'), entry('reserve.example', reserveState)],
+      origins: primaryHost === 'reserve.example'
+        ? [entry('reserve.example', 'healthy'), entry('radio.example', 'healthy')]
+        : [entry('radio.example', 'healthy'), entry('reserve.example', reserveState)],
       registration: { domain: 'radio.example', auto_renew: true, checked_at: stamp },
       hidden_primary: null,
       providers: [],
       delegation: null,
     });
-    await page.route('**/api/admin/settings/origins', async (route) => {
+    await page.route('**/api/platform/domains', async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue();
         return;
       }
       await route.fulfill({ json: payload() });
     });
-    await page.route('**/api/admin/settings', async (route) => {
-      if (route.request().method() !== 'PUT') {
-        await route.continue();
-        return;
-      }
-      const body = await route.request().postDataJSON() as { public_base_url?: string };
-      savedPrimary = body.public_base_url ?? null;
-      const response = await route.fetch();
-      primaryHost = 'reserve.example';
-      await route.fulfill({ response });
+    await page.route('**/api/platform/domains/check', async (route) => {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().url()).toBe(`${local}/api/platform/domains/check`);
+      await route.fulfill({ json: payload() });
     });
-    await page.goto('/admin/settings');
+    await page.goto('/admin/platform');
     const card = page.locator('.domains-card');
     const details = card.locator('.domain-card__details');
-    const promote = card.getByRole('button', { name: 'Сделать reserve.example основным адресом' });
+    const promote = card.getByRole('button', { name: /Сделать .* основным адресом/ });
     const refresh = page.getByRole('button', { name: 'Обновить', exact: true }).first();
     await expect(card.locator('.domain-row')).toHaveCount(2);
     await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
-    // Unknown/unchecked addresses offer no promotion action.
+    await expect(card.locator('.domain-row').first()).toContainText('radio.example');
+    // Addresses come from server configuration; the owner UI never promotes directly.
     await expect(promote).toHaveCount(0);
     await details.locator('summary').press('Enter');
+    await expect(details).toContainText('Новые адреса добавляются через конфигурацию сервера.');
+    await expect(details).toContainText('HTTPS: Не проверено');
 
     reserveState = 'error';
     await refresh.click();
@@ -313,28 +315,22 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     await expect(details).toContainText('Ответы HTTPS: API 200, страница 503');
     await expect(details.locator('p[data-tone="warning"]').filter({ hasText: 'Сертификат: Действителен' }))
       .toBeVisible();
+    await expect(card.locator('.domain-row').first()).toContainText('radio.example');
     if (shots) await card.screenshot({ path: `${shots}/primary-page-error-${width}.png` });
 
     reserveState = 'healthy';
     await refresh.click();
-    await expect(promote).toBeVisible();
-    await promote.click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('reserve.example станет основным');
-    await expect(dialog).toContainText('radio.example останется резервным');
-    await expect(dialog).toContainText('Эфир не изменится');
-    if (shots) await page.screenshot({ path: `${shots}/primary-confirm-${width}.png` });
-    await dialog.getByRole('button', { name: 'Отмена' }).click();
-    expect(savedPrimary).toBeNull();
-    await expect(promote).toBeVisible();
+    await expect(card.locator('.domain-row__status').nth(1)).toHaveText('Доступен');
+    await expect(promote).toHaveCount(0);
 
-    await promote.click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Сделать основным' }).click();
-    await expect.poll(() => savedPrimary).toBe('https://reserve.example');
-    await expect(page.getByText('Основной адрес: reserve.example')).toBeVisible();
+    // Only the server-reported primary changes after external verification/configuration.
+    primaryHost = 'reserve.example';
+    await card.getByRole('button', { name: 'Проверить' }).click();
     await expect(card.locator('.domain-row').first()).toContainText('reserve.example');
     await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
-    await expect(page).toHaveURL(/\/admin\/settings$/);
+    await expect(card.locator('.domain-row').nth(1)).toContainText('radio.example');
+    await expect(card.locator('.domain-row').nth(1)).toContainText('Резервный адрес');
+    await expect(page).toHaveURL(/\/admin\/platform$/);
     await checkWidth(page);
     expect(errors).toEqual([]);
   });
@@ -342,7 +338,7 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
 
 test('expanded link groups remain open when live metadata advances in public player and admin overview', async ({ page }) => {
   await page.request.get(`${local}/api/mock/origins`);
-  for (const path of ['/', '/admin']) {
+  for (const path of ['/', ADMIN_PATH]) {
     await page.request.get(`${local}/api/mock/primary?host=radio.example`);
     await page.goto(path);
     const title = page.locator(path === '/' ? '.public-hero__title' : '.np-hero__title');
@@ -355,7 +351,7 @@ test('expanded link groups remain open when live metadata advances in public pla
     await expect(details.locator('.link-group')).toHaveCount(1);
     await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
     await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
-    await expect(page.locator('.link-groups section a').first()).toHaveAttribute('href', `${reserve}/radio.mp3`);
+    await expect(page.locator('.link-groups section a').first()).toHaveAttribute('href', `${reserve}/vanilla-dream/radio.mp3`);
     await expect(details).toHaveAttribute('open', '');
     await page.request.get(`${local}/api/mock/advance`);
     await expect(title).toHaveText(path === '/' ? 'Тихий сигнал' : 'Полночь на кухне');
@@ -370,14 +366,14 @@ test('open primary follows a primary change; reloaded previous primary is select
   await page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.pathname === '/api/public/events') {
-      const data = await (await page.request.get(`${local}/api/public/now-playing`)).json();
+    if (url.pathname === '/api/public/stations/vanilla-dream/events') {
+      const data = await (await page.request.get(`${local}/api/public/stations/vanilla-dream/now-playing`)).json();
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(data)}\n\n` });
     }
     const response = await page.request.get(`${local}${url.pathname}${url.search}`);
     await route.fulfill({ response });
   });
-  for (const path of ['/', '/admin']) {
+  for (const path of ['/', ADMIN_PATH]) {
     await page.request.get(`${local}/api/mock/primary?host=radio.example`);
     await page.goto(`https://radio.example${path}`);
     await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
@@ -389,7 +385,7 @@ test('open primary follows a primary change; reloaded previous primary is select
     await expect(page.locator('.link-group__origin')).toHaveText('reserve.example', { timeout: 8000 });
     await expect(page.locator('.link-group__role')).toHaveText('Основной адрес');
     await expect(page.locator('.link-groups section a').first())
-      .toHaveAttribute('href', 'https://reserve.example/radio.mp3');
+      .toHaveAttribute('href', 'https://reserve.example/vanilla-dream/radio.mp3');
     await expect(details).toHaveAttribute('open', '');
     await expect(details.locator('.link-group__title')).toHaveText('radio.example');
     await page.reload();
@@ -411,18 +407,18 @@ for (const entry of [primary, reserve]) {
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       const cors = { 'access-control-allow-origin': entry };
-      if (url.pathname === '/radio.mp3') {
+      if (url.pathname === '/vanilla-dream/radio.mp3') {
         streams.push(url.origin);
         if (url.origin === primary) return;
         return route.fulfill({ contentType: 'audio/mpeg', body: audio, headers: cors });
       }
-      if (url.pathname === '/api/public/events') {
+      if (url.pathname === '/api/public/stations/vanilla-dream/events') {
         return route.fulfill({ contentType: 'text/event-stream', body: ': connected\n\n' });
       }
-      if (url.pathname === '/api/public/now-playing') {
+      if (url.pathname === '/api/public/stations/vanilla-dream/now-playing') {
         return route.fulfill({ headers: cors, json: { ...snapshot, track: { ...snapshot.track, title: url.hostname } } });
       }
-      if (url.pathname === '/api/public/history') {
+      if (url.pathname === '/api/public/stations/vanilla-dream/history') {
         return route.fulfill({ headers: cors, json: { items: [{ title: url.hostname }] } });
       }
       if (url.origin !== entry) unexpected.push(url.href);

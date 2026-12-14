@@ -1,10 +1,13 @@
 import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
 
 const BASE = 'http://127.0.0.1:4199';
-const SHOT_DIR = 'C:/Users/main/AppData/Local/Temp/opencode/media03-shots';
+const SHOT_DIR = process.env.VD_WEB_SHOTS ?? 'test-results/media03-shots';
 
 test.describe.configure({ mode: 'serial' });
+
+mkdirSync(SHOT_DIR, { recursive: true });
 
 test.beforeEach(async ({ context, request }) => {
   await request.get(`${BASE}/api/mock/reset`);
@@ -20,7 +23,7 @@ async function startUpload(
   page: Page,
   files: Array<{ name: string; mimeType: string; buffer: Buffer }>,
 ): Promise<Locator> {
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.getByRole('button', { name: 'Загрузить', exact: true }).click();
   const upload = page.getByRole('dialog', { name: 'Загрузка музыки' });
   await expect(upload).toBeVisible();
@@ -59,7 +62,7 @@ async function closeOverlays(page: Page): Promise<void> {
 
 async function trackByQuery(request: import('@playwright/test').APIRequestContext, q: string) {
   const response = await request.get(
-    `${BASE}/api/admin/tracks?q=${encodeURIComponent(q)}&limit=5`,
+    `${BASE}/api/admin/stations/vanilla-dream/tracks?q=${encodeURIComponent(q)}&limit=5`,
     { headers: { cookie: 'mock_session=1' } },
   );
   expect(response.ok()).toBeTruthy();
@@ -283,7 +286,7 @@ test('stale match keeps the old track, requires re-confirmation and refreshes li
   expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
 
   const queue = (await (
-    await request.get(`${BASE}/api/admin/queue`, { headers: { cookie: 'mock_session=1' } })
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/queue`, { headers: { cookie: 'mock_session=1' } })
   ).json()) as {
     current: { track: { id: string; duration: number | null } };
     items: Array<{ track: { id: string; duration: number | null } }>;
@@ -391,7 +394,7 @@ test('replace uses the explicitly chosen non-first candidate, follows it in the 
   expect((await trackByQuery(request, 'Тихий сигнал'))[0]?.duration).toBe(197);
   expect((await trackByQuery(request, 'Полночь на кухне'))[0]?.duration).toBe(201);
   const all = (await (
-    await request.get(`${BASE}/api/admin/tracks?limit=1`, {
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/tracks?limit=1`, {
       headers: { cookie: 'mock_session=1' },
     })
   ).json()) as { total: number };
@@ -414,10 +417,10 @@ test('mock rejects a replace target outside the candidate list and keeps the mat
 }) => {
   const upload = await startUpload(page, [audioFile('possible copy invalid.mp3', 'invalid-one')]);
   await expect(upload.getByText('Требуют решения: 1')).toBeVisible({ timeout: 20_000 });
-  const batchId = await page.evaluate(() => localStorage.getItem('vd.upload.batch'));
+  const batchId = await page.evaluate(() => localStorage.getItem('vd.upload.batch:vanilla-dream'));
   expect(batchId).toBeTruthy();
   const batch = (await (
-    await request.get(`${BASE}/api/admin/uploads/${batchId}`, {
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/uploads/${batchId}`, {
       headers: { cookie: 'mock_session=1' },
     })
   ).json()) as {
@@ -434,7 +437,7 @@ test('mock rejects a replace target outside the candidate list and keeps the mat
   expect(pending?.replace_candidates.map((entry) => entry.id)).toEqual(['t1']);
 
   const rejected = await request.post(
-    `${BASE}/api/admin/uploads/${pending?.id}/decide`,
+    `${BASE}/api/admin/stations/vanilla-dream/uploads/${pending?.id}/decide`,
     {
       headers: { cookie: 'mock_session=1' },
       data: { action: 'replace', track_id: 't999' },
@@ -446,7 +449,7 @@ test('mock rejects a replace target outside the candidate list and keeps the mat
   expect((await trackByQuery(request, 'Ночной трамвай'))[0]?.duration).toBe(180);
 
   const afterReject = (await (
-    await request.get(`${BASE}/api/admin/uploads/${batchId}`, {
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/uploads/${batchId}`, {
       headers: { cookie: 'mock_session=1' },
     })
   ).json()) as { batch: { items: Array<{ id: string; state: string; decision: string | null }> } };
@@ -455,7 +458,7 @@ test('mock rejects a replace target outside the candidate list and keeps the mat
   expect(stillPending?.decision).toBeNull();
 
   const accepted = await request.post(
-    `${BASE}/api/admin/uploads/${pending?.id}/decide`,
+    `${BASE}/api/admin/stations/vanilla-dream/uploads/${pending?.id}/decide`,
     {
       headers: { cookie: 'mock_session=1' },
       data: { action: 'replace', track_id: 't1' },

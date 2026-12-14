@@ -1,56 +1,121 @@
 # Architecture
 
-Companion documents: [README](../README.md) ·
+Companion documents: [README](../README.md) · [Platform](PLATFORM.md) ·
 [Development](DEVELOPMENT.md) · [Media library](MEDIA_LIBRARY.md) ·
 [Public interfaces](PUBLIC_INTERFACES.md) · [Runbook](RUNBOOK.md) ·
 [DNS](DNS.md).
 
-## Data flow
+## Platform and station topology
 
 ```
 Browser / VLC / Minecraft World Radio
-        │  HTTPS / HTTP (only entry point)
+        │  HTTPS / HTTP (Caddy is the only public entry point)
         ▼
-      Caddy ──────────────► /radio.mp3 ──► Icecast 127.0.0.1:8101
-        │                                   ▲  one encoded MP3 stream
-        ├──────────────► /api/* ──► FastAPI 127.0.0.1:8100
-        │                                   │  writes engine-queue.txt,
-        │                                   │  sends `vd_sync` over a UNIX socket
-        │                                   ▼
-        └──────────────► static frontend   Liquidsoap (unprivileged)
-                                            │  request.queue + on_track
-                                            └─ POST /api/internal/engine/track-start
+      Caddy (both configured HTTPS origins)
+        │
+        ├── /api/*, /<slug>/radio.{mp3,m3u,pls} ──► Platform gateway 127.0.0.1:8100
+        │                                             │  registry, accounts, ACL, CSRF,
+        │                                             │  slug routing, proxy, QRNG,
+        │                                             │  defaults/overrides, backups, lifecycle
+        │                                             │  (narrow root helper vd-stationctl)
+        │                                             ├──► Station A backend 127.0.0.1:8201+
+        │                                             ├──► Station B backend 127.0.0.1:8202+
+        │                                             └──► Station N backend ...
+        │                                                   │  each has own SQLite, music,
+        │                                                   │  covers, exports, runtime,
+        │                                                   │  Liquidsoap socket/unit
+        │                                                   ▼
+        │                                             Liquidsoap A/B/N (one per station)
+        │                                                   │  MP3 /s-st_<id>.mp3
+        │                                                   ▼
+        └── static SPA (/, /<slug>/, /admin/*)         Shared Icecast 127.0.0.1:8101
+                                                             │
+                                                             └──► listeners
 ```
 
-The backend never touches audio: it decides *what* should play and Liquidsoap
-decides *how* it is decoded and encoded. Every listener receives the same stream.
+The gateway (`app.platform_main:app`) is the control plane. It never runs inside
+a station runtime and owns the platform SQLite registry
+(`/var/lib/vanilla-dream-radio/platform.db`). Each station runs the existing
+single-station FastAPI application (`app.main:app`) as an isolated process with
+one worker, its own SQLite database, directories, Unix user, systemd template
+units and Liquidsoap instance. One codebase, one virtualenv/version and one
+React build serve all stations; nothing is copied per station.
+
+The backend owns programming: every station decides its own source, queue,
+shuffle/repeat, rotation, schedule and overrides in Python. Liquidsoap only
+decodes/encodes prepared requests and reports real track starts via `on_track`.
+There is no second shuffle/repeat inside Liquidsoap.
+
+Every station receives the same features and contracts — the migrated first
+station is an ordinary station with no `is_original` branch, privilege, ID
+hardcoding or automatic fallback target. The platform works with zero stations.
 
 ## Components
 
 | Component | Responsibility |
 | --- | --- |
-| `backend/app/queue_engine.py` | source resolution (override → schedule → rotation → default playlist → all library), actual/planned pass model, repeat modes, manual positions, generation and confirmation of the prepared window, playlist rotation (sequential / by-count / random) with persisted counters, pass remainder, engine queue file and per-position symlinks |
-| `backend/app/randomness.py` | one-shot ANU/LfDR buffers and the ANU → LfDR → local shuffle chain, quota/backoff, safe ANU status |
-| `backend/app/scheduler.py` | weekly rules in the station timezone, overnight windows, priorities, overrides with expiry |
-| `backend/app/station.py` | desired state vs unit state vs stream availability, duration snapshot of the running instance, allow-listed systemctl calls and bounded recovery |
-| `backend/app/media.py` | streaming upload, SHA-256 dedupe, Mutagen tags, cover extraction, concrete file-version holds, safe delete |
-| `backend/app/uploads.py` | two-phase import, duplicate decisions, replace and batch membership changes |
-| `backend/app/exports.py` | per-job archives, independent download leases, versioned snapshots, honest missing-item reporting |
-| `backend/app/liquidsoap.py` | engine queue file + `vd_sync` command, full/partial ACK parsing, skip, honest error reporting |
-| `backend/app/icecast.py` | listener/bitrate statistics, `stats_unavailable` when Icecast cannot answer |
-| `backend/app/api_public.py` | read-only now-playing/history/SSE/covers and M3U/PLS endpoints |
-| `backend/app/api_admin.py` | session-protected panel API for media, playlists, rotation, schedule, queue, station, settings, DNS and QRNG state |
-| `backend/app/api_internal.py` | localhost + token-protected engine callbacks and health/status |
-| `backend/app/auth.py` | single-admin scrypt password, server sessions, cookies, CSRF and login rate limiting |
-| `backend/app/public_origins.py` | configured HTTPS origin pool, Host validation and public-read CORS policy |
-| `backend/app/dns_status.py`, `dns_probes.py`, `dnshe.py`, `dnshe_renew.py` | DNS/HTTPS/certificate/provider observations and DNSHE renewal state |
-| `frontend/src/` | React/TypeScript public player and admin panel (built into static assets) |
-| `radio/liquidsoap.liq` | playback, MP3 encoding, track-start reporting, silence fallback |
+| `backend/app/platform/registry.py` | Station creation/slug rules/config inheritance/effective settings/deletion preview and recovery; immutable `st_<hex>` IDs, unique mutable slugs, `order_index` |
+| `backend/app/platform/accounts.py`, `security.py`, `crypto.py` | Accounts, scrypt passwords, sessions, CSRF, rate limits, invitations, password resets, ACL guards, encrypted ANU key storage |
+| `backend/app/platform/routes_public.py`, `proxy.py`, `urls.py` | Public catalog and station API/SSE/covers proxy, canonical origin-aware URL/JSON/SSE rewriting, stream proxy to exact mount, M3U/PLS |
+| `backend/app/platform/routes_admin.py` | Station list/create/config/logo/ANU/lifecycle/delete endpoints and authenticated catch-all proxy with ACL/CSRF/header stripping/stream revocation |
+| `backend/app/platform/routes_platform.py`, `routes_auth.py`, `routes_invitations.py` | Platform defaults/global ANU/domains/resources/services/backups/admins/invitations; login/logout/me/password; public invite/reset pages API |
+| `backend/app/platform/qrng.py` | Shared ANU → LfDR → SystemRandom chain, per-key buffers, atomic quota ledger, unbiased sampling, logo allowlist selection |
+| `backend/app/platform/backups.py`, `resources.py`, `services.py`, `domains.py` | Backup policy/worker/restore; real disk/RAM/CPU accounting; unit/station service states; zero-station-safe DNS/HTTPS monitor |
+| `backend/app/platform/runtime.py`, `internal.py`, `config.py`, `db.py`, `constants.py` | Narrow `vd-stationctl` runner, service token-protected QRNG endpoint, environment settings, registry schema, allowlists |
+| `backend/app/queue_engine.py` | Per-station source resolution (override → schedule → rotation → default playlist → all library), pass model, repeat modes, manual positions, prepared window, playlist rotation, pass remainder, engine queue file and symlinks |
+| `backend/app/randomness.py` | Per-station shuffle chain; in platform mode ANU bytes come from the gateway shared QRNG endpoint (status/effective key handled server-side) and shuffle state stays station-local |
+| `backend/app/scheduler.py` | Weekly rules in the station IANA timezone, overnight windows, priorities, expiring overrides |
+| `backend/app/station.py`, `icecast.py` | Station desired vs actual state, duration snapshot, allow-listed systemctl/unit names, bounded recovery, listener/bitrate stats strictly for the station's exact mount |
+| `backend/app/media.py`, `uploads.py`, `exports.py`, `api_exports.py` | Streaming upload, SHA-256 dedupe, Mutagen tags/covers, concrete version holds, two-phase import, replacement, snapshotted background exports |
+| `backend/app/liquidsoap.py`, `radio/liquidsoap.liq` | Engine queue file + `vd_sync` command, full/partial ACK parsing, skip, `on_track` callback; per-station rendered script uses `/s-<station_id>.mp3` |
+| `backend/app/api_admin.py`, `api_public.py`, `api_internal.py`, `auth.py`, `public_origins.py` | Station-scoped runtime APIs and internal callbacks; in platform mode accepts the gateway service token and never trusts client headers; legacy server-side routes remain internal/test-compatible |
+| `frontend/src/` | One React SPA: public player `/` and `/<slug>/`, station admin `/admin/stations/<slug>/...`, all stations, platform, admins, invite/reset pages; station-scoped API client and origin fallback |
+| `deploy/stationctl.sh`, `station_provision.py`, `icecast_config.py` | Narrow privileged lifecycle helper, per-station directories/users/env/Liquidsoap rendering, shared Icecast mount rendering and SIGHUP |
+| `deploy/migrate_v2.py`, `platform_env.py`, `backup_v2.py` | 1.5.1 → 2.0.0 migration/rollback manifest, env key preservation, compact infrastructure DB backup |
+
+## Isolation and data ownership
+
+- **Platform DB** (`platform.db`, WAL, `user_version=1`, `0600`) stores
+  accounts/sessions/invitations/resets, station registry and ACL,
+  defaults/overrides, encrypted ANU keys, quota ledger, backup records,
+  idempotency keys and audit log. It never stores tracks or media. See
+  [Platform](PLATFORM.md#platform-database).
+- **Station data** lives under `/srv/vanilla-dream-radio/stations/<station_id>/`:
+  `app.db` (station schema 6), `music/`, `covers/` (+ `playlists/`), `runtime/`,
+  `exports/`, `logs/` and `station.json`. Each station has its own temporary
+  directories, queue symlink directory/socket, locks, engine generation,
+  history and settings. There is no shared music catalog or global audio
+  deduplication: identical names and hashes in different stations are separate
+  files, and replace/delete/export in one station never changes another.
+- **Per-station OS isolation:** each station runs under its own Unix user/group
+  `vdradio-<station_id>` (not a member of the gateway group `vdradio`), with
+  data directories mode `2770` (setgid, owner station-user, group `vdradio`,
+  other=0) and files `0660`, so the gateway group can read/write for owner
+  backups/restore without granting cross-station runtime access. `/etc/vanilla-dream-radio/stations/<id>`
+  holds the station env and rendered Liquidsoap files; stations cannot write
+  the application tree or other stations' directories. systemd units use
+  `ProtectSystem=strict`, `NoNewPrivileges=yes`, loopback binds and only the
+  station's own directory in `ReadWritePaths` (plus its two metadata `.liq`
+  files).
+- **Immutable identity:** storage, SQLite, Icecast mount `/s-<station_id>.mp3`,
+  systemd units, callbacks and internal jobs all use the immutable
+  `station_id`. Public/admin URLs and generated links use the mutable `slug`; a
+  slug change updates routing atomically without moving data, changing the
+  mount or touching playback. Old slugs return 404, never redirect to another
+  station.
+- **Internal API boundary:** station backends bind `127.0.0.1` and accept
+  gateway calls only with the shared `X-VD-Platform-Token` in explicit platform
+  mode; gateway strips client cookies/authorization/`X-VD-*`/`X-Internal-*`
+  headers and supplies trusted identity/station headers. Caddy never routes
+  `/api/internal/*` or `/internal/*`. The gateway enforces platform
+  session/CSRF/ACL on every request and streaming response rechecks access.
 
 ## State model
 
-`desired_state` (`playing|stopped`) is stored in `settings`. Actual state is
-computed on every read:
+Each station's `desired_state` (`playing|stopped`) is persisted in its own
+settings (and mirrored in the platform registry for lifecycle/orchestration).
+Actual state is computed on every read from that station's unit, exact mount and
+programming:
 
 | State | Condition |
 | --- | --- |
@@ -61,74 +126,77 @@ computed on every read:
 | `reconnecting` | unit active, mount missing for more than 30 s |
 | `error` | unit failed or restarted too often |
 
-A rule can never start a station the owner stopped.
+A schedule rule can never start a station the owner stopped. Gateway lifecycle
+`start|stop|restart` calls `vd-stationctl`; a failure is reported (502) and
+recorded as `last_lifecycle_error` without faking desired state. Stopping keeps
+the station management backend available and stops only its encoder.
 
-## Queue contract (1.4.0)
+## Queue contract (1.4.0, per station)
 
 Three facts stay separate and are never substituted for each other:
 
 1. **Intention** — `desired_state`, the permanent source and the logically
-   calculated queue live in SQLite.
+   calculated queue live in that station's SQLite.
 2. **Applied** — the ordered prepared window the engine has confirmed, with each
    position id, track id, audio version and engine instance. `applied` is only
    reported after a full ACK for exactly that window.
 3. **Actual** — the instance that really started, identified by the position id
    and file version reported through `on_track`.
 
-`sync_engine` takes the snapshot and writes the engine file under the queue lock,
-performs the socket call outside every lock and transaction, then re-acquires the
-lock and rejects the result if the revision, engine instance or prepared signature
-changed meanwhile. A full ACK applies the window; a partial ACK keeps the user's
-intention, never clears a working queue, and is retried. An unchanged confirmed
-signature is not sent to `set_queue` again regardless of elapsed time. Callback
-correlation records which position/version was handed to the engine, so a late
-event from another instance, order or file version cannot rewrite the current
-track or duplicate history.
+`sync_engine` takes the snapshot and writes the engine file under the station
+queue lock, performs the socket call outside every lock and transaction, then
+re-acquires the lock and rejects the result if the revision, engine instance or
+prepared signature changed meanwhile. A full ACK applies the window; a partial
+ACK keeps the user's intention, never clears a working queue, and is retried.
+An unchanged confirmed signature is not sent to `set_queue` again regardless of
+elapsed time. Callback correlation records which position/version was handed to
+the engine, so a late event from another instance, order or file version cannot
+rewrite the current track or duplicate history.
 
 ## Queue positions
 
-Each generated position is a row in `queue_positions` with a stable UUID. Before a
-position is prepared for the engine the backend creates a symlink
-`/run/vanilla-dream-radio/queue/<uuid>.mp3` to the real audio file and writes that
-path into `engine-queue.txt`; Liquidsoap plays the symlink and reports the exact
-`filename` back through `on_track`. "Current track" is therefore an observed fact,
-not an estimate, and it survives renames inside the music directory. (The
-`annotate:` request protocol cannot be used: Liquidsoap 2.2.4 rejects it for a
-non-root user.) Future positions, including ones already prepared by the engine,
-are editable; only the running instance is not. A position removed from the
-desired queue is released separately from the actual engine instance, so an
-already started track is not reported as nonexistent.
+Each generated position in a station is a row in `queue_positions` with a
+stable UUID. Before a position is prepared for the engine the station backend
+creates a symlink in its own runtime queue directory to the real audio file and
+writes that path into its `engine-queue.txt`; Liquidsoap plays the symlink and
+reports the exact `filename` back through `on_track`. "Current track" is an
+observed fact, not an estimate, and it survives renames inside the music
+directory. (The `annotate:` request protocol cannot be used: Liquidsoap 2.2.4
+rejects it for a non-root user.) Future positions, including ones already
+prepared by the engine, are editable; only the running instance is not. A
+position removed from the desired queue is released separately from the actual
+engine instance.
 
 ## Station modes (1.2.0)
 
-The station has one explicit mode. `playlist` mode plays the permanently selected
-playlist (`selected_playlist_id`, «Вся медиатека» on a fresh install); `auto` mode
-resolves the source from the schedule, then rotation, then the default playlist,
-then the system playlist. A normal playlist choice changes the mode and the
-selected playlist — it does not create a manual override. Overrides exist only for
-an explicit temporary action (one track, until a time, until the next schedule
-change, until cancelled) and never replace the mode.
+A station has one explicit mode. `playlist` mode plays the permanently selected
+playlist (`selected_playlist_id`, «Вся медиатека» on a fresh install); `auto`
+mode resolves the source from the schedule, then rotation, then the default
+playlist, then the system playlist. A normal playlist choice changes the mode
+and the selected playlist — it does not create a manual override. Overrides
+exist only for an explicit temporary action (one track, until a time, until the
+next schedule change, until cancelled) and never replace the mode.
 
 A switch writes the new state, rebuilds and confirms the engine queue, and only
 then moves the playback (`now`) or schedules it for the end of the current track
-(`next`, stored as `pending_source`). Every state change bumps `state_revision`, so
-a late result cannot roll the station back to an older selection.
+(`next`, stored as `pending_source`). Every state change bumps `state_revision`,
+so a late result cannot roll the station back to an older selection.
 
-The engine instance is identified by the liquidsoap unit's start timestamp: a
-backend-only restart keeps `prepared` positions, an engine restart resets them and
-resyncs. `vd_sync` names every accepted and rejected position, so the backend never
-reports an unplayable request as prepared.
+The engine instance is identified by the station Liquidsoap unit's start
+timestamp: a station-backend-only restart keeps `prepared` positions, an engine
+restart resets them and resyncs. `vd_sync` names every accepted and rejected
+position, so the backend never reports an unplayable request as prepared.
 
 ## Cycles, shuffle and repeat
 
-Each source keeps its cycle in `settings` (`_cycle:<source key>`): the ordered
-track ids of the actual pass, the not-yet-started remainder, the cycle number,
-started ids, explicit exclusions and the Repeat One target. The actual pass and
-the planned next pass are distinct: planning the next pass does not close the
+Each station source keeps its cycle in its own `settings` (`_cycle:<source key>`):
+ordered track ids of the actual pass, not-yet-started remainder, cycle number,
+started ids, explicit exclusions and Repeat One target. The actual pass and the
+planned next pass are distinct: planning the next pass does not close the
 current one, and a prepared next pass is never presented as already playing.
 Already started tracks never return to the same pass. A repeated file version
-under the same track id is the same composition; a confirmed independent copy is
-a different one.
+under the same track id is the same composition; a confirmed independent copy
+is a different one.
 
 Membership changes join the unstarted part of the actual pass (appended in saved
 order, or mixed into the unplanned remainder when shuffle is on). A batch upload
@@ -148,46 +216,59 @@ restores the saved order, `all → none` only drops positions of a future pass, 
 Repeat One keeps the ordinary progress. There is no anti-repeat swap between
 passes: a uniform permutation may legitimately repeat the previous last track.
 
-The pass remainder (`GET /api/admin/queue/remainder`, also embedded in the queue
-snapshot) is a read-only projection of unstarted automatic positions. It excludes
-visible queue rows, manual inserts and the planned next pass, and never shuffles
-or consumes entropy.
+The pass remainder (`GET /api/admin/stations/<slug>/queue/remainder`, also
+embedded in the queue snapshot) is a read-only projection of unstarted
+automatic positions. It excludes visible queue rows, manual inserts and the
+planned next pass, and never shuffles or consumes entropy.
 
-## Quantum randomness (1.4.0)
+## Quantum randomness and logos
 
-The existing shuffle uses one chain: ANU (valid key and reachable) → LfDR → local
-OS PRNG. It is not a new mode; a saved Shuffle Off stays off. Each source owns a
-small independent one-shot buffer; bytes are removed atomically by exactly one
-operation and are never reused, logged, stored in SQLite or mixed with another
-source. One shuffle operation is pinned to one source: if that source fails
-mid-operation, the partial result is discarded and the permutation restarts from
-the original list on the next source. ANU has a persisted monthly request quota;
-401/403, 429 and timeouts use bounded backoff and a circuit breaker without
-permanently pinning a fallback.
+The platform gateway owns one shared QRNG chain: **ANU** (valid key configured
+and reachable) → **LfDR** → local OS `SystemRandom`. It is not a new shuffle
+mode; a saved Shuffle Off stays off. The gateway keeps per-key source buffers
+(ANU/LfDR), bytes are removed atomically by exactly one operation and are never
+reused, logged, stored in SQLite raw or mixed with another key. Operations pin
+one source: if that source fails mid-operation, the partial result is discarded
+and the permutation restarts from the original list on the next source (or
+returns an honest failure; local fallback is used per chain). Provider bytes are
+used directly by unbiased Fisher–Yates with rejection sampling, never as a seed.
 
-`randomness.shuffle_many` implements Fisher–Yates with unbiased rejection
-sampling directly over the bytes; the data is never used as a seed. It is called
-for every real track permutation (new pass, repeat, replenishment, enabling
-shuffle, one-off «Перемешать», initial Repeat One with shuffle, rotation and
-schedule sources). Shuffle Off and read-only API calls consume no entropy.
+The monthly ANU quota ledger is stored atomically in the platform DB keyed by
+`SHA-256(key)` + month, so the same key in global and station-own scope shares
+one budget and separate keys do not block each other. 401/403, 429 and timeouts
+use bounded backoff/circuit state. The ANU key is stored encrypted with
+`platform.secret` (`0600`) and is never returned by `GET
+/api/admin/stations/<slug>/config`, `GET /api/platform/anu` or public responses;
+only status/quota/last source/error category are exposed. A station may inherit
+the global key or save its own; a failed own key goes to LfDR, never silently to
+the global key. In platform mode a station runtime obtains entropy from the
+gateway service endpoint `POST /internal/platform/qrng/bytes`
+(`X-VD-Platform-Token`), passing its station id (and no key material); the
+gateway resolves the effective key, quota and source. Station runtime
+`app.randomness` still converts provider bytes into shuffle operations and
+exposes only status. Standalone station tests continue to exercise the same
+chain with deterministic provider fakes.
 
-The ANU key is stored server-side and is never returned by
-`GET /api/admin/settings/qrng` or any public response. The settings card only
-exposes configured/state, quota, last completed source and a bounded error
-category. `PUT/DELETE /api/admin/settings/anu` and
-`POST /api/admin/settings/anu/check` require admin auth and CSRF; an empty field
-keeps the saved key, an explicit disable clears it and its buffer.
+Station logos use the same shared QRNG service over a local allowlist of 54
+Lucide icon names and 10 readable dark-theme colors (`backend/app/platform/constants.py`).
+Selection excludes existing combinations while available and returns only
+`{icon,color}` as a draft; it never mutates station config, queue, shuffle,
+last source or music buffers. The frontend statically imports the allowlisted
+`lucide-react` icons (no network image/CDN/generator) and renders a neutral
+fallback for unknown stored values without rewriting stored data. The same logo
+model applies to every station, including the migrated first one.
 
 ## Sources and the system playlist
 
-The station always has a source decision, made in the backend:
+Every station always has a source decision, made in its backend:
 
 1. active manual override (an explicit «В эфир» on a playlist or an override scope);
 2. active schedule rule (highest priority, deterministic tie-break);
 3. enabled rotation with at least one usable item;
 4. the playlist explicitly set as the default;
 5. **«Вся медиатека»** — a system playlist that always exists and always contains
-   every available track of the library (virtual membership, no duplicated rows);
+   every available track of that station's library (virtual membership, no
+   duplicated rows);
 6. technical silence.
 
 «Вся медиатека» is used when nothing else is configured for the current moment; it
@@ -197,25 +278,49 @@ chosen but is empty or has finished without repeat is reported as such
 Rotation and the schedule may move to their next eligible item by design.
 
 The system playlist ships with shuffle and repeat-all enabled so a fresh
-installation plays music as soon as files exist; the owner can change both, and
-the choice persists. It cannot be deleted and its membership cannot be edited —
-removing music is done in the library, which immediately updates the playlist.
+station plays music as soon as files exist; the owner/admin with ACL can change
+both, and the choice persists. It cannot be deleted and its membership cannot
+be edited — removing music is done in the library, which immediately updates the
+playlist. Each station has a separate system playlist and separate library.
+
+## Shared Icecast and streaming
+
+One Icecast service on `127.0.0.1:8101` serves all stations. Each station's
+Liquidsoap instance encodes MP3 CBR stereo 44.1 kHz and connects to
+`/s-<station_id>.mp3` with a unique per-mount source username/password rendered
+from its env into the shared Icecast config. Mount additions/removals are
+rendered by `deploy/icecast_config.py` and applied with SIGHUP; active sources
+are not restarted for ordinary station create/start/stop/rename. The legacy
+root mount `/radio.mp3` is never rendered. Statistics/status queries select the
+exact station mount and report unavailable rather than another source or fake
+zeros.
+
+The gateway proxies `/<slug>/radio.mp3` streaming from the exact Icecast mount
+using a streaming HTTP client with `Accept-Encoding: identity`, no whole-body
+buffering, upstream `icy-*`/content headers preserved and no redirect to HTML;
+missing mount returns honest JSON 404/503. M3U/PLS endpoints return
+`audio/x-mpegurl`/`audio/x-scpls` pointing to `{requested allowed
+origin}/{slug}/radio.mp3` with station `stream_name`/name. Listener counts come
+from Icecast stats; a present mount is not treated as proof of audible sound
+(technical silence is reported honestly).
 
 ## Media pipeline (1.1.0)
 
-Upload is two-phase. A received file is streamed to `music/.pending/`, probed with
-Mutagen, decoded end-to-end with `ffmpeg` and hashed; if it matches nothing it is
-stored as `music/<track_id><ext>` and inserted. Validation is real decoding, not
-only headers: a file whose tags parse but whose audio stream does not decode is
+Upload is two-phase and scoped per station. A received file is streamed to that
+station's `music/.pending/`, probed with Mutagen, decoded end-to-end with
+`ffmpeg` and hashed; if it matches nothing it is stored as
+`music/<track_id><ext>` and inserted. Validation is real decoding, not only
+headers: a file whose tags parse but whose audio stream does not decode is
 rejected (422 `corrupt_audio`), a missing decoder fails closed (503) instead of
-accepting the file, and a replacement validates the exact staged bytes before the
-old file can be displaced. Decodes run outside SQLite write transactions, at most
-two at a time. If it matches an existing record by content (same SHA-256) or by
-normalised tags (title+artist, album equal or differing), the file stays pending
-with its own id until the owner decides «Сохранить копию» or «Пропустить». A
-pending file is invisible to the library, the system playlist, the queue and the
-public API. Confirmation is idempotent and creates an independent record
-(`duplicate_of`, `duplicate_kind`), never overwriting the original file.
+accepting the file, and a replacement validates the exact staged bytes before
+the old file can be displaced. Decodes run outside SQLite write transactions, at
+most two at a time. If it matches an existing record by content (same SHA-256)
+or by normalised tags (title+artist, album equal or differing), the file stays
+pending with its own id until the admin decides «Сохранить копию» or
+«Пропустить». A pending file is invisible to the library, the system playlist,
+the queue and the public API. Confirmation is idempotent and creates an
+independent record (`duplicate_of`, `duplicate_kind`), never overwriting the
+original file.
 
 `sha256` is an indexed detection tool, not a uniqueness constraint; ids and
 physical paths stay unique. Metadata edits (title, artist, album) and custom
@@ -224,8 +329,8 @@ never restart the engine.
 
 Export is a background job: a single track is streamed (optionally from a
 temporary copy with rewritten ID3/APIC, no re-encoding), while a playlist, a
-selection or the whole library becomes a `ZIP_STORED` archive under
-`state/exports/<job>/` with `<NNN> - Artist - Title.ext` entries and
+selection or the whole library becomes a `ZIP_STORED` archive under that
+station's `exports/<job>/` with `<NNN> - Artist - Title.ext` entries and
 `playlist.m3u8`. One archive runs at a time, memory stays bounded, free space is
 checked before starting, and archives expire automatically.
 
@@ -244,70 +349,129 @@ when it started. Replacing a 5-minute file with a 2-minute file does not make th
 current instance look finished; catalog duration, future positions and downloads
 use the new version.
 
+## Settings inheritance and configuration flow
+
+Platform defaults (bitrate, schedule timezone, default transition) live in the
+platform registry. A station row stores nullable overrides; the gateway computes
+effective values and pushes them to the station backend's internal
+`/api/internal/station/effective-settings` endpoint after save, after default
+changes for inheriting stations and after station start/restart. The station
+applies metadata/ICY name, visibility, timezone, transition and bitrate; a
+bitrate change rewrites only that station's encoder config and reports
+`restart_required`, never resetting active playlist/shuffle/repeat. Station
+settings `revision` gives optimistic concurrency (stale save → 409 with current
+snapshot). This flow is described in detail in [Platform](PLATFORM.md).
+
 ## Public access, DNS and environment
 
-Caddy is the only public HTTP/HTTPS listener; FastAPI and Icecast bind to
-localhost only, and Liquidsoap's command socket is a local UNIX socket. Public
-routes, origin fallback and authentication boundaries are specified in
-[Public interfaces](PUBLIC_INTERFACES.md). A Hidden Primary BIND 9 instance
-holds the authoritative zone while le_dns and 1984 Hosting act as independent
-secondaries delegated by DNSHE; DuckDNS remains an independent reserve origin.
-Monitoring and renewal timers are separate operational processes, not part of
-the audio path. Details are in [DNS](DNS.md). Production runs as native systemd
-services on a single Ubuntu 24.04 VPS; Docker/WSL is used only as a development
-workspace (see [Development](DEVELOPMENT.md)).
+Caddy is the only public HTTP/HTTPS listener; the gateway, station backends and
+Icecast bind to localhost only, and Liquidsoap's command socket is a local UNIX
+socket. Canonical routes, origin fallback and authentication boundaries are
+specified in [Public interfaces](PUBLIC_INTERFACES.md). An explicit
+`VD_PUBLIC_ORIGINS` list is authoritative; both production origins
+(`https://vanilla-dream.cc.cd` and `https://vanilladream.duckdns.org`) map to
+the same VPS and serve identical station-scoped paths.
+
+A Hidden Primary BIND 9 instance holds the authoritative zone while le_dns and
+1984 Hosting act as independent secondaries delegated by DNSHE; DuckDNS remains
+an independent reserve origin. Monitoring and renewal timers are separate
+operational processes, not part of the audio path. The platform monitor checks
+the platform (`/` SPA, `/api/public/stations`, DNS/TLS/certificate) separately
+from per-station streams by canonical route and exact mount, so zero stations is
+normal and one station's outage does not mark others offline. Details are in
+[DNS](DNS.md). Production runs as native systemd services on a single Ubuntu
+24.04 VPS; Docker/WSL is only a development workspace (see
+[Development](DEVELOPMENT.md)).
+
+## Backups and resources
+
+Two distinct backup layers exist:
+
+1. **User station backups (gateway, off by default).** `settings_data` archives
+   contain the sanitized station SQLite/config only; `full` archives add
+   `music/**` and `covers/**`. Creation and restore are owner-only, go through
+   `/api/platform/backups` endpoints and the `/admin/platform` panel, stream
+   downloads, support cancellation and recheck the disk reserve before writing.
+   Automatic retention keeps one latest successful automatic archive per
+   station/type after verification; manual archives are never auto-pruned.
+   Restore validates archive content/integrity, stops only that station, swaps
+   only its DB/files with rollback, invokes `fix-ownership` before service
+   start, preserves the current ANU key and restores a deleted station with the
+   same id/slug. It leaves other stations and platform accounts untouched.
+2. **Infrastructure database backup (daily timer, operational).**
+   `deploy/backup_v2.py` writes compact consistent SQLite backups of
+   `platform.db` and each station `app.db` to `/var/backups/vanilla-dream-radio`
+   (`0600`, integrity-checked, 7 newest per series), never music/covers. Systemd
+   `vanilla-dream-radio-backup.service` runs as root with `UMask=0077`.
+
+`GET /api/platform/resources` reports real filesystem/RAM/CPU measurements and
+per-station usage without fake zeros; `GET /api/platform/services` reports
+gateway/shared Icecast and per-station backend/engine unit states. See
+[Platform](PLATFORM.md#backups-and-resources) for policy fields, archive layout
+and error codes.
 
 ## Failure behaviour
 
-- Backend down: Liquidsoap keeps playing the prepared requests. On the next start
-  the backend re-reads the engine instance and playback state, reconciles the
-  prepared window and history, and warns when the stored track disagrees with the
-  Icecast title. A healthy engine is not restarted for a backend-only restart.
-- Engine down or hung: the mount disappears or goes stale, the API still works and
-  reports `reconnecting`/`error`. Queue reconciliation runs first; a controlled
-  restart is bounded, requires a real engine change/suspicion and never loops. A
-  station the owner stopped, or an empty source, is not restarted.
-- Empty library or queue: the mount stays alive with technical silence and the
-  station reports `no_music`.
-- Icecast statistics unavailable: the API reports `stats_available: false`
-  instead of fake zeros.
-- A present mount and fresh metadata are not proof of sound; the backend checks
-  actual audio and reports technical silence honestly.
+- **Gateway down:** stations keep their current desired state and streams.
+  Existing audio continues; management/API/administration is unavailable until
+  the gateway restarts. Registered stations remain intact on disk.
+- **Station backend down:** its Liquidsoap keeps playing the prepared requests.
+  On restart the backend re-reads its engine instance/playback state,
+  reconciles the prepared window and history, and warns when the stored track
+  disagrees with Icecast title. A healthy engine is not restarted for a
+  backend-only restart. Other stations and the gateway are unaffected.
+- **Station engine down or hung:** only that station's mount disappears or goes
+  stale; its API/gateway still works and reports `reconnecting`/`error`. Queue
+  reconciliation runs first; a controlled restart is bounded, requires a real
+  engine change/suspicion and never loops. A station the owner stopped, or an
+  empty source, is not restarted. Other stations keep broadcasting.
+- **Empty library or queue:** the station mount stays alive with technical
+  silence and reports `no_music`.
+- **Icecast statistics unavailable:** the station reports `stats_available:
+  false` / unavailable listener data instead of fake zeros; the exact mount is
+  still required for status.
+- **Missing/stopped station:** unknown slug → honest 404 (public API JSON, SPA
+  not-found state); stopped station → stopped state, no fallback to another
+  station's music. Missing Icecast mount → JSON 404/503 on stream route.
+- **Disk pressure:** uploads/exports/backups/restores check free space against
+  reserves and fail closed with structured errors (`insufficient_disk`,
+  `disk_check_failed`); backups never delete the previous success on failure.
+  Platform resources report real errors rather than zeros.
+- **Interrupted deletion:** station is marked `deleting`; startup recovery
+  resumes stopping and removing only that station's files and row.
+- **Caddy failure:** only the radio site file is restored, validated/reloaded
+  and rechecked together with Adminbot health and both radio HTTPS origins.
+- **Gateway↔station mismatch:** the shared service token fails closed when
+  missing/wrong; client-supplied identity headers are ignored.
 
-## Deployment (1.4.0)
+## Deployment (2.0.0)
 
-`deploy/update.sh` stages and verifies the release before switching. Each release
-gets its own virtualenv under `venvs/<sha>` and its own `releases/<sha>` tree; the
-previous frontend build is backed up and restored on rollback instead of being
-overwritten without recovery.
-The API is stopped only for the coherent switch, then health-checked. Liquidsoap
-is restarted only when the station was active and the engine script or unit
-actually changed; frontend-only and backend-only releases leave it alone, and a
-stopped station stays stopped. On a failed health check the script restores the
-previous release, venv, frontend build and configuration, then verifies the API
-and (only if it was touched) the engine. The database is never restored
-automatically; migrations are additive and idempotent, so new uploads and edits
-are not lost by a rollback.
+Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
+an idempotent fresh install (gateway + shared Icecast + zero stations) or
+migrates an existing 1.5.1 single-station installation via `deploy/migrate_v2.py`.
+It creates the `vdradio` user/group, station root, state/backup/config
+directories, per-release virtualenv, systemd units/templates, the narrow
+`vd-stationctl` helper and sudoers rule, log rotation, tmpfiles and the rendered
+Caddy site, without touching Adminbot, DNS/BIND/DNSHE/timers or existing data.
 
-A rollback must not start a release that cannot handle the live schema. Before
-starting the previous release, `update.sh` reads that release's own
-`SCHEMA_VERSION` from `releases/<old-sha>/backend/app/db.py` and the actual
-`PRAGMA user_version` of the database, and allows the rollback only when both
-numbers are equal (or no database exists yet). A database newer than the previous
-release, a database older than it, an unreadable database, or a missing/unparsable
-`db.py` fail closed: the API stays stopped, nothing is switched back, the
-pre-deploy backup path and configuration snapshot are printed, and the operator
-chooses between a forward-fix and an explicit database restore. There are no
-down-migrations; compatibility is proven by comparing versions, not by guessing.
+`deploy/update.sh` stages `releases/<sha>` with its own virtualenv under
+`venvs/<sha>`, verifies the release SHA and frontend artifact, snapshots
+configuration, backs up existing databases (including compact platform/station
+DB copies), renders and validates units/Icecast XML/Caddy, stops the gateway only
+for the coherent switch, migrates 1.5.1 data if still present, refreshes only
+changed station configs/processes and restarts only affected active station
+backend/engines, then verifies gateway health, migrated station health/mount,
+Adminbot and Caddy on every configured host. Stopped stations and unrelated
+services stay untouched. On failure it restores release, virtualenv, frontend,
+configuration, Caddy site and a deploy-performed migration (via the manifest);
+before starting a previous release it reads that release's own
+`SCHEMA_VERSION` and the live `PRAGMA user_version` and fails closed on a
+mismatch, printing the pre-deploy backup path instead of restoring data
+automatically. There are no down-migrations.
 
-`deploy/deploy.ps1` does not run the installed `current/deploy/update.sh`: it
-fetches the selected commit into `releases/<sha>`, verifies that `HEAD` and
-`deploy/update.sh` belong to that commit, and executes that release's own script.
-`update.sh` re-execs into the staged script before doing any work and
-`install.sh` checks the staged identity before installing; both refuse a staged
-SHA mismatch, so an old installed copy cannot silently run old logic.
-
-State is private by default: the state directory is `0750`, the SQLite database
-and its `-wal`/`-shm` files are `0600 vdradio:vdradio` (enforced idempotently at
-open and by install/update), and the API and backup units run with `UMask=0077`
-because the settings table holds the provider key.
+All application code and static assets under `/opt/vanilla-dream-radio` are
+root-owned and read-only to services (`0755`, `a+rX,go-w` normalization);
+station and platform data/config permissions are restrictive as described above.
+`deploy/deploy.ps1` builds the frontend, pushes `main` and runs the staged
+release's own `update.sh`; the installed `current/deploy/update.sh` can be an
+older copy, and both install/update refuse a staged SHA mismatch.

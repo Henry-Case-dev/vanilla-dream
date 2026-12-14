@@ -129,3 +129,32 @@ export function useTick(intervalMs = 15000): number {
   }, [intervalMs]);
   return tick;
 }
+
+
+/** Отслеживание медиазапроса для условного рендера единственного элемента. */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => {
+    try {
+      return window.matchMedia(query).matches;
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    let media: MediaQueryList;
+    try {
+      media = window.matchMedia(query);
+    } catch {
+      return;
+    }
+    const onChange = () => setMatches(media.matches);
+    onChange();
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', onChange);
+      return () => media.removeEventListener('change', onChange);
+    }
+    media.addListener(onChange);
+    return () => media.removeListener(onChange);
+  }, [query]);
+  return matches;
+}

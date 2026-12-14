@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import os
 import signal
@@ -72,8 +73,19 @@ def _install_shutdown_signal(shutdown_event: asyncio.Event) -> None:
 
 
 def _effective_anu_key(conn, settings: Settings) -> str:
-    """Return the admin-owned key when set, otherwise the deployment key."""
+    """Return the effective ANU key for this station.
 
+    In platform mode the gateway owns the effective key and applies it through
+    ``/api/internal/platform/effective-settings``; the last applied value (even
+    an explicit empty key) survives a station backend restart without touching
+    a station-local admin override. Single-station deployments keep the
+    existing admin-owned key fallback.
+    """
+
+    if getattr(settings, "platform_mode", False):
+        if db.get_setting(conn, "_platform_effective_anu_applied") == "1":
+            return db.get_setting(conn, "_platform_effective_anu_key", "")
+        return settings.anu_api_key
     if randomness.saved_key_ui_owned(conn):
         return randomness.read_saved_key(conn)
     return settings.anu_api_key
@@ -101,6 +113,34 @@ async def lifespan(app: FastAPI):
             randomness.activate_anu_key(settings, effective_key)
         else:
             randomness.deactivate_anu_key()
+        if getattr(settings, "platform_mode", False):
+            platform_replace: dict = {}
+            stored_slug = db.get_setting(conn, "_platform_station_slug", "") or ""
+            if stored_slug and stored_slug != settings.station_slug:
+                platform_replace["station_slug"] = stored_slug
+            stored_origins = db.get_setting(conn, "_platform_public_origins", "") or ""
+            if stored_origins:
+                try:
+                    origins_value = json.loads(stored_origins)
+                except (TypeError, ValueError):
+                    origins_value = None
+                if isinstance(origins_value, list) and origins_value:
+                    platform_replace["public_origins"] = tuple(
+                        str(origin) for origin in origins_value
+                    )
+            if platform_replace:
+                try:
+                    settings = dataclasses.replace(settings, **platform_replace)
+                except ValueError:
+                    settings = settings
+                else:
+                    app.state.settings = settings
+                    app.state.station.settings = settings
+                    app.state.scheduler.settings = settings
+                    if getattr(app.state, "icecast", None) is not None and hasattr(
+                        app.state.icecast, "settings"
+                    ):
+                        app.state.icecast.settings = settings
         base = api_public.public_base(conn, settings)
         if base != settings.public_base_url:
             settings = dataclasses.replace(settings, public_base_url=base)
@@ -234,7 +274,13 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     clock = clock or Clock()
-    engine = engine if engine is not None else LiquidsoapClient(settings.engine_socket)
+    engine = (
+        engine
+        if engine is not None
+        else LiquidsoapClient(
+            settings.engine_socket, queue_link_dir=settings.queue_link_dir
+        )
+    )
     icecast = icecast if icecast is not None else IcecastClient(settings)
     station = station or StationController(settings, clock, engine=engine, icecast=icecast)
 

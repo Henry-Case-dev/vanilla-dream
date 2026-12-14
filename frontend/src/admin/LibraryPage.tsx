@@ -37,7 +37,7 @@ import { useToast } from '../components/Toasts';
 import { useDebounced, useResource } from '../lib/hooks';
 import { useAudio } from '../lib/audio';
 import { useLive } from '../lib/live';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, stationAdminPath } from '../lib/api';
 import { formatBytes, formatCount, formatDuration, tracksLabel } from '../lib/format';
 import { isAcceptedAudioFile } from '../lib/upload';
 import { useUploads } from '../lib/uploads';
@@ -302,7 +302,7 @@ export function LibraryPage() {
     }
     audio.stop();
     setPreviewTrack(track);
-    element.src = `/api/admin/tracks/${encodeURIComponent(track.id)}/stream`;
+    element.src = stationAdminPath(`/tracks/${encodeURIComponent(track.id)}/stream`);
     element.load();
     void element.play().catch(() => {
       toast.notify('error', 'Не удалось воспроизвести трек');

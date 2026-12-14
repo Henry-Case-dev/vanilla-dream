@@ -17,7 +17,7 @@ function trackRemainderRequests(page: Page): Array<{ offset: number; limit: numb
   const requests: Array<{ offset: number; limit: number }> = [];
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (request.method() !== 'GET' || url.pathname !== '/api/admin/queue/remainder') return;
+    if (request.method() !== 'GET' || url.pathname !== '/api/admin/stations/vanilla-dream/queue/remainder') return;
     requests.push({
       offset: Number(url.searchParams.get('offset') || 0),
       limit: Number(url.searchParams.get('limit') || 0),
@@ -58,7 +58,7 @@ test('collapsed remainder line expands into a paginated read-only list without s
   // Read-only: the remainder rows expose no move/remove controls.
   await expect(rows.first().getByRole('button')).toHaveCount(0);
   // Expanding is a read-only GET: no one-shot shuffle or queue mutation.
-  expect(mutations).not.toContain('POST /api/admin/queue/shuffle');
+  expect(mutations).not.toContain('POST /api/admin/stations/vanilla-dream/queue/shuffle');
 
   await page.getByRole('button', { name: 'Показать ещё' }).click();
   await expect(rows).toHaveCount(70);
@@ -71,7 +71,7 @@ test('collapsed remainder line expands into a paginated read-only list without s
   await page.getByRole('button', { name: 'Свернуть' }).click();
   await expect(page.locator('.pass-remainder__title')).toHaveCount(0);
   await expect(page.locator('.pass-remainder__toggle')).toBeVisible();
-  expect(mutations).not.toContain('POST /api/admin/queue/shuffle');
+  expect(mutations).not.toContain('POST /api/admin/stations/vanilla-dream/queue/shuffle');
 });
 
 test('pagination walks increasing offsets and loads all 240 rows without truncation', async ({
@@ -170,7 +170,7 @@ test('the remainder viewport is keyboard focusable and scrollable', async ({ pag
 
 test('repeat one marks the ordinary remainder as after the repeat', async ({ page }) => {
   await reset(page);
-  await page.request.patch(`${BASE}/api/admin/playlists/p1`, { data: { repeat_mode: 'one' } });
+  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, { data: { repeat_mode: 'one' } });
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   await page.goto('/admin');
 
@@ -213,7 +213,7 @@ test('a new upload updates the library counter without dropping the active filte
   page,
 }) => {
   await reset(page);
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   const search = page.getByLabel('Поиск по медиатеке');
   await search.fill('Тихий сигнал');
   await expect(page.locator('.track-table tbody tr')).toHaveCount(1);

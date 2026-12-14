@@ -1,0 +1,47 @@
+[Unit]
+Description=Vanilla Dream Radio station %i backend
+Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
+After=network-online.target vanilla-dream-radio-icecast.service
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Per-station isolated Unix account created by vd-stationctl provision.
+# The station user is NOT in the shared vdradio group; it reaches its own
+# 2770 station-user:vdradio directory through /srv/.../stations (0755 root)
+# and keeps other stations inaccessible (other=0). New files inherit group
+# vdradio via the setgid directories and UMask=0007 so the gateway can read
+# them for owner backups/restore without gaining station cross-access.
+User=vdradio-%i
+Group=vdradio-%i
+WorkingDirectory=/opt/vanilla-dream-radio/current/backend
+EnvironmentFile=/etc/vanilla-dream-radio/stations/%i/env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0007
+ExecStart=/opt/vanilla-dream-radio/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port ${VD_STATION_PORT} --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 2
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+Slice=vanilla-dream-radio.slice
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# Station data (SQLite, media, covers, exports, runtime socket) is owned by
+# this station's unique UID, group vdradio (gateway backup/restore), mode 2770
+# dirs / 0660 files, other=0. Only its encoder.liq/station.liq metadata files
+# in /etc are writable by the station backend; env and liquidsoap.liq stay read-only.
+ReadWritePaths=/srv/vanilla-dream-radio/stations/%i /etc/vanilla-dream-radio/stations/%i/encoder.liq /etc/vanilla-dream-radio/stations/%i/station.liq
+
+[Install]
+WantedBy=multi-user.target

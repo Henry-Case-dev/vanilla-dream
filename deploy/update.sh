@@ -16,7 +16,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 APP_DIR=/opt/vanilla-dream-radio
 ETC_DIR=/etc/vanilla-dream-radio
+STATE_DIR="${VDR_STATE_DIR:-/var/lib/vanilla-dream-radio}"
 DB_PATH="${VDR_DB_PATH:-/var/lib/vanilla-dream-radio/app.db}"
+PLATFORM_DB="${VDR_PLATFORM_DB:-/var/lib/vanilla-dream-radio/platform.db}"
+STATION_ROOT="${VDR_STATION_ROOT:-/srv/vanilla-dream-radio/stations}"
+STATIONCTL=/usr/local/sbin/vd-stationctl
 RADIO_USER=vdradio
 RADIO_GROUP=vdradio
 REPO_URL="${VDR_REPO_URL:-https://github.com/Henry-Case-dev/vanilla-dream.git}"
@@ -67,6 +71,13 @@ frontend_artifact_ok() {
   [[ -n "$artifact" && -f "$artifact" && -s "$artifact" ]] || return 1
   listing="$(tar -tzf "$artifact" 2>/dev/null)" || return 1
   grep -qE '(^|/)index\.html$' <<<"$listing"
+}
+
+release_backend_changed() {
+  local prev="$1" rel="$2"
+  [[ -n "$prev" && -d "$prev/backend" && -d "$rel/backend" ]] || return 0
+  diff -qr --exclude=__pycache__ --exclude='*.pyc' "$prev/backend" "$rel/backend" >/dev/null 2>&1 && return 1
+  return 0
 }
 
 # The release being deployed must be executed with its own update script. The
@@ -368,11 +379,29 @@ rollback_release() {
     echo "ERROR: could not stop API; refusing destructive restore; manual attention required" >&2
     return 1
   fi
-  # Never start a release that cannot handle the actual database schema. The
-  # pre-deploy backup is kept; restoring it stays an explicit operator decision.
   local schema_detail="" schema_python
   schema_python="$APP_DIR/venv/bin/python"
   [[ -x "$schema_python" ]] || schema_python="${PYTHON_BIN:-python3}"
+  if [[ "${MIGRATED_STATION_STARTED:-0}" == "1" || "${MIGRATED_STATION_ENGINE_STARTED:-0}" == "1" ]]; then
+    local sid="${MIGRATION_STATION_ID:-}"
+    if [[ -n "$sid" ]]; then
+      systemctl stop "vanilla-dream-radio-liquidsoap@$sid.service" >/dev/null 2>&1 || true
+      systemctl stop "vanilla-dream-radio-station@$sid.service" >/dev/null 2>&1 || true
+      systemctl disable "vanilla-dream-radio-station@$sid.service" >/dev/null 2>&1 || true
+      systemctl disable "vanilla-dream-radio-liquidsoap@$sid.service" >/dev/null 2>&1 || true
+    fi
+  fi
+  # Undo the 1.5.1 -> 2.0.0 data move only when this deploy performed it and
+  # no post-migration platform data exists (the migration helper enforces that).
+  if [[ -n "${MIGRATION_MANIFEST:-}" && -f "${MIGRATION_MANIFEST:-}" ]]; then
+    if ! "$schema_python" -IB "${REL:-$APP_DIR/current}/deploy/migrate_v2.py" \
+      rollback-manifest "$MIGRATION_MANIFEST"; then
+      echo "ERROR: migration rollback failed; refusing destructive restore" >&2
+      restore_errors=1
+    fi
+  fi
+  # Never start a release that cannot handle the actual database schema. The
+  # pre-deploy backup is kept; restoring it stays an explicit operator decision.
   if ! schema_detail="$(rollback_schema_check "$PREV" "$DB_PATH" "$schema_python")"; then
     echo "ERROR: rollback refused: $schema_detail" >&2
     echo "ERROR: previous release was not started; the API stays stopped" >&2
@@ -473,15 +502,23 @@ restore_frontend() {
   fi
 }
 
+# Accept the 2.0.0 platform endpoint first; keep the 1.5.1 endpoint as a
+# rollback/health fallback when a previous release is started again.
 api_healthy() {
-  curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/now-playing >/dev/null 2>&1
+  curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/stations >/dev/null 2>&1 \
+    || curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/now-playing >/dev/null 2>&1
+}
+
+api_gateway_healthy() {
+  curl -fsS --max-time 2 http://127.0.0.1:8100/api/public/stations >/dev/null 2>&1
 }
 
 icecast_mount_present() {
-  local body
+  local mount="${1:-/s-st_unknown.mp3}" body
   body="$(curl -fsS --max-time 3 http://127.0.0.1:8101/status-json.xsl 2>/dev/null)" || return 1
   printf '%s' "$body" | "${APP_DIR}/venv/bin/python" -c '
 import json, sys
+mount = sys.argv[1]
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -490,11 +527,80 @@ stats = data.get("icestats", data)
 source = stats.get("source")
 items = source if isinstance(source, list) else [source] if isinstance(source, dict) else []
 for item in items:
-    mount = str(item.get("listenurl") or item.get("mount") or "")
-    if mount.endswith("/radio.mp3"):
+    value = str(item.get("listenurl") or item.get("mount") or "")
+    if value == mount or value.endswith(mount):
         raise SystemExit(0)
 raise SystemExit(1)
-'
+' "$mount"
+}
+
+station_unit_ids() {
+  local dir="$1" entry id
+  [[ -d "$dir" ]] || return 0
+  for entry in "$dir"/st_*; do
+    [[ -d "$entry" && ! -L "$entry" ]] || continue
+    id="$(basename "$entry")"
+    [[ "$id" =~ ^st_[a-f0-9]+$ ]] || continue
+    printf '%s\n' "$id"
+  done
+}
+
+station_env_value() {
+  local env_file="$1" key="$2" python_bin="${PYTHON_BIN:-python3}"
+  "$python_bin" - "$env_file" "$key" <<'PY'
+import sys
+value = ""
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for number, line in enumerate(handle, 1):
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        name, sep, raw = line.partition("=")
+        if not sep:
+            raise SystemExit(1)
+        if name == sys.argv[2]:
+            raw = raw.strip()
+            if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+                raw = raw[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+            value = raw
+print(value)
+PY
+}
+
+station_port_value() {
+  station_env_value "$1" VD_STATION_PORT
+}
+
+station_desired_value() {
+  local db="$1" python_bin="${PYTHON_BIN:-${APP_DIR}/venv/bin/python}"
+  "$python_bin" - "$db" <<'PY'
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    row = conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone()
+    print(row[0] if row and row[0] else "stopped")
+except Exception:
+    print("stopped")
+PY
+}
+
+reload_icecast_if_active() {
+  if systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
+    systemctl kill -s HUP vanilla-dream-radio-icecast.service
+  fi
+}
+
+platform_migration_result_field() {
+  local file="$1" key="$2" python_bin="${PYTHON_BIN:-python3}"
+  "$python_bin" - "$file" "$key" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    value = data.get(sys.argv[2], "")
+    print("" if value is None else value)
+except Exception:
+    print("")
+PY
 }
 
 runtime_expects_stream() {
@@ -519,9 +625,9 @@ print("1" if desired == "playing" and source and playable else "0")
 stream_audio_state() {
   # yes / no / unknown. Only a mounted stream with a current track makes a
   # "no" fatal; unknown (no ffmpeg) is reported, never silently assumed good.
+  local mount="${1:-/s-st_unknown.mp3}" output
   command -v ffmpeg >/dev/null 2>&1 || { echo unknown; return 0; }
-  local output
-  output="$(ffmpeg -hide_banner -v info -t 1 -i http://127.0.0.1:8101/radio.mp3 \
+  output="$(ffmpeg -hide_banner -v info -t 1 -i "http://127.0.0.1:8101${mount}" \
     -af volumedetect -f null - 2>&1)" || { echo unknown; return 0; }
   local max matches
   # Capture all matching lines before selecting the first; piping sed into head
@@ -572,6 +678,8 @@ vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration fi
 PREV="$(readlink -f "$APP_DIR/current" || true)"
 REL="$APP_DIR/releases/$SHA"
 ENGINE_UNIT_FILE=/etc/systemd/system/vanilla-dream-radio-liquidsoap.service
+STATION_UNIT_FILE=/etc/systemd/system/vanilla-dream-radio-station@.service
+ENGINE_TEMPLATE_FILE=/etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
 SWITCHED=0
 FRONTEND_BACKUP=""
 FRONTEND_BACKUP_READY=0
@@ -587,6 +695,8 @@ if systemctl is-active --quiet vanilla-dream-radio-liquidsoap.service; then
 fi
 OLD_LIQ_SHA="$(sha256sum "$ETC_DIR/liquidsoap.liq" 2>/dev/null | cut -d' ' -f1 || true)"
 OLD_UNIT_SHA="$(sha256sum "$ENGINE_UNIT_FILE" 2>/dev/null | cut -d' ' -f1 || true)"
+OLD_STATION_UNIT_SHA="$(sha256sum "$STATION_UNIT_FILE" 2>/dev/null | cut -d' ' -f1 || true)"
+OLD_ENGINE_TEMPLATE_SHA="$(sha256sum "$ENGINE_TEMPLATE_FILE" 2>/dev/null | cut -d' ' -f1 || true)"
 VENV_ROOT="$APP_DIR/venvs"
 RELEASE_VENV="$VENV_ROOT/$SHA"
 PREV_VENV_LINK="$(readlink "$APP_DIR/venv" 2>/dev/null || true)"
@@ -604,20 +714,33 @@ if systemctl is-active --quiet vanilla-dream-radio-api.service; then
 fi
 API_STOPPED=0
 API_STARTED=0
+LEGACY_ENGINE_WAS_ACTIVE="$ENGINE_WAS_ACTIVE"
+MIGRATION_APPLIED=0
+MIGRATION_MANIFEST=""
+MIGRATION_STATION_ID=""
+MIGRATION_DESIRED="stopped"
+MIGRATION_STATION_PORT=""
+MIGRATED_STATION_STARTED=0
+MIGRATED_STATION_ENGINE_STARTED=0
 
 CONFIG_NAMES=(
-  liquidsoap.liq env icecast.xml slice api.service liquidsoap.service
-  icecast.service backup.service backup.timer sudoers logrotate tmpfiles
+  liquidsoap.liq env icecast.xml icecast-source-password icecast-relay-password
+  slice api.service liquidsoap.service station@.service liquidsoap@.service
+  icecast.service backup.service backup.timer sudoers stationctl logrotate tmpfiles
 )
 CONFIG_PATHS=(
   "$ETC_DIR/liquidsoap.liq" "$ETC_DIR/env" "$ETC_DIR/icecast.xml"
+  "$ETC_DIR/icecast-source-password" "$ETC_DIR/icecast-relay-password"
   /etc/systemd/system/vanilla-dream-radio.slice
   /etc/systemd/system/vanilla-dream-radio-api.service
   /etc/systemd/system/vanilla-dream-radio-liquidsoap.service
+  /etc/systemd/system/vanilla-dream-radio-station@.service
+  /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
   /etc/systemd/system/vanilla-dream-radio-icecast.service
   /etc/systemd/system/vanilla-dream-radio-backup.service
   /etc/systemd/system/vanilla-dream-radio-backup.timer
   /etc/sudoers.d/vanilla-dream-radio
+  /usr/local/sbin/vd-stationctl
   /etc/logrotate.d/vanilla-dream-radio
   /etc/tmpfiles.d/vanilla-dream-radio.conf
 )
@@ -654,7 +777,9 @@ STAGED_SHA="$(git -C "$REL" rev-parse HEAD 2>/dev/null || true)"
   || die "release $REL is '${STAGED_SHA:-missing}', expected '$SHA'"
 [[ -f "$REL/deploy/update.sh" ]] || die "release $REL has no deploy/update.sh"
 vdr_harden_tree "$REL" || die "could not harden release permissions"
-git -C "$REL" diff --quiet "$SHA" -- deploy/caddy deploy/dns deploy/systemd deploy/radio_env.py || die 'Modified deployment files.'
+BACKEND_CHANGED=0
+if release_backend_changed "$PREV" "$REL"; then BACKEND_CHANGED=1; fi
+git -C "$REL" diff --quiet "$SHA" -- deploy || die 'Modified deployment files.'
 . "$REL/deploy/caddy/site.sh"
 . "$REL/deploy/dns/timers.sh"
 prepare_dns_timers || die 'Check DNSHE renewal configuration permissions.'
@@ -692,7 +817,7 @@ chmod 0750 "$STAGE" || die "could not set config stage permissions"
 copy_dns_units "$REL/deploy/systemd" "$STAGE"
 [[ -f "$ETC_DIR/env" && ! -L "$ETC_DIR/env" ]] || die 'Check the radio environment file.'
 cp -a "$ETC_DIR/env" "$STAGE/env"
-if ! grep -q '^VD_PLAYLIST_COVER_DIR=' "$STAGE/env"; then
+if ! grep -q '^VD_PLAYLIST_COVER_DIR=' "$ETC_DIR/env"; then
   printf 'VD_PLAYLIST_COVER_DIR=/srv/vanilla-dream-radio/covers/playlists\n' >> "$STAGE/env"
 fi
 for line in \
@@ -706,67 +831,48 @@ for line in \
   key="${line%%=*}"
   grep -q "^${key}=" "$STAGE/env" || printf '%s\n' "$line" >> "$STAGE/env"
 done
+# Add the 2.0.0 platform keys/secrets once without overwriting existing DNS
+# monitor settings or existing secrets.
+python3 -IB "$REL/deploy/platform_env.py" "$STAGE/env" || die 'Check the platform environment.'
 python3 -IB "$REL/deploy/radio_env.py" "$STAGE/env" || die 'Check the radio environment.'
 install -o root -g root -m 0644 "$REL/radio/liquidsoap.liq" "$STAGE/liquidsoap.liq"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio.slice" "$STAGE/vanilla-dream-radio.slice"
-for unit in api liquidsoap icecast backup; do
+for unit in api icecast backup; do
   install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-$unit.service" "$STAGE/vanilla-dream-radio-$unit.service"
 done
+install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-station@.service" "$STAGE/vanilla-dream-radio-station@.service"
+install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-liquidsoap@.service" "$STAGE/vanilla-dream-radio-liquidsoap@.service"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-backup.timer" "$STAGE/vanilla-dream-radio-backup.timer"
 install -o root -g root -m 0440 "$REL/deploy/sudoers/vanilla-dream-radio" "$STAGE/sudoers"
+install -o root -g root -m 0755 "$REL/deploy/stationctl.sh" "$STAGE/stationctl"
 install -o root -g root -m 0644 "$REL/deploy/logrotate/vanilla-dream-radio" "$STAGE/logrotate"
 install -o root -g root -m 0644 "$REL/deploy/tmpfiles/vanilla-dream-radio.conf" "$STAGE/tmpfiles"
 
-if [[ -f "$ETC_DIR/icecast.xml" ]]; then
-  cp -a "$ETC_DIR/icecast.xml" "$STAGE/icecast.xml"
-  if [[ -f /var/lib/vanilla-dream-radio/app.db ]]; then
-    "$APP_DIR/venv/bin/python" - /var/lib/vanilla-dream-radio/app.db "$STAGE/icecast.xml" <<'PY'
-import re
-import sqlite3
-import sys
-
-db_path, cfg_path = sys.argv[1], sys.argv[2]
-conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-
-
-def setting(key: str, default: str = "") -> str:
-    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-    return row[0] if row and row[0] is not None else default
-
-
-values = {
-    "stream-name": setting("station_name", "Vanilla Dream Radio"),
-    "stream-description": setting("station_description", ""),
-    "stream-url": setting("public_base_url", ""),
-    "genre": setting("station_genre", ""),
-}
-
-
-def escape(value: str) -> str:
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-with open(cfg_path, encoding="utf-8") as fh:
-    text = fh.read()
-for tag, value in values.items():
-    text = re.sub(rf"<{tag}>.*?</{tag}>", f"<{tag}>{escape(value)}</{tag}>", text, count=1, flags=re.S)
-with open(cfg_path, "w", encoding="utf-8") as fh:
-    fh.write(text)
-print("icecast metadata:", values["stream-name"])
-PY
-    "$APP_DIR/venv/bin/python" - "$STAGE/icecast.xml" <<'PY'
-import sys, xml.etree.ElementTree as ET
-ET.parse(sys.argv[1])
-PY
-  fi
-fi
+# Render the shared Icecast template with per-station mounts (unique mount and
+# credentials). No legacy single-station root mount is installed.
+python3 -IB "$REL/deploy/icecast_config.py" render \
+  --template "$REL/deploy/icecast.xml.template" \
+  --env-file "$STAGE/env" \
+  --stations-dir "$ETC_DIR/stations" \
+  --etc-dir "$ETC_DIR" \
+  --output "$STAGE/icecast.xml" || die 'Check the Icecast configuration.'
+python3 -IB "$REL/deploy/icecast_config.py" validate --xml "$STAGE/icecast.xml" \
+  || die 'Invalid Icecast XML in release'
 
 NEW_LIQ_SHA="$(sha256sum "$STAGE/liquidsoap.liq" | cut -d' ' -f1)"
 SCRIPT_CHANGED=0
 [[ -n "$OLD_LIQ_SHA" && "$OLD_LIQ_SHA" != "$NEW_LIQ_SHA" ]] && SCRIPT_CHANGED=1
-NEW_UNIT_SHA="$(sha256sum "$STAGE/vanilla-dream-radio-liquidsoap.service" | cut -d' ' -f1)"
+# Old single-engine comparison is kept for rollback compatibility tests; the
+# 2.0.0 template units are compared separately below.
+NEW_UNIT_SHA="$(sha256sum "$STAGE/vanilla-dream-radio-liquidsoap@.service" | cut -d' ' -f1)"
 UNIT_CHANGED=0
-[[ -n "$OLD_UNIT_SHA" && "$OLD_UNIT_SHA" != "$NEW_UNIT_SHA" ]] && UNIT_CHANGED=1
+[[ -n "$OLD_ENGINE_TEMPLATE_SHA" && "$OLD_ENGINE_TEMPLATE_SHA" != "$NEW_UNIT_SHA" ]] && UNIT_CHANGED=1
+NEW_STATION_UNIT_SHA="$(sha256sum "$STAGE/vanilla-dream-radio-station@.service" | cut -d' ' -f1)"
+STATION_UNIT_CHANGED=0
+[[ -n "$OLD_STATION_UNIT_SHA" && "$OLD_STATION_UNIT_SHA" != "$NEW_STATION_UNIT_SHA" ]] && STATION_UNIT_CHANGED=1
+LEGACY_ENGINE_UNIT_FILE=/etc/systemd/system/vanilla-dream-radio-liquidsoap.service
+OLD_LEGACY_ENGINE_UNIT_SHA="$(sha256sum "$LEGACY_ENGINE_UNIT_FILE" 2>/dev/null | cut -d' ' -f1 || true)"
+NEW_LEGACY_ENGINE_UNIT_SHA="$(sha256sum "$STAGE/vanilla-dream-radio-liquidsoap@.service" | cut -d' ' -f1)"
 
 sudo -u "$RADIO_USER" /usr/bin/liquidsoap --check "$STAGE/liquidsoap.liq" || die "invalid liquidsoap configuration"
 visudo -cf "$STAGE/sudoers" >/dev/null || die "invalid sudoers file in release"
@@ -805,6 +911,13 @@ fi
 ls -1dt "$BACKUP_DIR"/app-*.db 2>/dev/null | tail -n +8 | xargs -r rm -f --
 find "$BACKUP_DIR" -maxdepth 1 -type f -name 'app-*.db' -exec chmod 0600 {} + 2>/dev/null || true
 find /var/backups/vanilla-dream-radio -maxdepth 1 -type f -name 'app-*.db' -exec chmod 0600 {} + 2>/dev/null || true
+# Compact platform/station registry backups before an update (no music/covers).
+if [[ -f "$PLATFORM_DB" ]]; then
+  /opt/vanilla-dream-radio/venv/bin/python -IB "$REL/deploy/backup_v2.py" \
+    --platform-db "$PLATFORM_DB" --station-root "$STATION_ROOT" \
+    --dest "$BACKUP_DIR" || die "pre-deploy platform backup failed"
+  find /var/backups/vanilla-dream-radio -maxdepth 2 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/null || true
+fi
 
 log "Preparing release virtualenv"
 install -d -o root -g root -m 0755 "$VENV_ROOT"
@@ -840,13 +953,18 @@ vdr_harden_tree "$RELEASE_VENV" || die "could not harden release virtualenv perm
 
 radio_render_site "$REL" "$STAGE/env" >/dev/null || die 'Invalid radio origins.'
 log "Applying validated configuration"
+install -d -o root -g root -m 0755 /srv/vanilla-dream-radio "$STATION_ROOT"
+install -d -o root -g root -m 0755 "$ETC_DIR/stations"
+install -d -o root -g root -m 0755 /usr/local/sbin
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0755 /srv/vanilla-dream-radio/covers/playlists
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /srv/vanilla-dream-radio/music/.pending
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio/exports
-# The settings table stores the ANU API key. Keep the database and its WAL/SHM
-# sidecars private to the service user; root keeps access for backups.
-for db_file in /var/lib/vanilla-dream-radio/app.db /var/lib/vanilla-dream-radio/app.db-wal /var/lib/vanilla-dream-radio/app.db-shm; do
+install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio/backups
+# The settings/registry tables store the ANU API key and account hashes. Keep
+# database files and WAL/SHM sidecars private to the service user; root keeps
+# access for backups.
+for db_file in /var/lib/vanilla-dream-radio/app.db /var/lib/vanilla-dream-radio/app.db-wal /var/lib/vanilla-dream-radio/app.db-shm "$PLATFORM_DB" "$PLATFORM_DB-wal" "$PLATFORM_DB-shm" "$(dirname "$PLATFORM_DB")/platform.secret"; do
   [[ -e "$db_file" ]] || continue
   chown "$RADIO_USER:$RADIO_USER" "$db_file" || die "could not secure database ownership: $db_file"
   chmod 0600 "$db_file" || die "could not secure database permissions: $db_file"
@@ -857,16 +975,24 @@ install -o root -g "$RADIO_USER" -m 0640 "$STAGE/env" "$ETC_DIR/env"
 install -o root -g root -m 0644 "$STAGE/liquidsoap.liq" "$ETC_DIR/liquidsoap.liq"
 ENGINE_SCRIPT_APPLIED=1
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio.slice" /etc/systemd/system/vanilla-dream-radio.slice
-for unit in api liquidsoap icecast backup; do
+for unit in api icecast backup; do
   install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-$unit.service" "/etc/systemd/system/vanilla-dream-radio-$unit.service"
 done
+install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
+install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-liquidsoap@.service" /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-backup.timer" /etc/systemd/system/vanilla-dream-radio-backup.timer
 install -o root -g root -m 0440 "$STAGE/sudoers" /etc/sudoers.d/vanilla-dream-radio
+install -o root -g root -m 0755 "$STAGE/stationctl" "$STATIONCTL"
 install -o root -g root -m 0644 "$STAGE/logrotate" /etc/logrotate.d/vanilla-dream-radio
 install -o root -g root -m 0644 "$STAGE/tmpfiles" /etc/tmpfiles.d/vanilla-dream-radio.conf
 if [[ -f "$STAGE/icecast.xml" ]]; then
   before_ice="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
   install -o root -g "$RADIO_GROUP" -m 0640 "$STAGE/icecast.xml" "$ETC_DIR/icecast.xml"
+  for secret_file in "$ETC_DIR/icecast-source-password" "$ETC_DIR/icecast-relay-password"; do
+    [[ -f "$secret_file" ]] || continue
+    chown root:"$RADIO_GROUP" "$secret_file" || die "could not secure Icecast secret: $secret_file"
+    chmod 0640 "$secret_file" || die "could not secure Icecast secret: $secret_file"
+  done
   after_ice="$(sha256sum "$ETC_DIR/icecast.xml" | cut -d' ' -f1)"
   if [[ "$before_ice" != "$after_ice" ]] && systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
     if ! systemctl kill -s HUP vanilla-dream-radio-icecast.service; then
@@ -925,12 +1051,110 @@ if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
     || rollback_and_die "could not normalize frontend permissions"
 fi
 
+log "Migrating station data and preparing platform runtime"
+# Stop the legacy single-engine unit before moving media/DB. Its old config is
+# preserved in the rollback snapshot.
+if [[ -f "$LEGACY_ENGINE_UNIT_FILE" ]]; then
+  if systemctl is-active --quiet vanilla-dream-radio-liquidsoap.service; then
+    if ! systemctl stop vanilla-dream-radio-liquidsoap.service; then
+      rollback_and_die "could not stop legacy engine before migration"
+    fi
+    ENGINE_PROCESS_UPDATED=1
+  fi
+  systemctl disable vanilla-dream-radio-liquidsoap.service >/dev/null 2>&1 || true
+  rm -f "$LEGACY_ENGINE_UNIT_FILE"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+BEFORE_MIGRATION_ICE_SHA="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
+if [[ -f "$STATE_DIR/app.db" && ! -L "$STATE_DIR/app.db" ]]; then
+  MIGRATION_OUT="$(mktemp)"
+  if ! "$RELEASE_VENV/bin/python" -IB "$REL/deploy/migrate_v2.py" migrate > "$MIGRATION_OUT"; then
+    cat "$MIGRATION_OUT" >&2 || true
+    rm -f "$MIGRATION_OUT"
+    rollback_and_die "station migration failed"
+  fi
+  cat "$MIGRATION_OUT"
+  MIGRATION_STATION_ID="$(platform_migration_result_field "$MIGRATION_OUT" station_id)"
+  MIGRATION_MANIFEST="$(platform_migration_result_field "$MIGRATION_OUT" manifest)"
+  MIGRATION_DESIRED="$(platform_migration_result_field "$MIGRATION_OUT" desired_state)"
+  MIGRATION_STATION_PORT="$(platform_migration_result_field "$MIGRATION_OUT" port)"
+  rm -f "$MIGRATION_OUT"
+  if [[ -n "$MIGRATION_STATION_ID" ]]; then
+    MIGRATION_APPLIED=1
+  fi
+elif [[ ! -f "$PLATFORM_DB" ]]; then
+  "$RELEASE_VENV/bin/python" -IB "$REL/deploy/migrate_v2.py" init-fresh \
+    --platform-db "$PLATFORM_DB" --owner-username "${VD_PLATFORM_OWNER_USERNAME:-Henry-Case-dev}" \
+    || rollback_and_die "platform database initialisation failed"
+fi
+
+# Refresh per-station Liquidsoap/env configs from the new release and restart
+# only active station backends/engines that actually changed. Stopped stations
+# and Icecast/Adminbot/BIND are not restarted.
+STATION_IDS=()
+while IFS= read -r sid; do
+  [[ -n "$sid" ]] && STATION_IDS+=("$sid")
+done < <(station_unit_ids "$ETC_DIR/stations")
+ENGINE_RESTART_IDS=()
+for sid in "${STATION_IDS[@]}"; do
+  station_etc="$ETC_DIR/stations/$sid"
+  station_env_file="$station_etc/env"
+  if [[ ! -f "$station_env_file" ]]; then continue; fi
+  station_was_active=0
+  if systemctl is-active --quiet "vanilla-dream-radio-station@$sid.service"; then
+    station_was_active=1
+  fi
+  engine_was_active=0
+  if systemctl is-active --quiet "vanilla-dream-radio-liquidsoap@$sid.service"; then
+    engine_was_active=1
+  fi
+  old_station_liq_sha="$(sha256sum "$station_etc/liquidsoap.liq" 2>/dev/null | cut -d' ' -f1 || true)"
+  old_station_env_sha="$(sha256sum "$station_env_file" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [[ -f "$station_env_file" ]]; then
+    "$RELEASE_VENV/bin/python" -IB "$REL/deploy/station_provision.py" refresh \
+      --id "$sid" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
+      --env-file "$ETC_DIR/env" \
+      --liquidsoap-source "$REL/radio/liquidsoap.liq" \
+      --template "$REL/deploy/icecast.xml.template" \
+      --no-systemctl \
+      || rollback_and_die "station $sid configuration refresh failed"
+  fi
+  new_station_liq_sha="$(sha256sum "$station_etc/liquidsoap.liq" 2>/dev/null | cut -d' ' -f1 || true)"
+  new_station_env_sha="$(sha256sum "$station_env_file" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [[ "$station_was_active" == "1" && -z "$MIGRATION_STATION_ID" ]]; then
+    if [[ "$BACKEND_CHANGED" == "1" || "$STATION_UNIT_CHANGED" == "1" || "$old_station_liq_sha" != "$new_station_liq_sha" || "$old_station_env_sha" != "$new_station_env_sha" ]]; then
+      if ! systemctl restart "vanilla-dream-radio-station@$sid.service"; then
+        rollback_and_die "station $sid backend did not restart"
+      fi
+    else
+      log "Station $sid unchanged — backend keeps running"
+    fi
+  fi
+  if [[ "$engine_was_active" == "1" && ( "$old_station_liq_sha" != "$new_station_liq_sha" || "$UNIT_CHANGED" == "1" ) ]]; then
+    ENGINE_RESTART_IDS+=("$sid")
+  fi
+done
+AFTER_MIGRATION_ICE_SHA="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
+if [[ "$BEFORE_MIGRATION_ICE_SHA" != "$AFTER_MIGRATION_ICE_SHA" ]]; then
+  if ! reload_icecast_if_active; then
+    rollback_and_die "Icecast reload failed"
+  fi
+fi
+if [[ -n "$MIGRATION_STATION_ID" ]]; then
+  log "Starting migrated station $MIGRATION_STATION_ID"
+  systemctl enable "vanilla-dream-radio-station@$MIGRATION_STATION_ID.service" >/dev/null
+  if ! systemctl restart "vanilla-dream-radio-station@$MIGRATION_STATION_ID.service"; then
+    rollback_and_die "migrated station backend did not start"
+  fi
+  MIGRATED_STATION_STARTED=1
+fi
+
 log "Starting API"
 systemctl start vanilla-dream-radio-api.service
 API_STARTED=1
 ok=0
 for _ in $(seq 1 40); do
-  if api_healthy; then ok=1; break; fi
+  if api_gateway_healthy; then ok=1; break; fi
   sleep 0.5
 done
 if [[ $ok -ne 1 ]]; then
@@ -939,10 +1163,10 @@ if [[ $ok -ne 1 ]]; then
   die "New release failed its API check. See rollback status above."
 fi
 
-# The engine only restarts when it was running before this deploy and the
-# engine script/unit actually changed. A stopped station stays stopped.
+# Legacy single-engine restart branch (kept for rollback compatibility tests;
+# in 2.0.0 the legacy unit was removed above and stations use templates).
 ENGINE_RESTARTED=0
-if engine_restart_needed "$ENGINE_WAS_ACTIVE" "$SCRIPT_CHANGED" "$UNIT_CHANGED"; then
+if [[ -f "$LEGACY_ENGINE_UNIT_FILE" ]] && engine_restart_needed "$ENGINE_WAS_ACTIVE" "$SCRIPT_CHANGED" "$UNIT_CHANGED"; then
   log "Restarting the engine (script/unit changed)"
   ENGINE_PROCESS_UPDATED=1
   if ! systemctl restart vanilla-dream-radio-liquidsoap.service; then
@@ -963,10 +1187,32 @@ else
   log "Station was stopped — engine remains stopped"
 fi
 
-# Verify the actual runtime, not only an HTTP 200. A backend-only or
-# frontend-only release must still expose a live mount when the station is
-# supposed to be playing with music.
-if [[ "$ENGINE_WAS_ACTIVE" == "1" ]]; then
+if [[ -n "$MIGRATION_STATION_ID" ]]; then
+  if [[ -n "$MIGRATION_STATION_PORT" ]]; then
+    station_ok=0
+    for _ in $(seq 1 40); do
+      if curl -fsS --max-time 2 "http://127.0.0.1:$MIGRATION_STATION_PORT/api/internal/health" >/dev/null 2>&1; then station_ok=1; break; fi
+      sleep 0.5
+    done
+    [[ $station_ok -eq 1 ]] || { rollback_and_die "migrated station backend health check failed"; }
+  fi
+  if [[ "$LEGACY_ENGINE_WAS_ACTIVE" == "1" || "$MIGRATION_DESIRED" == "playing" ]]; then
+    systemctl enable "vanilla-dream-radio-liquidsoap@$MIGRATION_STATION_ID.service" >/dev/null
+    if ! systemctl restart "vanilla-dream-radio-liquidsoap@$MIGRATION_STATION_ID.service"; then
+      rollback_and_die "migrated station engine did not restart"
+    fi
+    MIGRATED_STATION_ENGINE_STARTED=1
+  fi
+fi
+for sid in "${ENGINE_RESTART_IDS[@]}"; do
+  if ! systemctl restart "vanilla-dream-radio-liquidsoap@$sid.service"; then
+    rollback_and_die "station $sid engine did not restart"
+  fi
+done
+
+# The legacy runtime probe only applies to a 1.5.1 previous engine that was
+# left installed; 2.0.0 has no legacy root stream/mount.
+if [[ -f "$LEGACY_ENGINE_UNIT_FILE" && "$ENGINE_WAS_ACTIVE" == "1" ]]; then
   if ! EXPECTS_STREAM="$(runtime_expects_stream)"; then
     rollback_and_die "runtime program probe failed"
   fi
@@ -977,7 +1223,7 @@ if [[ "$ENGINE_WAS_ACTIVE" == "1" ]]; then
       sleep 1
     done
     if [[ $mount_ok -ne 1 ]]; then
-      rollback_release "Icecast mount /radio.mp3 is missing"
+      rollback_release "Icecast mount is missing"
       die "Stream mount missing. See rollback status above."
     fi
     audio_state="$(stream_audio_state)"
@@ -1057,7 +1303,10 @@ fi
 
 log "Deployed $SHA"
 printf '  current -> %s\n  adminbot: %s\n' "$(readlink -f "$APP_DIR/current")" "$(curl -s --max-time 5 http://127.0.0.1:8000/healthz)"
-# Production permission check (the settings table contains the ANU key):
-#   stat -c '%a %U:%G %n' /var/lib/vanilla-dream-radio /var/lib/vanilla-dream-radio/app.db*
+printf '  gateway: %s\n' "$(curl -s --max-time 5 http://127.0.0.1:8100/api/public/stations >/dev/null 2>&1 && echo healthy || echo unavailable)"
+# Production permission check (the registry/settings tables contain secrets):
+#   stat -c '%a %U:%G %n' /var/lib/vanilla-dream-radio /var/lib/vanilla-dream-radio/platform.db
 printf '  database permissions: %s\n' \
   "$(stat -c '%a %U:%G' /var/lib/vanilla-dream-radio/app.db 2>/dev/null || echo unavailable)"
+printf '  platform db permissions: %s\n' \
+  "$(stat -c '%a %U:%G' "$PLATFORM_DB" 2>/dev/null || echo unavailable)"

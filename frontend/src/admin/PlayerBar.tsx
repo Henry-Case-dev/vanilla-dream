@@ -23,6 +23,7 @@ import { usePlaylistSettings } from '../lib/playlist-settings';
 import { api, errorMessage } from '../lib/api';
 import { describeStationStatus, statusDotClass } from '../lib/status';
 import { notifyDataChanged } from '../lib/refresh';
+import { stationUrl } from '../lib/routes';
 import type { RepeatMode } from '../lib/types';
 
 function repeatTooltip(mode: RepeatMode, target: string | null): string {
@@ -58,8 +59,8 @@ function localLabel(audio: ReturnType<typeof useAudio>, canPlay: boolean): strin
  * действия. Shuffle и Repeat управляют постоянными настройками программного
  * плейлиста, а не разовой очередью.
  */
-export function PlayerBar() {
-  const { now, control, reload, reloadControl } = useLive();
+export function PlayerBar({ showStationName = false }: { showStationName?: boolean }) {
+  const { now, control, reload, reloadControl, stationSlug } = useLive();
   const audio = useAudio();
   const toast = useToast();
   const settings = usePlaylistSettings();
@@ -176,7 +177,11 @@ export function PlayerBar() {
   return (
     <footer className="player-bar" aria-label="Панель прослушивания и управления эфиром">
       <div className="pb-track">
-        <Link to="/admin" className="pb-track__cover" aria-label="Обзор станции">
+        <Link
+          to={stationSlug ? stationUrl(stationSlug) : '/admin/all-stations'}
+          className="pb-track__cover"
+          aria-label="Обзор станции"
+        >
           <Cover src={track?.coverUrl} alt={track ? `Обложка: ${track.title}` : 'Нет текущего трека'} size="sm" />
         </Link>
         <div className="pb-track__text">
@@ -184,6 +189,7 @@ export function PlayerBar() {
             {track?.title ?? statusView.label}
           </span>
           <span className="pb-track__artist" title={track?.artist ?? statusView.detail}>
+            {showStationName && station?.name ? `${station.name} · ` : ''}
             {track?.artist ?? statusView.shortLabel}
           </span>
         </div>

@@ -37,6 +37,7 @@ import {
   transitionLabel,
 } from '../lib/format';
 import type { ScheduleRule, ScheduleRuleInput } from '../lib/types';
+import { useStationPath } from '../lib/routes';
 
 const HOUR_HEIGHT = 34;
 
@@ -109,6 +110,7 @@ interface DayBlock {
 
 export function SchedulePage() {
   const toast = useToast();
+  const stationPath = useStationPath();
   const { now } = useLive();
   useTick(15000);
 
@@ -471,8 +473,8 @@ export function SchedulePage() {
             <strong>Расписание отключено</strong>
             <p>
               Эфир идёт по источнику по умолчанию: {defaultSource}.{' '}
-              <Link to="/admin/playlists?tab=rotation">Настроить ротацию</Link> ·{' '}
-              <Link to="/admin/settings">Изменить в настройках</Link>
+              <Link to={stationPath('/playlists?tab=rotation')}>Настроить ротацию</Link> ·{' '}
+              <Link to={stationPath('/settings')}>Изменить в настройках</Link>
             </p>
           </div>
         </div>

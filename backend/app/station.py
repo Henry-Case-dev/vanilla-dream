@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from . import db, media, queue_engine
-from .config import UNIT_API, UNIT_ICECAST, Settings
+from .config import UNIT_ICECAST, Settings
 from .liquidsoap import LiquidsoapClient
 from .models import STATE_LABELS
 from .scheduler import PENDING_IMMEDIATE_SETTING
@@ -144,7 +144,10 @@ def _stream_url(settings: Settings) -> str:
     parts = urlsplit(settings.icecast_stats_url or "")
     if not parts.scheme or not parts.netloc:
         return ""
-    return urlunsplit((parts.scheme, parts.netloc, "/radio.mp3", "", ""))
+    mount = getattr(settings, "icecast_mount", "/radio.mp3") or "/radio.mp3"
+    if not mount.startswith("/"):
+        mount = "/" + mount
+    return urlunsplit((parts.scheme, parts.netloc, mount, "", ""))
 
 
 def _default_audio_probe(settings: Settings) -> bool | None:
@@ -639,6 +642,8 @@ class StationController:
             "reason": reason,
             "desired": desired,
             "unit": self.settings.engine_unit,
+            "api_unit": self.settings.api_unit,
+            "icecast_mount": self.settings.icecast_mount,
             "unit_active": unit_active,
             "unit_state": unit_state,
             "mount_present": mount_present,
@@ -767,6 +772,7 @@ class StationController:
         if not was_playing:
             self._forget_current(conn, now)
             self._reset_prepared(conn)
+        db.delete_setting(conn, "_platform_bitrate_restart_required")
         queue_engine.ensure_queue(conn, self.settings, now)
         if db.library_totals(conn)["count"] == 0:
             db.log_event(
@@ -890,6 +896,7 @@ class StationController:
         if self.engine is not None:
             queue_engine.sync_engine(conn, self.settings, self.engine)
         db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+        db.delete_setting(conn, "_platform_bitrate_restart_required")
         self._clear_failures(conn)
         db.log_event(conn, "info", "station", "Движок перезапущен", None)
         conn.commit()
@@ -905,6 +912,7 @@ class StationController:
         self.invalidate_unit_cache(self.settings.engine_unit)
         if ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+            db.delete_setting(conn, "_platform_bitrate_restart_required")
             self._clear_failures(conn)
             self._clear_recovery_state(conn)
             db.log_event(conn, "info", "station", "Движок перезапущен после смены настроек", None)
@@ -967,6 +975,7 @@ class StationController:
         synced = False
         if ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+            db.delete_setting(conn, "_platform_bitrate_restart_required")
             db.delete_setting(conn, "_engine_suspect_since")
             db.log_event(
                 conn,
@@ -1250,7 +1259,7 @@ class StationController:
 
     def services(self, conn) -> list[dict]:
         units = [
-            ("api", UNIT_API, "Backend", True),
+            ("api", self.settings.api_unit, "Backend", True),
             ("liquidsoap", self.settings.engine_unit, self.settings.engine_label, False),
             ("icecast", UNIT_ICECAST, "Icecast", False),
         ]

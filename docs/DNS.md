@@ -296,6 +296,17 @@ observations come from the same network position as the radio itself. Set
 `VD_DNS_PARENT_SERVERS` and `VD_DNS_PROVIDERS` (single-quoted JSON arrays) from
 verified data.
 
+In 2.0 the same monitor runs behind the platform gateway and probes the platform
+itself (`/` SPA and `/api/public/stations` plus topology/certificate checks),
+never the removed single-station `/api/public/now-playing` or `/radio.mp3`. A
+platform with zero stations, only hidden stations or only stopped stations is a
+normal state and must not be reported as a DNS/HTTPS failure. Each broadcasting
+station is observed separately by its canonical `/<slug>/...` route and exact
+Icecast mount; one station's outage does not mark the platform or other stations
+offline. DNS/origins remain shared infrastructure: station creation does not
+create DNS zones, wildcard/CNAME records, Caddy sites or DNSHE timers, and deploy
+never duplicates them per station.
+
 Daily renewal requires `/etc/vanilla-dream-dns` root 0700 with `renew.env` root
 0600. Provision DNSHE_API_KEY, DNSHE_API_SECRET, VD_DNS_DOMAIN, the verified
 VD_DNSHE_DOMAIN_ID and VD_DNSHE_TIMEZONE. VD_DNSHE_FREE_WINDOW_DAYS is optional
@@ -320,13 +331,15 @@ augmented with DuckDNS; without the variable, older installations keep DuckDNS a
 the default plus their seed. An empty or whitespace-only value is treated as
 absent by both the backend and the Caddy helper, so `VD_PUBLIC_ORIGINS=` keeps
 the legacy default instead of producing an empty host list. Keep both production addresses during this release.
-Run the staged update, verify both certificates, playlists and real MP3
-externally, then select the new primary through the authenticated station
-settings. SQLite selects the preferred member. `VD_PUBLIC_BASE_URL` seeds new
-databases and must belong to the explicit pool. Before removing the currently
-selected primary from `VD_PUBLIC_ORIGINS`, switch the primary to an allowed
-address through the settings; the backend fails closed instead of silently
-restoring a removed domain.
+`VD_PUBLIC_BASE_URL` is the primary origin seed and must belong to the explicit
+pool; the migration also persists the explicit pool in platform settings.
+Run the staged update, verify both certificates, the platform
+`/api/public/stations` endpoint, canonical station playlists and real MP3
+externally. Both origins serve identical station-scoped paths (`/<slug>/radio.*`,
+`/api/public/stations/<slug>/...`); changing the primary address is a
+configuration decision (`VD_PUBLIC_BASE_URL`/`VD_PUBLIC_ORIGINS` reviewed and
+deployed together with Caddy), not a per-station setting. The backend fails
+closed instead of silently restoring a removed domain.
 
 ## Rollback
 

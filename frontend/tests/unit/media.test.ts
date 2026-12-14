@@ -6,6 +6,7 @@ import {
   normalizeExportJob,
   normalizeUploadBatch,
   normalizeUploadResponse,
+  setActiveStationSlug,
   trackDownloadUrl,
 } from '../../src/lib/api';
 import { duplicateReasonLabel, duplicateTooltip } from '../../src/lib/media';
@@ -328,11 +329,18 @@ describe('export payloads', () => {
     expect(() => normalizeExportCreateResult({ nothing: true })).toThrow(PayloadError);
   });
 
-  it('builds encoded download URLs, not blobs', () => {
-    expect(trackDownloadUrl('t 1/2', 'original')).toBe(
-      '/api/admin/tracks/t%201%2F2/download?mode=original',
-    );
-    expect(exportArchiveUrl('j 1')).toBe('/api/admin/exports/j%201/archive');
+  it('builds encoded station-scoped download URLs, not blobs', () => {
+    setActiveStationSlug('vanilla-dream');
+    try {
+      expect(trackDownloadUrl('t 1/2', 'original')).toBe(
+        '/api/admin/stations/vanilla-dream/tracks/t%201%2F2/download?mode=original',
+      );
+      expect(exportArchiveUrl('j 1')).toBe(
+        '/api/admin/stations/vanilla-dream/exports/j%201/archive',
+      );
+    } finally {
+      setActiveStationSlug(null);
+    }
   });
 });
 

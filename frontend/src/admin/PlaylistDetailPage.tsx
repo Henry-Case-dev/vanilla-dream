@@ -47,6 +47,7 @@ import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { describeStationStatus } from '../lib/status';
 import { api, errorMessage } from '../lib/api';
 import { formatDuration, formatLongDuration, repeatLabel, tracksLabel } from '../lib/format';
+import { useStationPath } from '../lib/routes';
 import type { AddTracksResult, ExportComposition, Track } from '../lib/types';
 import { AddTracksDialog } from './AddTracksDialog';
 import { TrackEditorDialog } from './TrackEditorDialog';
@@ -58,6 +59,7 @@ const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export function PlaylistDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const stationPath = useStationPath();
   const toast = useToast();
   const { now, control, revision, reload: reloadLive, reloadControl } = useLive();
   const settingsStore = usePlaylistSettings();
@@ -387,7 +389,7 @@ export function PlaylistDetailPage() {
       await api.admin.playlists.remove(playlist.id);
       toast.notify('success', 'Плейлист удалён');
       notifyDataChanged();
-      navigate('/admin/playlists');
+      navigate(stationPath('/playlists'));
     } catch (caught) {
       toast.notify('error', errorMessage(caught));
       setFormBusy(false);
@@ -446,7 +448,7 @@ export function PlaylistDetailPage() {
   if (detail.error && !detail.data) {
     return (
       <div className="page">
-        <Link to="/admin/playlists" className="back-link">
+        <Link to={stationPath('/playlists')} className="back-link">
           <ChevronLeft size={16} aria-hidden="true" /> Все плейлисты
         </Link>
         <ErrorState message={detail.error} onRetry={() => void detail.reload()} />
@@ -553,7 +555,7 @@ export function PlaylistDetailPage() {
 
   return (
     <div className="page page--playlist-detail">
-      <Link to="/admin/playlists" className="back-link">
+      <Link to={stationPath('/playlists')} className="back-link">
         <ChevronLeft size={16} aria-hidden="true" /> Все плейлисты
       </Link>
 
@@ -763,7 +765,7 @@ export function PlaylistDetailPage() {
               title="Медиатека пуста"
               description="Загрузите музыку — системный плейлист «Вся медиатека» наполнится автоматически."
               action={
-                <Link className="btn btn--primary btn--sm" to="/admin/library?upload=1">
+                <Link className="btn btn--primary btn--sm" to={stationPath('/library?upload=1')}>
                   <Upload size={14} aria-hidden="true" />
                   <span className="btn__label">Загрузить музыку</span>
                 </Link>

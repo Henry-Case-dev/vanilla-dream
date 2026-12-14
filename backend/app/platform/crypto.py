@@ -1,0 +1,115 @@
+"""Small authenticated at-rest encryption for stored provider keys.
+
+Uses only the standard library: a per-installation 0600 secret file supplies a
+key; values are encrypted with HMAC-SHA256 counter-mode keystream and an
+encrypt-then-MAC tag. The plaintext key is never logged or returned by the API.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import os
+import secrets
+from pathlib import Path
+
+SECRET_FILE_NAME = "platform.secret"
+_PREFIX = "v1:"
+
+
+def _secret_path(db_path: Path) -> Path:
+    return Path(db_path).parent / SECRET_FILE_NAME
+
+
+def load_or_create_secret(db_path: Path) -> bytes:
+    path = _secret_path(db_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Import/create must stay safe on a read-only or unavailable path; the
+        # caller keeps a process-local secret instead of crashing startup.
+        return secrets.token_bytes(32)
+    try:
+        raw = path.read_bytes()
+        if len(raw) >= 32:
+            return raw[:32]
+    except OSError:
+        pass
+    secret = secrets.token_bytes(32)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, secret)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        try:
+            raw = path.read_bytes()
+            if len(raw) >= 32:
+                return raw[:32]
+        except OSError:
+            pass
+    except OSError:
+        # Tests may provide a read-only parent; keep the secret in memory for
+        # this process only rather than crashing startup.
+        return secret
+    return secret
+
+
+def _subkey(secret: bytes, label: bytes) -> bytes:
+    return hmac.new(secret, label, hashlib.sha256).digest()
+
+
+def encrypt_secret(secret: bytes, value: str) -> str:
+    if not value:
+        return ""
+    nonce = os.urandom(16)
+    enc_key = _subkey(secret, b"vd-platform-enc")
+    mac_key = _subkey(secret, b"vd-platform-mac")
+    plaintext = value.encode("utf-8")
+    stream = bytearray()
+    counter = 0
+    while len(stream) < len(plaintext):
+        stream.extend(
+            hmac.new(enc_key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+        )
+        counter += 1
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+    tag = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    return _PREFIX + base64.urlsafe_b64encode(nonce + tag + ciphertext).decode("ascii")
+
+
+def decrypt_secret(secret: bytes, token: str | None) -> str:
+    if not token:
+        return ""
+    if not token.startswith(_PREFIX):
+        return ""
+    try:
+        raw = base64.urlsafe_b64decode(token[len(_PREFIX):].encode("ascii"))
+    except (ValueError, TypeError):
+        return ""
+    if len(raw) < 48:
+        return ""
+    nonce, tag, ciphertext = raw[:16], raw[16:48], raw[48:]
+    enc_key = _subkey(secret, b"vd-platform-enc")
+    mac_key = _subkey(secret, b"vd-platform-mac")
+    expected = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected):
+        return ""
+    stream = bytearray()
+    counter = 0
+    while len(stream) < len(ciphertext):
+        stream.extend(
+            hmac.new(enc_key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+        )
+        counter += 1
+    try:
+        return bytes(a ^ b for a, b in zip(ciphertext, stream)).decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def key_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()

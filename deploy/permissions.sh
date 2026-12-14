@@ -33,7 +33,7 @@ vdr_secure_config() {
   local dir="$1" group="$2" file mode
   [[ -d "$dir" && ! -L "$dir" ]] || return 1
   chown "root:$group" "$dir" && chmod 0750 "$dir" || return 1
-  for file in env icecast.xml liquidsoap.liq liquidsoap.env.liq icecast-source-password encoder.liq station.liq; do
+  for file in env icecast.xml liquidsoap.liq liquidsoap.env.liq icecast-source-password icecast-relay-password encoder.liq station.liq; do
     [[ ! -L "$dir/$file" ]] || return 1
     [[ -e "$dir/$file" ]] || continue
     [[ -f "$dir/$file" && $(stat -c %h "$dir/$file") == 1 ]] || return 1

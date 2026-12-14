@@ -207,8 +207,15 @@ export interface AdminOriginsStatus {
 
 export interface NowStation {
   publicOrigins: PublicOrigin[];
+  id: string | null;
+  slug: string;
   name: string;
   description: string | null;
+  genre: string | null;
+  streamName: string | null;
+  icon: string | null;
+  color: string | null;
+  visible: boolean;
   status: StationStatus;
   statusLabel: string | null;
   reason: string | null;
@@ -640,11 +647,15 @@ export interface HistoryEntry {
 export interface LoginResult {
   ok: boolean;
   csrfToken: string | null;
+  user: AuthUser | null;
+  stations: AuthStation[];
 }
 
 export interface MeResult {
   authenticated: boolean;
   csrfToken: string | null;
+  user: AuthUser | null;
+  stations: AuthStation[];
 }
 
 export interface ConflictInfo {
@@ -860,4 +871,279 @@ export interface ExportComposition {
   size: number | null;
   /** Размер посчитан по загруженной части состава. */
   partialSize?: boolean;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Многостанционная платформа 2.0.0                                    */
+/* ------------------------------------------------------------------ */
+
+export type UserRole = 'owner' | 'admin';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  role: UserRole;
+  canCreate: boolean;
+}
+
+export interface StationSummary {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  genre: string | null;
+  streamName: string | null;
+  icon: string | null;
+  color: string | null;
+  visible: boolean;
+  status: StationStatus | null;
+  desired: DesiredState | null;
+  listeners: number | null;
+  trackCount: number | null;
+  bytes: number | null;
+  revision: number | null;
+  raw?: Record<string, unknown>;
+}
+
+export type AuthStation = StationSummary;
+
+export interface StationConfigOverrides {
+  bitrate: number | null;
+  timezone: string | null;
+  transition: string | null;
+}
+
+export interface StationConfigEffective {
+  bitrate: number;
+  timezone: string;
+  transition: string;
+}
+
+export type AnuMode = 'inherit' | 'own';
+
+export interface StationAnuStatus {
+  mode: AnuMode;
+  ownConfigured: boolean;
+  effectiveConfigured: boolean;
+  state: RandomnessState | 'not_checked' | 'unavailable';
+  lastCheckAt: string | null;
+  lastUsedSource: RandomnessSource | null;
+  lastUsedAt: string | null;
+  quota: RandomnessQuota | null;
+  lastError: string | null;
+}
+
+export interface StationConfig {
+  slug: string;
+  name: string;
+  description: string | null;
+  genre: string | null;
+  streamName: string | null;
+  icon: string;
+  color: string;
+  visible: boolean;
+  revision: number;
+  overrides: StationConfigOverrides;
+  effective: StationConfigEffective;
+  defaults: StationConfigEffective | null;
+  anu: StationAnuStatus;
+  raw: Record<string, unknown>;
+}
+
+export interface StationConfigPatch {
+  name?: string;
+  slug?: string;
+  description?: string;
+  genre?: string;
+  stream_name?: string;
+  icon?: string;
+  color?: string;
+  visible?: boolean;
+  bitrate?: number | null;
+  timezone?: string | null;
+  transition?: string | null;
+  anu_mode?: AnuMode;
+  anu_key?: string;
+  revision?: number;
+}
+
+export interface StationDeletePreview {
+  name: string;
+  slug: string;
+  activeAir: boolean | null;
+  tracks: number | null;
+  bytes: number | null;
+  musicBytes: number | null;
+  coverBytes: number | null;
+  dbBytes: number | null;
+  backupsAvailable: boolean | null;
+  downloadAvailable: boolean | null;
+  downloadLinks: Array<{ label: string; url: string }>;
+  raw: Record<string, unknown>;
+}
+
+export interface LogoChoice {
+  icon: string;
+  color: string;
+}
+
+export interface PlatformDefaults {
+  bitrate: number;
+  timezone: string;
+  transition: string;
+  revision: number | null;
+  raw: Record<string, unknown>;
+}
+
+export interface PlatformAnuStatus {
+  configured: boolean;
+  state: RandomnessState | 'not_checked' | 'unavailable';
+  lastCheckAt: string | null;
+  lastUsedSource: RandomnessSource | null;
+  lastUsedAt: string | null;
+  quota: RandomnessQuota | null;
+  lastError: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface PlatformDiskInfo {
+  totalBytes: number | null;
+  freeBytes: number | null;
+  usedBytes: number | null;
+  backupsBytes: number | null;
+}
+
+export interface PlatformResources {
+  cpuPercent: number | null;
+  cpuCores: number | null;
+  loadAverage: number[] | null;
+  memoryTotalBytes: number | null;
+  memoryUsedBytes: number | null;
+  memoryFreeBytes: number | null;
+  disk: PlatformDiskInfo;
+  musicBytes: number | null;
+  tempBytes: number | null;
+  backupsBytes: number | null;
+  stationsCount: number | null;
+  raw: Record<string, unknown>;
+}
+
+export type BackupKind = 'settings_data' | 'full';
+
+export interface BackupPolicy {
+  autoBackups: boolean;
+  stationIds: string[];
+  type: BackupKind;
+  schedule: string;
+  retention: number;
+  nextRunAt: string | null;
+  raw: Record<string, unknown>;
+}
+
+export type BackupStatus =
+  | 'queued'
+  | 'running'
+  | 'ready'
+  | 'error'
+  | 'cancelled'
+  | 'unknown';
+
+export interface BackupItem {
+  id: string;
+  stationId: string | null;
+  stationSlug: string | null;
+  stationName: string | null;
+  createdAt: string | null;
+  type: BackupKind;
+  sizeBytes: number | null;
+  status: BackupStatus;
+  error: string | null;
+  progress: number | null;
+  canCancel: boolean;
+  downloadAvailable: boolean;
+  canRestore: boolean;
+  requiresStop: boolean | null;
+  raw: Record<string, unknown>;
+}
+
+export interface BackupsPayload {
+  items: BackupItem[];
+  disk: PlatformDiskInfo | null;
+  nextRunAt: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface BackupEstimate {
+  sizeBytes: number | null;
+  tempBytes: number | null;
+  freeAfterBytes: number | null;
+  freeBytes: number | null;
+  totalBytes: number | null;
+  allowed: boolean | null;
+  reason: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface PlatformService extends ServiceInfo {
+  scope?: string | null;
+}
+
+export interface PlatformServicesPayload {
+  services: PlatformService[];
+  lastStart: string | null;
+  lastError: string | null;
+}
+
+export interface StationRef {
+  id: string | null;
+  slug: string | null;
+  name: string;
+}
+
+export interface AdminAccount {
+  id: string;
+  username: string;
+  role: UserRole;
+  canCreate: boolean;
+  stations: StationRef[];
+  revision: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  lastLoginAt: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface InvitationState {
+  id: string;
+  stations: StationRef[];
+  canCreate: boolean;
+  ttlHours: number | null;
+  expiresAt: string | null;
+  createdAt: string | null;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  state: 'pending' | 'accepted' | 'expired' | 'revoked';
+  raw: Record<string, unknown>;
+}
+
+export interface ShareLinks {
+  primary: string | null;
+  reserve: string | null;
+  token: string | null;
+  expiresAt: string | null;
+}
+
+export interface InvitationCreated {
+  invitation: InvitationState;
+  links: ShareLinks;
+}
+
+export interface InviteDetails {
+  valid: boolean;
+  stations: StationRef[];
+  canCreate: boolean;
+  expiresAt: string | null;
+  username: string | null;
+  raw: Record<string, unknown>;
 }

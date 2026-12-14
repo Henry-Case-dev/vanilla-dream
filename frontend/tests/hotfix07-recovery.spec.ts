@@ -17,7 +17,7 @@ test.beforeEach(async ({ context, request }) => {
  */
 async function openSilentSource(page: Page) {
   await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playback_stalled`);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const button = page.locator('.playlist-head__actions .playlist-air-btn');
   await expect(button).toHaveText(/^Запустить эфир$/);
   await expect(button).toBeEnabled();
@@ -34,7 +34,7 @@ async function playWithRecovery(
   recovery: Record<string, unknown> | null,
   status = 'already_active',
 ) {
-  await page.route('**/api/admin/playlists/p1/play', async (route) => {
+  await page.route('**/api/admin/stations/vanilla-dream/playlists/p1/play', async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as Record<string, unknown>;
     const next: Record<string, unknown> = { ...body, status };
@@ -68,7 +68,7 @@ test('recovery none не выдумывает восстановление', asy
 });
 
 test('restarted честно сообщает о перезапуске и перечитывает состояние', async ({ page }) => {
-  await page.route('**/api/admin/playlists/p1/play', async (route) => {
+  await page.route('**/api/admin/stations/vanilla-dream/playlists/p1/play', async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as Record<string, unknown>;
     // Движок после перезапуска ещё поднимается: страница обязана взять это
@@ -147,7 +147,7 @@ test('blocked по исчерпанному бюджету показывает 
 test('failed (502 engine_restart_failed) показывает ошибку и перечитывает состояние', async ({
   page,
 }) => {
-  await page.route('**/api/admin/playlists/p1/play', async (route) => {
+  await page.route('**/api/admin/stations/vanilla-dream/playlists/p1/play', async (route) => {
     // Пока движок не поднялся, станция подтверждает ошибку вещания.
     await page.request.get(
       `${BASE}/api/mock/station?status=error&reason=engine_unavailable&bump=1`,

@@ -13,6 +13,7 @@ from .config import (
     SYSTEM_PLAYLIST_ID,
     SYSTEM_PLAYLIST_NAME,
     Settings,
+    public_api_prefix,
 )
 
 SOURCE_LABELS = {
@@ -77,7 +78,7 @@ def public_cover_url(
     base: str | None = None,
 ) -> str:
     root = (base or settings.public_base_url or "").rstrip("/")
-    url = f"{root}/api/public/cover/{track_id}"
+    url = f"{root}{public_api_prefix(settings)}/cover/{track_id}"
     version = cover_version(row)
     if version:
         url += "?v=" + quote(version, safe="")
@@ -124,7 +125,7 @@ def track_payload(
         public_cover_url(settings, track_id, row) if effective_cover else None
     )
     original_cover_url = (
-        f"{settings.public_base_url}/api/public/cover/{track_id}?source=original"
+        f"{settings.public_base_url}{public_api_prefix(settings)}/cover/{track_id}?source=original"
         if custom_cover
         and cover_path
         and (settings.cover_dir / str(cover_path)).exists()
@@ -267,7 +268,7 @@ def playlist_payload(
     cover_url = None
     if cover_kind != "none":
         cover_url = (
-            f"{settings.public_base_url}/api/public/playlist-cover/{playlist_id}"
+            f"{settings.public_base_url}{public_api_prefix(settings)}/playlist-cover/{playlist_id}"
             f"?v={version}"
         )
     system = bool(_value(row, "system", 0)) or playlist_id == SYSTEM_PLAYLIST_ID

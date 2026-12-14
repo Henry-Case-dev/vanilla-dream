@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Logo } from '../components/Logo';
+import { Button, Spinner, TextField } from '../components/ui';
+import { useAuth } from '../lib/auth';
+import { api, ApiError, errorMessage } from '../lib/api';
+import type { InviteDetails } from '../lib/types';
+
+function invalidReason(code: string, status: number): string {
+  const normalized = code.toLowerCase();
+  if (normalized.includes('expired') || normalized === 'expired') {
+    return 'Срок действия приглашения истёк. Запросите новое приглашение у владельца.';
+  }
+  if (normalized.includes('revoked')) {
+    return 'Приглашение было отозвано. Запросите новое приглашение у владельца.';
+  }
+  if (normalized.includes('used') || normalized.includes('accepted')) {
+    return 'Приглашение уже использовано. Войдите в аккаунт или запросите новое приглашение.';
+  }
+  if (status === 404 || status === 410) {
+    return 'Приглашение недействительно. Запросите новое приглашение у владельца.';
+  }
+  return 'Приглашение недействительно. Запросите новое приглашение у владельца.';
+}
+
+export function InviteAcceptPage() {
+  const { token = '' } = useParams<{ token: string }>();
+  const navigate = useNavigate();
+  const auth = useAuth();
+  const mounted = useRef(true);
+
+  const [details, setDetails] = useState<InviteDetails | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [loadSeq, setLoadSeq] = useState(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    setInvalid(null);
+    if (!token) {
+      setInvalid('Ссылка недействительна. Запросите новое приглашение у владельца.');
+      setLoading(false);
+      return;
+    }
+    api.invitations
+      .get(token)
+      .then((result) => {
+        if (!active) return;
+        if (!result.valid) {
+          setInvalid(invalidReason('', 404));
+        } else {
+          setDetails(result);
+          if (result.username) setUsername(result.username);
+        }
+      })
+      .catch((caught) => {
+        if (!active) return;
+        if (caught instanceof ApiError) {
+          if (caught.status === 404 || caught.status === 410 || caught.status === 400 || caught.status === 403) {
+            setInvalid(invalidReason(caught.code, caught.status));
+          } else {
+            setLoadError(errorMessage(caught));
+          }
+        } else {
+          setLoadError(errorMessage(caught));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, loadSeq]);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busyRef.current) return;
+    setError(null);
+    setUsernameError(null);
+    const login = username.trim();
+    if (!login) {
+      setUsernameError('Введите логин');
+      return;
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$/.test(login)) {
+      setUsernameError('Логин: 3–32 символа, латинские буквы, цифры, точка, дефис или подчёркивание');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Пароль должен содержать минимум 8 символов');
+      return;
+    }
+    if (password !== confirm) {
+      setError('Пароль и подтверждение не совпадают');
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await api.invitations.accept(token, login, password);
+      if (!mounted.current) return;
+      await auth.refresh();
+      navigate('/admin', { replace: true });
+    } catch (caught) {
+      if (!mounted.current) return;
+      if (caught instanceof ApiError) {
+        const code = caught.code.toLowerCase();
+        if (code === 'username_taken') {
+          setUsernameError('Этот логин уже занят');
+          return;
+        }
+        if (code === 'invalid_username') {
+          setUsernameError(caught.message || 'Недопустимый логин');
+          return;
+        }
+        if (
+          caught.status === 404 ||
+          caught.status === 410 ||
+          code.includes('invitation_invalid') ||
+          code.includes('expired') ||
+          code.includes('revoked') ||
+          code.includes('used')
+        ) {
+          setInvalid(invalidReason(code, caught.status));
+          return;
+        }
+      }
+      setError(errorMessage(caught));
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const card = (children: React.ReactNode) => (
+    <div className="login">
+      <div className="login__card login__card--invite">
+        <div className="login__brand">
+          <Logo />
+        </div>
+        {children}
+      </div>
+      <p className="login__foot">Vanilla Dream Radio</p>
+    </div>
+  );
+
+  if (loading) {
+    return card(
+      <>
+        <h1 className="login__title">Приглашение в Vanilla Dream Radio</h1>
+        <p className="login__hint">
+          <Spinner size={15} /> Проверяем приглашение…
+        </p>
+      </>,
+    );
+  }
+
+  if (loadError) {
+    return card(
+      <>
+        <h1 className="login__title">Приглашение в Vanilla Dream Radio</h1>
+        <div className="login__boot-error" role="alert">
+          <p>{loadError}</p>
+          <Button variant="secondary" size="sm" onClick={() => setLoadSeq((value) => value + 1)}>
+            Повторить
+          </Button>
+        </div>
+        <Link to="/" className="login__back">
+          ← Публичный плеер
+        </Link>
+      </>,
+    );
+  }
+
+  if (invalid || !details) {
+    return card(
+      <>
+        <h1 className="login__title">Приглашение недействительно</h1>
+        <p className="login__subtitle">
+          {invalid ?? 'Ссылка недействительна или устарела. Запросите новое приглашение у владельца.'}
+        </p>
+        <Link to="/" className="login__back">
+          ← Публичный плеер
+        </Link>
+      </>,
+    );
+  }
+
+  return card(
+    <>
+      <h1 className="login__title">Приглашение в Vanilla Dream Radio</h1>
+      <p className="login__subtitle">Создайте личный аккаунт администратора.</p>
+
+      <div className="invite-rights">
+        <p className="panel-note">
+          {details.stations.length > 0
+            ? `Доступ к станциям: ${details.stations.map((station) => station.name).join(', ')}`
+            : 'Доступ к существующим станциям не назначен'}
+        </p>
+        {details.canCreate && <p className="panel-note">Можно создавать собственные радиостанции</p>}
+        {details.expiresAt && (
+          <p className="panel-note">
+            Приглашение действует до {new Date(details.expiresAt).toLocaleString('ru-RU')}
+          </p>
+        )}
+      </div>
+
+      <form className="login__form" onSubmit={(event) => void submit(event)} noValidate>
+        <TextField
+          label="Логин"
+          autoComplete="username"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          placeholder="Ваш логин"
+          error={usernameError}
+          disabled={busy}
+          autoFocus
+        />
+        <TextField
+          label="Пароль"
+          type="password"
+          autoComplete="new-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="Минимум 8 символов"
+          disabled={busy}
+        />
+        <TextField
+          label="Подтверждение пароля"
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          onChange={(event) => setConfirm(event.target.value)}
+          error={error}
+          disabled={busy}
+        />
+        <Button type="submit" variant="primary" block loading={busy}>
+          Создать аккаунт
+        </Button>
+      </form>
+      <Link to="/" className="login__back">
+        ← Публичный плеер
+      </Link>
+    </>,
+  );
+}

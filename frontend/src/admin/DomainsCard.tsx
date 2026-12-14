@@ -3,10 +3,8 @@ import { ExternalLink } from 'lucide-react';
 import { Button, Panel } from '../components/ui';
 import { ErrorState, LoadingState } from '../components/States';
 import { CopyButton } from '../components/CopyButton';
-import { ConfirmDialog } from '../components/Modal';
 import { useToast } from '../components/Toasts';
-import { api, errorMessage, observerServer } from '../lib/api';
-import { notifyDataChanged } from '../lib/refresh';
+import { api, observerServer } from '../lib/api';
 import type {
   AdminOriginsStatus,
   AuthoritativeDnsProvider,
@@ -344,17 +342,9 @@ function latestTimestamp(status: AdminOriginsStatus | null): string | null {
 function OriginRow({
   origin,
   stale,
-  busy,
-  primaryBusy,
-  canPromote,
-  onPrimary,
 }: {
   origin: PublicOrigin;
   stale: boolean;
-  busy: boolean;
-  primaryBusy: boolean;
-  canPromote: boolean;
-  onPrimary: (origin: PublicOrigin) => void;
 }) {
   const toast = useToast();
   const broadcast = broadcastCopy(origin.broadcast, stale);
@@ -370,13 +360,6 @@ function OriginRow({
       <span className="domain-row__status" role="status"
         data-tone={tone(origin.checkedAt ? origin.status : null, stale)}>{domainStatus(origin, stale)}</span>
       <div className="domain-row__actions">
-        {!origin.primary && canPromote && (
-          <Button size="sm" variant="ghost" disabled={primaryBusy}
-            aria-label={`Сделать ${origin.label} основным адресом`}
-            onClick={() => onPrimary(origin)}>
-            {busy ? 'Переключаем…' : 'Сделать основным'}
-          </Button>
-        )}
         <CopyButton value={origin.origin} label={`Копировать адрес ${origin.label}`} showLabel={false}
           onCopied={() => toast.notify('success', 'Ссылка скопирована')} />
         <a className="icon-btn icon-btn--sm" href={origin.origin} target="_blank" rel="noreferrer noopener"
@@ -388,12 +371,9 @@ function OriginRow({
   );
 }
 
-export function DomainsCard({ refreshToken }: { refreshToken: number }) {
-  const toast = useToast();
+export function DomainsCard({ refreshToken = 0 }: { refreshToken?: number }) {
   const [status, setStatus] = useState<AdminOriginsStatus | null>(null);
   const [checking, setChecking] = useState(false);
-  const [primaryBusy, setPrimaryBusy] = useState<string | null>(null);
-  const [primaryTarget, setPrimaryTarget] = useState<PublicOrigin | null>(null);
   const [error, setError] = useState<string | null>(null);
   const active = useRef<{ controller: AbortController; manual: boolean } | null>(null);
   // Background refreshes must not replace the visible tree with an identical
@@ -409,7 +389,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
     active.current = { controller, manual };
     if (manual) setChecking(true);
     try {
-      const result = await api.admin.origins(manual, controller.signal);
+      const result = await api.platform.domains(manual, controller.signal);
       if (controller.signal.aborted) return;
       const next = JSON.stringify(result);
       if (fingerprint.current !== next) {
@@ -444,27 +424,6 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
     };
   }, [load]);
 
-  const makePrimary = useCallback(async (origin: PublicOrigin) => {
-    setPrimaryBusy(origin.origin);
-    try {
-      await api.admin.settings.save({ public_base_url: origin.origin });
-      toast.notify('success', `Основной адрес: ${origin.label}`);
-      notifyDataChanged();
-      await load(false, true);
-    } catch (caught) {
-      toast.notify('error', errorMessage(caught));
-    } finally {
-      setPrimaryBusy(null);
-    }
-  }, [load, toast]);
-
-  const confirmPrimary = useCallback(async () => {
-    const target = primaryTarget;
-    if (!target) return;
-    await makePrimary(target);
-    setPrimaryTarget(null);
-  }, [makePrimary, primaryTarget]);
-
   const origins = status?.origins ?? null;
   const checked = latestTimestamp(status);
   const providers = status?.providers ?? null;
@@ -497,7 +456,6 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
     : 'Нет данных';
   const renewalNote = renewal.note
     ?? (registration?.chargeUnconfirmed ? registration.warning : null);
-  const currentPrimaryLabel = origins?.find((origin) => origin.primary)?.label ?? null;
 
   return (
     <Panel className="settings-panel domains-card">
@@ -510,16 +468,12 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
       {!origins ? error ? <ErrorState message={error} onRetry={() => void load()} />
         : <LoadingState label="Загружаем адреса…" rows={2} /> : (
         <div className="domains-card__body">
-          <section className="domains-section domains-section--origins" aria-label="Адреса станции">
-            <h3 className="domains-section__title">Адреса станции</h3>
+          <section className="domains-section domains-section--origins" aria-label="Адреса платформы">
+            <h3 className="domains-section__title">Адреса платформы</h3>
             <div className="domain-list">
               {!origins.length && <p>Адреса не настроены.</p>}
               {origins.map((origin) => (
-                <OriginRow key={origin.origin} origin={origin} stale={originStale(origin)}
-                  busy={primaryBusy === origin.origin}
-                  primaryBusy={primaryBusy !== null}
-                  canPromote={primaryEligible(origin, originStale(origin))}
-                  onPrimary={setPrimaryTarget} />
+                <OriginRow key={origin.origin} origin={origin} stale={originStale(origin)} />
               ))}
             </div>
             <p className="domains-note">
@@ -602,7 +556,7 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
 
           <details className="domain-card__details">
             <summary>Технические подробности</summary>
-            <p className="domain-detail__hint">HTTPS проверяется с сервера станции.</p>
+            <p className="domain-detail__hint">HTTPS проверяется с сервера платформы.</p>
             <div className="domain-detail">
               <strong>Исходная зона (Hidden Primary)</strong>
               <p data-tone={tone(status?.hiddenPrimary?.status, hiddenPrimaryStale)}>
@@ -678,23 +632,6 @@ export function DomainsCard({ refreshToken }: { refreshToken: number }) {
           </details>
         </div>
       )}
-      <ConfirmDialog
-        open={primaryTarget !== null}
-        title="Сделать адрес основным?"
-        description={primaryTarget ? (
-          <>
-            Адрес {primaryTarget.label} станет основным.
-            {' '}
-            {currentPrimaryLabel ? `${currentPrimaryLabel} останется резервным.` : 'Прежний адрес останется резервным.'}
-            {' '}
-            Эфир не изменится.
-          </>
-        ) : null}
-        confirmLabel="Сделать основным"
-        busy={primaryBusy !== null}
-        onConfirm={() => void confirmPrimary()}
-        onCancel={() => setPrimaryTarget(null)}
-      />
     </Panel>
   );
 }

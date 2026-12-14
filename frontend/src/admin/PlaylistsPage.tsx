@@ -11,9 +11,11 @@ import { api, errorMessage } from '../lib/api';
 import { formatCount, formatLongDuration, pluralRu, tracksLabel, repeatLabel } from '../lib/format';
 import { RotationPanel } from './RotationPanel';
 import { notifyDataChanged } from '../lib/refresh';
+import { useStationPath } from '../lib/routes';
 
 export function PlaylistsPage() {
   const navigate = useNavigate();
+  const stationPath = useStationPath();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') === 'rotation' ? 'rotation' : 'playlists';
@@ -44,7 +46,7 @@ export function PlaylistsPage() {
       toast.notify('success', 'Плейлист создан');
       setCreateOpen(false);
       notifyDataChanged();
-      navigate(`/admin/playlists/${playlist.id}`);
+      navigate(stationPath(`/playlists/${playlist.id}`));
     } catch (caught) {
       toast.notify('error', errorMessage(caught));
     } finally {
@@ -133,7 +135,7 @@ export function PlaylistsPage() {
       ) : (
         <div className="playlist-grid">
           {items.map((playlist) => (
-            <Link key={playlist.id} to={`/admin/playlists/${playlist.id}`} className="playlist-card">
+            <Link key={playlist.id} to={stationPath(`/playlists/${playlist.id}`)} className="playlist-card">
               <div className="playlist-card__cover">
                 <Cover src={playlist.coverUrl} alt={`Обложка плейлиста ${playlist.name}`} size="fill" rounded="md" />
               </div>

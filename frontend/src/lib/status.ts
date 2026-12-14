@@ -151,9 +151,10 @@ export function describeStationStatus(
         : normalizedStatus === 'error'
           ? 'error'
           : 'idle';
+  const publicOff = surface === 'public' && normalizedStatus === 'off';
   return {
-    label: copy.label,
-    shortLabel: copy.shortLabel,
+    label: publicOff ? 'Не в эфире' : copy.label,
+    shortLabel: publicOff ? 'Не в эфире' : copy.shortLabel,
     detail: surface === 'public' ? LISTENER_DETAILS[normalizedStatus] : copy.detail,
     tone,
     isLive: normalizedStatus === 'on_air',

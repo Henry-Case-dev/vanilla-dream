@@ -1,64 +1,94 @@
 # Public interfaces
 
 This document describes the externally visible HTTP/stream surface, origin and
-fallback behavior, authentication boundaries and client limitations. Queue
-internals are in [`ARCHITECTURE.md`](ARCHITECTURE.md); DNS and provider rollout
-are in [`DNS.md`](DNS.md).
+fallback behavior, authentication boundaries and client limitations for the
+2.0.0 multi-station platform. Queue internals are in
+[`ARCHITECTURE.md`](ARCHITECTURE.md); platform internals are in
+[`PLATFORM.md`](PLATFORM.md); DNS/provider rollout is in [`DNS.md`](DNS.md).
 
-## Entry points
+## Entry points and canonical URLs
 
 Caddy is the only public listener and terminates HTTPS with automatic
-certificates. Internal services bind to localhost only: FastAPI on
-`127.0.0.1:8100` and Icecast on `127.0.0.1:8101`. Liquidsoap's command socket
-is a UNIX socket readable only by the service user; it is never published.
+certificates. Internal services bind to localhost only: the platform gateway on
+`127.0.0.1:8100`, station backends on `127.0.0.1:8201+`, and shared Icecast on
+`127.0.0.1:8101`. Liquidsoap command sockets are per-station UNIX sockets; they
+are never published. Caddy never routes `/api/internal/*` or `/internal/*`
+(404).
 
-Configured public origins come from `VD_PUBLIC_BASE_URL` (primary) and
-`VD_PUBLIC_ORIGINS` (comma-separated HTTPS hostnames). An explicit
-`VD_PUBLIC_ORIGINS` list is authoritative and must include the primary; when it
-is omitted, the legacy DuckDNS default is kept for older installations. Every
-request Host must match one of those origins (loopback dev hosts are allowed
-only from local peers); unknown hosts receive 421 `untrusted_host`.
-
-Caddy serves:
+Both configured public origins —
+`https://vanilla-dream.cc.cd` (primary) and
+`https://vanilladream.duckdns.org` (reserve) — serve the same canonical
+station-scoped paths from the same VPS:
 
 | Path | Backend | Notes |
 | --- | --- | --- |
-| `/` | static SPA | Public player |
-| `/admin/*` | static SPA | Admin panel shell; API requires authentication |
+| `/` | static SPA | Common public player; first visible station by registration order |
+| `/<slug>/` | static SPA | Station public player; unknown slug renders not-found state |
+| `/<slug>/radio.mp3` | gateway → shared Icecast | Exact station mount `/s-<station_id>.mp3`, flush streaming proxy, never HTML |
+| `/<slug>/radio.m3u` | gateway | `audio/x-mpegurl` pointing to `/<slug>/radio.mp3` on requested allowed origin |
+| `/<slug>/radio.pls` | gateway | `audio/x-scpls` pointing to `/<slug>/radio.mp3` on requested allowed origin |
+| `/api/public/stations` | gateway | Visible station list in stable order |
+| `/api/public/stations/<slug>` and `/api/public/stations/<slug>/{now-playing,history,events,cover/...,playlist-cover/...}` | gateway → station backend | Canonical public API/SSE/covers |
+| `/api/auth/*` | gateway | Login/logout/me/change-password |
+| `/api/invitations/<token>` | gateway | Public invitation info/accept |
+| `/api/password-reset/<token>` | gateway | Public password-reset info/consume |
+| `/api/admin/stations` and `/api/admin/stations/<slug>/...` | gateway → station backend | ACL-protected station admin API |
+| `/api/platform/...` | gateway | Owner-only platform management API |
+| `/admin/*`, `/admin/stations/<slug>/...`, `/admin/platform`, `/admin/admins`, `/admin/all-stations`, `/invite/<token>`, `/reset/<token>` | static SPA | Admin panel/routes; API enforces authentication |
 | `/assets/*` | static files | Hashed frontend assets |
-| `/radio.mp3` | Icecast `127.0.0.1:8101` | Single continuous MP3 stream, flush/no-buffer proxy |
-| `/radio.m3u` | FastAPI | M3U playlist pointing to `/radio.mp3` |
-| `/radio.pls` | FastAPI | PLS playlist pointing to `/radio.mp3` |
-| `/api/public/*` | FastAPI | Read-only public JSON/SSE/covers |
-| `/api/admin/*` | FastAPI | Session-authenticated management API |
-| `/api/auth/*` | FastAPI | Login/logout/session/CSRF endpoints |
-| `/api/internal/*` | FastAPI | Localhost + internal token only; not routed by Caddy |
+| `/api/internal/*`, `/internal/*` | not routed | Loopback + service token only |
 
-Direct stream, M3U/PLS and public read routes are also configured on plain HTTP
-for players that require it; all other HTTP paths (including the admin panel)
-redirect to HTTPS. The admin panel is never served over plain HTTP. The stream
-is MP3 CBR stereo 44.1 kHz with a configurable bitrate (supported values are
-96, 112, 128, 160, 192, 224, 256 and 320 kbps; default 128). There is no
-per-listener transcoding or HLS.
+**Legacy routes are intentionally not served.** `/radio.mp3`, `/radio.m3u`,
+`/radio.pls`, `/api/public/now-playing`, `/api/public/history` and other old
+single-station root paths return 404 (Caddy also rejects any other
+`*.mp3|m3u|pls` path and redirects only non-audio plain HTTP requests to HTTPS).
+No redirects to a first station, historical aliases or bypass routes exist.
+Existing third-party player URLs must be updated once to `/<slug>/...`.
+
+The stream is MP3 CBR stereo 44.1 kHz with a configurable per-station bitrate
+(supported 96, 112, 128, 160, 192, 224, 256, 320 kbps; default 128). There is no
+per-listener transcoding or HLS. Direct stream, M3U/PLS and public API routes are
+also available on plain HTTP for players that require it; other HTTP paths
+redirect to HTTPS.
+
+### Slugs, visibility and station list
+
+- `slug` is lowercase Latin letters, digits and hyphens, 1–32 characters, no
+  leading/trailing hyphen; reserved service names (`api`, `admin`, `assets`,
+  `invite`, `static`, `platform`, etc.) are rejected. It is unique and can be
+  changed by a station admin/owner with current `revision`; the old slug stops
+  resolving immediately (404) with no redirect or reuse as an alias.
+- `GET /api/public/stations` returns only `visible` stations (not `deleting`)
+  in stable registration order (`order_index`, `created_at`, `id`). A hidden
+  station is still reachable directly via `GET /api/public/stations/<slug>` and
+  its player/stream links; hiding is not a privacy/auth boundary.
+- Stopped stations remain listed/visible with their stopped state; they never
+  play or fall back to another station. A platform with zero stations returns
+  an empty list and the root player shows an honest empty state.
+- Public station objects include `id, slug, name, description, genre,
+  stream_name, icon, color, visible, status/desired/observed`, runtime fields
+  when available, `urls` and `origins`. Generated links use the requested
+  allowed origin when `Host` matches `VD_PUBLIC_ORIGINS`, otherwise the primary
+  origin; M3U/PLS use the station's `stream_name` or `name` and point only to
+  the same station on the requested origin.
 
 ## Public read API
 
-All responses are JSON unless noted. Public GET endpoints are cross-origin
-readable only from configured origins and only without cookies, authorization
-or CSRF headers; other cross-origin requests return 403 `untrusted_origin`.
-`Vary: Origin` is set on cross-origin public reads. The SSE stream
-`/api/public/events` is same-origin only and is not part of the cross-origin
-public-read allowlist; the multi-origin fallback player uses polling across
-origins instead.
+All public API responses are JSON unless noted; errors use
+`{"detail":{"code":"...","message":"..."}}`. Unknown station slug/sub-path
+returns 404 JSON; a station backend that cannot be reached returns 502 JSON
+(`station_unavailable`). None of these calls starts a station or changes
+playback.
 
-### `GET /api/public/now-playing`
+### `GET /api/public/stations/<slug>/now-playing`
 
-Returns the current public station snapshot. Principal fields:
+Station snapshot for the selected station. Principal fields:
 
-- `station`: name, description, `status`/`status_label`/`reason`, `desired`
-  (`playing` or `stopped`), `mode`, `effective_source`, `stream_url`, `m3u_url`,
-  `pls_url`, `base_url`, `public_origins` (primary plus reserve entries),
-  `bitrate` (when Icecast statistics are available).
+- `station`: `id, slug, name, description, genre, stream_name, icon, color,
+  visible`, `status`/`status_label`/`reason`, `desired` (`playing|stopped`),
+  `mode`, `effective_source`, `stream_url`, `m3u_url`, `pls_url`, `base_url`,
+  `public_origins` (primary plus reserve entries with canonical station URLs),
+  `bitrate` when Icecast stats are available.
 - `track`: current track id/title/artist/album/genre/year/duration/cover URL,
   `started_at`, `elapsed`, `progress`; `null` when nothing is actually playing.
 - `source`: effective playback source block; `next_track` preview and
@@ -68,98 +98,151 @@ Returns the current public station snapshot. Principal fields:
 - `stats_available`, `server_time`, `data_generation`, `queue_revision`,
   `history_revision`.
 
-Station state values and labels are localized in the UI, but stable keys are
-`off`, `starting`, `on_air`, `no_music`, `reconnecting`, `error`. A stopped
+The gateway rewrites station identity, cover URLs (`/<slug>/...` public API
+covers) and generated links to the requested allowed origin. Stable state keys
+are `off`, `starting`, `on_air`, `no_music`, `reconnecting`, `error`; a stopped
 station is never started by a schedule rule or API read.
 
-### `GET /api/public/history?limit=N`
+### `GET /api/public/stations/<slug>/history?limit=N`
 
-Returns recent playback history (`limit` is clamped to 1..100, default 20) with
-`items` containing track id/title/artist/album, start/end timestamps, source and
-cover URL, plus `data_generation` and `server_time`.
+Recent playback history of that station (`limit` clamped to 1..100, default
+20): `items` with track id/title/artist/album, start/end timestamps, source and
+cover URL, plus `data_generation` and `server_time`. History belongs only to
+the requested station.
 
-### `GET /api/public/events`
+### `GET /api/public/stations/<slug>/events`
 
 Server-Sent Events (`text/event-stream`, `Cache-Control: no-cache`,
-`X-Accel-Buffering: no`). Each `data:` frame is the same snapshot shape as
-`/api/public/now-playing`. Snapshots are sent initially, on change (coalesced
-by a shared watcher) and periodically every 5 seconds as a polling fallback;
-a comment heartbeat is sent every 15 seconds. Stale snapshots (older
-`data_generation`/revisions or `server_time`) are dropped by clients. The
-stream closes promptly on shutdown; browsers reconnect through `EventSource`.
+`X-Accel-Buffering: no`) for that station. Each `data:` frame has the
+now-playing snapshot shape with canonical station/origin rewrites; initial
+snapshot, change-coalesced updates and periodic fallback snapshots are sent;
+comment heartbeat is sent periodically. Stale snapshots are dropped by clients
+by data generation/revision/`server_time`. SSE is same-origin only and is not
+part of cross-origin public-read allowlist; the multi-origin fallback player
+uses polling across origins instead. The stream terminates when the station is
+deleted/unpublished or access is revoked.
 
 ### Covers
 
-- `GET /api/public/cover/{track_id}` returns the effective track cover (custom
-  cover or extracted original), `image/jpeg`, cacheable for 5 minutes with a
-  versioned `?v=` query. `?source=original` returns the extracted original
-  cover when a custom cover is active.
-- `GET /api/public/playlist-cover/{playlist_id}` returns a custom playlist
-  cover or an automatic cover derived from its tracks.
+- `GET /api/public/stations/<slug>/cover/<track_id>` returns the station's
+  effective track cover (custom or extracted), `image/jpeg`, cacheable with
+  versioned `?v=`; `?source=original` returns the extracted original cover.
+- `GET /api/public/stations/<slug>/playlist-cover/<playlist_id>` returns the
+  station's custom or automatic playlist cover.
 
-### Playlists
+Cover URLs are rewritten to the requested allowed origin by the gateway; covers
+of different stations are never shared.
 
-`GET /radio.m3u` and `GET /radio.pls` return `audio/x-mpegurl` and
-`audio/x-scpls` files referencing `<trusted-origin>/radio.mp3` for the request's
-Host (or the configured primary address when a generic host is used). Third-party
-players receive the host they requested and do not automatically switch origins
-when the primary domain fails; use `/radio.m3u`/`/radio.pls` or the direct MP3
-URL on the chosen address.
+## Authentication, accounts and administration
 
-## Web player fallback
+- Sessions use cookie `vd_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`,
+  `Secure` in production, 7-day TTL). `POST /api/auth/login {username,password}`
+  → `{ok,user,csrf_token,stations}`; per-client rate limit 5 failures/60 s.
+  `POST /api/auth/logout`, `GET /api/auth/me` (session, user, CSRF token, brief
+  station list), `POST /api/auth/change-password`
+  (`current_password`/`current`, `new_password`/`new`, optional confirmation).
+  Every authenticated mutation requires `X-CSRF-Token`; missing/wrong → 403
+  `csrf_failed`. Password change invalidates other sessions; password reset and
+  account revocation invalidate all sessions.
+- Roles: `owner` (all stations and platform endpoints) and `admin` (assigned
+  stations in `station_admins`; optional `can_create` allows station creation
+  and grants ACL on the created station). Only the owner can manage accounts/
+  invitations/resets, platform defaults/ANU/backups, and delete stations; the
+  last active owner cannot be revoked/demoted. Ordinary admins get
+  `403 platform_endpoint_forbidden` on legacy global-only station paths
+  (`settings/origins*`, `settings/anu*`, `settings/qrng`).
+- Invitations: owner creates via `POST /api/platform/invitations` with selected
+  stations (`station_ids`) and optional `can_create`, TTL 24/72/168 hours
+  (default 72); single-use token stored hashed; responses include copyable page
+  URLs `https://<origin>/invite/<token>` and API URLs for both configured
+  origins for the same token. Public `GET /api/invitations/<token>` returns
+  pending metadata; `POST /api/invitations/<token>` or `.../accept` creates the
+  admin account atomically and sets the session cookie. Expired/revoked/used
+  tokens return honest 404/410/422; a username conflict leaves the invitation
+  usable; concurrent/repeated accept yields 410.
+- Password reset: owner `POST /api/platform/accounts/{id}/reset-password`
+  creates a single-use 1-hour link (`/reset/<token>` page, `/api/password-reset/<token>`
+  API endpoints on both origins). Successful reset marks token used, changes
+  password, invalidates all sessions and revokes other pending resets.
+- Admin panel routes: `/admin` (login or station index), `/admin/stations/<slug>`
+  (overview), `.../library`, `.../playlists`, `.../playlists/<id>`,
+  `.../schedule`, `.../settings`; `/admin/all-stations` (create if permitted,
+  search/list, delete owner-only with confirm-name and preview);
+  `/admin/platform` (owner: defaults, global ANU, domains, resources, backups,
+  services); `/admin/admins` (owner: accounts, invitations, resets);
+  `/invite/<token>` and `/reset/<token>` public pages. The panel only shows
+  stations returned by `GET /api/admin/stations` (owner all, admin assigned,
+  including hidden). Station switching is per-tab/session, not global state.
+- Station admin JSON: existing station endpoints (tracks/uploads/exports/
+  playlists/schedule/queue/station state/history/links/storage/services) are
+  available through the gateway catch-all under
+  `/api/admin/stations/<slug>/...` with their station JSON shapes; mutations
+  require session + CSRF + ACL. Config is centralized at
+  `GET/PUT /api/admin/stations/<slug>/config` (metadata, visibility, logo,
+  slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
+  `revision`); logos via `POST .../logo/random` and draft
+  `POST /api/admin/logo/random`; ANU validation via `POST .../anu/check`;
+  lifecycle via `POST .../start|stop|restart|skip`; owner-only
+  `GET .../delete-preview` and `DELETE ...` (`confirm_name`). Full request/
+  response contracts are in [`PLATFORM.md`](PLATFORM.md).
+- Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
+  `/check`), `/api/platform/domains` (+ `/check`), `/api/platform/resources`,
+  `/api/platform/services`, `/api/platform/backups/policy|estimate|...`,
+  `/api/platform/admins`, `/api/platform/invitations`, `/api/platform/accounts/...`.
+  Stored secrets (ANU keys, Icecast/admin credentials, session/invite tokens)
+  are never returned by admin/public responses.
+- `/api/internal/engine/track-start`, `/api/internal/engine/status`,
+  `/api/internal/health`, `/api/internal/station/effective-settings`,
+  `/api/internal/platform/health` and `/internal/platform/qrng/bytes` are
+  loopback/service-token endpoints for engine and gateway integration, not
+  public APIs. Platform endpoints require `X-VD-Platform-Token` (or
+  `X-Internal-Token` where documented); station callbacks reject
+  non-localhost/forwarded requests and client-supplied identity headers.
 
-The React public player tracks a working origin independently of the audio
-element:
+## Origin policy and web player fallback
 
-- One single-flight polling loop attempts public metadata on ordered candidates:
-  the current working origin, the page origin and the remaining configured
-  origins. Each attempt has its own 3.5 second timeout; sequential attempts do
-  not run in parallel and a periodic poll/visibility change does not cancel an
-  in-progress fallback.
-- Metadata, current track, cover, progress, station state, listener count and
-  history move to the working origin together; old snapshots are rejected by
-  data generation, revision and `server_time`.
-- Audio uses a single `<audio>` element with the preferred origin’s
-  `/radio.mp3` and configured alternatives; the playback controller keeps
-  volume and listening intent in localStorage. A working audio stream is not
-  interrupted when metadata fails over or recovers; the page does not reload.
-- The admin panel also uses the shared live snapshot; admin actions always go
-  to the current page origin and require the session cookie and CSRF token.
-- Fallback improves availability of names/addresses only. It cannot keep audio
-  playing if the single VPS or its network fails, cannot change third-party
-  player URLs, and is not an SLA or automatic DNS failover of the machine.
+Configured public origins come from `VD_PUBLIC_BASE_URL` (primary) and
+`VD_PUBLIC_ORIGINS` (comma-separated HTTPS hostnames). An explicit
+`VD_PUBLIC_ORIGINS` is authoritative and must include the primary; when omitted,
+older installations keep the legacy DuckDNS default plus their seed. Every
+request Host must match one of those origins (loopback dev hosts allowed only
+from local peers); unknown hosts receive 421 `untrusted_host`.
 
-## Authentication and administration
-
-- `POST /api/auth/login` (JSON password) creates a server-side session and
-  sets an `HttpOnly`, `SameSite=Lax` cookie (`Secure` when configured). Login is
-  rate-limited (5 failures per 60 seconds per client); passwords use scrypt
-  hashes. Sessions expire after 7 days; `/api/auth/me` returns the session state
-  and CSRF token, `/api/auth/logout` clears it and
-  `POST /api/auth/password` changes the password (invalidating old sessions).
-- Every `/api/admin/*` route requires a session; all mutations additionally
-  require the `X-CSRF-Token` header returned by login/me. The API validates
-  mutation content and returns structured `detail.code`/`detail.message`
-  errors; the panel displays localized messages.
-- The admin surface includes library/upload/duplicate/editor/export flows and
-  endpoints, playlists/rotation/schedule, queue and station control, settings,
-  origins/DNS monitoring, QRNG status/key updates, storage, services, history
-  and links. Stored secrets (ANU key, Icecast/admin credentials) are never
-  returned by admin/public responses.
-- `/api/internal/engine/track-start`, `/api/internal/engine/status` and
-  `/api/internal/health` accept only localhost peers and require
-  `X-Internal-Token` (health is localhost-only); `X-Forwarded-For` requests are
-  rejected. They are engine callbacks and diagnostics, not public endpoints.
+- Cross-origin public GET reads (station catalog/now-playing/history/covers)
+  are allowed between configured origins only without cookies, authorization or
+  CSRF headers; others receive 403 `untrusted_origin`. They carry
+  `Vary: Origin` and an `Access-Control-Allow-Origin` matching the allowed
+  origin. SSE, auth and admin APIs are same-origin only.
+- The React public player keeps one selected slug from the URL/tab and uses a
+  single-flight polling loop across ordered origin candidates (current working
+  origin, page origin, other configured origins), with an independent 3.5 s
+  timeout per attempt and no cancellation by periodic polls/visibility changes.
+  Metadata, current track, cover, progress, station state, listeners, links and
+  history move to the working origin together for the same station; stale
+  snapshots are rejected by station slug, data generation, revision and
+  `serverTime`. If all origins are unavailable the player shows an honest error
+  with backoff/retry and never displays (or plays) another station's state.
+- Audio uses one `<audio>` element per tab with the preferred origin's
+  `/<slug>/radio.mp3` and configured alternatives for that same station; the
+  controller keeps volume/listening intent in localStorage. A working audio
+  stream is not interrupted when metadata fails over or recovers; the page does
+  not reload. Local pause/volume never controls server broadcast.
+- Admin API calls always go to the current page origin and require the session
+  cookie and CSRF token; public cross-origin reads omit credentials.
 
 ## Compatibility and boundaries
 
 - Compatible clients include VLC, browser players, mobile radio players and
-  World Radio for Minecraft; these are generic MP3/ICY/M3U/PLS consumers, not
-  separate products of this repository.
-- The public API is read-only. There is no public upload, station control or
-  user account API; the admin password is single-owner.
-- Listener counts depend on Icecast `status-json.xsl`; if Icecast statistics are
-  unavailable the API reports the unavailable state honestly. A present mount
-  alone is not treated as proof of audible sound.
-- No SLA or high-availability claim is made. DNS providers and reserve origins
-  are external dependencies with their own availability and propagation delays.
+  World Radio for Minecraft; each needs the station-scoped
+  `/<slug>/radio.mp3`, `/<slug>/radio.m3u` or `/<slug>/radio.pls` URL. There is
+  no automatic translation of old root URLs.
+- The public API is read-only: there is no public upload, station control,
+  registration or listener account. Owner/admin access is required for all
+  management.
+- Listener counts depend on shared Icecast `status-json.xsl` scoped to the
+  exact station mount; unavailable stats are reported honestly. A present mount
+  alone is not proof of audible sound.
+- No SLA or high-availability claim is made. Both domains resolve to one VPS;
+  DNS providers and reserve origins are external dependencies with their own
+  availability and propagation delays, and third-party players may cache the
+  primary address without switching automatically.

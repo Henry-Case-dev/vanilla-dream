@@ -1,13 +1,10 @@
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toasts';
-import { AuthProvider, RequireAuth } from './lib/auth';
-import { UploadProvider } from './lib/uploads';
-import { ExportProvider } from './lib/exports';
+import { AuthProvider, RequireAuth, RequireOwner, useAuth } from './lib/auth';
 import { LiveProvider } from './lib/live';
-import { PlaylistSettingsProvider } from './lib/playlist-settings';
 import { AudioProvider } from './lib/audio';
-import { AdminLayout } from './admin/AdminLayout';
+import { AdminIndex, AdminLayout } from './admin/AdminLayout';
 import { LoginPage } from './admin/LoginPage';
 import { OverviewPage } from './admin/OverviewPage';
 import { LibraryPage } from './admin/LibraryPage';
@@ -15,6 +12,11 @@ import { PlaylistsPage } from './admin/PlaylistsPage';
 import { PlaylistDetailPage } from './admin/PlaylistDetailPage';
 import { SchedulePage } from './admin/SchedulePage';
 import { SettingsPage } from './admin/SettingsPage';
+import { AllStationsPage } from './admin/AllStationsPage';
+import { PlatformPage } from './admin/PlatformPage';
+import { AdminsPage } from './admin/AdminsPage';
+import { InviteAcceptPage } from './admin/InviteAcceptPage';
+import { ResetPasswordPage } from './admin/ResetPasswordPage';
 import { PublicPlayerPage } from './public/PublicPlayerPage';
 
 function NotFoundPage() {
@@ -34,28 +36,54 @@ function NotFoundPage() {
   );
 }
 
+function AdminEntry() {
+  const { state } = useAuth();
+  const location = useLocation();
+  if (state === 'loading') {
+    return (
+      <div className="page-loader" role="status" aria-live="polite">
+        <span className="spinner" aria-hidden="true" />
+        <span>Проверка сессии…</span>
+      </div>
+    );
+  }
+  if (state === 'guest') return <LoginPage />;
+  const from = (location.state as { from?: string } | null)?.from;
+  const safeFrom =
+    from && /^\/admin(?:\/|$)/.test(from) && !from.startsWith('/admin/login') && from !== '/admin'
+      ? from
+      : null;
+  if (safeFrom) return <Navigate to={safeFrom} replace />;
+  return <AdminIndex />;
+}
+
+function AdminLoginRoute() {
+  const { state } = useAuth();
+  if (state === 'authenticated') return <Navigate to="/admin" replace />;
+  return <LoginPage />;
+}
+
 export function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
         <ToastProvider>
           <AuthProvider>
-            <UploadProvider>
-              <ExportProvider>
-                <LiveProvider>
-                  <PlaylistSettingsProvider>
-                  <AudioProvider>
-                  <Routes>
-                    <Route path="/" element={<PublicPlayerPage />} />
-                    <Route path="/admin/login" element={<LoginPage />} />
-                    <Route
-                      path="/admin"
-                      element={
-                        <RequireAuth>
-                          <AdminLayout />
-                        </RequireAuth>
-                      }
-                    >
+            <LiveProvider>
+              <AudioProvider>
+                <Routes>
+                  <Route path="/" element={<PublicPlayerPage />} />
+                  <Route path="/:slug" element={<PublicPlayerPage />} />
+                  <Route path="/admin" element={<AdminEntry />} />
+                  <Route path="/admin/login" element={<AdminLoginRoute />} />
+                  <Route
+                    element={
+                      <RequireAuth>
+                        <AdminLayout />
+                      </RequireAuth>
+                    }
+                  >
+                    <Route path="/admin/stations/:slug">
                       <Route index element={<OverviewPage />} />
                       <Route path="library" element={<LibraryPage />} />
                       <Route path="playlists" element={<PlaylistsPage />} />
@@ -63,13 +91,30 @@ export function App() {
                       <Route path="schedule" element={<SchedulePage />} />
                       <Route path="settings" element={<SettingsPage />} />
                     </Route>
-                    <Route path="*" element={<NotFoundPage />} />
-                  </Routes>
-                  </AudioProvider>
-                  </PlaylistSettingsProvider>
-                </LiveProvider>
-              </ExportProvider>
-            </UploadProvider>
+                    <Route path="/admin/all-stations" element={<AllStationsPage />} />
+                    <Route
+                      path="/admin/admins"
+                      element={
+                        <RequireOwner>
+                          <AdminsPage />
+                        </RequireOwner>
+                      }
+                    />
+                    <Route
+                      path="/admin/platform/*"
+                      element={
+                        <RequireOwner>
+                          <PlatformPage />
+                        </RequireOwner>
+                      }
+                    />
+                  </Route>
+                  <Route path="/invite/:token" element={<InviteAcceptPage />} />
+                  <Route path="/reset/:token" element={<ResetPasswordPage />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </AudioProvider>
+            </LiveProvider>
           </AuthProvider>
         </ToastProvider>
       </BrowserRouter>

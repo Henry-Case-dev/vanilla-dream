@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 const BASE = 'http://127.0.0.1:4199';
 
 async function playlistInfo(page: Page, id: string): Promise<{ track_count: number }> {
-  const response = await page.request.get(`${BASE}/api/admin/playlists/${id}`);
+  const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/playlists/${id}`);
   const body = (await response.json()) as { playlist: { track_count: number } };
   return body.playlist;
 }
@@ -41,7 +41,7 @@ test.beforeEach(async ({ context, request }) => {
 
 test('added tracks update active playlist, card, queue and report sync honestly', async ({ page }) => {
   await reset(page);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const before = await playlistInfo(page, 'p1');
   await page.evaluate(() => {
     (window as unknown as Record<string, unknown>).__vdAudio = document.querySelector(
@@ -69,7 +69,7 @@ test('added tracks update active playlist, card, queue and report sync honestly'
   ).toBe(true);
 
   // Карточка обновляется без выхода из раздела и без F5.
-  await page.goto('/admin/playlists');
+  await page.goto('/admin/stations/vanilla-dream/playlists');
   await expect(
     page.locator('.playlist-card').filter({ hasText: 'Ночной сиреневый' }),
   ).toContainText(String(before.track_count + 1));
@@ -80,7 +80,7 @@ test('added tracks update active playlist, card, queue and report sync honestly'
 
   // Неактивный плейлист: только сохранение, без обещаний эфира.
   await page.waitForTimeout(4200);
-  await page.goto('/admin/playlists/p2');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p2');
   await addTrackFromDialog(page, ['Тихий трек 009']);
   await expect(page.getByText('Добавлено треков: 1')).toBeVisible();
   await page.waitForTimeout(800);
@@ -89,7 +89,7 @@ test('added tracks update active playlist, card, queue and report sync honestly'
 
 test('re-adding existing tracks is honest and does not reset the queue view', async ({ page }) => {
   await reset(page);
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.getByLabel('Поиск по медиатеке').fill('Тихий сигнал');
   await expect(page.locator('.track-table tbody tr')).toHaveCount(1);
   await page.locator('.track-table tbody tr').first().locator('input[type="checkbox"]').check();
@@ -104,7 +104,7 @@ test('re-adding existing tracks is honest and does not reset the queue view', as
 test('pending engine sync is shown and resolved automatically', async ({ page }) => {
   await reset(page);
   await page.request.get(`${BASE}/api/mock/sync-pending?on=1`);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await addTrackFromDialog(page, ['Тихий трек 008']);
   await expect(page.getByText('Добавлено треков: 1')).toBeVisible();
   await expect(page.locator('.playlist-sync-note')).toContainText('Очередь обновится');
@@ -120,7 +120,7 @@ test('an unconfirmed engine sync keeps the honest pending note and no success to
 }) => {
   await reset(page);
   await page.request.get(`${BASE}/api/mock/sync-pending?on=1`);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await addTrackFromDialog(page, ['Сиреневый дождь']);
   await expect(page.getByText('Добавлено треков: 1')).toBeVisible();
   await expect(page.locator('.playlist-sync-note')).toContainText('Очередь обновится');
@@ -131,7 +131,7 @@ test('an unconfirmed engine sync keeps the honest pending note and no success to
 
 test('a small batch keeps the player instance and updates the composition', async ({ page }) => {
   await reset(page);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await page.evaluate(() => {
     (window as unknown as Record<string, unknown>).__vdAudio2 = document.querySelector(
       '[data-local-audio]',

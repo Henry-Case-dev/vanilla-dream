@@ -9,16 +9,19 @@ const BASE = 'http://127.0.0.1:4199';
 function pendingSwitchPayload() {
   return {
     station: {
+      id: 'st_vanilladream',
+      slug: 'vanilla-dream',
       name: 'Vanilla Dream Radio',
       description: 'Круглосуточный сиреневый эфир',
       status: 'on_air',
       status_label: 'В эфире',
       reason: 'playing',
       desired: 'playing',
-      stream_url: `${BASE}/radio.mp3`,
-      m3u_url: `${BASE}/radio.m3u`,
-      pls_url: `${BASE}/radio.pls`,
+      stream_url: `${BASE}/vanilla-dream/radio.mp3`,
+      m3u_url: `${BASE}/vanilla-dream/radio.m3u`,
+      pls_url: `${BASE}/vanilla-dream/radio.pls`,
       base_url: BASE,
+      public_origins: [],
       bitrate: 128,
       mode: 'playlist',
       program_playlist_id: 'p2',
@@ -62,7 +65,7 @@ function pendingSwitchPayload() {
 }
 
 test('public now-playing shows the actual track source during a pending switch', async ({ page }) => {
-  await page.route('**/api/public/now-playing', (route) =>
+  await page.route('**/api/public/stations/vanilla-dream/now-playing', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -70,7 +73,7 @@ test('public now-playing shows the actual track source during a pending switch',
     }),
   );
   // Держим SSE вне игры, чтобы он не перетёр подставленный HTTP-снимок.
-  await page.route('**/api/public/events', (route) => route.abort());
+  await page.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
 
   await page.goto('/');
 
