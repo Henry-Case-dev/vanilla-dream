@@ -88,7 +88,7 @@ test.beforeEach(async ({ context, baseURL, request }) => {
 test('modal keeps focus per keystroke, traps Tab, restores opener and saves typed values', async ({
   page,
 }) => {
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const coverButton = page.locator('.playlist-head__cover-button');
   await expect(coverButton).toBeVisible();
   await coverButton.click();
@@ -191,7 +191,7 @@ test('modal keeps focus per keystroke, traps Tab, restores opener and saves type
 test('add-tracks, metadata, password and confirm dialogs use the same focus contract', async ({
   page,
 }) => {
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await page.waitForSelector('.playlist-row:not(.playlist-row--head)');
   await page
     .locator('.playlist-head__actions')
@@ -207,7 +207,7 @@ test('add-tracks, metadata, password and confirm dialogs use the same focus cont
   await page.keyboard.press('Escape');
   await expect(addDialog).toBeHidden();
 
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.locator('.track-table tbody tr').first().locator('.menu .icon-btn').click();
   await page.getByRole('menuitem', { name: 'Изменить трек' }).click();
   const metadataDialog = page.getByRole('dialog');
@@ -219,8 +219,9 @@ test('add-tracks, metadata, password and confirm dialogs use the same focus cont
   await page.keyboard.press('Escape');
   await expect(metadataDialog).toBeHidden();
 
-  await page.goto('/admin/settings');
-  await page.getByRole('button', { name: 'Сменить пароль' }).click();
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  await page.getByRole('button', { name: /Меню аккаунта/ }).click();
+  await page.getByRole('menuitem', { name: 'Сменить пароль' }).click();
   const passwordDialog = page.getByRole('dialog');
   const current = passwordDialog.getByLabel('Текущий пароль', { exact: true });
   const next = passwordDialog.getByLabel('Новый пароль', { exact: true });
@@ -232,7 +233,7 @@ test('add-tracks, metadata, password and confirm dialogs use the same focus cont
   await page.keyboard.press('Escape');
   await expect(passwordDialog).toBeHidden();
 
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await page.getByRole('button', { name: 'Другие действия с плейлистом' }).click();
   await page.getByRole('menuitem', { name: 'Удалить плейлист' }).click();
   const confirmDialog = page.getByRole('dialog');
@@ -243,7 +244,7 @@ test('add-tracks, metadata, password and confirm dialogs use the same focus cont
 });
 
 test('Escape restores focus to the real opener for create and add dialogs', async ({ page }) => {
-  await page.goto('/admin/playlists');
+  await page.goto('/admin/stations/vanilla-dream/playlists');
   await expect(page.locator('.playlist-card').first()).toBeVisible();
   const createTrigger = page.getByRole('button', { name: 'Создать плейлист' });
   await recordActive(page, 'create-dialog', 'before-trigger-click');
@@ -268,7 +269,7 @@ test('Escape restores focus to the real opener for create and add dialogs', asyn
   expect(await createTrigger.evaluate((element) => document.activeElement === element)).toBe(true);
   await recordActive(page, 'create-dialog', 'after-escape');
 
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await page.waitForSelector('.playlist-row:not(.playlist-row--head)');
   const addTrigger = page
     .locator('.playlist-head__actions')

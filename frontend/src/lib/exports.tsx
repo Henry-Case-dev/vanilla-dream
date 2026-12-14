@@ -27,18 +27,22 @@ interface ExportsContextValue {
 const ExportsContext = createContext<ExportsContextValue | null>(null);
 const JOB_STORAGE_KEY = 'vd.export.job';
 
-function readStoredJob(): string | null {
+function jobStorageKey(stationSlug: string | null): string {
+  return stationSlug ? `${JOB_STORAGE_KEY}:${stationSlug}` : JOB_STORAGE_KEY;
+}
+
+function readStoredJob(stationSlug: string | null): string | null {
   try {
-    return window.localStorage.getItem(JOB_STORAGE_KEY);
+    return window.localStorage.getItem(jobStorageKey(stationSlug));
   } catch {
     return null;
   }
 }
 
-function storeJob(id: string | null): void {
+function storeJob(id: string | null, stationSlug: string | null): void {
   try {
-    if (id) window.localStorage.setItem(JOB_STORAGE_KEY, id);
-    else window.localStorage.removeItem(JOB_STORAGE_KEY);
+    if (id) window.localStorage.setItem(jobStorageKey(stationSlug), id);
+    else window.localStorage.removeItem(jobStorageKey(stationSlug));
   } catch {
     /* без localStorage операция не переживёт перезагрузку, но продолжит работать */
   }
@@ -46,12 +50,18 @@ function storeJob(id: string | null): void {
 
 const ACTIVE_STATES: ExportJob['state'][] = ['queued', 'preparing', 'downloading'];
 
-export function ExportProvider({ children }: { children: ReactNode }) {
+export function ExportProvider({
+  children,
+  stationSlug = null,
+}: {
+  children: ReactNode;
+  stationSlug?: string | null;
+}) {
   const { state: authState } = useAuth();
   const [job, setJob] = useState<ExportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusOpen, setStatusOpen] = useState(false);
-  const jobIdRef = useRef<string | null>(readStoredJob());
+  const jobIdRef = useRef<string | null>(readStoredJob(stationSlug));
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -63,7 +73,7 @@ export function ExportProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     const id = jobIdRef.current;
-    if (!id) return;
+    if (!id || !stationSlug) return;
     try {
       const next = await api.admin.exports.get(id);
       if (!mounted.current || jobIdRef.current !== id) return;
@@ -73,19 +83,19 @@ export function ExportProvider({ children }: { children: ReactNode }) {
       if (!mounted.current) return;
       if (caught instanceof ApiError && caught.status === 404) {
         jobIdRef.current = null;
-        storeJob(null);
+        storeJob(null, stationSlug);
         setJob(null);
         setStatusOpen(false);
         return;
       }
       setError(errorMessage(caught));
     }
-  }, []);
+  }, [stationSlug]);
 
   useEffect(() => {
-    if (authState !== 'authenticated' || !jobIdRef.current) return;
+    if (authState !== 'authenticated' || !jobIdRef.current || !stationSlug) return;
     void refresh();
-  }, [authState, refresh]);
+  }, [authState, refresh, stationSlug]);
 
   const active = job !== null && ACTIVE_STATES.includes(job.state);
 
@@ -98,7 +108,7 @@ export function ExportProvider({ children }: { children: ReactNode }) {
   const startJob = useCallback(
     (id: string) => {
       jobIdRef.current = id;
-      storeJob(id);
+      storeJob(id, stationSlug);
       setJob({
         id,
         state: 'queued',
@@ -113,7 +123,7 @@ export function ExportProvider({ children }: { children: ReactNode }) {
       setStatusOpen(false);
       void refresh();
     },
-    [refresh],
+    [refresh, stationSlug],
   );
 
   const cancelJob = useCallback(async () => {
@@ -131,11 +141,11 @@ export function ExportProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback(() => {
     if (job && ACTIVE_STATES.includes(job.state)) return;
     jobIdRef.current = null;
-    storeJob(null);
+    storeJob(null, stationSlug);
     setJob(null);
     setError(null);
     setStatusOpen(false);
-  }, [job]);
+  }, [job, stationSlug]);
 
   const value = useMemo<ExportsContextValue>(
     () => ({

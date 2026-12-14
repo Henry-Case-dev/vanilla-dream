@@ -1,16 +1,32 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { api, errorMessage, onUnauthorized, setCsrfToken } from './api';
+import {
+  ApiError,
+  STATION_FORBIDDEN_EVENT,
+  api,
+  errorMessage,
+  onUnauthorized,
+  setCsrfToken,
+} from './api';
+import type { AuthStation, AuthUser } from './types';
 
 type AuthState = 'loading' | 'authenticated' | 'guest';
+
+export const LAST_ADMIN_STATION_KEY = 'vd.admin.station';
 
 interface AuthContextValue {
   state: AuthState;
   bootError: string | null;
-  login: (password: string) => Promise<void>;
+  user: AuthUser | null;
+  stations: AuthStation[];
+  stationsLoading: boolean;
+  isOwner: boolean;
+  canCreate: boolean;
+  login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  refreshStations: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -18,8 +34,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>('loading');
   const [bootError, setBootError] = useState<string | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [stations, setStations] = useState<AuthStation[]>([]);
+  const [stationsLoading, setStationsLoading] = useState(false);
   const mounted = useRef(true);
   const authEpoch = useRef(0);
+  const stationsReq = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -28,13 +48,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const clearLocalSession = useCallback(() => {
+    setUser(null);
+    setStations([]);
+    setStationsLoading(false);
+    setCsrfToken(null);
+    try {
+      const keys: string[] = [];
+      for (let index = 0; index < window.localStorage.length; index += 1) {
+        const key = window.localStorage.key(index);
+        if (key && (key.startsWith('vd.upload.batch') || key.startsWith('vd.export.job'))) {
+          keys.push(key);
+        }
+      }
+      keys.forEach((key) => window.localStorage.removeItem(key));
+    } catch {
+      /* приватный режим */
+    }
+  }, []);
+
   useEffect(() => {
     onUnauthorized(() => {
       authEpoch.current += 1;
-      setCsrfToken(null);
+      clearLocalSession();
       setState('guest');
     });
     return () => onUnauthorized(null);
+  }, [clearLocalSession]);
+
+  const refreshStations = useCallback(async () => {
+    const epoch = authEpoch.current;
+    const requestId = ++stationsReq.current;
+    setStationsLoading(true);
+    try {
+      const list = await api.stations.list();
+      if (!mounted.current || epoch !== authEpoch.current || requestId !== stationsReq.current) return;
+      setStations(list);
+    } catch {
+      if (!mounted.current || epoch !== authEpoch.current || requestId !== stationsReq.current) return;
+      /* Список станций — отдельный ресурс; ошибка не должна завершать сессию. */
+    } finally {
+      if (mounted.current && requestId === stationsReq.current) setStationsLoading(false);
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -44,34 +99,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!mounted.current || epoch !== authEpoch.current) return;
       if (result.authenticated) {
         setCsrfToken(result.csrfToken);
+        setUser(result.user);
+        setStations(result.stations);
         setState('authenticated');
         setBootError(null);
+        // /api/auth/me возвращает краткие ссылки на станции; полный список с
+        // логотипами и статусами приходит из /api/admin/stations.
+        void refreshStations();
       } else {
-        setCsrfToken(null);
+        clearLocalSession();
         setState('guest');
         setBootError(null);
       }
     } catch (caught) {
       if (!mounted.current || epoch !== authEpoch.current) return;
-      setCsrfToken(null);
+      clearLocalSession();
       setState('guest');
-      setBootError(errorMessage(caught));
+      setBootError(caught instanceof ApiError && caught.status === 401 ? null : errorMessage(caught));
     }
-  }, []);
+  }, [clearLocalSession, refreshStations]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const login = useCallback(async (password: string) => {
-    const result = await api.auth.login(password);
-    // Инвалидирует уже запущенный /api/auth/me, чтобы запоздавший ответ
-    // «guest» не перетёр только что установленную сессию.
-    authEpoch.current += 1;
-    setCsrfToken(result.csrfToken);
-    setState('authenticated');
-    setBootError(null);
-  }, []);
+  useEffect(() => {
+    const onForbidden = () => {
+      if (state === 'authenticated') void refreshStations();
+    };
+    window.addEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+    return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+  }, [refreshStations, state]);
+
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const result = await api.auth.login(username, password);
+      authEpoch.current += 1;
+      setCsrfToken(result.csrfToken);
+      setUser(result.user);
+      setStations(result.stations);
+      setState('authenticated');
+      setBootError(null);
+      // Полный список станций (логотип, видимость, статус) всегда берём из
+      // /api/admin/stations, а не из кратких ссылок ответа входа.
+      void refreshStations();
+      if (!result.user) {
+        // Уточняем профиль (роль, права), если вход вернул только сессию.
+        try {
+          const me = await api.auth.me();
+          if (mounted.current && me.authenticated) {
+            setCsrfToken(me.csrfToken ?? result.csrfToken);
+            if (me.user) setUser(me.user);
+            if (me.stations.length > 0) setStations(me.stations);
+          }
+        } catch {
+          /* уже авторизованы; профиль обновится при следующем запросе */
+        }
+      }
+    },
+    [refreshStations],
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -80,23 +167,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       /* даже при сетевой ошибке локально завершаем сессию */
     }
     authEpoch.current += 1;
-    setCsrfToken(null);
+    clearLocalSession();
     setState('guest');
     setBootError(null);
     try {
-      // Индикаторы операций принадлежат сессии владельца, а не браузеру.
-      window.localStorage.removeItem('vd.upload.batch');
-      window.localStorage.removeItem('vd.export.job');
+      window.sessionStorage.removeItem(LAST_ADMIN_STATION_KEY);
     } catch {
-      /* приватный режим — нечего очищать */
+      /* приватный режим */
     }
     // Полная навигация очищает данные всех провайдеров (live/audio/query-состояния).
-    window.location.replace('/admin/login');
-  }, []);
+    window.location.replace('/admin');
+  }, [clearLocalSession]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ state, bootError, login, logout, refresh }),
-    [state, bootError, login, logout, refresh],
+    () => ({
+      state,
+      bootError,
+      user,
+      stations,
+      stationsLoading,
+      isOwner: user?.role === 'owner',
+      canCreate: Boolean(user && (user.role === 'owner' || user.canCreate)),
+      login,
+      logout,
+      refresh,
+      refreshStations,
+    }),
+    [
+      state,
+      bootError,
+      user,
+      stations,
+      stationsLoading,
+      login,
+      logout,
+      refresh,
+      refreshStations,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -124,12 +231,30 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   if (state === 'guest') {
     return (
       <Navigate
-        to="/admin/login"
+        to="/admin"
         replace
         state={{ from: `${location.pathname}${location.search}` }}
       />
     );
   }
 
+  return <>{children}</>;
+}
+
+export function RequireOwner({ children }: { children: ReactNode }) {
+  const { state, isOwner } = useAuth();
+  if (state !== 'authenticated') return null;
+  if (!isOwner) {
+    return (
+      <div className="page">
+        <div className="state state--error" role="alert">
+          <div className="state__text">
+            <p className="state__title">Недоступно</p>
+            <p className="state__desc">Раздел доступен только владельцу платформы.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
   return <>{children}</>;
 }

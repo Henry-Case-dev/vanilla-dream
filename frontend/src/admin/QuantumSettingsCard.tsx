@@ -2,448 +2,285 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
 import { Button, IconButton, Panel, Spinner } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
-import { api, ApiError, errorMessage } from '../lib/api';
-import type { RandomnessSource, RandomnessState, RandomnessStatus } from '../lib/types';
+import { errorMessage, type AnuCheckOutcome } from '../lib/api';
+import type { StationAnuStatus } from '../lib/types';
 import { formatDateTime } from '../lib/format';
 
-type StatusTone = 'is-live' | 'is-pending' | 'is-error' | 'is-idle';
-type BusyAction = 'connect' | 'test' | 'replace' | 'disable' | null;
-/** Источник текущей ошибки: несохранённый черновик или сохранённый ключ. */
-type ErrorSource = 'draft' | 'saved' | null;
-
-const SOURCE_LABELS: Record<RandomnessSource, string> = {
-  anu: 'ANU',
-  lfdr: 'LfDR',
-  local: 'Локальный',
-};
-
+const KEY_MASK = '••••••••••••••••••••••••';
+const MASK_ONLY = /^[•\u2022]+$/;
 const ANU_KEY_URL = 'https://quantumnumbers.anu.edu.au/';
 
-/**
- * Маска сохранённого ключа. Это исключительно константа представления: она не
- * лежит в состоянии черновика, не читается из DOM и не попадает ни в один
- * запрос. Настоящий ключ для маски не запрашивается.
- */
-const KEY_MASK = '••••••••••••••••••••••••';
+type Tone = 'is-live' | 'is-pending' | 'is-error' | 'is-idle';
+type BusyAction = 'check' | 'save' | 'shared' | null;
 
-/** Только маска целиком: такой «ключ» не может быть настоящим. */
-const MASK_ONLY = /^[•\u2022]+$/;
-
-/**
- * Опрос локального статуса backend на открытой странице настроек. Никаких
- * запросов к ANU/LfDR и никаких перемешиваний: только GET статуса.
- */
-const STATUS_POLL_MS = 12_000;
-
-/** Категория сбоя проверки ANU -> состояние карточки. */
-function categoryState(category: string | null): RandomnessState {
-  switch (category) {
-    case 'auth':
-    case 'invalid_response':
-    case 'invalid_request':
-      return 'auth_error';
-    case 'rate_limited':
-    case 'quota':
-      return 'rate_limited';
-    case 'network':
-    case 'timeout':
-    case 'server':
-    case 'tls':
-      return 'error';
-    default:
-      return 'error';
-  }
+interface QuantumSettingsCardProps {
+  anu: StationAnuStatus;
+  /** Фактическое название/контекст станции для текста подтверждения. */
+  stationName?: string;
+  onCheckKey: (apiKey: string) => Promise<AnuCheckOutcome>;
+  onSaveOwn: (apiKey: string) => Promise<void>;
+  onUseShared: () => Promise<void>;
+  onRefresh?: () => void;
+  disabled?: boolean;
 }
 
-function effectiveState(
-  status: RandomnessStatus | null,
-  attemptState: RandomnessState | null,
-  savedCheckFailure: RandomnessState | null,
-): RandomnessState | null {
-  if (!status) return attemptState;
-  const anu = status.sources.anu;
-  // Состояние неудачной попытки относится только к новому черновику и не
-  // затирает отображение сохранённого рабочего подключения.
-  if (!anu.configured && attemptState) return attemptState;
-  // Неудачная проверка сохранённого ключа не должна маскироваться под
-  // «Подключён», даже если backend не меняет сохранённое состояние.
-  if (anu.configured && savedCheckFailure) return savedCheckFailure;
-  return anu.state;
-}
-
-function presentation(
-  status: RandomnessStatus | null,
-  busy: BusyAction,
-  attemptState: RandomnessState | null,
-  savedCheckFailure: RandomnessState | null,
-  loading: boolean,
-  loadError: string | null,
-): { label: string; tone: StatusTone } {
-  if (busy === 'connect' || busy === 'test' || busy === 'replace') {
-    return { label: 'Проверяем…', tone: 'is-pending' };
+function statusPresentation(
+  anu: StationAnuStatus,
+  localFailure: 'draft' | 'saved' | null,
+  checking: boolean,
+): {
+  label: string;
+  tone: Tone;
+} {
+  if (checking) return { label: 'Проверяем…', tone: 'is-pending' };
+  const state = anu.mode === 'own'
+    ? (anu.ownConfigured ? anu.state : 'not_configured')
+    : anu.state;
+  // Ошибка черновика при сохранённом рабочем ключе не меняет статус подключения.
+  if (localFailure === 'saved' || (localFailure === 'draft' && anu.mode === 'own' && !anu.ownConfigured)) {
+    return { label: 'Недоступен', tone: 'is-error' };
   }
-  if (!status) {
-    if (loading) return { label: 'Загрузка…', tone: 'is-idle' };
-    return loadError
-      ? { label: 'Недоступно', tone: 'is-error' }
-      : { label: 'Нет данных', tone: 'is-error' };
-  }
-  const configured = status.sources.anu.configured;
-  switch (effectiveState(status, attemptState, savedCheckFailure)) {
+  switch (state) {
     case 'connected':
-      return configured
+      return (anu.mode === 'inherit' ? anu.effectiveConfigured : anu.ownConfigured)
         ? { label: 'Подключён', tone: 'is-live' }
         : { label: 'Не подключён', tone: 'is-idle' };
-    case 'unknown':
-      return configured
-        ? { label: 'Не проверен', tone: 'is-pending' }
-        : { label: 'Не подключён', tone: 'is-idle' };
-    case 'auth_error':
-      return { label: 'Неверный ключ', tone: 'is-error' };
-    case 'rate_limited':
-    case 'quota_exhausted':
-      return { label: 'Лимит запросов', tone: 'is-pending' };
-    case 'error':
-      return { label: 'Временно недоступен', tone: 'is-pending' };
     case 'not_configured':
+      return { label: 'Не подключён', tone: 'is-idle' };
+    case 'not_checked':
+    case 'unknown':
+      return { label: 'Не проверено', tone: 'is-pending' };
     default:
-      return configured
-        ? { label: 'Не проверен', tone: 'is-pending' }
-        : { label: 'Не подключён', tone: 'is-idle' };
+      return { label: 'Недоступен', tone: 'is-error' };
   }
 }
 
-function reasonText(
-  status: RandomnessStatus | null,
-  attemptState: RandomnessState | null,
-  savedCheckFailure: RandomnessState | null,
-): string | null {
-  if (!status) return null;
-  switch (effectiveState(status, attemptState, savedCheckFailure)) {
-    case 'rate_limited':
-    case 'quota_exhausted':
-      return status.lastUsed.source !== null && status.lastUsed.source !== 'anu'
-        ? 'Лимит запросов, используется резервный источник'
-        : 'Лимит запросов ANU, попробуйте позже';
-    case 'auth_error':
-      return 'Проверьте API-ключ ANU';
-    case 'error':
-      return 'ANU временно недоступен, попробуйте позже';
-    default:
-      return null;
+function failureText(category: string | null): string {
+  if (category === 'auth' || category === 'invalid_request') {
+    return 'ANU отклонил ключ. Проверьте API-ключ и повторите.';
   }
+  if (category === 'rate_limited' || category === 'quota') {
+    return 'Лимит запросов ANU. Ключ не изменён.';
+  }
+  return 'ANU временно недоступен. Ключ не изменён, попробуйте позже.';
 }
 
-function checkFailureText(category: string | null, saved: boolean): string {
-  switch (categoryState(category)) {
-    case 'auth_error':
-      return saved
-        ? 'ANU отклонил сохранённый ключ. Замените ключ ANU.'
-        : 'ANU отклонил ключ. Проверьте API-ключ и повторите.';
-    case 'rate_limited':
-      return saved
-        ? 'Лимит запросов ANU. Сохранённый ключ не изменён.'
-        : 'Лимит запросов ANU исчерпан. Черновик сохранён, попробуйте позже.';
-    default:
-      return saved
-        ? 'ANU временно недоступен. Сохранённый ключ не изменён.'
-        : 'ANU временно недоступен. Черновик сохранён, попробуйте позже.';
-  }
-}
+const SOURCE_LABELS: Record<string, string> = {
+  anu: 'ANU',
+  lfdr: 'LfDR',
+  local: 'SystemRandom',
+};
 
 /**
- * Компактная карточка подключения ANU в «Настройках». Живёт собственным
- * lifecycle: обычное сохранение настроек станции не читает и не сбрасывает
- * черновик ключа, а сохранённый ключ никогда не запрашивается для показа.
- *
- * Сохранённый ключ показывается только визуальной маской; настоящий ввод
- * появляется исключительно по нажатию «Заменить ключ».
+ * Карточка квантового перемешивания станции §8.2.
+ * Редактирует только локальное переопределение станции; общий ключ платформы
+ * никогда не читается и не показывается здесь.
  */
-export function QuantumSettingsCard({ refreshToken = 0 }: { refreshToken?: number }) {
+export function QuantumSettingsCard({
+  anu,
+  stationName,
+  onCheckKey,
+  onSaveOwn,
+  onUseShared,
+  onRefresh,
+  disabled = false,
+}: QuantumSettingsCardProps) {
   const fieldId = useId();
   const errorId = useId();
-  const mounted = useRef(true);
   const busyRef = useRef(false);
+  const mounted = useRef(true);
   const keyInputRef = useRef<HTMLInputElement | null>(null);
   const maskRef = useRef<HTMLDivElement | null>(null);
-  const loadSeq = useRef(0);
-  const [status, setStatus] = useState<RandomnessStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [draft, setDraft] = useState('');
   const [reveal, setReveal] = useState(false);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<BusyAction>(null);
-  const [attemptState, setAttemptState] = useState<RandomnessState | null>(null);
-  const [savedCheckFailure, setSavedCheckFailure] = useState<RandomnessState | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [errorSource, setErrorSource] = useState<ErrorSource>(null);
+  const [checkedOk, setCheckedOk] = useState(false);
+  const [localCheckAt, setLocalCheckAt] = useState<string | null>(null);
+  const [localFailure, setLocalFailure] = useState<'draft' | 'saved' | null>(null);
   const [checkCached, setCheckCached] = useState(false);
-  const [confirmDisable, setConfirmDisable] = useState(false);
+  const [confirmShared, setConfirmShared] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
-    void loadStatus();
     return () => {
       mounted.current = false;
     };
-    // Перезагрузка по кнопке «Обновить» страницы и повтор карточки.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshToken]);
-
-  // Актуализация без действий пользователя. Таймер живёт только на открытом
-  // документе и снимается при unmount, скрытии вкладки и уходе со страницы.
-  useEffect(() => {
-    let timer: number | null = null;
-    const stop = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const start = () => {
-      stop();
-      timer = window.setInterval(() => {
-        if (document.visibilityState !== 'visible' || busyRef.current) return;
-        void loadStatus(true);
-      }, STATUS_POLL_MS);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') start();
-      else stop();
-    };
-    if (document.visibilityState === 'visible') start();
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      stop();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function loadStatus(silent = false): Promise<void> {
-    const seq = ++loadSeq.current;
-    if (!silent) setLoading(true);
-    try {
-      const next = await api.admin.randomness.get();
-      if (!mounted.current || seq !== loadSeq.current) return;
-      setStatus(next);
-      setLoadError(null);
-      if (!silent) {
-        // Свежий ответ сервера снимает локальные вердикты проверки черновика.
-        setSavedCheckFailure(null);
-        setAttemptState(null);
-        setActionError(null);
-        setErrorSource(null);
-        setCheckCached(false);
-      }
-    } catch (caught) {
-      if (!mounted.current || seq !== loadSeq.current) return;
-      // Фоновый сбой не должен перекрывать уже показанное рабочее состояние.
-      if (!silent) setLoadError(errorMessage(caught));
-    } finally {
-      if (mounted.current && seq === loadSeq.current) setLoading(false);
+  // Свежий статус с сервера снимает локальный вердикт неудачной проверки
+  // сохранённого ключа, но не трогает черновик и ошибку его ввода.
+  useEffect(() => {
+    if (localFailure === 'saved') {
+      setLocalFailure(null);
+      setActionError(null);
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anu]);
 
-  function focusSoon(target: () => HTMLElement | null): void {
+  // Чужая/новая сохранённая конфигурация сбрасывает локальный вердикт проверки.
+  useEffect(() => {
+    setLocalFailure(null);
+    setCheckedOk(false);
+    setCheckCached(false);
+    setActionError(null);
+    setEditing(false);
+    setDraft('');
+    setReveal(false);
+  }, [anu.mode, anu.ownConfigured, anu.state]);
+
+  const focusSoon = (target: () => HTMLElement | null) => {
     window.setTimeout(() => {
       if (mounted.current) target()?.focus();
     }, 0);
-  }
+  };
 
-  function focusKey(): void {
-    focusSoon(() => keyInputRef.current);
-  }
-
-  function focusMask(): void {
-    focusSoon(() => maskRef.current);
-  }
-
-  function clearLocalVerdicts(): void {
-    setAttemptState(null);
-    setSavedCheckFailure(null);
-    setActionError(null);
-    setErrorSource(null);
-    setCheckCached(false);
-  }
-
-  async function runAction(kind: Exclude<BusyAction, null>, action: () => Promise<void>): Promise<void> {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    // Любой GET статуса, начатый до операции, становится устаревшим: его ответ
-    // не должен перезаписать результат connect/replace/disable/test.
-    loadSeq.current += 1;
-    setActionError(null);
-    setErrorSource(null);
-    setBusy(kind);
-    try {
-      await action();
-    } catch (caught) {
-      if (mounted.current) {
-        const message = errorMessage(caught);
-        const secret = draft.trim();
-        // Даже при ошибке не показываем введённый ключ, если сервер его повторил.
-        setActionError(
-          secret.length >= 6 && message.includes(secret)
-            ? 'Не удалось выполнить действие. Проверьте ключ и повторите.'
-            : message,
-        );
-        setErrorSource('draft');
-      }
-    } finally {
-      busyRef.current = false;
-      if (mounted.current) {
-        setBusy(null);
-        setLoading(false);
-      }
-    }
-  }
-
-  const configured = status?.sources.anu.configured ?? false;
-  const showMask = configured && !editing;
-  const hasDraft = draft.trim().length > 0;
-  const view = presentation(status, busy, attemptState, savedCheckFailure, loading, loadError);
-  const reason = reasonText(status, attemptState, savedCheckFailure);
-  const lastSource = status?.lastUsed.source ? SOURCE_LABELS[status.lastUsed.source] : '—';
-  const checkedAt = status?.sources.anu.lastSuccessAt
-    ? formatDateTime(status.sources.anu.lastSuccessAt)
-    : null;
-  const formDisabled = !status || busy === 'disable';
-
-  function clearDraft(): void {
-    setDraft('');
-    setReveal(false);
-    setAttemptState(null);
-    setActionError(null);
-    setErrorSource(null);
-    setCheckCached(false);
-  }
-
-  /** Пошаговое сохранение: сначала проверка нового ключа, только потом запись. */
-  function saveCandidate(kind: 'connect' | 'replace'): void {
-    const value = draft.trim();
-    if (!value || busyRef.current) return;
-    if (MASK_ONLY.test(value)) {
-      // Маска — не ключ: такой черновик не уходит на сервер вообще.
-      setActionError('Введите настоящий API-ключ ANU.');
-      setErrorSource('draft');
-      return;
-    }
-    void runAction(kind, async () => {
-      const check = await api.admin.randomness.check(value);
-      setCheckCached(check.cached);
-      if (!check.ok) {
-        if (!status?.sources.anu.configured) {
-          setAttemptState(categoryState(check.category));
-        }
-        setActionError(checkFailureText(check.category, false));
-        setErrorSource('draft');
-        return;
-      }
-      let next: RandomnessStatus;
-      try {
-        next = await api.admin.randomness.save(value);
-      } catch (caught) {
-        if (!status?.sources.anu.configured) {
-          setAttemptState(
-            caught instanceof ApiError && caught.status === 422 ? 'auth_error' : 'error',
-          );
-        }
-        throw caught;
-      }
-      setStatus(next);
-      setDraft('');
-      setReveal(false);
-      setEditing(false);
-      clearLocalVerdicts();
-      if (next.sources.anu.configured) focusMask();
-      else focusKey();
-    });
-  }
-
-  function connect(): void {
-    saveCandidate('connect');
-  }
-
-  function replace(): void {
-    saveCandidate('replace');
-  }
-
-  function startReplace(): void {
-    if (busyRef.current || !configured) return;
+  const beginOwn = () => {
+    if (disabled || busyRef.current) return;
     setEditing(true);
     setReveal(false);
     setDraft('');
-    setAttemptState(null);
+    setActionError(null);
+    setLocalFailure(null);
+    setCheckedOk(false);
     setCheckCached(false);
-    if (errorSource === 'draft') {
-      setActionError(null);
-      setErrorSource(null);
-    }
-    // Автофокус только при входе в режим замены.
-    focusKey();
-  }
+    focusSoon(() => keyInputRef.current);
+  };
 
-  function cancelReplace(): void {
+  const cancelEdit = () => {
+    setEditing(false);
     setDraft('');
     setReveal(false);
-    setEditing(false);
-    setAttemptState(null);
-    setCheckCached(false);
-    // Сохранённый ключ и вердикт по нему не трогаем: отменяется только черновик.
-    if (errorSource === 'draft') {
-      setActionError(null);
-      setErrorSource(null);
-    }
-    focusMask();
-  }
+    setActionError(null);
+    focusSoon(() => maskRef.current);
+  };
 
-  function testSaved(): void {
-    if (busyRef.current) return;
-    void runAction('test', async () => {
-      // Пустой api_key проверяет именно сохранённый ключ; черновик не
-      // отправляется, не меняется и не очищается.
-      const result = await api.admin.randomness.check('');
-      setStatus(result.status);
-      setAttemptState(null);
-      setCheckCached(result.cached);
-      if (result.ok) {
-        setSavedCheckFailure(null);
-        setActionError(null);
-        setErrorSource(null);
-      } else {
-        setSavedCheckFailure(categoryState(result.category));
-        setActionError(checkFailureText(result.category, true));
-        setErrorSource('saved');
-      }
-    });
-  }
-
-  function disable(): void {
-    if (busyRef.current) return;
-    void runAction('disable', async () => {
-      const next = await api.admin.randomness.remove();
-      setStatus(next);
-      setDraft('');
-      setReveal(false);
-      setEditing(false);
-      clearLocalVerdicts();
-      setConfirmDisable(false);
-      focusKey();
-    }).finally(() => {
-      if (mounted.current) setConfirmDisable(false);
-    });
-  }
-
-  function submitFromForm(): void {
-    if (!status || busyRef.current) return;
-    if (!configured) {
-      if (hasDraft) connect();
+  const saveKey = () => {
+    if (disabled || busyRef.current) return;
+    const value = draft.trim();
+    if (!value) {
+      setActionError('Введите API-ключ');
       return;
     }
-    if (editing && hasDraft) replace();
-  }
+    if (MASK_ONLY.test(value)) {
+      setActionError('Введите настоящий API-ключ');
+      return;
+    }
+    busyRef.current = true;
+    setBusy('save');
+    setActionError(null);
+    setLocalFailure(null);
+    setCheckedOk(false);
+    setCheckCached(false);
+    void (async () => {
+      try {
+        const check = await onCheckKey(value);
+        if (!mounted.current) return;
+        setCheckCached(check.cached);
+        if (!check.ok) {
+          setActionError(failureText(check.category));
+          setLocalFailure('draft');
+          return;
+        }
+        setLocalCheckAt(new Date().toISOString());
+        await onSaveOwn(value);
+        if (!mounted.current) return;
+        setDraft('');
+        setReveal(false);
+        setEditing(false);
+        setCheckedOk(true);
+        focusSoon(() => maskRef.current);
+      } catch (caught) {
+        if (!mounted.current) return;
+        const message = errorMessage(caught);
+        const secret = draft.trim();
+        setActionError(
+          secret.length >= 6 && message.includes(secret)
+            ? 'Не удалось сохранить ключ. Проверьте значение и повторите.'
+            : message,
+        );
+        setLocalFailure('draft');
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) setBusy(null);
+      }
+    })();
+  };
+
+  const testSaved = () => {
+    if (disabled || busyRef.current) return;
+    busyRef.current = true;
+    setBusy('check');
+    setActionError(null);
+    void (async () => {
+      try {
+        const result = await onCheckKey('');
+        if (!mounted.current) return;
+        setCheckCached(result.cached);
+        if (result.ok) {
+          setLocalFailure(null);
+          setCheckedOk(true);
+          setLocalCheckAt(new Date().toISOString());
+          setActionError(null);
+          onRefresh?.();
+        } else {
+          setLocalFailure('saved');
+          setCheckedOk(false);
+          setActionError(failureText(result.category));
+        }
+      } catch (caught) {
+        if (!mounted.current) return;
+        setLocalFailure('saved');
+        setActionError(errorMessage(caught));
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) setBusy(null);
+      }
+    })();
+  };
+
+  const useShared = () => {
+    if (disabled || busyRef.current) return;
+    busyRef.current = true;
+    setBusy('shared');
+    setActionError(null);
+    void (async () => {
+      try {
+        await onUseShared();
+        if (!mounted.current) return;
+        setConfirmShared(false);
+        setEditing(false);
+        setDraft('');
+        setReveal(false);
+        setLocalFailure(null);
+        setCheckedOk(false);
+      } catch (caught) {
+        if (!mounted.current) return;
+        setActionError(errorMessage(caught));
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) {
+          setBusy(null);
+          setConfirmShared(false);
+        }
+      }
+    })();
+  };
+
+  const isOwn = anu.mode === 'own';
+  const ownConfigured = isOwn && anu.ownConfigured;
+  const showShared = !isOwn && !editing;
+  const presentation = statusPresentation(
+    anu,
+    localFailure,
+    busy === 'check' || busy === 'save',
+  );
+  const lastSource = anu.lastUsedSource ? SOURCE_LABELS[anu.lastUsedSource] ?? '—' : '—';
+  const checkedAtValue = anu.lastCheckAt ?? localCheckAt;
+  const checkedAt = checkedAtValue ? formatDateTime(checkedAtValue) : null;
+  const hasDraft = draft.trim().length > 0;
 
   return (
     <Panel className="settings-panel quantum-card">
@@ -453,220 +290,264 @@ export function QuantumSettingsCard({ refreshToken = 0 }: { refreshToken?: numbe
             <Atom size={16} aria-hidden="true" /> Квантовое перемешивание
           </h2>
         </div>
+        {onRefresh && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RefreshCw}
+            onClick={onRefresh}
+            disabled={busy !== null}
+          >
+            Обновить
+          </Button>
+        )}
       </div>
 
       <div className="quantum-provider">
         <span className="quantum-provider__name">ANU Quantum Numbers</span>
-        <span
-          className={`status-pill quantum-status ${view.tone}`}
-          role="status"
-          aria-live="polite"
-        >
-          {loading && !status ? (
+        <span className={`status-pill quantum-status ${presentation.tone}`} role="status" aria-live="polite">
+          {busy === 'check' || busy === 'save' ? (
             <Spinner size={12} />
           ) : (
             <span className="status-pill__dot" aria-hidden="true" />
           )}
-          <span>{view.label}</span>
+          <span>{presentation.label}</span>
         </span>
       </div>
 
-      {reason && <p className="quantum-reason">{reason}</p>}
+      <div className="quantum-mode" role="group" aria-label="Источник ключа ANU">
+        <button
+          type="button"
+          className={`quantum-mode__option ${showShared ? 'is-active' : ''}`.trim()}
+          aria-pressed={showShared}
+          disabled={disabled || busy !== null}
+          onClick={() => {
+            if (showShared) return;
+            if (!isOwn && editing) {
+              setEditing(false);
+              setDraft('');
+              setReveal(false);
+              setActionError(null);
+              return;
+            }
+            if (ownConfigured) setConfirmShared(true);
+            else if (!disabled && !busyRef.current) {
+              busyRef.current = true;
+              setBusy('shared');
+              setActionError(null);
+              void onUseShared()
+                .catch((caught) => {
+                  if (mounted.current) setActionError(errorMessage(caught));
+                })
+                .finally(() => {
+                  busyRef.current = false;
+                  if (mounted.current) setBusy(null);
+                });
+            }
+          }}
+        >
+          Общий ключ
+        </button>
+        <button
+          type="button"
+          className={`quantum-mode__option ${isOwn || editing ? 'is-active' : ''}`.trim()}
+          aria-pressed={isOwn || editing}
+          disabled={disabled || busy !== null}
+          onClick={() => {
+            if (isOwn && ownConfigured) return;
+            beginOwn();
+          }}
+        >
+          Свой ключ
+        </button>
+      </div>
 
-      <form
-        className="quantum-form"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          submitFromForm();
-        }}
-      >
-        <div className="field quantum-field">
-          <label className="field__label" htmlFor={showMask ? undefined : fieldId}>
-            API-ключ
-          </label>
-          <div className="quantum-key-row">
-            {showMask ? (
-              <div
-                ref={maskRef}
-                className="input quantum-key quantum-key--masked"
-                role="group"
-                tabIndex={-1}
-                aria-label="API-ключ: сохранён, значение скрыто"
-                data-testid="anu-key-mask"
-              >
-                <Lock size={12} aria-hidden="true" />
-                <span className="quantum-key__dots" aria-hidden="true">
-                  {KEY_MASK}
-                </span>
-              </div>
-            ) : (
-              <>
-                <input
-                  id={fieldId}
-                  ref={keyInputRef}
-                  className="input quantum-key"
-                  type={reveal ? 'text' : 'password'}
-                  value={draft}
-                  placeholder={configured ? 'Введите новый ключ' : 'Введите API-ключ ANU'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={formDisabled}
-                  aria-describedby={actionError ? errorId : undefined}
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    setAttemptState(null);
-                    setActionError(null);
-                    setErrorSource(null);
-                    setCheckCached(false);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Escape') return;
-                    if (editing) {
-                      event.preventDefault();
-                      cancelReplace();
-                    } else if (draft.length > 0) {
-                      event.preventDefault();
-                      clearDraft();
-                    }
-                  }}
-                />
-                {hasDraft && (
-                  <IconButton
-                    icon={reveal ? EyeOff : Eye}
-                    label={reveal ? 'Скрыть API-ключ' : 'Показать API-ключ'}
-                    size="sm"
-                    onClick={() => setReveal((current) => !current)}
-                    disabled={formDisabled}
-                  />
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="quantum-links">
-          {(!configured || editing) && (
-            <a
-              className="quantum-link"
-              href={ANU_KEY_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Получить API-ключ <span aria-hidden="true">↗</span>
-            </a>
-          )}
-
+      {showShared ? (
+        <div className="quantum-shared">
+          <p className="quantum-shared__line">
+            Используется настройка платформы
+            <span className="quantum-shared__status" data-tone={presentation.tone}>
+              {presentation.label}
+            </span>
+          </p>
           <div className="quantum-actions">
-            {!configured ? (
-              <Button
-                variant="primary"
-                onClick={connect}
-                loading={busy === 'connect'}
-                disabled={!hasDraft || formDisabled}
-              >
-                {busy === 'connect' ? 'Проверяем…' : 'Подключить'}
-              </Button>
-            ) : editing ? (
-              <>
-                <Button
-                  variant="secondary"
-                  onClick={cancelReplace}
-                  disabled={busy !== null}
-                >
-                  Отмена
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={replace}
-                  loading={busy === 'replace'}
-                  disabled={!hasDraft || formDisabled}
-                >
-                  {busy === 'replace' ? 'Проверяем…' : 'Сохранить ключ'}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  variant="secondary"
-                  onClick={testSaved}
-                  loading={busy === 'test'}
-                  disabled={formDisabled}
-                >
-                  {busy === 'test' ? 'Проверяем…' : 'Проверить'}
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={startReplace}
-                  disabled={busy !== null || !status}
-                >
-                  Заменить ключ
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="quantum-disable"
-                  onClick={() => setConfirmDisable(true)}
-                  disabled={busy !== null}
-                >
-                  Отключить
-                </Button>
-              </>
-            )}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={disabled || busy !== null}
+              onClick={beginOwn}
+            >
+              Подключить свой ключ
+            </Button>
           </div>
         </div>
-
-        {actionError && (
-          <p className="quantum-note quantum-note--error" role="alert" id={errorId}>
-            {actionError}
-          </p>
-        )}
-
-        {checkCached && !actionError && (
-          <p className="quantum-note" role="status">
-            Ответ проверки получен из кратковременного кэша сервера, новый запрос к ANU не
-            выполнялся.
-          </p>
-        )}
-
-        {loadError && status && (
-          <p className="quantum-note quantum-note--error" role="status">
-            Не удалось обновить состояние ANU.
-          </p>
-        )}
-
-        {loadError && !status && (
-          <div className="quantum-load-error" role="alert">
-            <p className="quantum-note quantum-note--error">
-              Не удалось получить состояние ANU.
-            </p>
+      ) : ownConfigured && !editing ? (
+        <div className="quantum-own">
+          <div
+            ref={maskRef}
+            className="input quantum-key quantum-key--masked"
+            role="group"
+            tabIndex={-1}
+            aria-label="API-ключ: сохранён, значение скрыто"
+            data-testid="anu-key-mask"
+          >
+            <Lock size={12} aria-hidden="true" />
+            <span className="quantum-key__dots" aria-hidden="true">
+              {KEY_MASK}
+            </span>
+          </div>
+          <div className="quantum-actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={testSaved}
+              loading={busy === 'check'}
+              disabled={disabled || busy !== null}
+            >
+              Проверить
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={beginOwn}
+              disabled={disabled || busy !== null}
+            >
+              Заменить ключ
+            </Button>
             <Button
               variant="ghost"
               size="sm"
-              icon={RefreshCw}
-              onClick={() => void loadStatus()}
-              loading={loading}
+              onClick={() => setConfirmShared(true)}
+              disabled={disabled || busy !== null}
             >
-              Повторить
+              Использовать общий
             </Button>
           </div>
-        )}
-      </form>
+        </div>
+      ) : (
+        <form
+          className="quantum-form"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            saveKey();
+          }}
+        >
+          <div className="field quantum-field">
+            <label className="field__label" htmlFor={fieldId}>
+              API-ключ
+            </label>
+            <div className="quantum-key-row">
+              <input
+                id={fieldId}
+                ref={keyInputRef}
+                className="input quantum-key"
+                type={reveal ? 'text' : 'password'}
+                value={draft}
+                placeholder="Введите API-ключ"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={disabled || busy !== null}
+                aria-describedby={actionError ? errorId : undefined}
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                  setActionError(null);
+                  setLocalFailure(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape') return;
+                  event.preventDefault();
+                  if (isOwn && ownConfigured) cancelEdit();
+                  else {
+                    setEditing(false);
+                    setDraft('');
+                    setActionError(null);
+                  }
+                }}
+              />
+              {hasDraft && (
+                <IconButton
+                  icon={reveal ? EyeOff : Eye}
+                  label={reveal ? 'Скрыть API-ключ' : 'Показать API-ключ'}
+                  size="sm"
+                  onClick={() => setReveal((value) => !value)}
+                  disabled={disabled || busy !== null}
+                />
+              )}
+            </div>
+          </div>
+          <div className="quantum-links">
+            <a className="quantum-link" href={ANU_KEY_URL} target="_blank" rel="noopener noreferrer">
+              Получить API-ключ <span aria-hidden="true">↗</span>
+            </a>
+            <div className="quantum-actions">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => {
+                  if (isOwn && ownConfigured) cancelEdit();
+                  else {
+                    setEditing(false);
+                    setDraft('');
+                    setReveal(false);
+                    setActionError(null);
+                  }
+                }}
+              >
+                Отмена
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                type="submit"
+                loading={busy === 'save'}
+                disabled={disabled || !hasDraft || busy !== null}
+              >
+                Сохранить ключ
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {actionError && (
+        <p className="quantum-note quantum-note--error" role="alert" id={errorId}>
+          {actionError}
+        </p>
+      )}
+      {checkedOk && !actionError && localFailure === null && (
+        <p className="quantum-note" role="status">
+          Ключ проверен
+        </p>
+      )}
+      {checkCached && !actionError && localFailure === null && (
+        <p className="quantum-note" role="status">
+          Ответ проверки получен из кратковременного кэша сервера, новый запрос к ANU не выполнялся.
+        </p>
+      )}
 
       <div className="quantum-foot">
+        <span className="quantum-foot__meta">
+          Последняя проверка: {checkedAt ?? '—'}
+        </span>
         <span className="quantum-foot__source">Последний источник: {lastSource}</span>
-        {checkedAt && <span className="quantum-foot__meta">Проверено: {checkedAt}</span>}
       </div>
 
       <ConfirmDialog
-        open={confirmDisable}
-        title="Отключить ANU?"
-        description="Сохранённый ключ будет удалён. Перемешивание продолжит работать через LfDR, затем локальный генератор."
-        confirmLabel="Отключить"
-        danger
-        busy={busy === 'disable'}
-        onConfirm={disable}
-        onCancel={() => setConfirmDisable(false)}
+        open={confirmShared}
+        title="Использовать общий ключ?"
+        description={
+          <>
+            Собственный ключ станции
+            {stationName ? ` «${stationName}»` : ''} будет удалён, после чего станция будет
+            использовать настройку платформы. Квота общего ключа не сбрасывается.
+          </>
+        }
+        confirmLabel="Использовать общий"
+        busy={busy === 'shared'}
+        onConfirm={useShared}
+        onCancel={() => setConfirmShared(false)}
       />
     </Panel>
   );

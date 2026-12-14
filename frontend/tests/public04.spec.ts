@@ -53,7 +53,7 @@ for (const timeZone of ['UTC', 'Europe/Moscow', 'Europe/Amsterdam', 'Asia/Almaty
     await request.get(`${BASE}/api/mock/reset`);
     const context = await browser.newContext({ timezoneId: timeZone });
     const page = await context.newPage();
-    await page.route('**/api/public/history*', (route) =>
+    await page.route('**/api/public/stations/vanilla-dream/history*', (route) =>
       route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -90,7 +90,7 @@ test('history updates on a real track start without reloading the page', async (
   await request.get(`${BASE}/api/mock/advance`);
   const first = page.locator('.public-history__row').first();
   await expect(first.locator('.public-history__title')).toHaveText('Тихий сигнал', { timeout: 8000 });
-  const nowPlaying = (await (await request.get(`${BASE}/api/public/now-playing`)).json()) as {
+  const nowPlaying = (await (await request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)).json()) as {
     track: { started_at: string };
   };
   await expect(first.locator('.public-history__time')).toHaveText(localTime(nowPlaying.track.started_at, 'UTC'));
@@ -115,11 +115,11 @@ test('stopped station gives listeners playback guidance and keeps broadcast cont
   const play = page.locator('.play-fab');
   for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await page.setViewportSize({ width, height });
-    await expect(page.locator('h1')).toHaveText('Эфир остановлен');
+    await expect(page.locator('h1')).toHaveText('Не в эфире');
     await expect(page.locator('.public-hero__artist')).toHaveText(message);
     await expect(page.locator('.status-pill')).toHaveAttribute('title', message);
     await expect(play).toBeDisabled();
-    await expect(play).toHaveAttribute('title', 'Прослушивание недоступно');
+    await expect(play).toHaveAttribute('title', 'Не в эфире');
     await expect(page.locator('body')).not.toContainText(/запустите эфир|нижней панели/i);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (shots) await page.screenshot({ path: `${shots}/anonymous-stopped-${width}.png`, fullPage: true });
@@ -181,7 +181,7 @@ test('footer admin entry leads to the existing login', async ({ page, context, r
   await context.clearCookies();
   await page.goto(`${BASE}/`);
   await page.getByRole('link', { name: 'Панель управления' }).click();
-  await page.waitForURL('**/admin/login');
+  await page.waitForURL('**/admin');
   await expect(page.getByRole('heading', { name: /панель/i })).toBeVisible();
 });
 
@@ -190,8 +190,8 @@ test('no top admin link is rendered while the stream state is loading or unavail
 
   const loadingContext = await browser.newContext();
   const loadingPage = await loadingContext.newPage();
-  await loadingPage.route('**/api/public/now-playing', () => new Promise(() => undefined));
-  await loadingPage.route('**/api/public/events', (route) => route.abort());
+  await loadingPage.route('**/api/public/stations/vanilla-dream/now-playing', () => new Promise(() => undefined));
+  await loadingPage.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
   await loadingPage.goto(`${BASE}/`);
   await expect(loadingPage.locator('.public__top')).toBeVisible();
   await expect(loadingPage.locator('.public__top')).not.toContainText('Вход в панель');
@@ -200,8 +200,8 @@ test('no top admin link is rendered while the stream state is loading or unavail
 
   const errorContext = await browser.newContext();
   const errorPage = await errorContext.newPage();
-  await errorPage.route('**/api/public/now-playing', (route) => route.abort());
-  await errorPage.route('**/api/public/events', (route) => route.abort());
+  await errorPage.route('**/api/public/stations/vanilla-dream/now-playing', (route) => route.abort());
+  await errorPage.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
   await errorPage.goto(`${BASE}/`);
   await expect(errorPage.getByText('Эфир временно недоступен')).toBeVisible();
   await expect(errorPage.locator('.public__top')).not.toContainText('Вход в панель');
@@ -241,7 +241,7 @@ test('admin factual timestamps are local while the schedule keeps the station ti
   await expect(historyTime).toHaveText('04:00');
   await expect(page.locator('.meta-item').filter({ hasText: 'Начало:' })).toContainText('04:00');
 
-  await page.goto(`${BASE}/admin/schedule`);
+  await page.goto(`${BASE}/admin/stations/vanilla-dream/schedule`);
   await expect(page.locator('.schedule-subtitle')).toContainText('Время станции:');
   await expect(page.locator('.schedule-subtitle')).toContainText('Asia/Magadan');
   await context.close();

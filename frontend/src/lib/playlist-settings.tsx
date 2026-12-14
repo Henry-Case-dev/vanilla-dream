@@ -44,7 +44,7 @@ function nextRepeat(mode: RepeatMode): RepeatMode {
  * shuffle не может перетереть более новый repeat и наоборот.
  */
 export function PlaylistSettingsProvider({ children }: { children: ReactNode }) {
-  const { revision, control, reloadControl } = useLive();
+  const { revision, control, reloadControl, stationSlug } = useLive();
   const { state: authState } = useAuth();
   const toast = useToast();
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -75,7 +75,10 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
   }, []);
 
   const refresh = useCallback(async () => {
-    if (authState !== 'authenticated') return;
+    if (authState !== 'authenticated' || !stationSlug) {
+      setLoading(false);
+      return;
+    }
     if (inFlight.current > 0) return;
     const requestId = ++loadId.current;
     const seqStart: Record<string, { shuffle: number; repeat: number }> = {};
@@ -112,7 +115,7 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
     } finally {
       if (requestId === loadId.current) setLoading(false);
     }
-  }, [authState]);
+  }, [authState, stationSlug]);
 
   // Ревизия CORE-03 приходит по SSE; не опрашиваем плейлисты раз в минуту.
   useEffect(() => {

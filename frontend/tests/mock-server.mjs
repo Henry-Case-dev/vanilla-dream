@@ -172,6 +172,36 @@ const state = {
     engine_last_start: '2026-11-25T00:00:00+00:00',
     engine_last_error: '',
   },
+  station: {
+    id: 'st_vanilladream',
+    slug: 'vanilla-dream',
+    name: 'Vanilla Dream Radio',
+    description: 'Круглосуточный сиреневый эфир',
+    genre: 'Eclectic',
+    stream_name: null,
+    icon: 'Orbit',
+    color: '#B9A5E8',
+    visible: true,
+    order_index: 0,
+    revision: 1,
+    bitrate_override: null,
+    timezone_override: null,
+    transition_override: null,
+    anu_mode: 'inherit',
+    anu_key: null,
+    anu_last_check_at: null,
+    anu_last_error: null,
+  },
+  extraStations: [],
+  deletedStationIds: [],
+  platformDefaults: { bitrate: 128, schedule_timezone: 'Asia/Magadan', default_transition: 'after_track', revision: 1 },
+  backups: [],
+  backupSeq: 0,
+  backupPolicy: { auto_backups: false, station_ids: [], type: 'settings_data', schedule: 'daily', retention: 1 },
+  invitations: [],
+  passwordResets: [],
+  mockUser: { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true },
+  mockAccounts: [],
 };
 
 const byId = new Map(tracks.map((track) => [track.id, track]));
@@ -241,6 +271,22 @@ function resetMock() {
   state.queueRaceOnce = false;
   state.rotationRepeat = false;
   state.systemSettings = { shuffle: true, repeat_mode: 'all' };
+  state.settings = {
+    station_name: 'Vanilla Dream Radio',
+    station_description: 'Круглосуточный сиреневый эфир',
+    station_genre: 'Eclectic',
+    bitrate: 128,
+    timezone: 'Asia/Magadan',
+    schedule_enabled: true,
+    default_transition: 'after_track',
+    default_playlist_id: '',
+    queue_depth: 6,
+    max_upload_mb: 300,
+    max_library_gb: 0,
+    desired_state: 'playing',
+    engine_last_start: '2026-11-25T00:00:00+00:00',
+    engine_last_error: '',
+  };
   stateMedia.batches.clear();
   stateMedia.exports.clear();
   stateMedia.seq = 0;
@@ -250,6 +296,36 @@ function resetMock() {
   stateMedia.replaceFailAttempt = 0;
   stateMedia.replaceAttempts = 0;
   stateMedia.noTargetOnce = false;
+  state.station = {
+    id: 'st_vanilladream',
+    slug: 'vanilla-dream',
+    name: 'Vanilla Dream Radio',
+    description: 'Круглосуточный сиреневый эфир',
+    genre: 'Eclectic',
+    stream_name: null,
+    icon: 'Orbit',
+    color: '#B9A5E8',
+    visible: true,
+    order_index: 0,
+    revision: 1,
+    bitrate_override: null,
+    timezone_override: null,
+    transition_override: null,
+    anu_mode: 'inherit',
+    anu_key: null,
+    anu_last_check_at: null,
+    anu_last_error: null,
+  };
+  state.extraStations = [];
+  state.deletedStationIds = [];
+  state.platformDefaults = { bitrate: 128, schedule_timezone: 'Asia/Magadan', default_transition: 'after_track', revision: 1 };
+  state.backups = [];
+  state.backupSeq = 0;
+  state.backupPolicy = { auto_backups: false, station_ids: [], type: 'settings_data', schedule: 'daily', retention: 1 };
+  state.invitations = [];
+  state.passwordResets = [];
+  state.mockUser = { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true };
+  state.mockAccounts = [];
   resetRandomness();
 }
 
@@ -905,26 +981,27 @@ function randomnessRequest(method, route, hasKey) {
 }
 
 function linksPayload() {
+  const slug = state.station.slug;
   return {
     origins: currentDemoOrigins().map(({ origin, ...entry }) => ({
-      ...entry, origin, urls: { stream: `${origin}/radio.mp3`, m3u: `${origin}/radio.m3u`,
-        pls: `${origin}/radio.pls`, player: `${origin}/`, metadata: `${origin}/api/public/now-playing` },
+      ...entry, origin, urls: { stream: `${origin}/${slug}/radio.mp3`, m3u: `${origin}/${slug}/radio.m3u`,
+        pls: `${origin}/${slug}/radio.pls`, player: `${origin}/${slug}/`, metadata: `${origin}/api/public/stations/${slug}/now-playing` },
     })),
     links: [
       {
         key: 'mp3',
         label: 'Прямой MP3',
-        url: `${BASE}/radio.mp3`,
+        url: `${BASE}/${slug}/radio.mp3`,
         description: 'Прямая ссылка на аудиопоток для интернет-радиоплееров и совместимых приложений.',
         primary: true,
       },
-      { key: 'player', label: 'Веб-плеер', url: `${BASE}/`, description: 'Публичная страница станции.' },
-      { key: 'm3u', label: 'M3U-плейлист', url: `${BASE}/radio.m3u`, description: 'Для VLC и мобильных плееров.' },
-      { key: 'pls', label: 'PLS-плейлист', url: `${BASE}/radio.pls`, description: 'Формат PLS.' },
+      { key: 'player', label: 'Веб-плеер', url: `${BASE}/${slug}/`, description: 'Публичная страница станции.' },
+      { key: 'm3u', label: 'M3U-плейлист', url: `${BASE}/${slug}/radio.m3u`, description: 'Для VLC и мобильных плееров.' },
+      { key: 'pls', label: 'PLS-плейлист', url: `${BASE}/${slug}/radio.pls`, description: 'Формат PLS.' },
       {
         key: 'metadata',
         label: 'Метаданные эфира',
-        url: `${BASE}/api/public/now-playing`,
+        url: `${BASE}/api/public/stations/${slug}/now-playing`,
         description: 'JSON с текущим треком.',
       },
     ],
@@ -1052,9 +1129,312 @@ function isAuth(req) {
   return String(req.headers.cookie || '').includes('mock_session=1');
 }
 
+
+const LOGO_ICONS = ['Orbit','Waves','AudioLines','MoonStar','Atom','Hexagon','Infinity','Zap','Mountain','Sparkles','Disc3','Flame','Radio','RadioTower','Music2','Music3','Headphones','Signal','Satellite','Star','Sun','Moon','Cloud','Wind','Droplets','Leaf','Trees','Flower2','Snowflake','Compass','Globe2','Aperture','Box','Diamond','Layers','Radar','Shell','Shuffle','Binary','Cpu','Gauge','Telescope','Feather','Heart','Crown','Gem'];
+const LOGO_COLORS = ['#B9A5E8','#9BB8F5','#8ED6E8','#7AD9C2','#F0A6C8','#F3C57A','#93D18D','#D7A8F0','#E8A59A','#A8C7E8'];
+
+function allStations() {
+  return [state.station, ...(state.extraStations || [])].filter(
+    (station) => !(state.deletedStationIds || []).includes(station.id),
+  );
+}
+
+function findStation(slug) {
+  return allStations().find((station) => station.slug === slug) || null;
+}
+
+function findStationById(id) {
+  return allStations().find((station) => station.id === id) || null;
+}
+
+function isPrimaryStation(station) {
+  return station && station.id === state.station.id && !(state.deletedStationIds || []).includes(station.id);
+}
+
+function stationSummaryPayload(station) {
+  const primary = isPrimaryStation(station);
+  const desired = primary ? state.desired : (station.desired || 'stopped');
+  const status = primary ? (desired === 'playing' ? state.status : 'off') : (station.status || 'off');
+  return {
+    id: station.id,
+    slug: station.slug,
+    name: station.name,
+    description: station.description ?? null,
+    genre: station.genre ?? null,
+    stream_name: station.stream_name ?? null,
+    icon: station.icon || 'Radio',
+    color: station.color || '#B9A5E8',
+    visible: station.visible !== false,
+    status,
+    desired,
+    listeners: primary ? 3 : null,
+    revision: station.revision,
+  };
+}
+
+function publicStationPayload(station) {
+  return stationSummaryPayload(station);
+}
+
+function nowPlayingForSlug(req, slug) {
+  const station = findStation(slug);
+  if (!station) return null;
+  if (isPrimaryStation(station)) {
+    const payload = nowPlaying(req);
+    const base = payload.station.base_url || BASE;
+    payload.station = {
+      ...payload.station,
+      id: station.id,
+      slug: station.slug,
+      name: station.name,
+      description: station.description,
+      genre: station.genre,
+      stream_name: station.stream_name,
+      icon: station.icon,
+      color: station.color,
+      visible: station.visible !== false,
+      stream_url: `${base}/${station.slug}/radio.mp3`,
+      m3u_url: `${base}/${station.slug}/radio.m3u`,
+      pls_url: `${base}/${station.slug}/radio.pls`,
+    };
+    return payload;
+  }
+  const base = BASE;
+  const status = station.desired === 'playing' ? 'on_air' : 'off';
+  return {
+    station: {
+      id: station.id,
+      slug: station.slug,
+      name: station.name,
+      description: station.description ?? null,
+      genre: station.genre ?? null,
+      stream_name: station.stream_name ?? null,
+      icon: station.icon || 'Radio',
+      color: station.color || '#B9A5E8',
+      visible: station.visible !== false,
+      public_origins: currentDemoOrigins(),
+      status,
+      status_label: status === 'on_air' ? 'В эфире' : 'Остановлено',
+      reason: station.desired === 'playing' ? 'playing' : 'stopped_by_owner',
+      desired: station.desired === 'playing' ? 'playing' : 'stopped',
+      stream_url: `${base}/${station.slug}/radio.mp3`,
+      m3u_url: `${base}/${station.slug}/radio.m3u`,
+      pls_url: `${base}/${station.slug}/radio.pls`,
+      base_url: base,
+      bitrate: state.platformDefaults.bitrate,
+      mode: 'playlist',
+      program_playlist_id: 'library',
+      effective_source: { kind: 'none', playlist_id: null, name: null, reason: null },
+      pending_source: null,
+      override: null,
+      repeat_governed_by: null,
+      state_revision: 1,
+      notice: null,
+      diagnostic_reason: null,
+    },
+    track: null,
+    source: { kind: 'none', label: 'Тишина', playlist_id: null, name: null },
+    listeners: { available: true, count: 0 },
+    next_track: null,
+    next_schedule_change: null,
+    stats_available: true,
+    queue_revision: 1,
+    history_revision: 1,
+    server_time: nowIso(),
+  };
+}
+
+function effectiveSettings(station) {
+  const defaults = state.platformDefaults;
+  return {
+    bitrate: station.bitrate_override ?? defaults.bitrate,
+    timezone: station.timezone_override ?? defaults.schedule_timezone,
+    transition: station.transition_override ?? defaults.default_transition,
+  };
+}
+
+function stationAnuPayload(station) {
+  const anu = stateRandomness.sources.anu;
+  const ownMode = station.anu_mode === 'own';
+  const ownConfigured = ownMode && Boolean(station.anu_key);
+  const effectiveConfigured = ownMode ? ownConfigured : anu.configured;
+  let stateValue;
+  if (ownMode) {
+    stateValue = ownConfigured ? (station.anu_last_error ? 'error' : 'connected') : 'not_configured';
+  } else {
+    stateValue = anu.configured ? anu.state : 'not_configured';
+  }
+  return {
+    mode: ownMode ? 'own' : 'inherit',
+    own_configured: ownConfigured,
+    effective_configured: effectiveConfigured,
+    state: stateValue,
+    last_check_at: ownMode ? station.anu_last_check_at : anu.last_success_at,
+    last_used_source: stateRandomness.last_used.source,
+    last_used_at: stateRandomness.last_used.at,
+    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
+    last_error: ownMode ? station.anu_last_error : anu.last_error,
+  };
+}
+
+function stationConfigPayload(station) {
+  const eff = effectiveSettings(station);
+  const defaults = state.platformDefaults;
+  return {
+    ...stationSummaryPayload(station),
+    revision: station.revision,
+    bitrate: station.bitrate_override ?? null,
+    bitrate_override: station.bitrate_override ?? null,
+    timezone: station.timezone_override ?? null,
+    timezone_override: station.timezone_override ?? null,
+    transition: station.transition_override ?? null,
+    transition_override: station.transition_override ?? null,
+    effective: { bitrate: eff.bitrate, timezone: eff.timezone, transition: eff.transition },
+    defaults: { bitrate: defaults.bitrate, timezone: defaults.schedule_timezone, transition: defaults.default_transition },
+    anu: stationAnuPayload(station),
+  };
+}
+
+let logoSeq = 0;
+function randomLogo() {
+  logoSeq += 1;
+  const icon = LOGO_ICONS[(logoSeq + 2) % LOGO_ICONS.length];
+  const color = LOGO_COLORS[logoSeq % LOGO_COLORS.length];
+  return { icon, color };
+}
+
+function platformAnuPayload() {
+  const anu = stateRandomness.sources.anu;
+  return {
+    configured: anu.configured,
+    state: anu.configured ? anu.state : 'not_configured',
+    last_check_at: anu.last_success_at,
+    last_used_source: stateRandomness.last_used.source,
+    last_used_at: stateRandomness.last_used.at,
+    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
+    last_error: anu.last_error,
+    status: randomnessPayload(),
+  };
+}
+
+function platformDiskPayload() {
+  const backupsBytes = state.backups
+    .filter((backup) => backup.status === 'ready')
+    .reduce((sum, backup) => sum + (backup.size_bytes || 0), 0);
+  const total = 97000000000;
+  const free = Math.max(0, 41000000000 - backupsBytes);
+  return { total_bytes: total, free_bytes: free, used_bytes: total - free, backups_bytes: backupsBytes };
+}
+
+function platformResourcesPayload() {
+  const disk = platformDiskPayload();
+  return {
+    cpu: { percent: 12.5, cores: 2 },
+    memory: { total_bytes: 4096000000, used_bytes: 1800000000, free_bytes: 2296000000 },
+    disk,
+    breakdown: { music_bytes: 74040000, temp_bytes: 1200000, backups_bytes: disk.backups_bytes },
+    stations_count: allStations().length,
+  };
+}
+
+function platformServicesPayload() {
+  return {
+    services: [
+      { id: 'icecast', unit: 'vanilla-dream-radio-icecast.service', label: 'Icecast', state: 'active', state_label: 'Работает', detail: 'Общий Icecast', last_start: '2026-11-25T00:00:00+00:00', last_error: null },
+      { id: 'gateway', unit: 'vanilla-dream-radio-gateway.service', label: 'Gateway', state: 'active', state_label: 'Работает', detail: 'Управляющий API', last_start: '2026-11-25T00:00:00+00:00', last_error: null },
+      { id: 'dns-monitor', unit: 'vd-dns-monitor.timer', label: 'Мониторинг DNS', state: 'active', state_label: 'Активен', detail: 'Проверка доменов', last_start: null, last_error: null },
+    ],
+    last_start: '2026-11-25T00:00:00+00:00',
+    last_error: null,
+  };
+}
+
+function platformAccountsPayload() {
+  const owner = state.mockUser;
+  const base = [
+    {
+      id: owner.id,
+      username: owner.username,
+      role: 'owner',
+      can_create: true,
+      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+      revision: 1,
+    },
+    ...(state.mockAccounts || []),
+  ];
+  return { accounts: base };
+}
+
+function invitationPayload(invitation) {
+  const now = Date.now();
+  let stateValue = invitation.revoked_at ? 'revoked' : invitation.accepted_at ? 'accepted' : new Date(invitation.expires_at).getTime() <= now ? 'expired' : 'pending';
+  const stations = (invitation.station_ids || []).map((id) => {
+    const station = findStationById(id) || findStation(id);
+    return station ? { id: station.id, slug: station.slug, name: station.name } : { id, slug: null, name: id };
+  });
+  return {
+    id: invitation.id,
+    stations,
+    can_create: Boolean(invitation.can_create),
+    ttl_hours: invitation.ttl_hours,
+    expires_at: invitation.expires_at,
+    created_at: invitation.created_at,
+    accepted_at: invitation.accepted_at ?? null,
+    revoked_at: invitation.revoked_at ?? null,
+    state: stateValue,
+  };
+}
+
+function serverUrlFor(token, kind) {
+  return {
+    primary: `${BASE}/${kind}/${token}`,
+    reserve: `https://reserve.example/${kind}/${token}`,
+  };
+}
+
+function backupPayload(backup) {
+  const station = findStationById(backup.station_id) || findStation(backup.station_id);
+  return {
+    id: backup.id,
+    station_id: backup.station_id,
+    station_slug: station?.slug ?? null,
+    station_name: station?.name ?? backup.station_name ?? null,
+    created_at: backup.created_at,
+    type: backup.type,
+    size_bytes: backup.size_bytes,
+    status: backup.status,
+    progress: backup.progress,
+    error: backup.error ?? null,
+    can_restore: backup.status === 'ready',
+    can_cancel: backup.status === 'running' || backup.status === 'queued',
+    requires_stop: true,
+  };
+}
+
+function estimateForBackup(stationId, type) {
+  const station = findStationById(stationId) || findStation(stationId);
+  if (!station) return null;
+  const music = isPrimaryStation(station) ? 74040000 : 1000000;
+  const db = 65536;
+  const size = type === 'full' ? music + db : db + 4096;
+  const disk = platformDiskPayload();
+  const freeAfter = disk.free_bytes - size;
+  return {
+    station_id: station.id,
+    type,
+    size_bytes: size,
+    temp_bytes: size,
+    free_bytes: disk.free_bytes,
+    total_bytes: disk.total_bytes,
+    free_after_bytes: freeAfter,
+    allowed: freeAfter > 0,
+    reason: freeAfter <= 0 ? 'Недостаточно свободного места для временной копии' : null,
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, BASE);
-  const route = url.pathname;
+  let route = url.pathname;
 
   if (route === '/api/health') return json(res, 200, { ok: true });
   if (route === '/api/mock/reset') {
@@ -1063,6 +1443,63 @@ const server = http.createServer(async (req, res) => {
   }
   if (route === '/api/mock/requests') {
     return json(res, 200, { requests: stateMedia.requests });
+  }
+  if (route === '/api/mock/set-user') {
+    const username = url.searchParams.get('username') || 'owner';
+    const role = url.searchParams.get('role') === 'admin' ? 'admin' : 'owner';
+    state.mockUser = role === 'owner'
+      ? { id: 'acc_owner', username: username === 'owner' ? 'owner' : username, role: 'owner', can_create: true }
+      : { id: 'acc_admin', username, role: 'admin', can_create: url.searchParams.get('can_create') === '1' };
+    return json(res, 200, { user: state.mockUser });
+  }
+  if (route === '/api/mock/station-extra') {
+    const params = url.searchParams;
+    const slug = params.get('slug') || 'second-radio';
+    let station = state.extraStations.find((item) => item.slug === slug);
+    if (params.get('remove') === '1') {
+      state.extraStations = state.extraStations.filter((item) => item.slug !== slug);
+      return json(res, 200, { stations: allStations().map(publicStationPayload) });
+    }
+    if (!station) {
+      station = {
+        id: `st_${slug.replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+        slug,
+        name: params.get('name') || 'Второе радио',
+        description: params.get('description') || 'Тихий второй эфир',
+        genre: 'Ambient',
+        stream_name: null,
+        icon: params.get('icon') || 'Waves',
+        color: params.get('color') || '#8ED6E8',
+        visible: true,
+        order_index: allStations().length,
+        revision: 1,
+        bitrate_override: null,
+        timezone_override: null,
+        transition_override: null,
+        anu_mode: 'inherit',
+        anu_key: null,
+        anu_last_check_at: null,
+        anu_last_error: null,
+        desired: 'stopped',
+        status: 'off',
+      };
+      state.extraStations.push(station);
+    }
+    if (params.has('visible')) station.visible = params.get('visible') !== '0';
+    if (params.has('desired')) {
+      station.desired = params.get('desired') === 'playing' ? 'playing' : 'stopped';
+      station.status = station.desired === 'playing' ? 'on_air' : 'off';
+    }
+    if (params.has('name')) station.name = params.get('name');
+    if (params.has('icon')) station.icon = params.get('icon');
+    if (params.has('color')) station.color = params.get('color');
+    return json(res, 200, { stations: allStations().map(publicStationPayload) });
+  }
+  if (route === '/api/mock/accounts/reset') {
+    state.mockAccounts = [];
+    state.invitations = [];
+    state.passwordResets = [];
+    return json(res, 200, { ok: true });
   }
   if (route === '/api/mock/randomness-log') {
     return json(res, 200, { requests: stateRandomness.requests });
@@ -1326,19 +1763,171 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (route === '/api/auth/me') {
-    return json(res, 200, isAuth(req) ? { authenticated: true, csrf_token: 'csrf-test' } : { authenticated: false });
+    if (!isAuth(req)) return json(res, 200, { authenticated: false });
+    return json(res, 200, {
+      authenticated: true,
+      csrf_token: 'csrf-test',
+      user: state.mockUser,
+      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+    });
   }
   if (route === '/api/auth/login' && req.method === 'POST') {
+    const body = await readBody(req);
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '');
+    if (!username || !password) {
+      return json(res, 400, { detail: { code: 'invalid_body', message: 'Введите логин и пароль' } });
+    }
+    if (password === 'wrong-password') {
+      return json(res, 401, { detail: { code: 'invalid_credentials', message: 'Неверный логин или пароль' } });
+    }
+    state.mockUser = username === 'admin'
+      ? { id: 'acc_admin', username: 'admin', role: 'admin', can_create: false }
+      : { id: 'acc_owner', username, role: 'owner', can_create: true };
     res.setHeader('Set-Cookie', 'mock_session=1; Path=/; HttpOnly; SameSite=Lax');
-    return json(res, 200, { ok: true, csrf_token: 'csrf-test' });
+    return json(res, 200, {
+      ok: true,
+      csrf_token: 'csrf-test',
+      user: state.mockUser,
+      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+    });
   }
   if (route === '/api/auth/logout') {
     res.setHeader('Set-Cookie', 'mock_session=; Path=/; Max-Age=0');
     return json(res, 200, { ok: true });
   }
-  if (route === '/api/auth/password') return json(res, 200, { ok: true });
+  if (route === '/api/auth/change-password' || route === '/api/auth/password') {
+    const body = await readBody(req);
+    const current = String(body.current_password ?? body.current ?? '');
+    if (current === 'wrong-current') {
+      return json(res, 400, { detail: { code: 'invalid_credentials', message: 'Неверный текущий пароль' } });
+    }
+    return json(res, 200, { ok: true });
+  }
 
-  if (route === '/api/public/now-playing') return json(res, 200, nowPlaying(req));
+  const inviteGet = route.match(/^\/api\/invitations\/([^/]+)$/);
+  if (inviteGet && req.method === 'GET') {
+    const invitation = state.invitations.find((item) => item.token === decodeURIComponent(inviteGet[1]));
+    if (!invitation) return json(res, 404, { detail: { code: 'invitation_not_found', message: 'Приглашение недействительно' } });
+    const payload = invitationPayload(invitation);
+    if (payload.state !== 'pending') {
+      return json(res, 410, { detail: { code: `invitation_${payload.state}`, message: 'Приглашение недействительно' } });
+    }
+    const stations = payload.stations.map((station) => ({ id: station.id, slug: station.slug, name: station.name }));
+    return json(res, 200, {
+      valid: true,
+      stations,
+      can_create: payload.can_create,
+      expires_at: payload.expires_at,
+    });
+  }
+  const inviteAccept = route.match(/^\/api\/invitations\/([^/]+)\/accept$/);
+  if (inviteAccept && req.method === 'POST') {
+    const invitation = state.invitations.find((item) => item.token === decodeURIComponent(inviteAccept[1]));
+    if (!invitation) return json(res, 404, { detail: { code: 'invitation_not_found', message: 'Приглашение недействительно' } });
+    const payload = invitationPayload(invitation);
+    if (payload.state !== 'pending') {
+      return json(res, 410, { detail: { code: `invitation_${payload.state}`, message: 'Приглашение недействительно' } });
+    }
+    const body = await readBody(req);
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '');
+    if (!username || password.length < 8) {
+      return json(res, 400, { detail: { code: 'invalid_body', message: 'Проверьте логин и пароль' } });
+    }
+    if (state.mockAccounts.some((account) => account.username === username) || username === state.mockUser.username) {
+      return json(res, 409, { detail: { code: 'username_taken', message: 'Этот логин уже занят' } });
+    }
+    invitation.accepted_at = nowIso();
+    const account = {
+      id: `acc_${state.mockAccounts.length + 1}`,
+      username,
+      role: 'admin',
+      can_create: payload.can_create,
+      stations: payload.stations,
+      revision: 1,
+    };
+    state.mockAccounts.push(account);
+    state.mockUser = { id: account.id, username: account.username, role: 'admin', can_create: account.can_create };
+    res.setHeader('Set-Cookie', 'mock_session=1; Path=/; HttpOnly; SameSite=Lax');
+    return json(res, 200, { ok: true, user: state.mockUser, csrf_token: 'csrf-test' });
+  }
+
+  const resetGet = route.match(/^\/api\/password-reset\/([^/]+)$/);
+  if (resetGet && req.method === 'GET') {
+    const reset = state.passwordResets.find((item) => item.token === decodeURIComponent(resetGet[1]));
+    if (!reset) return json(res, 404, { detail: { code: 'reset_not_found', message: 'Ссылка недействительна' } });
+    if (reset.used_at || new Date(reset.expires_at).getTime() <= Date.now()) {
+      return json(res, 410, { detail: { code: 'reset_expired', message: 'Ссылка недействительна' } });
+    }
+    return json(res, 200, { valid: true, username: reset.username, expires_at: reset.expires_at });
+  }
+  if (resetGet && req.method === 'POST') {
+    const reset = state.passwordResets.find((item) => item.token === decodeURIComponent(resetGet[1]));
+    if (!reset) return json(res, 404, { detail: { code: 'reset_not_found', message: 'Ссылка недействительна' } });
+    if (reset.used_at || new Date(reset.expires_at).getTime() <= Date.now()) {
+      return json(res, 410, { detail: { code: 'reset_expired', message: 'Ссылка недействительна' } });
+    }
+    const body = await readBody(req);
+    const next = String(body.password ?? body.new_password ?? '');
+    if (next.length < 8) {
+      return json(res, 400, { detail: { code: 'weak_password', message: 'Пароль должен содержать минимум 8 символов' } });
+    }
+    reset.used_at = nowIso();
+    return json(res, 200, { ok: true });
+  }
+
+  if (route === '/api/public/stations' && req.method === 'GET') {
+    return json(res, 200, { stations: allStations().filter((station) => station.visible !== false).map(publicStationPayload) });
+  }
+  const publicStationMatch = route.match(/^\/api\/public\/stations\/([^/]+)$/);
+  if (publicStationMatch && req.method === 'GET') {
+    const station = findStation(decodeURIComponent(publicStationMatch[1]));
+    if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    return json(res, 200, publicStationPayload(station));
+  }
+  const publicNowMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/now-playing$/);
+  if (publicNowMatch && req.method === 'GET') {
+    const payload = nowPlayingForSlug(req, decodeURIComponent(publicNowMatch[1]));
+    if (!payload) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    return json(res, 200, payload);
+  }
+  const publicEventsMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/events$/);
+  if (publicEventsMatch) {
+    const slug = decodeURIComponent(publicEventsMatch[1]);
+    if (!findStation(slug)) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    const send = () => {
+      try {
+        res.write(`data: ${JSON.stringify(nowPlayingForSlug(req, slug))}\n\n`);
+      } catch {
+        /* closed */
+      }
+    };
+    send();
+    const timer = setInterval(send, 1000);
+    req.on('close', () => clearInterval(timer));
+    return;
+  }
+  const publicHistoryMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/history$/);
+  if (publicHistoryMatch && req.method === 'GET') {
+    const station = findStation(decodeURIComponent(publicHistoryMatch[1]));
+    if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    if (!isPrimaryStation(station)) return json(res, 200, { items: [] });
+    return json(res, 200, { items: historyPayload().items.slice(0, 6) });
+  }
+  const publicCoverMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/cover\/(.+)$/);
+  if (publicCoverMatch) {
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+    return res.end(coverSvg);
+  }
+
+  // Прежние single-station endpoints удалены из 2.0.0; оставлены только в mock для старых e2e.
+  if (route === '/api/public/now-playing') return json(res, 200, nowPlayingForSlug(req, state.station.slug) || nowPlaying(req));
   if (route === '/api/public/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1347,7 +1936,7 @@ const server = http.createServer(async (req, res) => {
     });
     const send = () => {
       try {
-        res.write(`data: ${JSON.stringify(nowPlaying(req))}\n\n`);
+        res.write(`data: ${JSON.stringify(nowPlayingForSlug(req, state.station.slug) || nowPlaying(req))}\n\n`);
       } catch {
         /* closed */
       }
@@ -1359,8 +1948,556 @@ const server = http.createServer(async (req, res) => {
   }
   if (route === '/api/public/history') return json(res, 200, { items: historyPayload().items.slice(0, 6) });
 
+  if (route.startsWith('/api/platform/')) {
+    if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
+    if (state.mockUser.role !== 'owner') {
+      return json(res, 403, { detail: { code: 'forbidden', message: 'Доступно только владельцу' } });
+    }
+    if (route === '/api/platform/defaults' && req.method === 'GET') {
+      return json(res, 200, {
+        ...state.platformDefaults,
+        defaults: { ...state.platformDefaults },
+        revision: state.platformDefaults.revision,
+        stations: allStations().map((station) => ({
+          id: station.id,
+          slug: station.slug,
+          name: station.name,
+          bitrate_override: station.bitrate_override ?? null,
+          timezone_override: station.timezone_override ?? null,
+          transition_override: station.transition_override ?? null,
+        })),
+        affected_count: allStations().length,
+      });
+    }
+    if (route === '/api/platform/defaults' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const next = {
+        bitrate: body.bitrate != null ? Number(body.bitrate) : state.platformDefaults.bitrate,
+        schedule_timezone: String(body.timezone ?? body.schedule_timezone ?? state.platformDefaults.schedule_timezone),
+        default_transition: String(body.transition ?? body.default_transition ?? state.platformDefaults.default_transition),
+        revision: state.platformDefaults.revision + 1,
+      };
+      state.platformDefaults = next;
+      state.settings.bitrate = next.bitrate;
+      state.settings.timezone = next.schedule_timezone;
+      state.settings.default_transition = next.default_transition;
+      state.station.revision += 1;
+      return json(res, 200, { ...next, defaults: { ...next } });
+    }
+    if (route === '/api/platform/anu' && req.method === 'GET') {
+      return json(res, 200, platformAnuPayload());
+    }
+    if (route === '/api/platform/anu' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const key = String(body.api_key || '');
+      stateRandomness.requests.push({ method: 'PUT', path: route, has_key: Boolean(key) });
+      if (!key) return json(res, 400, { detail: { code: 'invalid_body', message: 'Введите API-ключ' } });
+      const outcome = randomnessKeyOutcome(key);
+      if (!outcome.ok) return json(res, 422, { detail: { code: outcome.category || 'invalid_key', message: 'ANU отклонил ключ' } });
+      stateRandomness.secret = key;
+      stateRandomness.sources.anu.configured = true;
+      setRandomnessSuccess();
+      return json(res, 200, { status: platformAnuPayload(), ...platformAnuPayload() });
+    }
+    if (route === '/api/platform/anu' && req.method === 'DELETE') {
+      stateRandomness.secret = null;
+      stateRandomness.sources.anu.configured = false;
+      stateRandomness.sources.anu.state = 'not_configured';
+      stateRandomness.sources.anu.last_error = null;
+      return json(res, 200, { status: platformAnuPayload(), ...platformAnuPayload() });
+    }
+    if (route === '/api/platform/anu/check' && req.method === 'POST') {
+      const body = await readBody(req);
+      const key = String(body.api_key || '');
+      stateRandomness.requests.push({ method: 'POST', path: route, has_key: Boolean(key) });
+      await randomnessDelay();
+      if (!key) {
+        const anu = stateRandomness.sources.anu;
+        if (!anu.configured) {
+          return json(res, 200, { ok: false, category: 'not_configured', cached: false, retryable: false, status: platformAnuPayload() });
+        }
+        const configuredKey = stateRandomness.secret || 'saved-key';
+        const outcome = randomnessKeyOutcome(configuredKey);
+        return json(res, 200, {
+          ok: outcome.ok,
+          category: outcome.category,
+          cached: stateRandomness.checkCached,
+          retryable: randomnessRetryable(outcome.category),
+          status: platformAnuPayload(),
+        });
+      }
+      const outcome = randomnessKeyOutcome(key);
+      return json(res, 200, {
+        ok: outcome.ok,
+        category: outcome.category,
+        cached: stateRandomness.checkCached,
+        retryable: randomnessRetryable(outcome.category),
+        status: platformAnuPayload(),
+      });
+    }
+    if (route === '/api/platform/domains' || route === '/api/platform/domains/check') {
+      if (route.endsWith('/check') && req.method === 'POST') state.dnsStamp = nowIso();
+      const checked_at = state.dnsStamp;
+      const serial = checked_at ? '42' : null;
+      const status = checked_at ? 'online' : null;
+      return json(res, 200, {
+        config_only: true,
+        primary_id: state.demoPrimary,
+        origins: currentDemoOrigins().map((entry) => ({
+          ...entry,
+          checked_at,
+          status: checked_at ? (entry.primary ? 'online' : 'https_error') : 'unknown',
+          detail: checked_at
+            ? {
+                A: { status, addresses: ['192.0.2.12'] },
+                AAAA: { status: 'offline', addresses: [] },
+                https: { http_status: entry.primary ? 200 : 503, page_status: 200 },
+              }
+            : {},
+        })),
+        registration: { domain: 'radio.example', auto_renew: false, error: 'renewal_unsupported', checked_at },
+        hidden_primary: { checked_at, serial, status },
+        delegation: { checked_at, status: checked_at ? 'synchronized' : 'unknown', ns: checked_at ? ['ns.example'] : [], ds_present: checked_at ? false : null },
+        providers: [{ name: 'Secondary', status: checked_at ? 'synchronized' : 'unknown', delegated: checked_at ? true : null,
+          servers: [{ name: 'ns.example', checked_at, status, serial, last_success_at: checked_at }] }],
+      });
+    }
+    if (route === '/api/platform/resources') return json(res, 200, platformResourcesPayload());
+    if (route === '/api/platform/services') return json(res, 200, platformServicesPayload());
+    if (route === '/api/platform/backups/estimate' && req.method === 'GET') {
+      const estimate = estimateForBackup(
+        url.searchParams.get('station_id') || '',
+        url.searchParams.get('type') === 'full' ? 'full' : 'settings_data',
+      );
+      if (!estimate) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+      return json(res, 200, estimate);
+    }
+    if (route === '/api/platform/backups/policy' && req.method === 'GET') {
+      return json(res, 200, { ...state.backupPolicy, next_run_at: state.backupPolicy.auto_backups ? nowIso(24 * 3600 * 1000) : null });
+    }
+    if (route === '/api/platform/backups/policy' && req.method === 'PUT') {
+      const body = await readBody(req);
+      state.backupPolicy = {
+        auto_backups: Boolean(body.auto_backups ?? body.autoBackups ?? body.enabled),
+        station_ids: Array.isArray(body.station_ids) ? body.station_ids : state.backupPolicy.station_ids,
+        type: body.type === 'full' ? 'full' : 'settings_data',
+        schedule: String(body.schedule || 'daily'),
+        retention: Math.max(1, Number(body.retention || 1)),
+      };
+      return json(res, 200, { ...state.backupPolicy, next_run_at: state.backupPolicy.auto_backups ? nowIso(24 * 3600 * 1000) : null });
+    }
+    if (route === '/api/platform/backups' && req.method === 'GET') {
+      for (const backup of state.backups) {
+        if (backup.status === 'running') {
+          backup.progress = Math.min(1, (backup.progress || 0) + 0.5);
+          if (backup.progress >= 1) {
+            backup.status = 'ready';
+            backup.progress = 1;
+          }
+        } else if (backup.status === 'queued') {
+          backup.status = 'running';
+          backup.progress = 0.1;
+        }
+      }
+      return json(res, 200, {
+        backups: state.backups.map(backupPayload),
+        disk: platformDiskPayload(),
+        next_run_at: state.backupPolicy.auto_backups ? nowIso(24 * 3600 * 1000) : null,
+      });
+    }
+    if (route === '/api/platform/backups' && req.method === 'POST') {
+      const body = await readBody(req);
+      const station = findStationById(body.station_id) || findStation(body.station_id);
+      if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+      const type = body.type === 'full' ? 'full' : 'settings_data';
+      const estimate = estimateForBackup(station.id, type);
+      if (estimate && !estimate.allowed) {
+        return json(res, 409, { detail: { code: 'insufficient_space', message: estimate.reason || 'Недостаточно места' } });
+      }
+      state.backupSeq += 1;
+      const backup = {
+        id: `bk_${state.backupSeq}`,
+        station_id: station.id,
+        station_name: station.name,
+        created_at: nowIso(),
+        type,
+        size_bytes: estimate?.size_bytes ?? 0,
+        status: 'running',
+        progress: 0.1,
+        error: null,
+      };
+      state.backups.unshift(backup);
+      return json(res, 202, { backup: backupPayload(backup) });
+    }
+    const backupDownload = route.match(/^\/api\/platform\/backups\/([^/]+)\/download$/);
+    if (backupDownload && req.method === 'GET') {
+      const backup = state.backups.find((item) => item.id === decodeURIComponent(backupDownload[1]));
+      if (!backup || backup.status !== 'ready') return json(res, 409, { detail: { code: 'backup_not_ready', message: 'Копия ещё не готова' } });
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${backup.id}.zip"`,
+      });
+      return res.end(Buffer.from('PK-MOCK-BACKUP'));
+    }
+    const backupRestore = route.match(/^\/api\/platform\/backups\/([^/]+)\/restore$/);
+    if (backupRestore && req.method === 'POST') {
+      const backup = state.backups.find((item) => item.id === decodeURIComponent(backupRestore[1]));
+      if (!backup || backup.status !== 'ready') return json(res, 409, { detail: { code: 'backup_not_ready', message: 'Копия не готова' } });
+      return json(res, 200, { ok: true });
+    }
+    const backupCancel = route.match(/^\/api\/platform\/backups\/([^/]+)\/cancel$/);
+    if (backupCancel && req.method === 'POST') {
+      const backup = state.backups.find((item) => item.id === decodeURIComponent(backupCancel[1]));
+      if (!backup) return json(res, 404, { detail: { code: 'backup_not_found', message: 'Копия не найдена' } });
+      backup.status = 'cancelled';
+      return json(res, 200, { ok: true });
+    }
+    const backupDelete = route.match(/^\/api\/platform\/backups\/([^/]+)$/);
+    if (backupDelete && req.method === 'DELETE') {
+      const id = decodeURIComponent(backupDelete[1]);
+      state.backups = state.backups.filter((item) => item.id !== id);
+      return json(res, 200, { ok: true });
+    }
+    if (route === '/api/platform/admins' && req.method === 'GET') {
+      return json(res, 200, platformAccountsPayload());
+    }
+    const accountReset = route.match(/^\/api\/platform\/accounts\/([^/]+)\/reset-password$/);
+    if (accountReset && req.method === 'POST') {
+      const account = platformAccountsPayload().accounts.find((item) => item.id === decodeURIComponent(accountReset[1]));
+      if (!account) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      const token = `reset-${state.passwordResets.length + 1}`;
+      state.passwordResets.push({
+        token,
+        username: account.username,
+        expires_at: nowIso(3600 * 1000),
+        used_at: null,
+      });
+      const urls = serverUrlFor(token, 'reset');
+      return json(res, 200, { token, primary_url: urls.primary, reserve_url: urls.reserve, expires_at: nowIso(3600 * 1000) });
+    }
+    const accountMatch = route.match(/^\/api\/platform\/accounts\/([^/]+)$/);
+    if (accountMatch) {
+      const id = decodeURIComponent(accountMatch[1]);
+      const account = platformAccountsPayload().accounts.find((item) => item.id === id);
+      if (!account) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      if (req.method === 'PATCH') {
+        const body = await readBody(req);
+        if (body.revision != null && account.revision != null && Number(body.revision) !== account.revision) {
+          return json(res, 409, { detail: { code: 'revision_conflict', message: 'Доступ изменён другим администратором' } });
+        }
+        const target = state.mockAccounts.find((item) => item.id === id);
+        if (!target) return json(res, 400, { detail: { code: 'owner_immutable', message: 'Доступ владельца изменяется отдельно' } });
+        target.can_create = Boolean(body.can_create);
+        target.stations = (body.station_ids || []).map((stationId) => {
+          const station = findStationById(stationId) || findStation(stationId);
+          return station
+            ? { id: station.id, slug: station.slug, name: station.name }
+            : { id: stationId, slug: null, name: stationId };
+        });
+        target.revision = (target.revision || 1) + 1;
+        return json(res, 200, {
+          id: target.id,
+          username: target.username,
+          role: 'admin',
+          can_create: target.can_create,
+          stations: target.stations,
+          revision: target.revision,
+        });
+      }
+      if (req.method === 'DELETE') {
+        if (account.role === 'owner') {
+          return json(res, 400, { detail: { code: 'last_owner', message: 'Нельзя отозвать последнего владельца' } });
+        }
+        state.mockAccounts = state.mockAccounts.filter((item) => item.id !== id);
+        return json(res, 200, { ok: true });
+      }
+    }
+    if (route === '/api/platform/invitations' && req.method === 'GET') {
+      return json(res, 200, { invitations: state.invitations.map(invitationPayload) });
+    }
+    if (route === '/api/platform/invitations' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ttl = [24, 72, 168].includes(Number(body.ttl_hours)) ? Number(body.ttl_hours) : 72;
+      const token = `inv-${state.invitations.length + 1}-${Math.random().toString(36).slice(2, 10)}`;
+      const invitation = {
+        id: `inv_${state.invitations.length + 1}`,
+        token,
+        station_ids: Array.isArray(body.station_ids) ? body.station_ids : [],
+        can_create: Boolean(body.can_create),
+        ttl_hours: ttl,
+        created_at: nowIso(),
+        expires_at: nowIso(ttl * 3600 * 1000),
+        accepted_at: null,
+        revoked_at: null,
+      };
+      state.invitations.unshift(invitation);
+      const urls = serverUrlFor(token, 'invite');
+      const payload = invitationPayload(invitation);
+      return json(res, 201, { invitation: payload, token, primary_url: urls.primary, reserve_url: urls.reserve, expires_at: invitation.expires_at });
+    }
+    const invitationDelete = route.match(/^\/api\/platform\/invitations\/([^/]+)$/);
+    if (invitationDelete && req.method === 'DELETE') {
+      const invitation = state.invitations.find((item) => item.id === decodeURIComponent(invitationDelete[1]));
+      if (!invitation) return json(res, 404, { detail: { code: 'invitation_not_found', message: 'Приглашение не найдено' } });
+      invitation.revoked_at = nowIso();
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { detail: { code: 'not_found', message: 'Не найдено' } });
+  }
+
+  if (route === '/api/admin/logo/random' && req.method === 'POST') {
+    if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
+    await randomnessDelay();
+    return json(res, 200, randomLogo());
+  }
+
+  if (route.startsWith('/api/admin/stations')) {
+    if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
+    if (route === '/api/admin/logo/random' && req.method === 'POST') {
+      await randomnessDelay();
+      return json(res, 200, randomLogo());
+    }
+    if (route === '/api/admin/stations' && req.method === 'GET') {
+      return json(res, 200, { stations: allStations().map(publicStationPayload) });
+    }
+    if (route === '/api/admin/stations' && req.method === 'POST') {
+      const body = await readBody(req);
+      const name = String(body.name || '').trim();
+      if (!name) return json(res, 422, { detail: { code: 'invalid_body', message: 'Укажите название' } });
+      const existingSlugs = new Set(allStations().map((station) => station.slug));
+      const slug = String(body.slug || '').trim() || `radio-${allStations().length + 1}`;
+      if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(slug) || existingSlugs.has(slug)) {
+        return json(res, 409, { detail: { code: 'slug_taken', message: 'Адрес уже занят' } });
+      }
+      if (['api', 'admin', 'invite', 'reset', 'assets', 'static'].includes(slug)) {
+        return json(res, 422, { detail: { code: 'slug_reserved', message: 'Адрес зарезервирован' } });
+      }
+      const logo = body.icon && body.color ? { icon: body.icon, color: body.color } : randomLogo();
+      const station = {
+        id: `st_${Math.random().toString(16).slice(2, 14)}`,
+        slug,
+        name,
+        description: body.description || null,
+        genre: body.genre || null,
+        stream_name: null,
+        icon: logo.icon,
+        color: logo.color,
+        visible: true,
+        order_index: allStations().length,
+        revision: 1,
+        bitrate_override: null,
+        timezone_override: null,
+        transition_override: null,
+        anu_mode: 'inherit',
+        anu_key: null,
+        anu_last_check_at: null,
+        anu_last_error: null,
+        desired: 'stopped',
+        status: 'off',
+      };
+      state.extraStations.push(station);
+      return json(res, 201, publicStationPayload(station));
+    }
+    if (route === '/api/admin/stations/vanilla-dream') {
+      // невозможно из-за slug, но оставлено для ясности
+    }
+    const stationMatch = route.match(/^\/api\/admin\/stations\/([^/]+)(\/.*)?$/);
+    if (!stationMatch) {
+      return json(res, 404, { detail: { code: 'not_found', message: 'Не найдено' } });
+    }
+    const stationSlug = decodeURIComponent(stationMatch[1]);
+    const restPath = stationMatch[2] || '';
+    const station = findStation(stationSlug);
+    if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    if (restPath === '/delete-preview' && req.method === 'GET') {
+      const primary = isPrimaryStation(station);
+      return json(res, 200, {
+        name: station.name,
+        slug: station.slug,
+        active_air: primary && state.desired === 'playing',
+        tracks: primary ? tracks.length : 0,
+        bytes: primary ? 74140000 : 0,
+        music_bytes: primary ? 74040000 : 0,
+        cover_bytes: 120000,
+        db_bytes: 65536,
+        backup_available: true,
+        download_available: true,
+        download_links: [],
+      });
+    }
+    if (restPath === '' && req.method === 'DELETE') {
+      const body = await readBody(req);
+      if (String(body.confirm_name || '') !== station.name) {
+        return json(res, 400, { detail: { code: 'confirm_name_mismatch', message: 'Подтвердите название станции' } });
+      }
+      state.deletedStationIds.push(station.id);
+      return json(res, 200, { ok: true });
+    }
+    if (restPath === '/config' && req.method === 'GET') {
+      return json(res, 200, stationConfigPayload(station));
+    }
+    if (restPath === '/config' && req.method === 'PUT') {
+      const body = await readBody(req);
+      if (body.revision != null && Number(body.revision) !== station.revision) {
+        return json(res, 409, {
+          detail: { code: 'revision_conflict', message: 'Настройки станции изменены другим администратором', current: stationConfigPayload(station) },
+        });
+      }
+      if ('name' in body) station.name = String(body.name);
+      if ('slug' in body) {
+        const nextSlug = String(body.slug).trim();
+        if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(nextSlug)) {
+          return json(res, 422, { detail: { code: 'invalid_slug', message: 'Некорректный адрес станции' } });
+        }
+        if (nextSlug !== station.slug && allStations().some((item) => item.slug === nextSlug)) {
+          return json(res, 409, { detail: { code: 'slug_taken', message: 'Адрес уже занят' } });
+        }
+        station.slug = nextSlug;
+      }
+      if ('description' in body) station.description = body.description || null;
+      if ('genre' in body) station.genre = body.genre || null;
+      if ('stream_name' in body) station.stream_name = body.stream_name || null;
+      if ('icon' in body && body.icon) station.icon = String(body.icon);
+      if ('color' in body && body.color) station.color = String(body.color);
+      if ('visible' in body) station.visible = Boolean(body.visible);
+      if ('bitrate' in body || 'bitrate_override' in body) {
+        const raw = body.bitrate !== undefined ? body.bitrate : body.bitrate_override;
+        station.bitrate_override = raw === null || raw === '' ? null : Number(raw);
+      }
+      if ('timezone' in body || 'timezone_override' in body) {
+        const raw = body.timezone !== undefined ? body.timezone : body.timezone_override;
+        station.timezone_override = raw === null || raw === '' ? null : String(raw);
+      }
+      if ('transition' in body || 'transition_override' in body) {
+        const raw = body.transition !== undefined ? body.transition : body.transition_override;
+        station.transition_override = raw === null || raw === '' ? null : String(raw);
+      }
+      if ('anu_mode' in body) {
+        const mode = body.anu_mode === 'own' ? 'own' : 'inherit';
+        station.anu_mode = mode;
+        if (mode === 'inherit') {
+          station.anu_key = null;
+          station.anu_last_check_at = null;
+          station.anu_last_error = null;
+        }
+      }
+      if ('anu_key' in body && body.anu_key && station.anu_mode === 'own') {
+        station.anu_key = String(body.anu_key);
+        station.anu_last_error = null;
+      }
+      if (isPrimaryStation(station)) {
+        if ('name' in body) state.settings.station_name = station.name;
+        if ('description' in body) state.settings.station_description = station.description || '';
+        if ('genre' in body) state.settings.station_genre = station.genre || '';
+        if ('bitrate' in body || 'bitrate_override' in body) {
+          const eff = effectiveSettings(station);
+          state.settings.bitrate = eff.bitrate;
+        }
+        if ('timezone' in body || 'timezone_override' in body) {
+          const eff = effectiveSettings(station);
+          state.settings.timezone = eff.timezone;
+        }
+        if ('transition' in body || 'transition_override' in body) {
+          const eff = effectiveSettings(station);
+          state.settings.default_transition = eff.transition;
+        }
+      }
+      station.revision = (station.revision || 1) + 1;
+      return json(res, 200, stationConfigPayload(station));
+    }
+    if (restPath === '/logo/random' && req.method === 'POST') {
+      await randomnessDelay();
+      return json(res, 200, randomLogo());
+    }
+    if (restPath === '/anu/check' && req.method === 'POST') {
+      const body = await readBody(req);
+      const key = String(body.api_key || '');
+      stateRandomness.requests.push({ method: 'POST', path: route, has_key: Boolean(key) });
+      await randomnessDelay();
+      if (!key) {
+        if (station.anu_mode === 'own' && station.anu_key) {
+          const outcome = randomnessKeyOutcome(station.anu_key);
+          station.anu_last_check_at = nowIso();
+          station.anu_last_error = outcome.ok ? null : outcome.category;
+          return json(res, 200, { ok: outcome.ok, category: outcome.category, cached: stateRandomness.checkCached, retryable: randomnessRetryable(outcome.category), status: stationAnuPayload(station) });
+        }
+        return json(res, 200, { ok: false, category: 'not_configured', cached: false, retryable: false, status: stationAnuPayload(station) });
+      }
+      const outcome = randomnessKeyOutcome(key);
+      return json(res, 200, {
+        ok: outcome.ok,
+        category: outcome.category,
+        cached: stateRandomness.checkCached,
+        retryable: randomnessRetryable(outcome.category),
+        status: stationAnuPayload(station),
+      });
+    }
+    if (!isPrimaryStation(station)) {
+      if (restPath === '/station/state' && req.method === 'GET') {
+        const payload = stationStatePayload();
+        return json(res, 200, {
+          ...payload,
+          desired: 'stopped',
+          status: 'off',
+          reason: 'stopped_by_owner',
+          state_revision: station.revision,
+          mode: 'playlist',
+          selected_playlist_id: null,
+          program_playlist_id: null,
+          effective_source: { kind: 'none', playlist_id: null, name: null, reason: null },
+        });
+      }
+      if (restPath === '/playlists' && req.method === 'GET') return json(res, 200, { items: [] });
+      if (restPath === '/settings/qrng' && req.method === 'GET') return json(res, 200, randomnessPayload());
+      if (restPath === '/station/status') {
+        const payload = stationRuntimePayload(req);
+        return json(res, 200, { ...payload, state: 'off', status: 'off', desired: 'stopped', unit_active: false, mount_present: false, has_current: false });
+      }
+      if (restPath === '/queue' && req.method === 'GET') {
+        return json(res, 200, {
+          current: null,
+          items: [],
+          depth: 0,
+          state_revision: station.revision,
+          engine_synced: true,
+          applied_revision: station.revision,
+          remainder: { total: 0, offset: 0, limit: 50, items: [], cycle: 0, repeat_one: false },
+        });
+      }
+      if (restPath === '/history') return json(res, 200, { items: [] });
+      if (restPath === '/links') {
+        return json(res, 200, {
+          links: [],
+          origins: currentDemoOrigins().map(({ origin }) => ({
+            ...origin,
+            urls: {
+              stream: `${origin}/${station.slug}/radio.mp3`,
+              m3u: `${origin}/${station.slug}/radio.m3u`,
+              pls: `${origin}/${station.slug}/radio.pls`,
+              player: `${origin}/${station.slug}/`,
+              metadata: `${origin}/api/public/stations/${station.slug}/now-playing`,
+            },
+          })),
+        });
+      }
+      if (restPath === '/settings' && req.method === 'GET') {
+        return json(res, 200, { ...state.settings, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
+      }
+      if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: 41000000000, total_bytes: 97000000000, limit_gb: 0 });
+      if (restPath === '/services') return json(res, 200, { services: servicesPayload().services.filter((service) => service.id !== 'icecast') });
+      if (restPath === '/tracks' && req.method === 'GET') return json(res, 200, { items: [], total: 0, library: { count: 0, bytes: 0 } });
+      if (restPath === '/components' || restPath === '/schedule') return json(res, 200, { rules: [], timezone: effectiveSettings(station).timezone, enabled: true });
+      if (restPath === '/rotation') return json(res, 200, { mode: 'sequential', items: [] });
+      return json(res, 200, { ok: true });
+    }
+    route = `/api/admin${restPath || ''}`;
+  }
+
   if (route.startsWith('/api/admin/')) {
     if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
+    if (state.mockUser.role !== 'owner' && route === '/api/admin/stations') {
+      return json(res, 200, { stations: [] });
+    }
 
     if (route === '/api/admin/tracks' && req.method === 'GET') {
       const q = (url.searchParams.get('q') || '').toLowerCase();
@@ -2679,6 +3816,25 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
 
+  const stationStream = route.match(/^\/([^/]+)\/radio\.(mp3|m3u|pls)$/);
+  if (stationStream) {
+    const station = findStation(decodeURIComponent(stationStream[1]));
+    if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    const ext = stationStream[2];
+    if (ext === 'mp3') {
+      if (state.audioDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, state.audioDelayMs));
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+      return res.end();
+    }
+    if (ext === 'm3u') {
+      res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+      return res.end(`${BASE}/${station.slug}/radio.mp3\n`);
+    }
+    res.writeHead(200, { 'Content-Type': 'audio/x-scpls' });
+    return res.end(`[playlist]\nNumberOfEntries=1\nFile1=${BASE}/${station.slug}/radio.mp3\n`);
+  }
   if (route === '/radio.mp3') {
     if (state.audioDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, state.audioDelayMs));

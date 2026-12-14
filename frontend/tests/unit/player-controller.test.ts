@@ -547,3 +547,61 @@ describe('local player intent', () => {
     expect(ctx.snapshot.state).toBe('idle');
   });
 });
+
+
+describe('station switch isolation', () => {
+  it('closes the old stream on station switch and reconnects only while listener intent is active', async () => {
+    const a = station({ stationKey: 'station:a', streamUrl: '/a/radio.mp3' });
+    const b = station({ stationKey: 'station:b', streamUrl: '/b/radio.mp3' });
+    const ctx = setup(a);
+    ctx.controller.play();
+    await flush();
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing');
+    expect(ctx.snapshot.state).toBe('playing');
+
+    ctx.controller.switchAway();
+    expect(ctx.snapshot.intent).toBe('playing');
+    expect(ctx.snapshot.state).toBe('connecting');
+    expect(ctx.adapter.resetCalls).toBeGreaterThan(0);
+
+    const playsBefore = ctx.adapter.playCalls;
+    ctx.setStation(b);
+    await flush();
+    expect(ctx.adapter.sources.at(-1)).toBe('/b/radio.mp3');
+    expect(ctx.adapter.playCalls).toBe(playsBefore + 1);
+  });
+
+  it('keeps listening intent through a stopped station without playing another stream', async () => {
+    const a = station({ stationKey: 'station:a', streamUrl: '/a/radio.mp3' });
+    const stopped = station({ stationKey: 'station:b', desired: 'stopped', status: 'off', streamUrl: '/b/radio.mp3' });
+    const c = station({ stationKey: 'station:c', streamUrl: '/c/radio.mp3' });
+    const ctx = setup(a);
+    ctx.controller.play();
+    await flush();
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing');
+
+    ctx.setStation(stopped);
+    expect(ctx.snapshot.state).toBe('station_off');
+    expect(ctx.snapshot.intent).not.toBe('idle');
+    expect(ctx.adapter.sources.at(-1)).not.toBe('/b/radio.mp3');
+
+    const playsBefore = ctx.adapter.playCalls;
+    ctx.setStation(c);
+    await flush();
+    expect(ctx.adapter.playCalls).toBe(playsBefore + 1);
+    expect(ctx.adapter.sources.at(-1)).toBe('/c/radio.mp3');
+  });
+
+  it('never starts audio for a visitor who did not intend to listen', () => {
+    const a = station({ stationKey: 'station:a', streamUrl: '/a/radio.mp3' });
+    const b = station({ stationKey: 'station:b', streamUrl: '/b/radio.mp3' });
+    const ctx = setup(a);
+    ctx.controller.switchAway();
+    ctx.setStation(b);
+    expect(ctx.adapter.playCalls).toBe(0);
+    expect(ctx.snapshot.state).toBe('idle');
+    expect(ctx.snapshot.intent).toBe('idle');
+  });
+});

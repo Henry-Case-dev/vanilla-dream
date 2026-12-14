@@ -51,29 +51,74 @@ const IDLE_SNAPSHOT: PlaybackSnapshot = {
   attempts: 0,
 };
 
+function stationStreamUrls(
+  slug: string,
+  streamUrlRaw: string,
+  origins: Array<{ origin: string }>,
+  preferredOrigin: string,
+): { streamUrl: string; alternatives: string[] } {
+  const resolvedServer = streamUrlRaw
+    ? (() => {
+        try {
+          return new URL(streamUrlRaw, window.location.href).href;
+        } catch {
+          return '';
+        }
+      })()
+    : '';
+  if (!slug) {
+    return { streamUrl: resolvedServer, alternatives: [] };
+  }
+  if (origins.length === 0) {
+    return { streamUrl: resolvedServer, alternatives: [] };
+  }
+  const path = `/${encodeURIComponent(slug)}/radio.mp3`;
+  const urls = origins.map((item) => `${item.origin}${path}`);
+  const preferred = urls.find((url) => url.startsWith(`${preferredOrigin}`)) ?? urls[0] ?? '';
+  const primary = preferred || resolvedServer;
+  const alternatives = urls.filter((url) => url !== primary);
+  const serverResolved = resolvedServer && resolvedServer !== primary ? resolvedServer : '';
+  if (serverResolved && !alternatives.includes(serverResolved)) alternatives.push(serverResolved);
+  return { streamUrl: primary, alternatives };
+}
+
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now, setPlaybackOrigin } = useLive();
+  const { now, setPlaybackOrigin, stationSlug, stationKey } = useLive();
+  const slug = stationSlug ?? now?.station.slug ?? '';
   const origins = now?.station.publicOrigins ?? [];
   const preferred = origins.find((item) => item.origin === window.location.origin) ?? origins[0];
-  const legacyStream = now?.station.streamUrl;
-  const streamUrl = preferred ? `${preferred.origin}/radio.mp3`
-    : legacyStream ? new URL(legacyStream, window.location.href).href : '';
+  const resolved = stationStreamUrls(
+    slug,
+    now?.station.streamUrl ?? '',
+    origins,
+    preferred?.origin ?? '',
+  );
+  const streamUrl = resolved.streamUrl;
+  const alternativesKey = resolved.alternatives.join('|');
   const desired = now?.station.desired ?? 'stopped';
   const status = now?.station.status ?? 'unknown';
-  const unavailableReason = !streamUrl
-    ? 'Ссылка на поток ещё не получена от сервера'
-    : desired !== 'playing'
-      ? 'Сначала запустите эфир'
-      : null;
+  const unavailableReason = !now
+    ? 'Данные станции ещё не получены'
+    : !streamUrl
+      ? 'Ссылка на поток ещё не получена от сервера'
+      : desired !== 'playing'
+        ? 'Сначала запустите эфир'
+        : null;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot>(IDLE_SNAPSHOT);
   const [volume, setVolumeState] = useState(readVolume);
   const volumeRef = useRef(volume);
-  const station = { desired, status, streamUrl, alternatives: origins
-    .filter((item) => item !== preferred).map((item) => `${item.origin}/radio.mp3`) };
+  const station = {
+    stationKey,
+    desired,
+    status,
+    streamUrl,
+    alternatives: resolved.alternatives,
+  };
   const stationRef = useRef(station);
   const controllerRef = useRef<PlaybackController | null>(null);
+  const previousKeyRef = useRef(stationKey);
 
   volumeRef.current = volume;
   stationRef.current = station;
@@ -130,9 +175,17 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Смена станции: немедленно закрыть старый поток, сохранив намерение слушать.
+  useEffect(() => {
+    if (previousKeyRef.current === stationKey) return;
+    previousKeyRef.current = stationKey;
+    controllerRef.current?.switchAway();
+  }, [stationKey]);
+
   useEffect(() => {
     controllerRef.current?.setStation(stationRef.current);
-  }, [desired, status, streamUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stationKey, desired, status, streamUrl, alternativesKey]);
 
   const play = useCallback(async () => {
     controllerRef.current?.play();

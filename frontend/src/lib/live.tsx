@@ -1,69 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, api, errorMessage, normalizeNowPlaying, remapPublicCoverUrl } from './api';
+import { useLocation } from 'react-router-dom';
+import {
+  ApiError,
+  STATION_FORBIDDEN_EVENT,
+  api,
+  errorMessage,
+  normalizeNowPlaying,
+  remapPublicCoverUrl,
+  setActiveStationSlug,
+} from './api';
 import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
-import type { HistoryEntry, NowPlaying, StationState } from './types';
+import type { HistoryEntry, NowPlaying, NowStation, StationState, StationSummary } from './types';
+import { LAST_ADMIN_STATION_KEY } from './auth';
 
 export type FeedState = 'connecting' | 'live' | 'polling';
-
-interface LiveContextValue {
-  reserveEntry: string | null;
-  playbackOrigin: string;
-  setPlaybackOrigin: (origin: string) => void;
-  publicOrigin: string;
-  now: NowPlaying | null;
-  control: StationState | null;
-  loading: boolean;
-  error: string | null;
-  controlError: string | null;
-  feed: FeedState;
-  /** Монотонная ревизия состояния станции (SSE важнее старого HTTP). */
-  revision: number;
-  queueRevision: number | null;
-  historyRevision: number | null;
-  reload: () => void;
-  reloadControl: () => void;
-}
-
-const LiveContext = createContext<LiveContextValue | null>(null);
-
-/** Старый HTTP-ответ не должен перетирать более свежий SSE. */
-export function isStaleHttp(currentRevision: number, incomingRevision: number): boolean {
-  return incomingRevision < currentRevision;
-}
-
-export interface SnapshotStamp {
-  revision: number;
-  serverTime: string | null;
-}
-
-function serverTimeMs(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-/**
- * Отбрасывает снимок старого поколения данных.
- *
- * Одной ревизии недостаточно: после восстановления резервной копии сервер
- * продолжает с меньшим номером ревизии, и все новые снимки навсегда выглядели
- * бы устаревшими. Время сервера упорядочивает поколения: более новое время
- * принимается и сбрасывает базовую ревизию, а более старое — это действительно
- * устаревший ответ (например, HTTP, пришедший после свежего SSE).
- */
-export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp): boolean {
-  const currentTime = serverTimeMs(current.serverTime);
-  const incomingTime = serverTimeMs(incoming.serverTime);
-  if (currentTime !== null && incomingTime !== null) {
-    if (incomingTime < currentTime) return true;
-    if (incomingTime > currentTime) return false;
-    return incoming.revision < current.revision;
-  }
-  // Старый backend без server_time: прежняя защита по ревизии.
-  return incoming.revision < current.revision;
-}
 
 /* ------------------------------------------------------------------ */
 /* Публичный опрос now-playing                                         */
@@ -269,6 +221,7 @@ function feedAbortError(): DOMException {
 
 export interface PublicHistoryFallbackOptions {
   timeoutMs?: number;
+  slug?: string;
   load?: (origin: string, signal: AbortSignal) => Promise<HistoryEntry[]>;
   setTimeout?: (handler: () => void, delay: number) => number;
   clearTimeout?: (id: number) => void;
@@ -289,7 +242,7 @@ export async function loadPublicHistory(
   const timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
   const load = options.load ??
     ((origin, attemptSignal) =>
-      api.public.history(6, origin || window.location.origin, attemptSignal));
+      api.public.history(options.slug ?? '', 6, origin || window.location.origin, attemptSignal));
   const schedule = options.setTimeout ?? ((handler, delay) => window.setTimeout(handler, delay));
   const cancel = options.clearTimeout ?? ((id) => window.clearTimeout(id));
   let lastError: unknown;
@@ -329,38 +282,318 @@ export async function loadPublicHistory(
   throw lastError ?? new PublicFeedTimeoutError();
 }
 
-/** Единый источник текущего эфира и состояния управления. */
+export type LiveMode = 'public' | 'admin-station' | 'admin-global' | 'none';
+
+interface KeyedStatus {
+  slug: string | null;
+  loading: boolean;
+  error: string | null;
+  notFound: boolean;
+  forbidden: boolean;
+  feed: FeedState;
+  detail: StationSummary | null;
+  detailResolved: boolean;
+}
+
+interface LiveContextValue {
+  mode: LiveMode;
+  stationSlug: string | null;
+  stationKey: string;
+  stationInfo: StationSummary | null;
+  catalog: StationSummary[];
+  catalogLoading: boolean;
+  catalogError: string | null;
+  reloadCatalog: () => void;
+  reserveEntry: string | null;
+  playbackOrigin: string;
+  setPlaybackOrigin: (origin: string) => void;
+  publicOrigin: string;
+  now: NowPlaying | null;
+  control: StationState | null;
+  loading: boolean;
+  error: string | null;
+  controlError: string | null;
+  feed: FeedState;
+  notFound: boolean;
+  stationForbidden: boolean;
+  /** Монотонная ревизия состояния станции (SSE важнее старого HTTP). */
+  revision: number;
+  queueRevision: number | null;
+  historyRevision: number | null;
+  reload: () => void;
+  reloadControl: () => void;
+}
+
+const LiveContext = createContext<LiveContextValue | null>(null);
+
+/** Старый HTTP-ответ не должен перетирать более свежий SSE. */
+export function isStaleHttp(currentRevision: number, incomingRevision: number): boolean {
+  return incomingRevision < currentRevision;
+}
+
+export interface SnapshotStamp {
+  revision: number;
+  serverTime: string | null;
+}
+
+function serverTimeMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Отбрасывает снимок старого поколения данных.
+ */
+export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp): boolean {
+  const currentTime = serverTimeMs(current.serverTime);
+  const incomingTime = serverTimeMs(incoming.serverTime);
+  if (currentTime !== null && incomingTime !== null) {
+    if (incomingTime < currentTime) return true;
+    if (incomingTime > currentTime) return false;
+    return incoming.revision < current.revision;
+  }
+  return incoming.revision < current.revision;
+}
+
+function readStoredAdminSlug(): string | null {
+  try {
+    const value = window.sessionStorage.getItem(LAST_ADMIN_STATION_KEY);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeNowWithInfo(
+  now: NowPlaying,
+  info: StationSummary | null,
+  slug: string,
+): NowPlaying {
+  const station: NowStation = { ...now.station };
+  if (slug) station.slug = slug;
+  else if (!station.slug && info?.slug) station.slug = info.slug;
+  if (info) {
+    if (!station.name || station.name === 'Vanilla Dream Radio') station.name = info.name;
+    if (station.description === null) station.description = info.description;
+    if (station.genre === null) station.genre = info.genre;
+    if (station.icon === null) station.icon = info.icon;
+    if (station.color === null) station.color = info.color;
+    if (info.visible === false) station.visible = false;
+  }
+  return { ...now, station };
+}
+
+/**
+ * Единый источник текущего эфира и состояния управления. Привязан к станции из
+ * URL/маршрута вкладки; смена станции закрывает старые подписки и отбрасывает
+ * поздние ответы, не используя данные другой станции.
+ */
 export function LiveProvider({ children }: { children: ReactNode }) {
-  const { state: authState } = useAuth();
-  const [now, setNow] = useState<NowPlaying | null>(null);
+  const location = useLocation();
+  const { state: authState, stations: authStations } = useAuth();
+  const pathname = location.pathname;
+
+  const adminStationMatch = /^\/admin\/stations\/([^/]+)(?:\/|$)/.exec(pathname);
+  const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+  const isPublicSurface = !isAdminPath && !pathname.startsWith('/invite/') && !pathname.startsWith('/reset/');
+  const publicDirectMatch = isPublicSurface ? /^\/([^/]+)\/?$/.exec(pathname) : null;
+  const publicDirectSlug = publicDirectMatch ? decodeURIComponent(publicDirectMatch[1] ?? '') : null;
+  const isAdminGlobal = isAdminPath && !adminStationMatch;
+
+  const [catalog, setCatalog] = useState<StationSummary[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogToken, setCatalogToken] = useState(0);
+
+  useEffect(() => {
+    if (!isPublicSurface) {
+      setCatalog([]);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    api.public
+      .stations('', controller.signal)
+      .then((list) => {
+        if (controller.signal.aborted) return;
+        setCatalog(list);
+        setCatalogError(null);
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted) return;
+        setCatalogError(errorMessage(caught));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [isPublicSurface, catalogToken]);
+
+  let mode: LiveMode = 'none';
+  let routeSlug: string | null = null;
+  let slug: string | null = null;
+  let storedAdminSlug: string | null = null;
+
+  if (adminStationMatch) {
+    mode = 'admin-station';
+    routeSlug = decodeURIComponent(adminStationMatch[1] ?? '');
+    slug = routeSlug;
+  } else if (isAdminGlobal) {
+    mode = 'admin-global';
+    storedAdminSlug = readStoredAdminSlug();
+    if (authState === 'authenticated' && storedAdminSlug &&
+        authStations.some((station) => station.slug === storedAdminSlug)) {
+      slug = storedAdminSlug;
+    }
+  } else if (isPublicSurface) {
+    mode = 'public';
+    if (pathname === '/') {
+      slug = catalog.find((station) => station.visible !== false)?.slug ?? null;
+    } else if (publicDirectSlug) {
+      slug = publicDirectSlug;
+    }
+  }
+
+  const stationKey = slug ? `station:${slug}` : '';
+  // Станционные JSON-запросы всегда идут по slug из URL текущей вкладки.
+  setActiveStationSlug(mode === 'admin-station' || mode === 'admin-global' ? slug : null);
+
+  const [snapshot, setSnapshot] = useState<{ slug: string | null; now: NowPlaying | null }>({
+    slug: null,
+    now: null,
+  });
+  const [status, setStatus] = useState<KeyedStatus>({
+    slug: null,
+    loading: false,
+    error: null,
+    notFound: false,
+    forbidden: false,
+    feed: 'connecting',
+    detail: null,
+    detailResolved: false,
+  });
+  const [controlState, setControlState] = useState<{ slug: string | null; control: StationState | null }>({
+    slug: null,
+    control: null,
+  });
+  const [controlErrorState, setControlErrorState] = useState<{ slug: string | null; error: string | null }>({
+    slug: null,
+    error: null,
+  });
+
   const [playbackOrigin, setPlayback] = useState('');
   const [reserveEntry, setReserveEntry] = useState<string | null>(null);
   const [dataOrigin, setDataOrigin] = useState('');
+
+  const activeSlugRef = useRef<string | null>(slug);
+  activeSlugRef.current = slug;
+  const modeRef = useRef<LiveMode>(mode);
+  modeRef.current = mode;
   const allowedOrigins = useRef<string[]>([]);
+  const revisionRef = useRef(0);
+  const serverTimeRef = useRef<string | null>(null);
+  const generationRef = useRef(0);
+  const controlRef = useRef<StationState | null>(null);
+  const mountedControlRequest = useRef(0);
+  const feedRef = useRef<PublicFeed | null>(null);
+  const disposed = useRef(false);
+
+  const currentNowRaw = snapshot.slug === slug ? snapshot.now : null;
+  const catalogInfo = slug ? catalog.find((station) => station.slug === slug) ?? null : null;
+  const authInfo = slug ? authStations.find((station) => station.slug === slug) ?? null : null;
+  const detailInfo = status.slug === slug ? status.detail : null;
+  const stationInfo = catalogInfo ?? detailInfo ?? authInfo;
+  const currentNow = useMemo(
+    () => (currentNowRaw && slug ? mergeNowWithInfo(currentNowRaw, stationInfo, slug) : null),
+    [currentNowRaw, stationInfo, slug],
+  );
   const publicOrigin = dataOrigin !== window.location.origin &&
-    now?.station.publicOrigins.some((item) => item.origin === dataOrigin) ? dataOrigin : '';
+    currentNow?.station.publicOrigins.some((item) => item.origin === dataOrigin) ? dataOrigin : '';
+  const publicOriginRef = useRef(publicOrigin);
+  publicOriginRef.current = publicOrigin;
+
+  const statusCurrent: KeyedStatus = status.slug === slug
+    ? status
+    : {
+        slug,
+        loading: slug !== null,
+        error: null,
+        notFound: false,
+        forbidden: false,
+        feed: 'connecting',
+        detail: null,
+        detailResolved: false,
+      };
+  const stationForbidden = statusCurrent.forbidden;
+  const stationNotFound = statusCurrent.notFound;
+  const needsPublicDetail =
+    mode === 'public' &&
+    Boolean(slug) &&
+    !catalog.some((station) => station.slug === slug);
+  const waitingPublicDetail =
+    needsPublicDetail &&
+    !(status.slug === slug && status.detailResolved) &&
+    !stationNotFound;
+  const control = controlState.slug === slug ? controlState.control : null;
+  const controlError = controlErrorState.slug === slug ? controlErrorState.error : null;
+
+  const patchStatus = useCallback((forSlug: string, patch: Partial<KeyedStatus>) => {
+    setStatus((previous) => {
+      const base: KeyedStatus = previous.slug === forSlug
+        ? previous
+        : {
+            slug: forSlug,
+            loading: true,
+            error: null,
+            notFound: false,
+            forbidden: false,
+            feed: 'connecting',
+            detail: null,
+            detailResolved: false,
+          };
+      return { ...base, ...patch };
+    });
+  }, []);
+
   const setPlaybackOrigin = useCallback((origin: string) => {
     setPlayback(origin);
     if (origin && origin !== window.location.origin && allowedOrigins.current.includes(origin)) {
       setDataOrigin(origin);
     }
   }, []);
-  const feedRef = useRef<PublicFeed | null>(null);
-  const publicOriginRef = useRef(publicOrigin);
-  publicOriginRef.current = publicOrigin;
-  const [control, setControl] = useState<StationState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [controlError, setControlError] = useState<string | null>(null);
-  const [feed, setFeed] = useState<FeedState>('connecting');
-  const disposed = useRef(false);
-  const revisionRef = useRef(0);
-  const serverTimeRef = useRef<string | null>(null);
-  const generationRef = useRef(0);
-  const controlRef = useRef<StationState | null>(null);
-  const mountedControlRequest = useRef(0);
 
-  const applySnapshot = useCallback((parsed: NowPlaying, source = ''): boolean => {
+  // Смена станции: закрыть старые подписки, очистить данные и счётчики.
+  useEffect(() => {
+    generationRef.current += 1;
+    revisionRef.current = 0;
+    serverTimeRef.current = null;
+    allowedOrigins.current = [];
+    controlRef.current = null;
+    mountedControlRequest.current += 1;
+    setDataOrigin('');
+    setPlayback('');
+    setReserveEntry(null);
+    setStatus({
+      slug,
+      loading: slug !== null,
+      error: null,
+      notFound: false,
+      forbidden: false,
+      feed: 'connecting',
+      detail: null,
+      detailResolved: false,
+    });
+    setSnapshot({ slug, now: null });
+    setControlState({ slug, control: null });
+    setControlErrorState({ slug, error: null });
+  }, [slug]);
+
+  const applySnapshot = useCallback((parsed: NowPlaying, source: string, forSlug: string): boolean => {
+    if (activeSlugRef.current !== forSlug) return false;
+    if (parsed.station.slug && parsed.station.slug !== forSlug) return false;
     if (
       isStaleSnapshot(
         { revision: revisionRef.current, serverTime: serverTimeRef.current },
@@ -377,46 +610,36 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       incomingTime > currentTime &&
       parsed.station.revision < revisionRef.current
     ) {
-      // Новое поколение данных (восстановление БД с меньшей ревизией):
-      // сбрасываем базовую ревизию и отбрасываем незавершённые admin-запросы
-      // прошлого поколения. Намерение слушать живёт отдельно и не сбрасывается.
       generationRef.current += 1;
       controlRef.current = null;
     }
     revisionRef.current = parsed.station.revision;
     serverTimeRef.current = parsed.serverTime;
     allowedOrigins.current = parsed.station.publicOrigins.map((item) => item.origin);
-    // Роль входа сохраняется до перезагрузки, в том числе при переходах внутри панели.
     if (parsed.station.publicOrigins.length) {
       const entry = parsed.station.publicOrigins.find((item) => item.origin === window.location.origin);
       setReserveEntry((previous) => previous ?? (entry && !entry.primary ? entry.origin : ''));
     }
     if (parsed.track) {
-      parsed.track.coverUrl = remapPublicCoverUrl(parsed.track.coverUrl, parsed.station.baseUrl,
-        parsed.station.publicOrigins, source || window.location.origin);
+      parsed.track.coverUrl = remapPublicCoverUrl(
+        parsed.track.coverUrl,
+        parsed.station.baseUrl,
+        parsed.station.publicOrigins,
+        source || window.location.origin,
+      );
     }
-    setNow(parsed);
-    setError(null);
-    setLoading(false);
+    parsed.station.slug = parsed.station.slug || forSlug;
+    setSnapshot({ slug: forSlug, now: parsed });
+    patchStatus(forSlug, { error: null, loading: false, notFound: false, feed: 'live' });
     return true;
-  }, []);
+  }, [patchStatus]);
+  const applySnapshotRef = useRef(applySnapshot);
+  applySnapshotRef.current = applySnapshot;
 
-  const applyNow = useCallback(
-    (raw: unknown) => {
-      applySnapshot(normalizeNowPlaying(raw));
-    },
-    [applySnapshot],
-  );
-
-  const loadOnce = useCallback((): Promise<void> => {
-    return feedRef.current?.request() ?? Promise.resolve();
-  }, []);
-
-  // Один живой цикл опроса на провайдер. Пересоздаётся только при
-  // размонтировании (StrictMode в разработке монтирует компонент дважды).
-  const acceptRef = useRef(applySnapshot);
-  acceptRef.current = applySnapshot;
   useEffect(() => {
+    if (!slug || stationForbidden || stationNotFound || waitingPublicDetail) return;
+    const forSlug = slug;
+    const generation = generationRef.current;
     const feed = new PublicFeed({
       candidates: () => feedCandidates(
         publicOriginRef.current,
@@ -424,51 +647,50 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         window.location.origin,
       ),
       load: (origin, signal) =>
-        // Публичный API не должен получать cookies/CSRF даже на своём origin.
-        api.public.nowPlaying(origin || window.location.origin, signal),
-      accept: (snapshot, origin) => acceptRef.current(snapshot, origin),
-      onOrigin: setDataOrigin,
+        api.public.nowPlaying(forSlug, origin || window.location.origin, signal),
+      accept: (parsed, origin) => {
+        if (generation !== generationRef.current) return false;
+        return applySnapshotRef.current(parsed, origin, forSlug);
+      },
+      onOrigin: (origin) => {
+        if (activeSlugRef.current === forSlug) setDataOrigin(origin);
+      },
       onError: (caught) => {
-        if (disposed.current) return;
-        setError((previous) => previous ?? errorMessage(caught));
-        setLoading(false);
+        if (disposed.current || activeSlugRef.current !== forSlug) return;
+        const notFound = caught instanceof ApiError && (caught.status === 404 || caught.status === 410);
+        patchStatus(forSlug, {
+          error: errorMessage(caught),
+          loading: false,
+          notFound,
+        });
       },
     });
     feedRef.current = feed;
+    void feed.request();
+    const onOnline = () => {
+      if (activeSlugRef.current === forSlug) feed.request();
+    };
+    window.addEventListener('online', onOnline);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && activeSlugRef.current === forSlug) void feed.request();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
       feed.dispose();
       if (feedRef.current === feed) feedRef.current = null;
     };
+  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus]);
+
+  const loadOnce = useCallback((): Promise<void> => {
+    return feedRef.current?.request() ?? Promise.resolve();
   }, []);
 
-  const reloadControl = useCallback(async () => {
-    if (authState !== 'authenticated') return;
-    const requestId = ++mountedControlRequest.current;
-    const requestGeneration = generationRef.current;
-    try {
-      const next = await api.admin.station.state();
-      if (disposed.current || requestId !== mountedControlRequest.current) return;
-      // Ответ, начатый до смены поколения, относится к устаревшему снимку.
-      if (requestGeneration !== generationRef.current) return;
-      if (isStaleHttp(revisionRef.current, next.revision)) return;
-      revisionRef.current = Math.max(revisionRef.current, next.revision);
-      controlRef.current = next;
-      setControl(next);
-      setControlError(null);
-    } catch (caught) {
-      if (disposed.current || requestId !== mountedControlRequest.current) return;
-      if (requestGeneration !== generationRef.current) return;
-      if (caught instanceof ApiError && caught.status === 404) {
-        // Старый backend без state endpoint: работаем по публичному station.
-        setControl(null);
-        setControlError(null);
-        return;
-      }
-      setControlError(errorMessage(caught));
-    }
-  }, [authState]);
-
+  // SSE для same-origin; при переходе на резервный origin — polling.
   useEffect(() => {
+    if (!slug || stationForbidden || stationNotFound || waitingPublicDetail) return;
+    const forSlug = slug;
     disposed.current = false;
     let source: EventSource | null = null;
     let pollTimer: number | null = null;
@@ -481,56 +703,54 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         pollTimer = null;
       }
     };
-
     const startPolling = () => {
-      if (pollTimer !== null || disposed.current) return;
+      if (pollTimer !== null || activeSlugRef.current !== forSlug) return;
       pollTimer = window.setInterval(() => {
-        void loadOnce();
+        if (activeSlugRef.current === forSlug) void loadOnce();
       }, 6000);
     };
 
     const connect = () => {
-      if (disposed.current) return;
-      if (publicOrigin) {
-        setFeed('polling');
+      if (activeSlugRef.current !== forSlug) return;
+      if (publicOriginRef.current) {
+        patchStatus(forSlug, { feed: 'polling' });
         startPolling();
         return;
       }
       let next: EventSource;
       try {
-        next = new EventSource('/api/public/events');
+        next = new EventSource(api.public.eventsUrl(forSlug));
       } catch {
-        setFeed('polling');
+        patchStatus(forSlug, { feed: 'polling' });
         startPolling();
         return;
       }
       source = next;
-
       next.onopen = () => {
-        if (disposed.current || source !== next) return;
+        if (activeSlugRef.current !== forSlug || source !== next) return;
         attempts = 0;
-        setFeed('live');
+        patchStatus(forSlug, { feed: 'live' });
         stopPolling();
       };
-
       next.onmessage = (event) => {
-        if (!event.data || disposed.current || source !== next) return;
+        if (!event.data || activeSlugRef.current !== forSlug || source !== next) return;
         try {
-          applyNow(JSON.parse(event.data) as unknown);
-          setFeed('live');
-          stopPolling();
+          const parsed = normalizeNowPlaying(JSON.parse(event.data) as unknown);
+          if (applySnapshotRef.current(parsed, '', forSlug)) {
+            patchStatus(forSlug, { feed: 'live' });
+            stopPolling();
+          }
         } catch {
-          /* служебный комментарий или неполный кадр — пропускаем */
+          /* служебный комментарий или неполный кадр */
         }
       };
-
       next.onerror = () => {
         if (source !== next) return;
         next.close();
         if (source === next) source = null;
-        if (disposed.current) return;
+        if (activeSlugRef.current !== forSlug) return;
         attempts += 1;
-        setFeed('polling');
+        patchStatus(forSlug, { feed: 'polling' });
         startPolling();
         void loadOnce();
         if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
@@ -544,72 +764,190 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     void loadOnce();
     connect();
 
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void loadOnce();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
     return () => {
-      disposed.current = true;
-      document.removeEventListener('visibilitychange', onVisibility);
       if (source) source.close();
-      source = null;
       stopPolling();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
-  }, [applyNow, loadOnce, publicOrigin]);
+  }, [slug, publicOrigin, stationForbidden, stationNotFound, waitingPublicDetail, loadOnce, patchStatus]);
 
-  // Админское состояние (режим, pending, реальный override) — только в панели.
+  // Детальная карточка нужна для прямой ссылки на скрытую/неизвестную станцию.
   useEffect(() => {
-    if (authState === 'authenticated') void reloadControl();
-  }, [authState, reloadControl]);
+    if (!slug || !needsPublicDetail) return;
+    const forSlug = slug;
+    const controller = new AbortController();
+    api.public
+      .station(forSlug, '', controller.signal)
+      .then((detail) => {
+        if (controller.signal.aborted || activeSlugRef.current !== forSlug) return;
+        patchStatus(forSlug, { detail, detailResolved: true });
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted || activeSlugRef.current !== forSlug) return;
+        if (caught instanceof ApiError && (caught.status === 404 || caught.status === 410)) {
+          patchStatus(forSlug, {
+            notFound: true,
+            loading: false,
+            error: 'Радиостанция не найдена',
+            detailResolved: true,
+          });
+        } else {
+          // Сетевой сбой: пробуем получить данные через общий пул origins.
+          patchStatus(forSlug, { detailResolved: true });
+        }
+      });
+    return () => controller.abort();
+  }, [slug, needsPublicDetail, patchStatus]);
 
-  const stationRevision = now?.station.revision ?? 0;
+  // Отзыв доступа к станции из админки: закрыть подписки и очистить данные.
+  useEffect(() => {
+    const onForbidden = (event: Event) => {
+      const detail = (event as CustomEvent<{ slug?: string }>).detail;
+      if (!detail?.slug || detail.slug !== activeSlugRef.current) return;
+      const forSlug = detail.slug;
+      generationRef.current += 1;
+      setSnapshot({ slug: forSlug, now: null });
+      setControlState({ slug: forSlug, control: null });
+      setControlErrorState({ slug: forSlug, error: null });
+      patchStatus(forSlug, { forbidden: true, error: 'Доступ к станции отозван', loading: false });
+    };
+    window.addEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+    return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+  }, [patchStatus]);
+
+  const reloadControl = useCallback(async () => {
+    if (authState !== 'authenticated') return;
+    if (modeRef.current !== 'admin-station' && modeRef.current !== 'admin-global') return;
+    const forSlug = activeSlugRef.current;
+    if (!forSlug) return;
+    const requestId = ++mountedControlRequest.current;
+    const requestGeneration = generationRef.current;
+    try {
+      const next = await api.admin.station.state();
+      if (disposed.current || requestId !== mountedControlRequest.current) return;
+      if (requestGeneration !== generationRef.current) return;
+      if (activeSlugRef.current !== forSlug) return;
+      if (isStaleHttp(revisionRef.current, next.revision)) return;
+      revisionRef.current = Math.max(revisionRef.current, next.revision);
+      controlRef.current = next;
+      setControlState({ slug: forSlug, control: next });
+      setControlErrorState({ slug: forSlug, error: null });
+    } catch (caught) {
+      if (disposed.current || requestId !== mountedControlRequest.current) return;
+      if (requestGeneration !== generationRef.current) return;
+      if (activeSlugRef.current !== forSlug) return;
+      if (caught instanceof ApiError && caught.status === 404) {
+        setControlState({ slug: forSlug, control: null });
+        setControlErrorState({ slug: forSlug, error: null });
+        return;
+      }
+      if (caught instanceof ApiError && caught.status === 403) {
+        patchStatus(forSlug, { forbidden: true, error: 'Доступ к станции отозван', loading: false });
+        setSnapshot({ slug: forSlug, now: null });
+        return;
+      }
+      setControlErrorState({ slug: forSlug, error: errorMessage(caught) });
+    }
+  }, [authState, patchStatus]);
+
+  useEffect(() => {
+    if (authState === 'authenticated' && (mode === 'admin-station' || mode === 'admin-global') && slug) {
+      void reloadControl();
+    }
+  }, [authState, mode, slug, reloadControl]);
+
+  const stationRevision = currentNow?.station.revision ?? 0;
   useEffect(() => {
     if (authState !== 'authenticated') return;
+    if (mode !== 'admin-station' && mode !== 'admin-global') return;
+    if (!slug) return;
     if (controlRef.current && controlRef.current.revision >= stationRevision) return;
     void reloadControl();
-  }, [authState, stationRevision, reloadControl]);
+  }, [authState, mode, slug, stationRevision, reloadControl]);
 
   useEffect(() => {
     if (authState !== 'authenticated') return;
+    if (mode !== 'admin-station' && mode !== 'admin-global') return;
+    if (!slug) return;
     const timer = window.setInterval(() => void reloadControl(), 15000);
     return () => window.clearInterval(timer);
-  }, [authState, reloadControl]);
+  }, [authState, mode, slug, reloadControl]);
 
   const reload = useCallback(() => {
     void loadOnce();
     void reloadControl();
   }, [loadOnce, reloadControl]);
-  // Consumers use this callback in effects (for example, the pending-sync
-  // timer). Keep the context function identity stable while public snapshots
-  // change `now`; otherwise a 1 s SSE stream recreates the interval before it
-  // can fire and an applied revision is never observed.
   const reloadControlValue = useCallback(() => {
     void reloadControl();
   }, [reloadControl]);
 
   useDataChanged(() => {
-    void loadOnce();
-    void reloadControl();
+    if (activeSlugRef.current) {
+      void loadOnce();
+      void reloadControl();
+    }
   });
+
+  const reloadCatalog = useCallback(() => {
+    setCatalogToken((value) => value + 1);
+  }, []);
+
+  const loading = slug !== null
+    ? statusCurrent.loading && currentNow === null
+    : mode === 'public' && pathname === '/' && catalogLoading && catalog.length === 0;
 
   const value = useMemo<LiveContextValue>(
     () => ({
-      reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin,
-      now,
+      mode,
+      stationSlug: slug,
+      stationKey,
+      stationInfo,
+      catalog,
+      catalogLoading,
+      catalogError,
+      reloadCatalog,
+      reserveEntry,
+      playbackOrigin,
+      setPlaybackOrigin,
+      publicOrigin,
+      now: currentNow,
       control,
       loading,
-      error,
+      error: statusCurrent.error,
       controlError,
-      feed,
-      revision: Math.max(revisionRef.current, now?.station.revision ?? 0),
-      queueRevision: now?.queueRevision ?? null,
-      historyRevision: now?.historyRevision ?? null,
+      feed: statusCurrent.feed,
+      notFound: statusCurrent.notFound,
+      stationForbidden,
+      revision: Math.max(revisionRef.current, currentNow?.station.revision ?? 0),
+      queueRevision: currentNow?.queueRevision ?? null,
+      historyRevision: currentNow?.historyRevision ?? null,
       reload,
       reloadControl: reloadControlValue,
     }),
-    [now, control, loading, error, controlError, feed, reload, reloadControlValue, reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin],
+    [
+      mode,
+      slug,
+      stationKey,
+      stationInfo,
+      catalog,
+      catalogLoading,
+      catalogError,
+      reloadCatalog,
+      reserveEntry,
+      playbackOrigin,
+      setPlaybackOrigin,
+      publicOrigin,
+      currentNow,
+      control,
+      loading,
+      statusCurrent.error,
+      controlError,
+      statusCurrent.feed,
+      statusCurrent.notFound,
+      stationForbidden,
+      reload,
+      reloadControlValue,
+    ],
   );
 
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
@@ -627,15 +965,6 @@ export function useNowPlaying(): NowPlaying | null {
 
 /**
  * Состояние управления с публичным fallback, когда endpoint ещё недоступен.
- *
- * Помимо fallback этот селектор снимает отставание статуса: админский снимок
- * обновляется только поллингом (раз в 15 с) или когда публичная ревизия
- * перерастает его собственную, а переходы `starting → reconnecting → error`
- * раньше не увеличивали ревизию. Публичный SSE-снимок тех же полей приходит
- * без дополнительного запроса, поэтому при равной или большей ревизии он
- * считается более свежим фактом. Поля, которых нет в публичном снимке
- * (ожидающий источник, override, applied_revision, номер движка), остаются
- * из админского состояния.
  */
 export function effectiveControl(
   control: StationState | null,

@@ -1,6 +1,33 @@
 import type {
   AddTracksResult,
+  AdminAccount,
   AnuCheckResult,
+  AuthUser,
+  BackupEstimate,
+  BackupItem,
+  BackupKind,
+  BackupPolicy,
+  BackupsPayload,
+  InvitationCreated,
+  InvitationState,
+  InviteDetails,
+  LogoChoice,
+  MeResult,
+  PlatformAnuStatus,
+  PlatformDefaults,
+  PlatformDiskInfo,
+  PlatformResources,
+  PlatformService,
+  PlatformServicesPayload,
+  ShareLinks,
+  StationAnuStatus,
+  StationConfig,
+  StationConfigEffective,
+  StationConfigOverrides,
+  StationConfigPatch,
+  StationDeletePreview,
+  StationRef,
+  StationSummary,
   ApplicationState,
   BulkDeleteResult,
   ConflictInfo,
@@ -29,7 +56,6 @@ import type {
   ExportRequest,
   HistoryEntry,
   LoginResult,
-  MeResult,
   NowPlaying,
   NowStation,
   NowTrack,
@@ -163,6 +189,31 @@ function requireArray(value: unknown, what: string): unknown[] {
 }
 
 /* ------------------------------------------------------------------ */
+/* Контекст станции из URL                                             */
+/* ------------------------------------------------------------------ */
+
+let activeStationSlug: string | null = null;
+
+/** Устанавливается станцией из URL (вкладка = контекст; localStorage не используется). */
+export function setActiveStationSlug(slug: string | null): void {
+  activeStationSlug = slug && slug.trim() ? slug.trim() : null;
+}
+
+export function getActiveStationSlug(): string | null {
+  return activeStationSlug;
+}
+
+export function stationAdminPath(path: string, slug: string | null = activeStationSlug): string {
+  if (!slug) {
+    throw new ApiError(400, 'Не выбрана станция', 'station_context_missing');
+  }
+  const base = `/api/admin/stations/${encodeURIComponent(slug)}`;
+  if (!path || path === '/') return base;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalized}`;
+}
+
+/* ------------------------------------------------------------------ */
 /* Ошибки и CSRF                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -186,6 +237,17 @@ export function onUnauthorized(handler: (() => void) | null): void {
 /** Уведомить приложение о 401 вне основного fetch-обёртки (например, из XHR-загрузки). */
 export function handleUnauthorized(): void {
   unauthorizedHandler?.();
+}
+
+export const STATION_FORBIDDEN_EVENT = 'vd:station-forbidden';
+
+function notifyStationForbidden(path: string): void {
+  const match = /^\/api\/admin\/stations\/([^/]+)\//.exec(path);
+  if (!match) return;
+  const slug = decodeURIComponent(match[1] ?? '');
+  if (typeof window !== 'undefined' && slug) {
+    window.dispatchEvent(new CustomEvent(STATION_FORBIDDEN_EVENT, { detail: { slug } }));
+  }
 }
 
 export class ApiError extends Error {
@@ -275,6 +337,8 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 interface RequestOptions {
   publicOrigin?: string;
+  /** Публичный запрос без cookie/CSRF даже на собственном origin. */
+  anonymous?: boolean;
   method?: Method;
   body?: unknown;
   signal?: AbortSignal;
@@ -311,7 +375,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       method,
       headers,
       body,
-      credentials: options.publicOrigin ? 'omit' : 'include',
+      credentials: options.publicOrigin || options.anonymous ? 'omit' : 'include',
       redirect: options.publicOrigin ? 'error' : 'follow',
       signal: options.signal,
     });
@@ -320,9 +384,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение и повторите попытку.', 'network');
   }
 
-  if (!options.publicOrigin && response.status === 401 && !path.startsWith('/api/auth/login')) {
+  if (!options.publicOrigin && !options.anonymous && response.status === 401 && !path.startsWith('/api/auth/login')) {
     unauthorizedHandler?.();
   }
+  if (response.status === 403) notifyStationForbidden(path);
 
   if (!response.ok) throw await toApiError(response);
   if (response.status === 204) return undefined as T;
@@ -517,8 +582,16 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     const origin = requireString(data.origin, 'адрес станции');
     let parsed: URL;
     try { parsed = new URL(origin); } catch { throw contractError('адрес станции'); }
-    if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.port ||
-        !parsed.hostname.includes('.') || /^[\d.]+$/.test(parsed.hostname) ||
+    const localHttp =
+      parsed.protocol === 'http:' &&
+      ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(parsed.hostname) &&
+      parsed.pathname === '/' && !parsed.search && !parsed.hash && !parsed.username && !parsed.password;
+    const publicHttps =
+      parsed.protocol === 'https:' &&
+      !parsed.port &&
+      parsed.hostname.includes('.') &&
+      !/^[\d.]+$/.test(parsed.hostname);
+    if ((!publicHttps && !localHttp) || parsed.origin !== origin ||
         typeof data.primary !== 'boolean' || entries.has(origin)) {
       throw contractError('адрес станции');
     }
@@ -725,24 +798,35 @@ export function normalizeAdminOriginsStatus(raw: unknown): AdminOriginsStatus {
 
 function normalizeNowStation(raw: unknown): NowStation {
   const station = requireObject(raw, 'станция в now-playing');
-  const status = normalizeStatus(station.status);
-  if (status === 'unknown') throw contractError('неизвестный статус станции');
+  const status = normalizeStatus(station.status ?? station.broadcast_status ?? station.state);
+  if (status === 'unknown' && station.status === undefined && station.state === undefined) {
+    throw contractError('неизвестный статус станции');
+  }
   const desired = station.desired === 'playing' ? 'playing' : 'stopped';
   const effectiveSource = normalizeEffectiveSource(
     station.effective_source ?? station.effectiveSource ?? station.source,
   );
   return {
+    id: asStringOrNull(station.id ?? station.station_id),
+    slug: asString(station.slug ?? station.station_slug ?? station.alias),
     name: asString(station.name, 'Vanilla Dream Radio'),
     description: asStringOrNull(station.description),
-    status,
+    genre: asStringOrNull(station.genre),
+    streamName: asStringOrNull(station.stream_name ?? station.streamName),
+    icon: asStringOrNull(station.icon ?? station.station_icon ?? station.logo_icon
+      ?? (isObject(station.logo) ? station.logo.icon : null)),
+    color: asStringOrNull(station.color ?? station.station_color ?? station.logo_color
+      ?? (isObject(station.logo) ? station.logo.color : null)),
+    visible: 'visible' in station ? asBoolean(station.visible, true) : true,
+    status: status === 'unknown' ? 'unknown' : status,
     statusLabel: asStringOrNull(station.status_label),
     reason: asStringOrNull(station.reason),
     desired,
-    publicOrigins: normalizeOrigins(station.public_origins ?? []),
-    streamUrl: asString(station.stream_url),
-    m3uUrl: asString(station.m3u_url),
-    plsUrl: asString(station.pls_url),
-    baseUrl: asString(station.base_url),
+    publicOrigins: normalizeOrigins(station.public_origins ?? station.publicOrigins ?? []),
+    streamUrl: asString(station.stream_url ?? station.streamUrl),
+    m3uUrl: asString(station.m3u_url ?? station.m3uUrl),
+    plsUrl: asString(station.pls_url ?? station.plsUrl),
+    baseUrl: asString(station.base_url ?? station.baseUrl),
     bitrate: asNumber(station.bitrate),
     mode: normalizePlaybackMode(station.mode ?? station.playback_mode),
     programPlaylistId: asStringOrNull(station.program_playlist_id),
@@ -806,8 +890,10 @@ export function remapPublicCoverUrl(
   try {
     const url = new URL(value, baseUrl || targetOrigin);
     const allowed = publicOrigins.some((origin) => origin.origin === url.origin);
-    const publicCover = url.pathname.startsWith('/api/public/cover/') ||
-      url.pathname.startsWith('/api/public/playlist-cover/');
+    const publicCover =
+      url.pathname.startsWith('/api/public/cover/') ||
+      url.pathname.startsWith('/api/public/playlist-cover/') ||
+      /^\/api\/public\/stations\/[^/]+\/(?:cover|playlist-cover)\//.test(url.pathname);
     if (!allowed || !publicCover) return value;
     return targetOrigin + url.pathname + url.search;
   } catch {
@@ -1559,31 +1645,67 @@ export function normalizeLinks(raw: unknown): RadioLink[] {
 
 /** Публичная страница не имеет доступа к admin-эндпоинту ссылок: собирает
  * ссылки только из публичного now-playing. */
+export function canonicalPublicPaths(slug: string | null | undefined): Record<string, string> {
+  if (slug) {
+    const prefix = `/${encodeURIComponent(slug)}`;
+    return {
+      mp3: `${prefix}/radio.mp3`,
+      m3u: `${prefix}/radio.m3u`,
+      pls: `${prefix}/radio.pls`,
+      player: `${prefix}/`,
+      metadata: `/api/public/stations/${encodeURIComponent(slug)}/now-playing`,
+      admin: '/admin/',
+    };
+  }
+  return {
+    mp3: '/radio.mp3',
+    m3u: '/radio.m3u',
+    pls: '/radio.pls',
+    player: '/',
+    metadata: '/api/public/now-playing',
+    admin: '/admin/',
+  };
+}
+
 export function publicLinksFromStation(station: NowStation): RadioLink[] {
   const links: RadioLink[] = [];
-  if (station.streamUrl) {
+  const slug = station.slug || null;
+  const origins = station.publicOrigins;
+  const preferred = origins.find((item) => item.origin === window.location.origin) ?? origins[0];
+  const canonical = canonicalPublicPaths(slug);
+  const fallbackOrigin = preferred?.origin ?? window.location.origin;
+  const streamUrl = station.streamUrl && (!slug || station.streamUrl.includes(`/${slug}/`))
+    ? station.streamUrl
+    : slug ? `${fallbackOrigin}${canonical.mp3}` : station.streamUrl;
+  const m3uUrl = station.m3uUrl && (!slug || station.m3uUrl.includes(`/${slug}/`))
+    ? station.m3uUrl
+    : slug ? `${fallbackOrigin}${canonical.m3u}` : station.m3uUrl;
+  const plsUrl = station.plsUrl && (!slug || station.plsUrl.includes(`/${slug}/`))
+    ? station.plsUrl
+    : slug ? `${fallbackOrigin}${canonical.pls}` : station.plsUrl;
+  if (streamUrl) {
     links.push({
       key: 'mp3',
       label: LINK_LABELS.mp3 ?? 'Прямой MP3',
-      url: station.streamUrl,
+      url: streamUrl,
       description: null,
       primary: true,
     });
   }
-  if (station.m3uUrl) {
+  if (m3uUrl) {
     links.push({
       key: 'm3u',
       label: LINK_LABELS.m3u ?? 'M3U-плейлист',
-      url: station.m3uUrl,
+      url: m3uUrl,
       description: 'Плейлист M3U для VLC и мобильных плееров.',
       primary: false,
     });
   }
-  if (station.plsUrl) {
+  if (plsUrl) {
     links.push({
       key: 'pls',
       label: LINK_LABELS.pls ?? 'PLS-плейлист',
-      url: station.plsUrl,
+      url: plsUrl,
       description: 'Плейлист PLS для совместимых плееров.',
       primary: false,
     });
@@ -1591,7 +1713,8 @@ export function publicLinksFromStation(station: NowStation): RadioLink[] {
   return links;
 }
 
-const PUBLIC_PATHS: Record<string, string> = {
+/** Старые пути оставлены только для юнит-тестов нормализатора 1.x. */
+const LEGACY_PUBLIC_PATHS: Record<string, string> = {
   mp3: '/radio.mp3',
   m3u: '/radio.m3u',
   pls: '/radio.pls',
@@ -1600,13 +1723,18 @@ const PUBLIC_PATHS: Record<string, string> = {
   admin: '/admin/',
 };
 
-export function linksByOrigin(origins: PublicOrigin[], availableLinks?: RadioLink[]): RadioLinkGroup[] {
+export function linksByOrigin(
+  origins: PublicOrigin[],
+  availableLinks?: RadioLink[],
+  slug?: string | null,
+): RadioLinkGroup[] {
+  const paths = slug ? canonicalPublicPaths(slug) : LEGACY_PUBLIC_PATHS;
   return origins.map((origin) => {
     const keys = availableLinks
       ? availableLinks.flatMap((link) => link.key === 'http_mp3' ? [] : [link.key])
       : origin.primary ? ['mp3', 'm3u', 'pls'] : ['mp3', 'm3u', 'pls', 'player'];
     const links = [...new Set(keys)].flatMap((key) => {
-      const path = PUBLIC_PATHS[key];
+      const path = paths[key];
       if (typeof path !== 'string') return [];
       return [{ key, label: LINK_LABELS[key] ?? key, url: origin.origin + path,
         description: null, primary: key === 'mp3' }];
@@ -1658,35 +1786,885 @@ export function normalizeSettings(raw: unknown): Settings {
 }
 
 /* ------------------------------------------------------------------ */
+/* Многостанционные сущности 2.0.0                                     */
+/* ------------------------------------------------------------------ */
+
+function pickField(source: JsonObject, ...keys: string[]): unknown {
+  for (const key of keys) {
+    const value = source[key];
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+
+
+function normalizeRole(value: unknown): 'owner' | 'admin' {
+  return asString(value).toLowerCase() === 'owner' ? 'owner' : 'admin';
+}
+
+export function normalizeAuthUser(raw: unknown): AuthUser | null {
+  if (!isObject(raw)) return null;
+  const username = asString(pickField(raw, 'username', 'login', 'name'));
+  if (!username) return null;
+  return {
+    id: asString(pickField(raw, 'id', 'account_id', 'accountId') || username),
+    username,
+    role: normalizeRole(pickField(raw, 'role', 'account_role')),
+    canCreate: asBoolean(pickField(raw, 'can_create', 'canCreate', 'can_create_stations'), false),
+  };
+}
+
+function normalizeStationRef(raw: unknown): StationRef | null {
+  if (typeof raw === 'string' && raw.trim()) {
+    return { id: null, slug: raw.trim(), name: raw.trim() };
+  }
+  if (!isObject(raw)) return null;
+  const slug = asStringOrNull(raw.slug ?? raw.alias);
+  const id = asStringOrNull(raw.id ?? raw.station_id ?? raw.stationId);
+  const name = asString(raw.name ?? raw.title ?? slug ?? id ?? '');
+  if (!slug && !id && !name) return null;
+  return { id, slug, name: name || slug || id || '' };
+}
+
+function normalizeStationRefs(raw: unknown): StationRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(normalizeStationRef)
+    .filter((item): item is StationRef => item !== null);
+}
+
+export function normalizeStationSummary(raw: unknown): StationSummary | null {
+  if (!isObject(raw)) return null;
+  const nested = isObject(raw.station) ? raw.station : raw;
+  const slug = asString(pickField(nested, 'slug', 'alias', 'station_slug'));
+  const id = asString(pickField(nested, 'id', 'station_id'));
+  const name = asString(pickField(nested, 'name', 'title'), slug || id || '');
+  if (!slug || !name) return null;
+  const rawStatus = pickField(nested, 'status', 'broadcast_status');
+  const status = normalizeStatus(rawStatus);
+  const desiredRaw = pickField(nested, 'desired', 'desired_state');
+  const desired = desiredRaw === 'playing' || desiredRaw === 'stopped' ? desiredRaw : null;
+  const listenersRaw = pickField(nested, 'listeners', 'listener_count');
+  const listeners = isObject(listenersRaw)
+    ? asNumber(listenersRaw.count)
+    : asNumber(listenersRaw);
+  return {
+    id: id || slug,
+    slug,
+    name,
+    description: asStringOrNull(pickField(nested, 'description')),
+    genre: asStringOrNull(pickField(nested, 'genre')),
+    streamName: asStringOrNull(pickField(nested, 'stream_name', 'streamName')),
+    icon: asStringOrNull(pickField(nested, 'icon', 'station_icon', 'logo_icon')),
+    color: asStringOrNull(pickField(nested, 'color', 'station_color', 'logo_color')),
+    visible: 'visible' in nested ? asBoolean(nested.visible, true) : true,
+    status: status === 'unknown' ? null : status,
+    desired,
+    listeners,
+    trackCount: asNumber(pickField(nested, 'track_count', 'tracks_count', 'tracks')),
+    bytes: asNumber(pickField(nested, 'bytes', 'size_bytes', 'total_bytes', 'music_bytes')),
+    revision: asNumber(pickField(nested, 'revision', 'config_revision')),
+    raw: nested,
+  };
+}
+
+export function normalizeStationList(raw: unknown): StationSummary[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isObject(raw)
+      ? (Array.isArray(raw.stations)
+          ? raw.stations
+          : Array.isArray(raw.items)
+            ? raw.items
+            : Array.isArray(raw.data)
+              ? raw.data
+              : [])
+      : [];
+  const result: StationSummary[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const station = normalizeStationSummary(item);
+    if (!station || seen.has(station.slug)) continue;
+    seen.add(station.slug);
+    result.push(station);
+  }
+  return result;
+}
+
+/** Публичный каталог: только видимые станции в порядке сервера. */
+export function normalizePublicStationList(raw: unknown): StationSummary[] {
+  return normalizeStationList(raw).filter((station) => station.visible !== false);
+}
+
+export function normalizePublicStation(raw: unknown): StationSummary {
+  const source = isObject(raw) && isObject(raw.station) ? raw.station : raw;
+  const station = normalizeStationSummary(source);
+  if (!station) throw contractError('станция');
+  return station;
+}
+
+export function normalizeLogoChoice(raw: unknown): LogoChoice {
+  const data = requireObject(raw, 'логотип станции');
+  const nested = isObject(data.logo) ? data.logo : isObject(data.choices) ? data.choices : data;
+  const icon = asString(pickField(nested, 'icon', 'station_icon', 'logo_icon'));
+  const color = asString(pickField(nested, 'color', 'station_color', 'logo_color'));
+  if (!icon || !color) throw contractError('логотип станции');
+  return { icon, color };
+}
+
+function normalizeAnuMode(value: unknown): 'inherit' | 'own' {
+  const mode = asString(value).toLowerCase();
+  if (mode === 'own' || mode === 'custom' || mode === 'station' || mode === 'local') return 'own';
+  return 'inherit';
+}
+
+const RANDOMNESS_STATE_SET = new Set<string>([
+  'not_configured',
+  'unknown',
+  'connected',
+  'auth_error',
+  'rate_limited',
+  'error',
+  'quota_exhausted',
+]);
+
+function normalizeAnuState(value: unknown, configured: boolean): StationAnuStatus['state'] {
+  const raw = asString(value).toLowerCase();
+  if (raw === 'ok' || raw === 'success' || raw === 'active' || raw === 'ready') return 'connected';
+  if (raw === 'not_checked' || raw === 'unchecked' || raw === 'pending') return 'not_checked';
+  if (raw === 'unavailable' || raw === 'failed' || raw === 'failure') return 'unavailable';
+  if (RANDOMNESS_STATE_SET.has(raw)) return raw as StationAnuStatus['state'];
+  if (!configured) return 'not_configured';
+  return 'unknown';
+}
+
+function normalizeStationAnu(raw: JsonObject, root: JsonObject): StationAnuStatus {
+  const source = isObject(raw.anu)
+    ? raw.anu
+    : isObject(raw.quantum)
+      ? raw.quantum
+      : isObject(raw.randomness)
+        ? raw.randomness
+        : root;
+  const modeRaw = pickField(source, 'mode', 'anu_mode', 'quantum_mode', 'anu_source') ??
+    pickField(root, 'anu_mode', 'quantum_mode', 'anu_source');
+  const mode = normalizeAnuMode(modeRaw);
+  const statusObj = isObject(source.status) ? source.status : null;
+  const ownConfiguredRaw = pickField(
+    source, 'own_configured', 'ownConfigured', 'key_configured', 'has_key', 'configured',
+  );
+  const statusConfigured = statusObj
+    ? pickField(statusObj, 'configured', 'has_key', 'key_configured', 'active')
+    : undefined;
+  const sharedConfigured = pickField(source, 'shared_configured', 'platform_configured', 'global_configured');
+  const explicitEffective = pickField(source, 'effective_configured', 'available');
+  const statusHint = pickField(source, 'state', 'status', 'effective_status', 'effective_state', 'anu_status');
+  const stateRaw = statusHint ?? statusObj?.state ?? statusObj?.status;
+  const stateCandidate = normalizeAnuState(stateRaw, true);
+  const effectiveConfigured = asBoolean(
+    explicitEffective ??
+      ownConfiguredRaw ??
+      statusConfigured ??
+      sharedConfigured ??
+      stateCandidate === 'connected',
+    false,
+  );
+  const ownConfigured = Boolean(ownConfiguredRaw ?? statusConfigured) &&
+    asBoolean(ownConfiguredRaw ?? statusConfigured, false);
+  const lastError = asStringOrNull(
+    pickField(source, 'last_error', 'error', 'reason') ??
+      pickField(statusObj ?? {}, 'last_error', 'error'),
+  );
+  const lastCheckObj = isObject(source.last_check) ? source.last_check : null;
+  const lastCheckAt = asStringOrNull(pickField(
+    source, 'last_check_at', 'last_checked_at', 'lastCheckAt', 'checked_at', 'last_success_at',
+  )) ??
+    asStringOrNull(pickField(statusObj ?? {}, 'last_check_at', 'last_checked_at', 'last_success_at')) ??
+    asStringOrNull(lastCheckObj?.at ?? lastCheckObj?.checked_at);
+  const lastUsedSourceRaw = pickField(source, 'last_used_source', 'last_source', 'last_shuffle_source');
+  const lastUsedObj = isObject(source.last_used) ? source.last_used : isObject(root.last_used) ? root.last_used : null;
+  const sourceRaw = lastUsedSourceRaw ?? lastUsedObj?.source;
+  const lastUsedSource: StationAnuStatus['lastUsedSource'] =
+    sourceRaw === 'anu' || sourceRaw === 'lfdr' || sourceRaw === 'local'
+      ? sourceRaw
+      : null;
+  const lastUsedAt = asStringOrNull(pickField(source, 'last_used_at', 'lastUsedAt'))
+    ?? asStringOrNull(lastUsedObj?.at);
+  const state = normalizeAnuState(
+    stateRaw,
+    effectiveConfigured || (mode === 'own' && ownConfigured),
+  );
+  return {
+    mode,
+    ownConfigured,
+    effectiveConfigured,
+    state,
+    lastCheckAt,
+    lastUsedSource,
+    lastUsedAt,
+    quota: normalizeRandomnessQuota(pickField(source, 'quota') ?? pickField(root, 'quota')),
+    lastError,
+  };
+}
+
+function normalizeEffective(bitrateRaw: unknown, timezoneRaw: unknown, transitionRaw: unknown): StationConfigEffective {
+  const bitrateValue = asNumber(bitrateRaw);
+  return {
+    bitrate: bitrateValue !== null ? Math.trunc(bitrateValue) : 128,
+    timezone: asString(timezoneRaw) || 'UTC',
+    transition: asString(transitionRaw) || 'after_track',
+  };
+}
+
+export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): StationConfig {
+  const data = requireObject(raw, 'настройки станции');
+  const root = isObject(data.station) ? data.station : data;
+  const config = isObject(root.config) ? root.config : root;
+  const merged: JsonObject = { ...data, ...root, ...config };
+  const effectiveRaw = isObject(root.effective) ? root.effective : isObject(config.effective) ? config.effective : {};
+  const defaultsRaw = isObject(root.defaults)
+    ? root.defaults
+    : isObject(root.platform_defaults)
+      ? root.platform_defaults
+      : isObject(root.effective_defaults)
+        ? root.effective_defaults
+        : isObject(config.defaults)
+          ? config.defaults
+          : isObject(config.platform_defaults)
+            ? config.platform_defaults
+            : null;
+  const bitrateOverrideRaw = pickField(merged, 'bitrate', 'bitrate_override');
+  const timezoneOverrideRaw = pickField(merged, 'timezone', 'timezone_override', 'schedule_timezone_override');
+  const transitionOverrideRaw = pickField(merged, 'transition', 'transition_override', 'default_transition', 'default_transition_override');
+  const overrides: StationConfigOverrides = {
+    bitrate: bitrateOverrideRaw === undefined ? null : asNumber(bitrateOverrideRaw),
+    timezone: timezoneOverrideRaw === undefined ? null : asStringOrNull(timezoneOverrideRaw),
+    transition: transitionOverrideRaw === undefined ? null : asStringOrNull(transitionOverrideRaw),
+  };
+  const effective = normalizeEffective(
+    pickField(effectiveRaw, 'bitrate') ?? overrides.bitrate ?? pickField(merged, 'effective_bitrate') ?? pickField(merged, 'bitrate_value'),
+    pickField(effectiveRaw, 'timezone') ?? overrides.timezone ?? pickField(merged, 'effective_timezone'),
+    pickField(effectiveRaw, 'transition', 'default_transition') ?? overrides.transition ?? pickField(merged, 'effective_transition'),
+  );
+  const defaults = defaultsRaw
+    ? normalizeEffective(
+        pickField(defaultsRaw, 'bitrate'),
+        pickField(defaultsRaw, 'timezone', 'schedule_timezone'),
+        pickField(defaultsRaw, 'transition', 'default_transition'),
+      )
+    : null;
+  return {
+    slug: asString(pickField(merged, 'slug', 'alias'), fallbackSlug),
+    name: asString(pickField(merged, 'name', 'station_name', 'title'), ''),
+    description: asStringOrNull(pickField(merged, 'description', 'station_description')),
+    genre: asStringOrNull(pickField(merged, 'genre', 'station_genre')),
+    streamName: asStringOrNull(pickField(merged, 'stream_name', 'streamName')),
+    icon: asString(pickField(merged, 'icon', 'station_icon', 'logo_icon'), 'Radio'),
+    color: asString(pickField(merged, 'color', 'station_color', 'logo_color'), '#B9A5E8'),
+    visible: 'visible' in merged ? asBoolean(merged.visible, true) : true,
+    revision: asNumber(pickField(merged, 'revision', 'config_revision')) ?? 0,
+    overrides,
+    effective,
+    defaults,
+    anu: normalizeStationAnu(root, merged),
+    raw: merged,
+  };
+}
+
+export function normalizeStationDeletePreview(
+  raw: unknown,
+  fallbackName = '',
+  fallbackSlug = '',
+): StationDeletePreview {
+  const data = isObject(raw) ? raw : {};
+  const source = isObject(data.station) ? { ...data, ...data.station } : data;
+  const sizes = isObject(source.sizes) ? source.sizes : isObject(source.storage) ? source.storage : source;
+  const musicBytes = asNumber(pickField(sizes, 'music_bytes', 'musicBytes'));
+  const coverBytes = asNumber(pickField(sizes, 'cover_bytes', 'coverBytes'));
+  const dbBytes = asNumber(pickField(sizes, 'db_bytes', 'dbBytes', 'database_bytes'));
+  const bytes = asNumber(pickField(sizes, 'total_bytes', 'bytes', 'size_bytes'))
+    ?? (musicBytes !== null || coverBytes !== null || dbBytes !== null
+      ? (musicBytes ?? 0) + (coverBytes ?? 0) + (dbBytes ?? 0)
+      : null);
+  const linksRaw = Array.isArray(data.download_links)
+    ? data.download_links
+    : Array.isArray(data.downloads)
+      ? data.downloads
+      : Array.isArray(data.available_downloads)
+        ? data.available_downloads
+        : [];
+  const downloadLinks = linksRaw
+    .map((item) => {
+      if (typeof item === 'string' && item) return { label: 'Скачать', url: item };
+      if (!isObject(item)) return null;
+      const url = asString(pickField(item, 'url', 'href'));
+      if (!url) return null;
+      return { label: asString(pickField(item, 'label', 'name'), 'Скачать'), url };
+    })
+    .filter((item): item is { label: string; url: string } => item !== null);
+  const activeRaw = pickField(source, 'active_air', 'air_active', 'on_air', 'is_on_air', 'live');
+  const desired = pickField(source, 'desired', 'desired_state');
+  const status = asString(pickField(source, 'status', 'broadcast_status'));
+  const activeAir = typeof activeRaw === 'boolean'
+    ? activeRaw
+    : desired === 'playing' || status === 'on_air'
+      ? true
+      : desired === 'stopped' || status === 'off'
+        ? false
+        : null;
+  const backupRaw = pickField(data, 'backup_available', 'backups_available', 'can_backup');
+  const downloadRaw = pickField(data, 'download_available', 'exports_available', 'can_download');
+  return {
+    name: asString(pickField(source, 'name'), fallbackName),
+    slug: asString(pickField(source, 'slug'), fallbackSlug),
+    activeAir,
+    tracks: asNumber(pickField(sizes, 'tracks', 'track_count', 'tracks_count')),
+    bytes,
+    musicBytes,
+    coverBytes,
+    dbBytes,
+    backupsAvailable: typeof backupRaw === 'boolean' ? backupRaw : null,
+    downloadAvailable: typeof downloadRaw === 'boolean' ? downloadRaw : (downloadLinks.length > 0 ? true : null),
+    downloadLinks,
+    raw: data,
+  };
+}
+
+export function normalizeShareLinks(raw: unknown, tokenFallback = ''): ShareLinks {
+  const data = isObject(raw) ? raw : {};
+  const links = isObject(data.links) ? data.links : isObject(data.urls) ? data.urls : {};
+  const token = asStringOrNull(pickField(data, 'token') ?? pickField(links, 'token')) ?? (tokenFallback || null);
+  const primary = asStringOrNull(
+    pickField(data, 'primary_url', 'url', 'link', 'invite_url', 'reset_url')
+    ?? pickField(links, 'primary', 'primary_url', 'url'),
+  );
+  const reserve = asStringOrNull(
+    pickField(data, 'reserve_url', 'backup_url', 'reserve', 'alternative_url')
+    ?? pickField(links, 'reserve', 'reserve_url', 'backup', 'alternate'),
+  );
+  const expiresAt = asStringOrNull(pickField(data, 'expires_at', 'expiresAt') ?? pickField(links, 'expires_at'));
+  return { primary, reserve, token, expiresAt };
+}
+
+export function normalizeInviteDetails(raw: unknown): InviteDetails {
+  const data = isObject(raw) ? raw : {};
+  const invitation = isObject(data.invitation) ? data.invitation : data;
+  const validRaw = pickField(invitation, 'valid', 'active', 'available');
+  const stations = normalizeStationRefs(
+    pickField(invitation, 'stations', 'station_list', 'assigned_stations') ?? [],
+  );
+  const canCreate = asBoolean(pickField(invitation, 'can_create', 'canCreate'), false);
+  const expiresAt = asStringOrNull(pickField(invitation, 'expires_at', 'expiresAt'));
+  const acceptedAt = asStringOrNull(pickField(invitation, 'accepted_at', 'acceptedAt'));
+  const revokedAt = asStringOrNull(pickField(invitation, 'revoked_at', 'revokedAt'));
+  let valid: boolean;
+  if (typeof validRaw === 'boolean') valid = validRaw;
+  else if (acceptedAt || revokedAt) valid = false;
+  else if (expiresAt && Number.isFinite(Date.parse(expiresAt))) valid = Date.parse(expiresAt) > Date.now();
+  else valid = true;
+  return {
+    valid,
+    stations,
+    canCreate,
+    expiresAt,
+    username: asStringOrNull(pickField(invitation, 'username', 'suggested_username', 'login')),
+    raw: data,
+  };
+}
+
+export function normalizeAdminAccount(raw: unknown): AdminAccount | null {
+  if (!isObject(raw)) return null;
+  const source = isObject(raw.account) ? raw.account : raw;
+  const id = asString(pickField(source, 'id', 'account_id'));
+  const username = asString(pickField(source, 'username', 'login'));
+  if (!id || !username) return null;
+  return {
+    id,
+    username,
+    role: normalizeRole(source.role),
+    canCreate: asBoolean(pickField(source, 'can_create', 'canCreate'), false),
+    stations: normalizeStationRefs(
+      pickField(source, 'stations', 'assigned_stations', 'station_list') ?? [],
+    ),
+    revision: asNumber(pickField(source, 'revision', 'acl_revision')),
+    createdAt: asStringOrNull(pickField(source, 'created_at', 'createdAt')),
+    updatedAt: asStringOrNull(pickField(source, 'updated_at', 'updatedAt')),
+    lastLoginAt: asStringOrNull(pickField(source, 'last_login_at', 'lastLoginAt')),
+    raw: source,
+  };
+}
+
+export function normalizeAdminAccounts(raw: unknown): AdminAccount[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isObject(raw)
+      ? (Array.isArray(raw.accounts)
+          ? raw.accounts
+          : Array.isArray(raw.admins)
+            ? raw.admins
+            : Array.isArray(raw.items)
+              ? raw.items
+              : [])
+      : [];
+  return list
+    .map(normalizeAdminAccount)
+    .filter((item): item is AdminAccount => item !== null);
+}
+
+export function normalizeInvitation(raw: unknown, nowMs = Date.now()): InvitationState | null {
+  if (!isObject(raw)) return null;
+  const source = isObject(raw.invitation) ? raw.invitation : raw;
+  const id = asString(pickField(source, 'id', 'invitation_id'));
+  if (!id) return null;
+  const stations = normalizeStationRefs(
+    pickField(source, 'stations', 'station_list', 'assigned_stations') ?? [],
+  );
+  const canCreate = asBoolean(pickField(source, 'can_create', 'canCreate'), false);
+  const ttl = asNumber(pickField(source, 'ttl_hours', 'ttlHours', 'expires_in_hours'));
+  const expiresAt = asStringOrNull(pickField(source, 'expires_at', 'expiresAt'));
+  const createdAt = asStringOrNull(pickField(source, 'created_at', 'createdAt'));
+  const acceptedAt = asStringOrNull(pickField(source, 'accepted_at', 'acceptedAt', 'used_at'));
+  const revokedAt = asStringOrNull(pickField(source, 'revoked_at', 'revokedAt'));
+  const stateRaw = asString(pickField(source, 'state', 'status')).toLowerCase();
+  let state: InvitationState['state'];
+  if (stateRaw === 'accepted' || acceptedAt) state = 'accepted';
+  else if (stateRaw === 'revoked' || revokedAt) state = 'revoked';
+  else if (stateRaw === 'expired' || (expiresAt && Number.isFinite(Date.parse(expiresAt)) && Date.parse(expiresAt) <= nowMs)) {
+    state = 'expired';
+  } else state = 'pending';
+  return {
+    id,
+    stations,
+    canCreate,
+    ttlHours: ttl !== null ? Math.trunc(ttl) : null,
+    expiresAt,
+    createdAt,
+    acceptedAt,
+    revokedAt,
+    state,
+    raw: source,
+  };
+}
+
+export function normalizeInvitationList(raw: unknown): InvitationState[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isObject(raw) && Array.isArray(raw.invitations)
+      ? raw.invitations
+      : isObject(raw) && Array.isArray(raw.items)
+        ? raw.items
+        : [];
+  return list
+    .map((item) => normalizeInvitation(item))
+    .filter((item): item is InvitationState => item !== null);
+}
+
+export function normalizeInvitationCreated(raw: unknown): InvitationCreated {
+  const data = isObject(raw) ? raw : {};
+  const invitation = normalizeInvitation(data.invitation ?? data);
+  if (!invitation) throw contractError('приглашение');
+  return {
+    invitation,
+    links: normalizeShareLinks(data, asString(pickField(data, 'token'))),
+  };
+}
+
+export function normalizeShareLinksResponse(raw: unknown): ShareLinks {
+  const data = isObject(raw) ? raw : {};
+  return normalizeShareLinks(data);
+}
+
+export function normalizePlatformDefaults(raw: unknown): PlatformDefaults {
+  const data = requireObject(raw, 'настройки платформы по умолчанию');
+  const source = isObject(data.defaults) ? data.defaults : data;
+  const bitrate = asNumber(pickField(source, 'bitrate')) ?? 128;
+  const timezone = asString(pickField(source, 'timezone', 'schedule_timezone')) || 'UTC';
+  const transition = asString(pickField(source, 'transition', 'default_transition')) || 'after_track';
+  return {
+    bitrate: Math.trunc(bitrate),
+    timezone,
+    transition,
+    revision: asNumber(pickField(data, 'revision', 'config_revision')) ?? asNumber(pickField(source, 'revision')),
+    raw: data,
+  };
+}
+
+export function normalizePlatformAnu(raw: unknown): PlatformAnuStatus {
+  const data = requireObject(raw, 'состояние общего ключа ANU');
+  const source = isObject(data.anu)
+    ? data.anu
+    : isObject(data.status)
+      ? data.status
+      : data;
+  const nestedSource = isObject(source.sources) && isObject(source.sources.anu) ? source.sources.anu : null;
+  const statusObj = nestedSource ?? (isObject(source.status) ? source.status : source);
+  const configuredRaw = pickField(statusObj, 'configured', 'has_key', 'key_configured', 'effective_configured');
+  const configured = configuredRaw === undefined
+    ? asBoolean(pickField(source, 'configured') ?? false, false)
+    : asBoolean(configuredRaw, false);
+  const stateRaw = pickField(statusObj, 'state', 'status') ?? pickField(source, 'state');
+  const state = normalizeAnuState(stateRaw, configured);
+  const lastObj = isObject(source.last_used) ? source.last_used : isObject(statusObj.last_used) ? statusObj.last_used : null;
+  const sourceRaw = pickField(source, 'last_used_source', 'last_source') ?? lastObj?.source ??
+    pickField(statusObj, 'last_used_source');
+  const lastUsedSource: PlatformAnuStatus['lastUsedSource'] =
+    sourceRaw === 'anu' || sourceRaw === 'lfdr' || sourceRaw === 'local'
+      ? sourceRaw
+      : null;
+  return {
+    configured,
+    state,
+    lastCheckAt: asStringOrNull(
+      pickField(statusObj, 'last_check_at', 'last_checked_at', 'checked_at', 'last_success_at')
+      ?? pickField(source, 'last_check_at', 'last_checked_at', 'checked_at'),
+    ),
+    lastUsedSource,
+    lastUsedAt: asStringOrNull(pickField(source, 'last_used_at') ?? lastObj?.at),
+    quota: normalizeRandomnessQuota(pickField(source, 'quota') ?? pickField(statusObj, 'quota')),
+    lastError: asStringOrNull(pickField(statusObj, 'last_error', 'error') ?? pickField(source, 'last_error')),
+    raw: data,
+  };
+}
+
+export function normalizePlatformDiskInfo(raw: unknown): PlatformDiskInfo {
+  return normalizeDiskInfo(raw);
+}
+
+function normalizeDiskInfo(raw: unknown): PlatformDiskInfo {
+  const data = isObject(raw) ? raw : {};
+  const total = asNumber(pickField(data, 'total_bytes', 'total', 'totalBytes', 'total_gb'));
+  const free = asNumber(pickField(data, 'free_bytes', 'free', 'freeBytes', 'available_bytes'));
+  const usedRaw = asNumber(pickField(data, 'used_bytes', 'used', 'usedBytes'));
+  const backups = asNumber(pickField(data, 'backups_bytes', 'backupsBytes', 'backups', 'backup_bytes'));
+  const used = usedRaw ?? (total !== null && free !== null ? Math.max(0, total - free) : null);
+  return {
+    totalBytes: total,
+    freeBytes: free,
+    usedBytes: used,
+    backupsBytes: backups,
+  };
+}
+
+
+export function normalizePlatformResources(raw: unknown): PlatformResources {
+  const data = requireObject(raw, 'ресурсы сервера');
+  const cpu = isObject(data.cpu) ? data.cpu : {};
+  const memory = isObject(data.memory) ? data.memory : isObject(data.ram) ? data.ram : {};
+  const diskRaw = isObject(data.disk) ? data.disk : isObject(data.storage) ? data.storage : data;
+  const disk = normalizeDiskInfo(diskRaw);
+  const breakdown = isObject(data.breakdown) ? data.breakdown : isObject(data.usage) ? data.usage : {};
+  const memTotal = asNumber(pickField(memory, 'total_bytes', 'total', 'totalBytes'));
+  const memFree = asNumber(pickField(memory, 'free_bytes', 'available_bytes', 'available', 'free'));
+  const memUsed = asNumber(pickField(memory, 'used_bytes', 'used', 'usedBytes'))
+    ?? (memTotal !== null && memFree !== null ? Math.max(0, memTotal - memFree) : null);
+  const loadRaw = pickField(data, 'load_average', 'loadAverage', 'load');
+  const cpuPercentRaw = asNumber(pickField(cpu, 'percent', 'usage_percent', 'used_percent'))
+    ?? asNumber(pickField(data, 'cpu_percent'));
+  return {
+    cpuPercent: cpuPercentRaw !== null ? Math.max(0, Math.min(100, cpuPercentRaw)) : null,
+    cpuCores: asNumber(pickField(cpu, 'cores', 'count')) ?? asNumber(pickField(data, 'cpu_cores')),
+    loadAverage: Array.isArray(loadRaw)
+      ? loadRaw.map((value) => asNumber(value)).filter((value): value is number => value !== null)
+      : null,
+    memoryTotalBytes: memTotal,
+    memoryUsedBytes: memUsed,
+    memoryFreeBytes: memFree,
+    disk,
+    musicBytes: asNumber(pickField(breakdown, 'music_bytes', 'music'))
+      ?? asNumber(pickField(data, 'music_bytes'))
+      ?? asNumber(pickField(diskRaw, 'music_bytes')),
+    tempBytes: asNumber(pickField(breakdown, 'temp_bytes', 'temp', 'temporary_bytes'))
+      ?? asNumber(pickField(data, 'temp_bytes'))
+      ?? asNumber(pickField(diskRaw, 'temp_bytes')),
+    backupsBytes: disk.backupsBytes ?? asNumber(pickField(breakdown, 'backups_bytes', 'backups')),
+    stationsCount: asNumber(pickField(data, 'stations_count', 'stations')),
+    raw: data,
+  };
+}
+
+function normalizeBackupKind(value: unknown): BackupKind {
+  const kind = asString(value).toLowerCase();
+  if (kind === 'full' || kind === 'complete' || kind === 'all') return 'full';
+  return 'settings_data';
+}
+
+export function normalizeBackupPolicy(raw: unknown): BackupPolicy {
+  const data = isObject(raw) ? raw : {};
+  const source = isObject(data.policy) ? data.policy : data;
+  const autoRaw = pickField(source, 'auto_backups', 'autoBackups', 'enabled', 'automatic', 'auto');
+  const scheduleRaw = pickField(source, 'schedule', 'periodicity', 'frequency', 'interval');
+  const schedule = typeof scheduleRaw === 'string' && scheduleRaw ? scheduleRaw : 'daily';
+  const retentionRaw = asNumber(pickField(source, 'retention', 'retention_count', 'keep', 'keep_latest'));
+  const stationIdsRaw = pickField(source, 'station_ids', 'stationIds', 'stations', 'station_slugs');
+  return {
+    autoBackups: asBoolean(autoRaw, false),
+    stationIds: Array.isArray(stationIdsRaw)
+      ? stationIdsRaw
+          .map((item) => (typeof item === 'string' ? item : isObject(item) ? asString(item.id ?? item.slug) : ''))
+          .filter(Boolean)
+      : [],
+    type: normalizeBackupKind(pickField(source, 'type', 'backup_type', 'kind')),
+    schedule,
+    retention: retentionRaw !== null ? Math.max(1, Math.trunc(retentionRaw)) : 1,
+    nextRunAt: asStringOrNull(pickField(source, 'next_run_at', 'nextRunAt', 'next_copy_at')),
+    raw: data,
+  };
+}
+
+export function normalizeBackupItem(raw: unknown): BackupItem | null {
+  if (!isObject(raw)) return null;
+  const source = isObject(raw.backup) ? raw.backup : raw;
+  const id = asString(pickField(source, 'id', 'backup_id'));
+  if (!id) return null;
+  const statusRaw = asString(pickField(source, 'status', 'state')).toLowerCase();
+  const status: BackupItem['status'] =
+    statusRaw === 'queued' || statusRaw === 'pending'
+      ? 'queued'
+      : statusRaw === 'running' || statusRaw === 'in_progress' || statusRaw === 'preparing' || statusRaw === 'creating' || statusRaw === 'cancelling'
+        ? 'running'
+        : statusRaw === 'ready' || statusRaw === 'completed' || statusRaw === 'complete' || statusRaw === 'done' || statusRaw === 'success'
+          ? 'ready'
+          : statusRaw === 'cancelled' || statusRaw === 'canceled'
+            ? 'cancelled'
+            : statusRaw === 'error' || statusRaw === 'failed'
+              ? 'error'
+              : 'unknown';
+  const progressRaw = asNumber(pickField(source, 'progress', 'percent'));
+  const stationRaw = isObject(source.station) ? source.station : null;
+  const stationId = asStringOrNull(pickField(source, 'station_id', 'stationId', 'station') && isObject(source.station) ? null : pickField(source, 'station_id', 'stationId')) ?? asStringOrNull(stationRaw?.id);
+  const stationSlug = asStringOrNull(pickField(source, 'station_slug', 'stationSlug', 'slug')) ?? asStringOrNull(stationRaw?.slug);
+  const stationName = asStringOrNull(pickField(source, 'station_name', 'stationName', 'station_label')) ?? asStringOrNull(stationRaw?.name);
+  const canRestoreRaw = pickField(source, 'can_restore', 'restore_available', 'restorable');
+  const requiresStopRaw = pickField(source, 'requires_stop', 'needs_stop', 'stops_air');
+  const canCancelRaw = pickField(source, 'can_cancel', 'cancellable');
+  const downloadRaw = pickField(source, 'download_available', 'downloadAvailable');
+  const estimatedSize = asNumber(pickField(source, 'estimate_bytes', 'estimateBytes'));
+  return {
+    id,
+    stationId,
+    stationSlug,
+    stationName,
+    createdAt: asStringOrNull(pickField(source, 'created_at', 'createdAt', 'date')),
+    type: normalizeBackupKind(pickField(source, 'type', 'backup_type', 'kind')),
+    sizeBytes: asNumber(pickField(source, 'size_bytes', 'sizeBytes', 'size')) ?? (status === 'ready' ? null : estimatedSize),
+    status,
+    error: asStringOrNull(pickField(source, 'error', 'error_message', 'message')),
+    progress: progressRaw === null ? null : Math.min(1, Math.max(0, progressRaw > 1 ? progressRaw / 100 : progressRaw)),
+    canCancel: canCancelRaw === undefined ? false : asBoolean(canCancelRaw, false),
+    downloadAvailable: typeof downloadRaw === 'boolean' ? downloadRaw : status === 'ready',
+    canRestore: canRestoreRaw === undefined ? (status === 'ready' && asString(pickField(source, 'error')) === '' ) : asBoolean(canRestoreRaw),
+    requiresStop: typeof requiresStopRaw === 'boolean' ? requiresStopRaw : null,
+    raw: source,
+  };
+}
+
+function isArrayField(source: JsonObject, key: string): boolean {
+  return Array.isArray(source[key]);
+}
+
+export function normalizeBackupsPayload(raw: unknown): BackupsPayload {
+  const data = isObject(raw) ? raw : {};
+  const listRaw: unknown[] = Array.isArray(raw)
+    ? raw
+    : isArrayField(data, 'backups')
+      ? (data.backups as unknown[])
+      : isArrayField(data, 'items')
+        ? (data.items as unknown[])
+        : isArrayField(data, 'list')
+          ? (data.list as unknown[])
+          : [];
+  const items = listRaw
+    .map(normalizeBackupItem)
+    .filter((item): item is BackupItem => item !== null);
+  const diskRaw = pickField(data, 'disk', 'storage', 'disk_info') ??
+    (isObject(data.usage) ? data.usage : undefined);
+  const nextRunAt = asStringOrNull(pickField(data, 'next_run_at', 'nextRunAt'));
+  return {
+    items,
+    disk: diskRaw === undefined ? null : normalizeDiskInfo(diskRaw),
+    nextRunAt,
+    raw: data,
+  };
+}
+
+export function normalizeBackupEstimate(raw: unknown): BackupEstimate {
+  const data = isObject(raw) ? raw : {};
+  const source = isObject(data.estimate) ? data.estimate : data;
+  const sizeBytes = asNumber(pickField(source, 'size_bytes', 'sizeBytes', 'estimated_bytes', 'size', 'copy_bytes'));
+  const tempBytes = asNumber(pickField(source, 'temp_bytes', 'tempBytes', 'required_temp_bytes', 'temporary_bytes', 'required_bytes'))
+    ?? sizeBytes;
+  const freeAfterBytes = asNumber(pickField(source, 'free_after_bytes', 'freeAfterBytes', 'remaining_free_bytes', 'remaining_bytes'))
+    ?? (asNumber(pickField(source, 'free_bytes')) !== null && tempBytes !== null
+      ? Math.max(0, (asNumber(pickField(source, 'free_bytes')) ?? 0) - tempBytes)
+      : null);
+  const allowedRaw = pickField(source, 'allowed', 'fits', 'can_create', 'ok');
+  return {
+    sizeBytes,
+    tempBytes,
+    freeAfterBytes,
+    freeBytes: asNumber(pickField(source, 'free_bytes', 'freeBytes', 'available_bytes')),
+    totalBytes: asNumber(pickField(source, 'total_bytes', 'totalBytes')),
+    allowed: typeof allowedRaw === 'boolean' ? allowedRaw : null,
+    reason: asStringOrNull(pickField(source, 'reason', 'message', 'error', 'detail')),
+    raw: data,
+  };
+}
+
+export function normalizePlatformServices(raw: unknown): PlatformServicesPayload {
+  const data = isObject(raw) ? raw : {};
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(data.services)
+      ? data.services
+      : Array.isArray(data.items)
+        ? data.items
+        : [];
+  const lastStart = asStringOrNull(data.last_start);
+  const lastError = asStringOrNull(data.last_error);
+  const services = list
+    .map((item): PlatformService | null => {
+      try {
+        const service = normalizeService(item, lastStart, lastError);
+        return { ...service, scope: isObject(item) ? asStringOrNull(item.scope) : null };
+      } catch {
+        return null;
+      }
+    })
+    .filter((item): item is PlatformService => item !== null);
+  return { services, lastStart, lastError };
+}
+
+/* ------------------------------------------------------------------ */
 /* Публичные методы                                                    */
 /* ------------------------------------------------------------------ */
 
-async function publicNowPlaying(publicOrigin = '', signal?: AbortSignal): Promise<NowPlaying> {
-  return normalizeNowPlaying(await request<unknown>('/api/public/now-playing', { publicOrigin, signal }));
+export interface AnuCheckOutcome {
+  ok: boolean;
+  category: string | null;
+  cached: boolean;
+  retryable: boolean;
+  status: RandomnessStatus | null;
+  stationAnu: StationAnuStatus | null;
+  platformAnu: PlatformAnuStatus | null;
+  raw: unknown;
 }
 
-async function publicHistory(limit = 10, publicOrigin = '', signal?: AbortSignal): Promise<HistoryEntry[]> {
-  const raw = await request<unknown>('/api/public/history', { query: { limit }, publicOrigin, signal });
+function normalizeAnuCheckOutcome(raw: unknown): AnuCheckOutcome {
+  const data = isObject(raw) ? raw : {};
+  const statusRaw = data.status;
+  let status: RandomnessStatus | null = null;
+  let stationAnu: StationAnuStatus | null = null;
+  let platformAnu: PlatformAnuStatus | null = null;
+  if (isObject(statusRaw)) {
+    if (isObject(statusRaw.sources)) {
+      try {
+        status = normalizeRandomnessStatus(statusRaw);
+        stationAnu = normalizeStationAnu(statusRaw, data);
+      } catch {
+        status = null;
+      }
+    } else {
+      try {
+        platformAnu = normalizePlatformAnu(statusRaw);
+        stationAnu = normalizeStationAnu(statusRaw, data);
+      } catch {
+        /* необязательное вложенное состояние */
+      }
+    }
+  }
+  return {
+    ok: asBoolean(data.ok, false),
+    category: asStringOrNull(data.category ?? data.error_code),
+    cached: asBoolean(data.cached, false),
+    retryable: asBoolean(data.retryable, false),
+    status,
+    stationAnu,
+    platformAnu,
+    raw,
+  };
+}
+
+async function publicStations(publicOrigin = '', signal?: AbortSignal): Promise<StationSummary[]> {
+  const raw = await request<unknown>('/api/public/stations', { publicOrigin, anonymous: true, signal });
+  return normalizePublicStationList(raw);
+}
+
+async function publicStation(slug: string, publicOrigin = '', signal?: AbortSignal): Promise<StationSummary> {
+  const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}`, {
+    publicOrigin, anonymous: true, signal,
+  });
+  return normalizePublicStation(raw);
+}
+
+async function publicNowPlaying(
+  slug: string,
+  publicOrigin = '',
+  signal?: AbortSignal,
+): Promise<NowPlaying> {
+  const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}/now-playing`, {
+    publicOrigin, anonymous: true, signal,
+  });
+  return normalizeNowPlaying(raw);
+}
+
+async function publicHistory(
+  slug: string,
+  limit = 10,
+  publicOrigin = '',
+  signal?: AbortSignal,
+): Promise<HistoryEntry[]> {
+  const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}/history`, {
+    query: { limit }, publicOrigin, anonymous: true, signal,
+  });
   return pickArray(raw, 'items')
     .map(normalizeHistoryEntry)
     .filter((entry): entry is HistoryEntry => entry !== null);
+}
+
+function publicEventsUrl(slug: string, origin = ''): string {
+  return `${origin}/api/public/stations/${encodeURIComponent(slug)}/events`;
 }
 
 /* ------------------------------------------------------------------ */
 /* Авторизация                                                         */
 /* ------------------------------------------------------------------ */
 
-async function authMe(): Promise<MeResult> {
-  const raw = await request<unknown>('/api/auth/me');
+function parseAuthPayload(raw: unknown, loginResponse = false): MeResult {
   const data = isObject(raw) ? raw : {};
-  const token = asStringOrNull(data.csrf_token);
-  return { authenticated: asBoolean(data.authenticated), csrfToken: token };
+  const userRaw = data.user ?? data.account ?? (data.username ? data : null);
+  const user = normalizeAuthUser(userRaw);
+  const authenticated = loginResponse
+    ? Boolean(user) || asBoolean(data.authenticated, false) || asBoolean(data.ok, false)
+    : asBoolean(data.authenticated, Boolean(user));
+  const stationSource = data.stations ?? data.station_list ?? (isObject(userRaw) ? userRaw.stations : undefined);
+  return {
+    authenticated,
+    csrfToken: asStringOrNull(data.csrf_token ?? data.csrfToken),
+    user,
+    stations: normalizeStationList(stationSource ?? []),
+  };
 }
 
-async function authLogin(password: string): Promise<LoginResult> {
-  const raw = await request<unknown>('/api/auth/login', { method: 'POST', body: { password } });
-  const data = isObject(raw) ? raw : {};
-  return { ok: asBoolean(data.ok, true), csrfToken: asStringOrNull(data.csrf_token) };
+async function authMe(): Promise<MeResult> {
+  return parseAuthPayload(await request<unknown>('/api/auth/me'));
+}
+
+async function authLogin(username: string, password: string): Promise<LoginResult> {
+  const raw = await request<unknown>('/api/auth/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+  const parsed = parseAuthPayload(raw, true);
+  if (!parsed.user && !parsed.authenticated) {
+    throw new ApiError(401, 'Неверный логин или пароль', 'invalid_credentials');
+  }
+  return {
+    ok: true,
+    csrfToken: parsed.csrfToken,
+    user: parsed.user,
+    stations: parsed.stations,
+  };
 }
 
 async function authLogout(): Promise<void> {
@@ -1694,7 +2672,358 @@ async function authLogout(): Promise<void> {
 }
 
 async function authChangePassword(current: string, next: string): Promise<void> {
-  await request<unknown>('/api/auth/password', { method: 'POST', body: { current, new: next } });
+  await request<unknown>('/api/auth/change-password', {
+    method: 'POST',
+    body: { current_password: current, new_password: next, current, new: next },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Станции и их конфигурация                                           */
+/* ------------------------------------------------------------------ */
+
+async function stationsList(): Promise<StationSummary[]> {
+  return normalizeStationList(await request<unknown>('/api/admin/stations'));
+}
+
+async function stationCreate(payload: {
+  name: string;
+  slug?: string;
+  description?: string;
+  genre?: string;
+  icon?: string;
+  color?: string;
+}): Promise<StationSummary> {
+  const body: Record<string, unknown> = {
+    name: payload.name,
+    description: payload.description ?? '',
+    genre: payload.genre ?? '',
+    icon: payload.icon,
+    color: payload.color,
+  };
+  if (payload.slug) body.slug = payload.slug;
+  const raw = await request<unknown>('/api/admin/stations', { method: 'POST', body });
+  const station = normalizeStationSummary(raw);
+  if (station) return station;
+  if (isObject(raw) && isObject(raw.station)) {
+    const nested = normalizeStationSummary(raw.station);
+    if (nested) return nested;
+  }
+  throw contractError('созданная станция');
+}
+
+async function stationDeletePreview(slug: string): Promise<StationDeletePreview> {
+  const raw = await request<unknown>(stationAdminPath('/delete-preview', slug));
+  return normalizeStationDeletePreview(raw, '', slug);
+}
+
+async function stationDelete(slug: string, confirmName: string): Promise<void> {
+  await request<unknown>(stationAdminPath('', slug), {
+    method: 'DELETE',
+    body: { confirm_name: confirmName },
+  });
+}
+
+async function stationTracksCount(slug: string): Promise<number> {
+  const raw = await request<unknown>(stationAdminPath('/tracks', slug), {
+    query: { limit: 1 },
+  });
+  const data = requireObject(raw, 'список треков станции');
+  return requireNumber(data.total, 'total треков станции');
+}
+
+async function stationConfigGet(slug: string): Promise<StationConfig> {
+  const raw = await request<unknown>(stationAdminPath('/config', slug));
+  return normalizeStationConfig(raw, slug);
+}
+
+async function stationConfigUpdate(slug: string, patch: StationConfigPatch): Promise<StationConfig> {
+  const body: Record<string, unknown> = { ...patch };
+  if (patch.anu_mode === 'inherit') delete body.anu_key;
+  const raw = await request<unknown>(stationAdminPath('/config', slug), {
+    method: 'PUT',
+    body,
+  });
+  if (
+    isObject(raw) &&
+    (raw.slug !== undefined || raw.name !== undefined || raw.station !== undefined ||
+      raw.config !== undefined || raw.effective !== undefined || raw.revision !== undefined)
+  ) {
+    return normalizeStationConfig(raw, slug);
+  }
+  return stationConfigGet(slug);
+}
+
+async function stationLogoRandomDraft(): Promise<LogoChoice> {
+  const raw = await request<unknown>('/api/admin/logo/random', { method: 'POST', body: {} });
+  return normalizeLogoChoice(raw);
+}
+
+async function stationLogoRandom(slug: string): Promise<LogoChoice> {
+  const raw = await request<unknown>(stationAdminPath('/logo/random', slug), {
+    method: 'POST',
+    body: {},
+  });
+  return normalizeLogoChoice(raw);
+}
+
+async function stationAnuCheck(slug: string, apiKey: string): Promise<AnuCheckOutcome> {
+  const raw = await request<unknown>(stationAdminPath('/anu/check', slug), {
+    method: 'POST',
+    body: { api_key: apiKey },
+  });
+  return normalizeAnuCheckOutcome(raw);
+}
+
+/* ------------------------------------------------------------------ */
+/* Платформа (владелец)                                                */
+/* ------------------------------------------------------------------ */
+
+async function platformDefaultsGet(): Promise<PlatformDefaults> {
+  return normalizePlatformDefaults(await request<unknown>('/api/platform/defaults'));
+}
+
+async function platformDefaultsUpdate(payload: {
+  bitrate: number;
+  timezone: string;
+  transition: string;
+  revision?: number | null;
+}): Promise<PlatformDefaults> {
+  const body: Record<string, unknown> = {
+    bitrate: payload.bitrate,
+    timezone: payload.timezone,
+    transition: payload.transition,
+    schedule_timezone: payload.timezone,
+    default_transition: payload.transition,
+  };
+  if (payload.revision !== null && payload.revision !== undefined) body.revision = payload.revision;
+  const raw = await request<unknown>('/api/platform/defaults', { method: 'PUT', body });
+  if (isObject(raw) && (raw.bitrate !== undefined || raw.defaults !== undefined || raw.schedule_timezone !== undefined)) {
+    return normalizePlatformDefaults(raw);
+  }
+  return platformDefaultsGet();
+}
+
+async function platformAnuGet(): Promise<PlatformAnuStatus> {
+  return normalizePlatformAnu(await request<unknown>('/api/platform/anu'));
+}
+
+async function platformAnuUpdate(apiKey: string): Promise<PlatformAnuStatus> {
+  const raw = await request<unknown>('/api/platform/anu', {
+    method: 'PUT',
+    body: { api_key: apiKey },
+  });
+  return normalizePlatformAnu(raw);
+}
+
+async function platformAnuDelete(): Promise<PlatformAnuStatus> {
+  return normalizePlatformAnu(await request<unknown>('/api/platform/anu', { method: 'DELETE' }));
+}
+
+async function platformAnuCheck(apiKey: string): Promise<AnuCheckOutcome> {
+  return normalizeAnuCheckOutcome(
+    await request<unknown>('/api/platform/anu/check', {
+      method: 'POST',
+      body: { api_key: apiKey },
+    }),
+  );
+}
+
+async function platformDomainsGet(check: boolean, signal: AbortSignal): Promise<AdminOriginsStatus> {
+  const raw = await request<unknown>(check ? '/api/platform/domains/check' : '/api/platform/domains', {
+    method: check ? 'POST' : 'GET',
+    signal,
+  });
+  return normalizeAdminOriginsStatus(raw);
+}
+
+async function platformResourcesGet(): Promise<PlatformResources> {
+  return normalizePlatformResources(await request<unknown>('/api/platform/resources'));
+}
+
+async function platformServicesGet(): Promise<PlatformServicesPayload> {
+  return normalizePlatformServices(await request<unknown>('/api/platform/services'));
+}
+
+async function platformBackupsPolicyGet(): Promise<BackupPolicy> {
+  return normalizeBackupPolicy(await request<unknown>('/api/platform/backups/policy'));
+}
+
+async function platformBackupsPolicyUpdate(policy: BackupPolicy): Promise<BackupPolicy> {
+  const body: Record<string, unknown> = {
+    ...policy.raw,
+    auto_backups: policy.autoBackups,
+    station_ids: policy.stationIds,
+    type: policy.type,
+    schedule: policy.schedule,
+    retention: policy.retention,
+  };
+  const raw = await request<unknown>('/api/platform/backups/policy', { method: 'PUT', body });
+  if (isObject(raw) && (raw.auto_backups !== undefined || raw.policy !== undefined || raw.enabled !== undefined)) {
+    return normalizeBackupPolicy(raw);
+  }
+  return platformBackupsPolicyGet();
+}
+
+async function platformBackupsList(): Promise<BackupsPayload> {
+  return normalizeBackupsPayload(await request<unknown>('/api/platform/backups'));
+}
+
+async function platformBackupCreate(payload: {
+  stationId: string;
+  type: BackupKind;
+}): Promise<BackupItem> {
+  const raw = await request<unknown>('/api/platform/backups', {
+    method: 'POST',
+    body: { station_id: payload.stationId, type: payload.type },
+  });
+  const item = normalizeBackupItem(raw);
+  if (item) return item;
+  if (isObject(raw) && isObject(raw.backup)) {
+    const nested = normalizeBackupItem(raw.backup);
+    if (nested) return nested;
+  }
+  throw contractError('созданная резервная копия');
+}
+
+function platformBackupDownloadUrl(id: string): string {
+  return `/api/platform/backups/${encodeURIComponent(id)}/download`;
+}
+
+async function platformBackupDelete(id: string): Promise<void> {
+  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+async function platformBackupRestore(id: string): Promise<void> {
+  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    body: { confirm: true },
+  });
+}
+
+async function platformBackupCancel(id: string): Promise<void> {
+  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+}
+
+async function platformBackupEstimate(payload: {
+  stationId: string;
+  type: BackupKind;
+}): Promise<BackupEstimate> {
+  const raw = await request<unknown>('/api/platform/backups/estimate', {
+    query: { station_id: payload.stationId, type: payload.type },
+  });
+  return normalizeBackupEstimate(raw);
+}
+
+async function platformAdminsList(): Promise<AdminAccount[]> {
+  return normalizeAdminAccounts(await request<unknown>('/api/platform/admins'));
+}
+
+async function platformAccountUpdate(
+  accountId: string,
+  payload: { stationIds: string[]; canCreate: boolean; revision?: number | null },
+): Promise<AdminAccount> {
+  const body: Record<string, unknown> = {
+    station_ids: payload.stationIds,
+    can_create: payload.canCreate,
+  };
+  if (payload.revision !== null && payload.revision !== undefined) body.revision = payload.revision;
+  const raw = await request<unknown>(`/api/platform/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'PATCH',
+    body,
+  });
+  const account = normalizeAdminAccount(raw);
+  if (account) return account;
+  if (isObject(raw) && isObject(raw.account)) {
+    const nested = normalizeAdminAccount(raw.account);
+    if (nested) return nested;
+  }
+  throw contractError('учётная запись');
+}
+
+async function platformAccountDelete(accountId: string, revision?: number | null): Promise<void> {
+  await request<unknown>(`/api/platform/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+    body: revision !== null && revision !== undefined ? { revision } : {},
+  });
+}
+
+async function platformAccountResetPassword(accountId: string): Promise<ShareLinks> {
+  const raw = await request<unknown>(
+    `/api/platform/accounts/${encodeURIComponent(accountId)}/reset-password`,
+    { method: 'POST', body: {} },
+  );
+  return normalizeShareLinks(raw);
+}
+
+async function platformInvitationsList(): Promise<InvitationState[]> {
+  return normalizeInvitationList(await request<unknown>('/api/platform/invitations'));
+}
+
+async function platformInvitationCreate(payload: {
+  stationIds: string[];
+  canCreate: boolean;
+  ttlHours: number;
+}): Promise<InvitationCreated> {
+  const raw = await request<unknown>('/api/platform/invitations', {
+    method: 'POST',
+    body: {
+      station_ids: payload.stationIds,
+      can_create: payload.canCreate,
+      ttl_hours: payload.ttlHours,
+    },
+  });
+  return normalizeInvitationCreated(raw);
+}
+
+async function platformInvitationDelete(id: string): Promise<void> {
+  await request<unknown>(`/api/platform/invitations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+async function invitationDetails(token: string): Promise<InviteDetails> {
+  return normalizeInviteDetails(await request<unknown>(`/api/invitations/${encodeURIComponent(token)}`));
+}
+
+async function invitationAccept(
+  token: string,
+  username: string,
+  password: string,
+): Promise<void> {
+  await request<unknown>(`/api/invitations/${encodeURIComponent(token)}/accept`, {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+async function passwordResetDetails(token: string): Promise<{
+  valid: boolean;
+  username: string | null;
+  expiresAt: string | null;
+  raw: unknown;
+}> {
+  const raw = await request<unknown>(`/api/password-reset/${encodeURIComponent(token)}`);
+  const data = isObject(raw) ? raw : {};
+  const expiresAt = asStringOrNull(data.expires_at ?? data.expiresAt);
+  const validRaw = data.valid ?? data.active;
+  let valid = typeof validRaw === 'boolean'
+    ? validRaw
+    : expiresAt && Number.isFinite(Date.parse(expiresAt))
+      ? Date.parse(expiresAt) > Date.now()
+      : true;
+  if (data.used || data.revoked || data.accepted_at) valid = false;
+  return {
+    valid,
+    username: asStringOrNull(data.username ?? data.login),
+    expiresAt,
+    raw: data,
+  };
+}
+
+async function passwordResetSubmit(token: string, password: string): Promise<void> {
+  await request<unknown>(`/api/password-reset/${encodeURIComponent(token)}`, {
+    method: 'POST',
+    body: { password, new_password: password },
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1702,7 +3031,7 @@ async function authChangePassword(current: string, next: string): Promise<void> 
 /* ------------------------------------------------------------------ */
 
 async function tracksList(query: TrackQuery = {}): Promise<TrackPage> {
-  const raw = await request<unknown>('/api/admin/tracks', {
+  const raw = await request<unknown>(stationAdminPath('/tracks'), {
     query: {
       q: query.q,
       sort: query.sort,
@@ -1729,7 +3058,7 @@ async function tracksList(query: TrackQuery = {}): Promise<TrackPage> {
 }
 
 async function tracksIds(query: { q?: string; excludePlaylistId?: string } = {}): Promise<TrackIdPage> {
-  const raw = await request<unknown>('/api/admin/tracks/ids', {
+  const raw = await request<unknown>(stationAdminPath('/tracks/ids'), {
     query: { q: query.q, exclude_playlist_id: query.excludePlaylistId },
   });
   return normalizeTrackIds(raw);
@@ -1757,7 +3086,7 @@ async function trackUpdate(id: string, payload: TrackEditorInput): Promise<Track
   form.append('album', payload.album ?? '');
   form.append('cover_action', payload.coverAction);
   if (payload.cover) form.append('cover', payload.cover, payload.cover.name);
-  const raw = await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}`, {
+  const raw = await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}`), {
     method: 'PUT',
     body: form,
   });
@@ -1767,7 +3096,7 @@ async function trackUpdate(id: string, payload: TrackEditorInput): Promise<Track
 async function trackUploadCover(id: string, file: File): Promise<Track> {
   const form = new FormData();
   form.append('file', file, file.name);
-  const raw = await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}/cover`, {
+  const raw = await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/cover`), {
     method: 'POST',
     body: form,
   });
@@ -1775,14 +3104,14 @@ async function trackUploadCover(id: string, file: File): Promise<Track> {
 }
 
 async function trackResetCover(id: string): Promise<Track> {
-  const raw = await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}/cover`, {
+  const raw = await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/cover`), {
     method: 'DELETE',
   });
   return normalizeTrackResponse(raw, 'исходная обложка трека');
 }
 
 export function trackDownloadUrl(id: string, mode: 'tags' | 'original'): string {
-  return `/api/admin/tracks/${encodeURIComponent(id)}/download?mode=${mode}`;
+  return stationAdminPath(`/tracks/${encodeURIComponent(id)}/download?mode=${mode}`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1790,7 +3119,7 @@ export function trackDownloadUrl(id: string, mode: 'tags' | 'original'): string 
 /* ------------------------------------------------------------------ */
 
 async function uploadBatchGet(batchId: string): Promise<UploadBatch> {
-  const raw = await request<unknown>(`/api/admin/uploads/${encodeURIComponent(batchId)}`);
+  const raw = await request<unknown>(stationAdminPath(`/uploads/${encodeURIComponent(batchId)}`));
   return normalizeUploadBatch(raw);
 }
 
@@ -1854,7 +3183,7 @@ async function uploadDecide(
   action: DecisionAction,
   trackId?: string | null,
 ): Promise<ReplaceDecisionResult | null> {
-  const raw = await request<unknown>(`/api/admin/uploads/${encodeURIComponent(pendingId)}/decide`, {
+  const raw = await request<unknown>(stationAdminPath(`/uploads/${encodeURIComponent(pendingId)}/decide`), {
     method: 'POST',
     body: trackId ? { action, track_id: trackId } : { action },
   });
@@ -1868,7 +3197,7 @@ async function uploadDecideBatch(
   query = '',
 ): Promise<ReplaceBatchResult | null> {
   const raw = await request<unknown>(
-    `/api/admin/uploads/batch/${encodeURIComponent(batchId)}/decide`,
+    stationAdminPath(`/uploads/batch/${encodeURIComponent(batchId)}/decide`),
     {
       method: 'POST',
       body: { action, scope, query },
@@ -1878,7 +3207,7 @@ async function uploadDecideBatch(
 }
 
 async function uploadCancelBatch(batchId: string): Promise<void> {
-  await request<unknown>(`/api/admin/uploads/batch/${encodeURIComponent(batchId)}/cancel`, {
+  await request<unknown>(stationAdminPath(`/uploads/batch/${encodeURIComponent(batchId)}/cancel`), {
     method: 'POST',
   });
 }
@@ -1888,27 +3217,27 @@ async function uploadCancelBatch(batchId: string): Promise<void> {
 /* ------------------------------------------------------------------ */
 
 async function exportsCreate(payload: ExportRequest): Promise<ExportCreateResult> {
-  const raw = await request<unknown>('/api/admin/exports', { method: 'POST', body: payload });
+  const raw = await request<unknown>(stationAdminPath('/exports'), { method: 'POST', body: payload });
   return normalizeExportCreateResult(raw);
 }
 
 async function exportGet(jobId: string): Promise<ExportJob> {
-  const raw = await request<unknown>(`/api/admin/exports/${encodeURIComponent(jobId)}`);
+  const raw = await request<unknown>(stationAdminPath(`/exports/${encodeURIComponent(jobId)}`));
   return normalizeExportJob(raw);
 }
 
 async function exportCancel(jobId: string): Promise<void> {
-  await request<unknown>(`/api/admin/exports/${encodeURIComponent(jobId)}/cancel`, {
+  await request<unknown>(stationAdminPath(`/exports/${encodeURIComponent(jobId)}/cancel`), {
     method: 'POST',
   });
 }
 
 export function exportArchiveUrl(jobId: string): string {
-  return `/api/admin/exports/${encodeURIComponent(jobId)}/archive`;
+  return stationAdminPath(`/exports/${encodeURIComponent(jobId)}/archive`);
 }
 
 async function trackDelete(id: string, mode: DeleteMode = 'after'): Promise<DeleteTrackResult> {
-  const raw = await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}`, {
+  const raw = await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     body: { mode },
   });
@@ -1928,7 +3257,7 @@ function stringList(value: unknown, what: string): string[] {
 }
 
 async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Promise<BulkDeleteResult> {
-  const raw = await request<unknown>('/api/admin/tracks/bulk-delete', {
+  const raw = await request<unknown>(stationAdminPath('/tracks/bulk-delete'), {
     method: 'POST',
     body: { ids, mode },
   });
@@ -1946,15 +3275,15 @@ async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Prom
 }
 
 async function trackPlayNow(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}/play-now`, { method: 'POST' });
+  await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/play-now`), { method: 'POST' });
 }
 
 async function trackPlayNext(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}/play-next`, { method: 'POST' });
+  await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/play-next`), { method: 'POST' });
 }
 
 async function trackEnqueue(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/tracks/${encodeURIComponent(id)}/queue`, { method: 'POST' });
+  await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/queue`), { method: 'POST' });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1962,7 +3291,7 @@ async function trackEnqueue(id: string): Promise<void> {
 /* ------------------------------------------------------------------ */
 
 async function playlistsList(): Promise<Playlist[]> {
-  const raw = await request<unknown>('/api/admin/playlists');
+  const raw = await request<unknown>(stationAdminPath('/playlists'));
   const data = requireObject(raw, 'список плейлистов');
   const items = requireArray(data.items, 'items плейлистов').map(normalizePlaylist);
   return items.sort((a, b) => {
@@ -1972,19 +3301,19 @@ async function playlistsList(): Promise<Playlist[]> {
 }
 
 async function playlistGet(id: string): Promise<PlaylistDetail> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}`);
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}`));
   return normalizePlaylistDetail(raw);
 }
 
 async function playlistCreate(payload: { name: string; description?: string }): Promise<Playlist> {
-  const raw = await request<unknown>('/api/admin/playlists', { method: 'POST', body: payload });
+  const raw = await request<unknown>(stationAdminPath('/playlists'), { method: 'POST', body: payload });
   const data = requireObject(raw, 'создание плейлиста');
   const playlist = normalizePlaylist(data.playlist ?? data);
   return playlist;
 }
 
 async function playlistUpdate(id: string, patch: Record<string, unknown>): Promise<PlaylistUpdateResult> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}`), {
     method: 'PATCH',
     body: patch,
   });
@@ -1999,11 +3328,11 @@ async function playlistUpdate(id: string, patch: Record<string, unknown>): Promi
 }
 
 async function playlistDelete(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}`), { method: 'DELETE' });
 }
 
 async function playlistAddTracks(id: string, trackIds: string[]): Promise<AddTracksResult> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/tracks`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/tracks`), {
     method: 'POST',
     body: { track_ids: trackIds },
   });
@@ -2012,14 +3341,14 @@ async function playlistAddTracks(id: string, trackIds: string[]): Promise<AddTra
 
 async function playlistRemoveTrack(id: string, trackId: string): Promise<RemoveTrackResult> {
   const raw = await request<unknown>(
-    `/api/admin/playlists/${encodeURIComponent(id)}/tracks/${encodeURIComponent(trackId)}`,
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/tracks/${encodeURIComponent(trackId)}`),
     { method: 'DELETE' },
   );
   return normalizeRemoveTrackResult(raw);
 }
 
 async function playlistReorder(id: string, trackIds: string[]): Promise<void> {
-  await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/order`, {
+  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/order`), {
     method: 'PUT',
     body: { track_ids: trackIds },
   });
@@ -2096,7 +3425,7 @@ async function playlistPlay(
   mode: 'now' | 'next' = 'now',
   restart = false,
 ): Promise<PlaylistPlayOutcome> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/play`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/play`), {
     method: 'POST',
     body: { mode, restart },
   });
@@ -2121,7 +3450,7 @@ async function playlistPlay(
 }
 
 async function playlistRestart(id: string): Promise<PlaylistPlayResult> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/restart`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/restart`), {
     method: 'POST',
   });
   const data = requireObject(raw, 'результат перезапуска плейлиста');
@@ -2141,7 +3470,7 @@ async function playlistRestart(id: string): Promise<PlaylistPlayResult> {
 async function playlistUploadCover(id: string, file: File): Promise<Playlist> {
   const form = new FormData();
   form.append('file', file, file.name);
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/cover`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/cover`), {
     method: 'POST',
     body: form,
   });
@@ -2150,7 +3479,7 @@ async function playlistUploadCover(id: string, file: File): Promise<Playlist> {
 }
 
 async function playlistResetCover(id: string): Promise<Playlist> {
-  const raw = await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/cover`, {
+  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/cover`), {
     method: 'DELETE',
   });
   const data = requireObject(raw, 'сброс обложки плейлиста');
@@ -2158,11 +3487,11 @@ async function playlistResetCover(id: string): Promise<Playlist> {
 }
 
 async function playlistToRotation(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/playlists/${encodeURIComponent(id)}/rotation`, { method: 'POST' });
+  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/rotation`), { method: 'POST' });
 }
 
 async function rotationGet(): Promise<Rotation> {
-  const raw = await request<unknown>('/api/admin/rotation');
+  const raw = await request<unknown>(stationAdminPath('/rotation'));
   const data = isObject(raw) ? raw : {};
   const modeRaw = asString(data.mode);
   const mode: RotationMode =
@@ -2175,7 +3504,7 @@ async function rotationGet(): Promise<Rotation> {
 }
 
 async function rotationSave(payload: { mode: RotationMode; items: Array<Record<string, unknown>> }): Promise<void> {
-  await request<unknown>('/api/admin/rotation', { method: 'PUT', body: payload });
+  await request<unknown>(stationAdminPath('/rotation'), { method: 'PUT', body: payload });
 }
 
 interface RotationPreview {
@@ -2185,7 +3514,7 @@ interface RotationPreview {
 }
 
 async function rotationPreview(): Promise<RotationPreview> {
-  const raw = await request<unknown>('/api/admin/rotation/next-preview');
+  const raw = await request<unknown>(stationAdminPath('/rotation/next-preview'));
   const data = isObject(raw) ? raw : {};
   const playlist = isObject(data.playlist) ? data.playlist : data;
   return {
@@ -2200,7 +3529,7 @@ async function rotationPreview(): Promise<RotationPreview> {
 /* ------------------------------------------------------------------ */
 
 async function scheduleGet(): Promise<ScheduleData> {
-  const raw = await request<unknown>('/api/admin/schedule');
+  const raw = await request<unknown>(stationAdminPath('/schedule'));
   const data = isObject(raw) ? raw : {};
   const rules = pickArray(raw, 'rules')
     .map(normalizeScheduleRule)
@@ -2213,19 +3542,19 @@ async function scheduleGet(): Promise<ScheduleData> {
 }
 
 async function scheduleCreate(payload: ScheduleRuleInput): Promise<void> {
-  await request<unknown>('/api/admin/schedule', { method: 'POST', body: payload });
+  await request<unknown>(stationAdminPath('/schedule'), { method: 'POST', body: payload });
 }
 
 async function scheduleUpdate(id: string, payload: Partial<ScheduleRuleInput>): Promise<void> {
-  await request<unknown>(`/api/admin/schedule/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload });
+  await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'PATCH', body: payload });
 }
 
 async function scheduleDelete(id: string): Promise<void> {
-  await request<unknown>(`/api/admin/schedule/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'DELETE' });
 }
 
 async function scheduleConflicts(): Promise<ConflictInfo[]> {
-  const raw = await request<unknown>('/api/admin/schedule/conflicts');
+  const raw = await request<unknown>(stationAdminPath('/schedule/conflicts'));
   const list = pickArray(raw, 'conflicts');
   return list
     .map((entry): ConflictInfo | null => {
@@ -2247,12 +3576,12 @@ async function scheduleConflicts(): Promise<ConflictInfo[]> {
 /* ------------------------------------------------------------------ */
 
 async function queueGet(): Promise<QueueSnapshot> {
-  return normalizeQueueSnapshot(await request<unknown>('/api/admin/queue'));
+  return normalizeQueueSnapshot(await request<unknown>(stationAdminPath('/queue')));
 }
 
 async function queueMove(id: string, moveTo: number): Promise<QueueSnapshot> {
   return normalizeQueueSnapshot(
-    await request<unknown>(`/api/admin/queue/${encodeURIComponent(id)}`, {
+    await request<unknown>(stationAdminPath(`/queue/${encodeURIComponent(id)}`), {
       method: 'PATCH',
       body: { move_to: moveTo },
     }),
@@ -2261,13 +3590,13 @@ async function queueMove(id: string, moveTo: number): Promise<QueueSnapshot> {
 
 async function queueRemove(id: string): Promise<QueueSnapshot> {
   return normalizeQueueSnapshot(
-    await request<unknown>(`/api/admin/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    await request<unknown>(stationAdminPath(`/queue/${encodeURIComponent(id)}`), { method: 'DELETE' }),
   );
 }
 
 async function queueMoveNext(id: string): Promise<QueueSnapshot> {
   return normalizeQueueSnapshot(
-    await request<unknown>(`/api/admin/queue/${encodeURIComponent(id)}/move-next`, {
+    await request<unknown>(stationAdminPath(`/queue/${encodeURIComponent(id)}/move-next`), {
       method: 'POST',
     }),
   );
@@ -2275,20 +3604,20 @@ async function queueMoveNext(id: string): Promise<QueueSnapshot> {
 
 async function queueShuffle(): Promise<QueueSnapshot> {
   return normalizeQueueSnapshot(
-    await request<unknown>('/api/admin/queue/shuffle', { method: 'POST' }),
+    await request<unknown>(stationAdminPath('/queue/shuffle'), { method: 'POST' }),
   );
 }
 
 async function queueClearManual(): Promise<QueueSnapshot> {
   return normalizeQueueSnapshot(
-    await request<unknown>('/api/admin/queue/clear-manual', { method: 'POST' }),
+    await request<unknown>(stationAdminPath('/queue/clear-manual'), { method: 'POST' }),
   );
 }
 
 /** Read-only pass remainder page; never triggers shuffle or a new pass. */
 async function queueRemainder(offset = 0, limit = 50): Promise<PassRemainder> {
   return normalizePassRemainder(
-    await request<unknown>('/api/admin/queue/remainder', { query: { offset, limit } }),
+    await request<unknown>(stationAdminPath('/queue/remainder'), { query: { offset, limit } }),
   );
 }
 
@@ -2297,22 +3626,22 @@ async function queueRemainder(offset = 0, limit = 50): Promise<PassRemainder> {
 /* ------------------------------------------------------------------ */
 
 async function stationAction(action: 'start' | 'stop' | 'restart' | 'skip'): Promise<void> {
-  await request<unknown>(`/api/admin/station/${action}`, { method: 'POST' });
+  await request<unknown>(stationAdminPath(`/station/${action}`), { method: 'POST' });
 }
 
 async function stationStateGet(): Promise<StationState> {
-  return normalizeStationState(await request<unknown>('/api/admin/station/state'));
+  return normalizeStationState(await request<unknown>(stationAdminPath('/station/state')));
 }
 
 async function stationStatusGet(): Promise<StationRuntimeStatus> {
-  return normalizeStationRuntimeStatus(await request<unknown>('/api/admin/station/status'));
+  return normalizeStationRuntimeStatus(await request<unknown>(stationAdminPath('/station/status')));
 }
 
 async function stationModeSet(
   mode: PlaybackMode,
   playlistId?: string | null,
 ): Promise<StationModeResult> {
-  const raw = await request<unknown>('/api/admin/station/mode', {
+  const raw = await request<unknown>(stationAdminPath('/station/mode'), {
     method: 'PUT',
     body: { mode, playlist_id: playlistId ?? undefined },
   });
@@ -2328,7 +3657,7 @@ async function setOverride(payload: {
   playlistId: string;
   scope?: 'until_schedule_change' | 'indefinite';
 }): Promise<void> {
-  await request<unknown>('/api/admin/station/override', {
+  await request<unknown>(stationAdminPath('/station/override'), {
     method: 'POST',
     body: {
       kind: 'playlist',
@@ -2339,7 +3668,7 @@ async function setOverride(payload: {
 }
 
 async function clearOverride(): Promise<void> {
-  await request<unknown>('/api/admin/station/override', { method: 'DELETE' });
+  await request<unknown>(stationAdminPath('/station/override'), { method: 'DELETE' });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2347,26 +3676,26 @@ async function clearOverride(): Promise<void> {
 /* ------------------------------------------------------------------ */
 
 async function settingsGet(): Promise<Settings> {
-  return normalizeSettings(await request<unknown>('/api/admin/settings'));
+  return normalizeSettings(await request<unknown>(stationAdminPath('/settings')));
 }
 
 async function settingsSave(patch: Record<string, unknown>): Promise<Settings> {
-  const raw = await request<unknown>('/api/admin/settings', { method: 'PUT', body: patch });
+  const raw = await request<unknown>(stationAdminPath('/settings'), { method: 'PUT', body: patch });
   return normalizeSettings(raw);
 }
 
 async function storageGet(): Promise<StorageInfo> {
-  return normalizeStorage(await request<unknown>('/api/admin/storage'));
+  return normalizeStorage(await request<unknown>(stationAdminPath('/storage')));
 }
 
 async function randomnessGet(): Promise<RandomnessStatus> {
-  return normalizeRandomnessStatus(await request<unknown>('/api/admin/settings/qrng'));
+  return normalizeRandomnessStatus(await request<unknown>(stationAdminPath('/settings/qrng')));
 }
 
 /** Проверка черновика (непустой ключ) или сохранённого ключа (пустая строка). */
 async function randomnessCheck(apiKey: string): Promise<AnuCheckResult> {
   return normalizeAnuCheckResult(
-    await request<unknown>('/api/admin/settings/anu/check', {
+    await request<unknown>(stationAdminPath('/settings/anu/check'), {
       method: 'POST',
       body: { api_key: apiKey },
     }),
@@ -2380,7 +3709,7 @@ function randomnessEnvelope(raw: unknown): RandomnessStatus {
 
 async function randomnessSave(apiKey: string): Promise<RandomnessStatus> {
   return randomnessEnvelope(
-    await request<unknown>('/api/admin/settings/anu', {
+    await request<unknown>(stationAdminPath('/settings/anu'), {
       method: 'PUT',
       body: { api_key: apiKey },
     }),
@@ -2389,16 +3718,16 @@ async function randomnessSave(apiKey: string): Promise<RandomnessStatus> {
 
 async function randomnessDelete(): Promise<RandomnessStatus> {
   return randomnessEnvelope(
-    await request<unknown>('/api/admin/settings/anu', { method: 'DELETE' }),
+    await request<unknown>(stationAdminPath('/settings/anu'), { method: 'DELETE' }),
   );
 }
 
 async function servicesGet(): Promise<ServiceInfo[]> {
-  return normalizeServices(await request<unknown>('/api/admin/services'));
+  return normalizeServices(await request<unknown>(stationAdminPath('/services')));
 }
 
 async function linksGet(signal: AbortSignal): Promise<AdminLinks> {
-  const data = requireObject(await request<unknown>('/api/admin/links', { signal }), 'ссылки на трансляцию');
+  const data = requireObject(await request<unknown>(stationAdminPath('/links'), { signal }), 'ссылки на трансляцию');
   const rawGroups = requireArray(data.origins ?? [], 'ссылки по адресам');
   const groupsData = rawGroups.map((value) => requireObject(value, 'адрес ссылок'));
   const origins = normalizeOrigins(groupsData.map((group) => ({
@@ -2407,13 +3736,14 @@ async function linksGet(signal: AbortSignal): Promise<AdminLinks> {
     checked_at: null,
   })));
   const groupsByOrigin = new Map(groupsData.map((group) => [asString(group.origin), group]));
+  const publicPaths = canonicalPublicPaths(getActiveStationSlug());
   const linkGroups: RadioLinkGroup[] = origins.map((origin) => {
     const source = groupsByOrigin.get(origin.origin);
     if (!source) throw contractError('группа адреса');
     const urls = requireObject(source.urls, 'URL адреса ссылок');
     const links = Object.entries({ stream: 'mp3', m3u: 'm3u', pls: 'pls', player: 'player', metadata: 'metadata' })
       .map(([sourceKey, key]) => {
-        const path = PUBLIC_PATHS[key];
+        const path = publicPaths[key];
         const value = urls[sourceKey];
         if (!path || typeof value !== 'string' || value !== `${origin.origin}${path}`) {
           throw contractError(`URL ${sourceKey} адреса ссылок`);
@@ -2432,13 +3762,11 @@ async function linksGet(signal: AbortSignal): Promise<AdminLinks> {
 }
 
 async function originsGet(check: boolean, signal: AbortSignal): Promise<AdminOriginsStatus> {
-  const raw = await request<unknown>(check ? '/api/admin/settings/origins/check' : '/api/admin/settings/origins',
-    { method: check ? 'POST' : 'GET', signal });
-  return normalizeAdminOriginsStatus(raw);
+  return platformDomainsGet(check, signal);
 }
 
 async function adminHistory(limit = 20): Promise<HistoryEntry[]> {
-  const raw = await request<unknown>('/api/admin/history', { query: { limit } });
+  const raw = await request<unknown>(stationAdminPath('/history'), { query: { limit } });
   const data = requireObject(raw, 'история эфира');
   const items = requireArray(data.items, 'items истории');
   return items.map((entry) => {
@@ -2460,8 +3788,66 @@ export const api = {
     changePassword: authChangePassword,
   },
   public: {
+    stations: publicStations,
+    station: publicStation,
     nowPlaying: publicNowPlaying,
     history: publicHistory,
+    eventsUrl: publicEventsUrl,
+  },
+  stations: {
+    list: stationsList,
+    create: stationCreate,
+    deletePreview: stationDeletePreview,
+    remove: stationDelete,
+    config: stationConfigGet,
+    trackCount: stationTracksCount,
+    updateConfig: stationConfigUpdate,
+    logoRandomDraft: stationLogoRandomDraft,
+    logoRandom: stationLogoRandom,
+    anuCheck: stationAnuCheck,
+  },
+  platform: {
+    defaults: {
+      get: platformDefaultsGet,
+      update: platformDefaultsUpdate,
+    },
+    anu: {
+      get: platformAnuGet,
+      save: platformAnuUpdate,
+      remove: platformAnuDelete,
+      check: platformAnuCheck,
+    },
+    domains: platformDomainsGet,
+    resources: platformResourcesGet,
+    services: platformServicesGet,
+    backups: {
+      policy: platformBackupsPolicyGet,
+      savePolicy: platformBackupsPolicyUpdate,
+      list: platformBackupsList,
+      create: platformBackupCreate,
+      downloadUrl: platformBackupDownloadUrl,
+      remove: platformBackupDelete,
+      restore: platformBackupRestore,
+      cancel: platformBackupCancel,
+      estimate: platformBackupEstimate,
+    },
+    admins: platformAdminsList,
+    accountUpdate: platformAccountUpdate,
+    accountDelete: platformAccountDelete,
+    accountResetPassword: platformAccountResetPassword,
+    invitations: {
+      list: platformInvitationsList,
+      create: platformInvitationCreate,
+      remove: platformInvitationDelete,
+    },
+  },
+  invitations: {
+    get: invitationDetails,
+    accept: invitationAccept,
+  },
+  passwordReset: {
+    get: passwordResetDetails,
+    submit: passwordResetSubmit,
   },
   admin: {
     tracks: {

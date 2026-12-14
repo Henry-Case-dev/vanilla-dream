@@ -1,7 +1,22 @@
-import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { Headphones, Pause, Play, RotateCw, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { TouchEvent as ReactTouchEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Headphones,
+  Pause,
+  Play,
+  Radio,
+  RotateCw,
+  Search,
+  Square,
+  X,
+} from 'lucide-react';
 import { Logo } from '../components/Logo';
+import { StationLogo } from '../components/StationLogo';
 import { Cover } from '../components/Cover';
 import { StatusPill } from '../components/StatusPill';
 import { LinkList } from '../components/LinkList';
@@ -11,42 +26,243 @@ import { VolumeControl } from '../components/VolumeControl';
 import { useAudio } from '../lib/audio';
 import { useLive, feedCandidates, loadPublicHistory } from '../lib/live';
 import { useResource } from '../lib/hooks';
-import { linksByOrigin, publicLinksFromStation } from '../lib/api';
+import { api, linksByOrigin, publicLinksFromStation } from '../lib/api';
 import { formatDuration, formatTime, formatUntil, effectiveSourceName, pluralRu } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
+import type { HistoryEntry, StationSummary } from '../lib/types';
+
+interface HistoryView {
+  slug: string;
+  items: HistoryEntry[];
+}
+
+function statusForStation(station: StationSummary, currentSlug: string | null, currentNowStatus: string | null | undefined) {
+  if (currentSlug === station.slug && currentNowStatus) {
+    return describeStationStatus(currentNowStatus as never, null, 'public');
+  }
+  return describeStationStatus(station.status ?? 'unknown', null, 'public');
+}
+
+function StationSwitcher({
+  visible,
+  currentSlug,
+  currentName,
+  currentIcon,
+  currentColor,
+  currentDescription,
+  isHiddenDirect,
+  nowStatus,
+  onSelect,
+}: {
+  visible: StationSummary[];
+  currentSlug: string;
+  currentName: string;
+  currentIcon: string | null | undefined;
+  currentColor: string | null | undefined;
+  currentDescription: string | null | undefined;
+  isHiddenDirect: boolean;
+  nowStatus: string | null | undefined;
+  onSelect: (slug: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent | globalThis.TouchEvent) => {
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setQuery('');
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return visible;
+    return visible.filter(
+      (station) =>
+        station.name.toLowerCase().includes(needle) || station.slug.toLowerCase().includes(needle),
+    );
+  }, [visible, query]);
+
+  return (
+    <div className="public-switcher" ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="public-switcher__trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="Выбрать радиостанцию"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <StationLogo icon={currentIcon} color={currentColor} size={42} />
+        <span className="public-switcher__text">
+          <span className="public-switcher__name">{currentName}</span>
+          {currentDescription && (
+            <span className="public-switcher__desc" title={currentDescription}>
+              {currentDescription}
+            </span>
+          )}
+        </span>
+        <ChevronDown size={18} aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="public-switcher__menu" role="listbox" aria-label="Список радиостанций">
+          {isHiddenDirect && (
+            <p className="public-switcher__note">
+              Станция открыта по прямой ссылке и не показывается в общем списке.
+            </p>
+          )}
+          {visible.length > 5 && (
+            <div className="public-switcher__search">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                placeholder="Поиск радиостанции"
+                aria-label="Поиск радиостанции"
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+          )}
+          {visible.length === 0 ? (
+            <p className="public-switcher__empty">Нет доступных радиостанций в списке.</p>
+          ) : filtered.length === 0 ? (
+            <p className="public-switcher__empty">Ничего не найдено.</p>
+          ) : (
+            <ul className="public-switcher__list">
+              {filtered.map((station) => {
+                const active = station.slug === currentSlug;
+                const status = statusForStation(station, currentSlug, nowStatus);
+                return (
+                  <li key={station.slug}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`public-switcher__item ${active ? 'is-active' : ''}`.trim()}
+                      onClick={() => {
+                        setOpen(false);
+                        if (!active) onSelect(station.slug);
+                      }}
+                    >
+                      <StationLogo icon={station.icon} color={station.color} size={36} />
+                      <span className="public-switcher__item-text">
+                        <span className="public-switcher__item-name">{station.name}</span>
+                        <span className="public-switcher__item-status">{status.shortLabel}</span>
+                      </span>
+                      {active && <Check size={16} aria-hidden="true" />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Публичный плеер: без авторизации, только чтение.
  * Локальное прослушивание не меняет эфир, очередь и службы станции.
  */
 export function PublicPlayerPage() {
-  const { now, loading, error, reload, publicOrigin } = useLive();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const live = useLive();
   const audio = useAudio();
+  const {
+    now,
+    loading,
+    error,
+    reload,
+    publicOrigin,
+    stationSlug,
+    stationInfo,
+    catalog,
+    catalogLoading,
+    catalogError,
+    reloadCatalog,
+    notFound,
+  } = live;
+
+  const visible = useMemo(
+    () => catalog.filter((station) => station.visible !== false),
+    [catalog],
+  );
+  const isRoot = location.pathname === '/';
+  const currentSlug = stationSlug ?? '';
+  const currentIndex = visible.findIndex((station) => station.slug === currentSlug);
+  const isHiddenDirect = Boolean(currentSlug) && currentIndex < 0;
 
   const station = now?.station ?? null;
-  const track = now?.track ?? null;
-  const historySignal = now?.historyRevision ?? track?.startedAt ?? null;
-  const historyOrigins = now?.station.publicOrigins.map((item) => item.origin) ?? [];
+  const track = station?.desired === 'playing' ? now?.track ?? null : null;
+  const stationTitle =
+    stationInfo?.name ??
+    station?.name ??
+    (currentSlug ? currentSlug : 'Vanilla Dream Radio');
+  const stationIcon = station?.icon ?? stationInfo?.icon ?? null;
+  const stationColor = station?.color ?? stationInfo?.color ?? null;
+  const stationDescription = station?.description ?? stationInfo?.description ?? null;
+  const historySignal = now?.historyRevision ?? now?.track?.startedAt ?? null;
+  const historyOrigins = station?.publicOrigins.map((item) => item.origin) ?? [];
   const historyOriginsKey = historyOrigins.join('|');
-  // История идёт по тому же пулу адресов, что и метаданные: отказ только
-  // /api/public/history не должен привязывать её к недоступному origin.
-  const history = useResource(
-    (signal) => loadPublicHistory(
-      feedCandidates(publicOrigin, historyOrigins, window.location.origin),
-      signal,
-    ),
-    [historySignal, publicOrigin, historyOriginsKey],
+  const historySlug = currentSlug;
+  const historyReady = Boolean(
+    historySlug && (visible.some((station) => station.slug === historySlug) || stationInfo || now),
+  );
+
+  // История идёт по тому же пулу адресов, что и метаданные, только выбранной станции.
+  const history = useResource<HistoryView>(
+    async (signal) => {
+      if (!historyReady) return { slug: historySlug, items: [] };
+      const items = await loadPublicHistory(
+        feedCandidates(publicOrigin, historyOrigins, window.location.origin),
+        signal,
+        {
+          slug: historySlug,
+          load: (origin, attemptSignal) =>
+            api.public.history(historySlug, 6, origin || window.location.origin, attemptSignal),
+        },
+      );
+      return { slug: historySlug, items };
+    },
+    [historySignal, publicOrigin, historyOriginsKey, historySlug, historyReady],
     { retryMs: 6000 },
   );
-  // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
-  // только что выбранный/ожидающий источник, пока старый трек доигрывает.
+  const historyView = history.data && history.data.slug === currentSlug ? history.data : null;
+
   const sourceName = effectiveSourceName(now?.source);
   const statusView = describeStationStatus(station?.status, station?.reason, 'public');
 
-  const links = useMemo(() => {
-    if (!station) return [];
-    return publicLinksFromStation(station);
-  }, [station]);
+  const links = useMemo(() => (station ? publicLinksFromStation(station) : []), [station]);
+  const linkGroups = useMemo(() => {
+    if (!station?.publicOrigins.length) return undefined;
+    return linksByOrigin(station.publicOrigins, links, station.slug || currentSlug);
+  }, [station, links, currentSlug]);
 
   const progress = useMemo(() => {
     if (!track) return null;
@@ -60,30 +276,31 @@ export function PublicPlayerPage() {
 
   const localBusy = audio.state === 'connecting' || audio.state === 'reconnecting';
   const localFailed = audio.state === 'unavailable';
-  // После остановки эфира намерение слушателя сохраняется, но звука уже нет.
-  // Кнопка обязана предлагать явную остановку, а не повторный запуск.
   const localStop =
     audio.playing || (audio.state === 'station_off' && audio.intent !== 'idle');
+  const stationStopped = station?.desired === 'stopped' || station?.status === 'off';
   const localLabel =
-    audio.state === 'connecting'
-      ? 'Подключение…'
-      : audio.state === 'buffering'
-        ? 'Буферизация…'
-        : audio.state === 'reconnecting'
-          ? 'Переподключение…'
-          : audio.state === 'station_off'
-            ? localStop
-              ? 'Остановить прослушивание'
-              : 'Эфир остановлен'
-            : audio.state === 'blocked'
-              ? 'Нажмите Play, чтобы продолжить'
-              : audio.state === 'unavailable'
-                ? 'Поток недоступен'
-                : audio.state === 'playing'
-                  ? 'Слушаете эфир'
-                  : audio.canPlay
-                    ? 'Слушать эфир'
-                    : 'Прослушивание недоступно';
+    stationStopped && !localStop
+      ? 'Не в эфире'
+      : audio.state === 'connecting'
+        ? 'Подключение…'
+        : audio.state === 'buffering'
+          ? 'Буферизация…'
+          : audio.state === 'reconnecting'
+            ? 'Переподключение…'
+            : audio.state === 'station_off'
+              ? localStop
+                ? 'Остановить прослушивание'
+                : 'Не в эфире'
+              : audio.state === 'blocked'
+                ? 'Нажмите Play, чтобы продолжить'
+                : audio.state === 'unavailable'
+                  ? 'Поток недоступен'
+                  : audio.state === 'playing'
+                    ? 'Слушаете эфир'
+                    : audio.canPlay
+                      ? 'Слушать эфир'
+                      : 'Прослушивание недоступно';
 
   const localClick = () => {
     if (localBusy) {
@@ -108,14 +325,233 @@ export function PublicPlayerPage() {
       ? 'Слушать эфир'
       : 'Прослушивание недоступно';
 
+  const goToSlug = useCallback(
+    (slug: string) => {
+      if (!slug || slug === currentSlug) return;
+      navigate(`/${encodeURIComponent(slug)}/`);
+    },
+    [currentSlug, navigate],
+  );
+
+  const goPrevious = useCallback(() => {
+    if (visible.length === 0) return;
+    if (currentIndex >= 0) {
+      const previous = visible[(currentIndex - 1 + visible.length) % visible.length];
+      if (previous) goToSlug(previous.slug);
+    } else {
+      const target = visible[visible.length - 1];
+      if (target) goToSlug(target.slug);
+    }
+  }, [currentIndex, goToSlug, visible]);
+
+  const goNext = useCallback(() => {
+    if (visible.length === 0) return;
+    if (currentIndex >= 0) {
+      const next = visible[(currentIndex + 1) % visible.length];
+      if (next) goToSlug(next.slug);
+    } else {
+      const target = visible[0];
+      if (target) goToSlug(target.slug);
+    }
+  }, [currentIndex, goToSlug, visible]);
+
+  const canCycle =
+    visible.length > 1 || (isHiddenDirect && visible.length > 0);
+
+  // Свайп по зоне обложки/трека на мобильных: только явный горизонтальный жест.
+  const touchRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  const onTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!canCycle || event.touches.length !== 1) {
+      touchRef.current = null;
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, [role="slider"], .volume, .play-fab',
+      )
+    ) {
+      touchRef.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch) return;
+    touchRef.current = { x: touch.clientX, y: touch.clientY, id: touch.identifier };
+  };
+  const onTouchEnd = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (!start || !canCycle) return;
+    const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+    if (dx < 0) goNext();
+    else goPrevious();
+  };
+
+  const header = (
+    <header className="public__top">
+      <Logo />
+      <div className="public__top-right">
+        {station && (
+          <StatusPill
+            surface="public"
+            status={station.desired === 'stopped' ? 'off' : station.status}
+            reason={station.desired === 'stopped' ? 'stopped_by_owner' : station.reason}
+          />
+        )}
+      </div>
+    </header>
+  );
+
+  const footer = (
+    <footer className="public__footer">
+      <span>Vanilla Dream Radio</span>
+      <span className="public__footer-right">
+        <IconButton
+          icon={Headphones}
+          label={footerLabel}
+          title={footerLabel}
+          size="sm"
+          className="public__footer-icon"
+          onClick={localClick}
+          disabled={!audio.canPlay && audio.intent === 'idle' && audio.state !== 'station_off'}
+          loading={localBusy}
+        />
+        <Link to="/admin" className="public__footer-link">
+          Панель управления
+        </Link>
+      </span>
+    </footer>
+  );
+
+  const stationBar =
+    currentSlug && !notFound ? (
+      <div className="public-station-bar">
+        {canCycle && (
+          <button
+            type="button"
+            className="icon-btn icon-btn--md public-station-bar__arrow"
+            aria-label="Предыдущая станция"
+            title="Предыдущая станция"
+            onClick={goPrevious}
+          >
+            <ChevronLeft size={18} aria-hidden="true" />
+          </button>
+        )}
+        <StationSwitcher
+          visible={visible}
+          currentSlug={currentSlug}
+          currentName={stationTitle}
+          currentIcon={stationIcon}
+          currentColor={stationColor}
+          currentDescription={stationDescription}
+          isHiddenDirect={isHiddenDirect}
+          nowStatus={station?.status}
+          onSelect={goToSlug}
+        />
+        {canCycle && (
+          <button
+            type="button"
+            className="icon-btn icon-btn--md public-station-bar__arrow"
+            aria-label="Следующая станция"
+            title="Следующая станция"
+            onClick={goNext}
+          >
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    ) : null;
+
+  if (isRoot && catalogLoading && catalog.length === 0 && !stationSlug) {
+    return (
+      <div className="public">
+        <div className="public__glow" aria-hidden="true" />
+        {header}
+        <main className="public__main">
+          <LoadingState label="Подключаемся к эфиру…" rows={3} />
+        </main>
+      </div>
+    );
+  }
+
+  if (isRoot && catalogError && catalog.length === 0) {
+    return (
+      <div className="public">
+        <div className="public__glow" aria-hidden="true" />
+        {header}
+        <main className="public__main">
+          <div className="public__offline">
+            <EmptyState
+              icon={Headphones}
+              title="Не удалось загрузить список радиостанций"
+              description={catalogError}
+              action={
+                <button type="button" className="btn btn--primary btn--md" onClick={reloadCatalog}>
+                  <span className="btn__label">Попробовать снова</span>
+                </button>
+              }
+            />
+          </div>
+        </main>
+        {footer}
+      </div>
+    );
+  }
+
+  if (isRoot && !catalogLoading && !catalogError && visible.length === 0 && !stationSlug) {
+    return (
+      <div className="public">
+        <div className="public__glow" aria-hidden="true" />
+        {header}
+        <main className="public__main">
+          <div className="public__offline">
+            <EmptyState
+              icon={Radio}
+              title="Нет доступных радиостанций"
+              description="Скоро здесь появятся эфиры."
+            />
+          </div>
+        </main>
+        {footer}
+      </div>
+    );
+  }
+
+  if (notFound) {
+    return (
+      <div className="public">
+        <div className="public__glow" aria-hidden="true" />
+        {header}
+        <main className="public__main">
+          <div className="public__offline">
+            <EmptyState
+              icon={Radio}
+              title="Станция не найдена"
+              description="Такой радиостанции нет или ссылка устарела."
+              action={
+                <Link className="btn btn--primary btn--md" to="/">
+                  <span className="btn__label">К общему плееру</span>
+                </Link>
+              }
+            />
+          </div>
+        </main>
+        {footer}
+      </div>
+    );
+  }
+
   if (loading && !now) {
     return (
       <div className="public">
         <div className="public__glow" aria-hidden="true" />
-        <header className="public__top">
-          <Logo />
-        </header>
+        {header}
         <main className="public__main">
+          {stationBar}
           <LoadingState label="Подключаемся к эфиру…" rows={3} />
         </main>
       </div>
@@ -126,10 +562,9 @@ export function PublicPlayerPage() {
     return (
       <div className="public">
         <div className="public__glow" aria-hidden="true" />
-        <header className="public__top">
-          <Logo />
-        </header>
+        {header}
         <main className="public__main">
+          {stationBar}
           <div className="public__offline">
             <EmptyState
               icon={Headphones}
@@ -143,38 +578,72 @@ export function PublicPlayerPage() {
             />
           </div>
         </main>
+        {footer}
       </div>
     );
   }
 
+  if (!station && !now) {
+    return (
+      <div className="public">
+        <div className="public__glow" aria-hidden="true" />
+        {header}
+        <main className="public__main">
+          <div className="public__offline">
+            <EmptyState
+              icon={Radio}
+              title="Нет доступных радиостанций"
+              description="Выберите радиостанцию или попробуйте позже."
+            />
+          </div>
+        </main>
+        {footer}
+      </div>
+    );
+  }
+
+  const visibleTitle = stationStopped ? 'Не в эфире' : track ? track.title : statusView.label;
+
   return (
     <div className="public">
       <div className="public__glow" aria-hidden="true" />
-
-      <header className="public__top">
-        <Logo />
-        <div className="public__top-right">
-          {station && <StatusPill surface="public" status={station.status} reason={station.reason} />}
-        </div>
-      </header>
+      {header}
 
       <main className="public__main">
-        <section className="public-hero" aria-labelledby="now-title">
+        {stationBar}
+
+        <section
+          className="public-hero public-hero--enter"
+          aria-labelledby="now-title"
+          key={currentSlug || 'root'}
+          onTouchStart={onTouchStart}
+          onTouchEnd={onTouchEnd}
+        >
           <div className="public-hero__cover">
-            <Cover src={track?.coverUrl} alt={track ? `Обложка: ${track.title}` : 'Обложка эфира'} size="hero" rounded="lg" />
+            <Cover
+              src={track?.coverUrl}
+              alt={track ? `Обложка: ${track.title}` : 'Обложка эфира'}
+              size="hero"
+              rounded="lg"
+              placeholderLogo={<StationLogo icon={stationIcon} color={stationColor} size={92} />}
+            />
           </div>
 
           <div className="public-hero__info">
-            <span className="eyebrow">{track ? 'Сейчас в эфире' : 'Состояние эфира'}</span>
+            <span className="eyebrow">
+              {stationStopped ? 'Состояние эфира' : track ? 'Сейчас в эфире' : 'Состояние эфира'}
+            </span>
             <h1 className="public-hero__title" id="now-title">
-              {track ? track.title : statusView.label}
+              {visibleTitle}
             </h1>
             <p className="public-hero__artist">
-              {track?.artist ?? statusView.detail}
-              {track?.album ? <span className="public-hero__album"> · {track.album}</span> : null}
+              {stationStopped ? statusView.detail : track?.artist ?? statusView.detail}
+              {!stationStopped && track?.album ? (
+                <span className="public-hero__album"> · {track.album}</span>
+              ) : null}
             </p>
 
-            {track && progress !== null && (
+            {!stationStopped && track && progress !== null && (
               <div className="public-hero__progress">
                 <ProgressBar value={progress} label="Прогресс текущего трека" />
                 <div className="public-hero__times">
@@ -186,16 +655,19 @@ export function PublicPlayerPage() {
 
             {error && <p role="status">Не удалось обновить данные эфира. Показаны последние сведения.</p>}
             <MetaRow className="public-hero__meta">
-              {sourceName && <span className="meta-item">Источник: {sourceName}</span>}
-              {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
-              {now?.listeners.available ? (
+              {sourceName && !stationStopped && <span className="meta-item">Источник: {sourceName}</span>}
+              {station?.bitrate && !stationStopped ? (
+                <span className="meta-item">{station.bitrate} кбит/с</span>
+              ) : null}
+              {now?.listeners.available && !stationStopped ? (
                 <span className="meta-item">
-                  {now.listeners.count ?? 0} {pluralRu(now.listeners.count ?? 0, ['слушатель', 'слушателя', 'слушателей'])}
+                  {now.listeners.count ?? 0}{' '}
+                  {pluralRu(now.listeners.count ?? 0, ['слушатель', 'слушателя', 'слушателей'])}
                 </span>
-              ) : (
+              ) : !stationStopped ? (
                 <span className="meta-item meta-item--muted">Статистика слушателей недоступна</span>
-              )}
-              {now?.nextScheduleChange && (
+              ) : null}
+              {now?.nextScheduleChange && !stationStopped && (
                 <span className="meta-item">
                   Переключение: {formatUntil(now.nextScheduleChange.at)}
                   {now.nextScheduleChange.ruleName ? ` · ${now.nextScheduleChange.ruleName}` : ''}
@@ -218,7 +690,9 @@ export function PublicPlayerPage() {
                         ? 'Остановить прослушивание'
                         : audio.canPlay
                           ? 'Слушать эфир'
-                          : 'Прослушивание недоступно'
+                          : stationStopped
+                            ? 'Не в эфире'
+                            : 'Прослушивание недоступно'
                 }
                 title={playTitle}
               >
@@ -258,8 +732,8 @@ export function PublicPlayerPage() {
           <div className="public-section__head">
             <h2 id="links-title">Прямые ссылки для интернет-радиоплееров и совместимых приложений</h2>
           </div>
-          {links.length > 0 || station?.publicOrigins.length ? (
-            <LinkList links={links} groups={linksByOrigin(station?.publicOrigins ?? [])} />
+          {links.length > 0 || (station?.publicOrigins.length ?? 0) > 0 ? (
+            <LinkList links={links} groups={linkGroups} />
           ) : (
             <EmptyState compact title="Ссылки недоступны" description="Сервер ещё не сообщил адреса трансляции." />
           )}
@@ -269,14 +743,14 @@ export function PublicPlayerPage() {
           <div className="public-section__head">
             <h2 id="history-title">Недавно в эфире</h2>
           </div>
-          {history.loading && !history.data ? (
+          {history.loading && !historyView ? (
             <LoadingState label="Загружаем историю…" rows={2} />
-          ) : history.error && !history.data ? (
+          ) : history.error && !historyView ? (
             <p className="public-section__hint">История временно недоступна.</p>
-          ) : history.data && history.data.length > 0 ? (
+          ) : historyView && historyView.items.length > 0 ? (
             <ul className="public-history">
               {history.error && <li>Не удалось обновить историю.</li>}
-              {history.data.map((entry, index) => (
+              {historyView.items.map((entry, index) => (
                 <li key={`${entry.trackId ?? entry.title}-${entry.startedAt ?? index}`} className="public-history__row">
                   <span className="public-history__time">{formatTime(entry.startedAt)}</span>
                   <span className="public-history__title">{entry.title}</span>
@@ -290,24 +764,7 @@ export function PublicPlayerPage() {
         </section>
       </main>
 
-      <footer className="public__footer">
-        <span>Vanilla Dream Radio</span>
-        <span className="public__footer-right">
-          <IconButton
-            icon={Headphones}
-            label={footerLabel}
-            title={footerLabel}
-            size="sm"
-            className="public__footer-icon"
-            onClick={localClick}
-            disabled={!audio.canPlay && audio.intent === 'idle'}
-            loading={localBusy}
-          />
-          <Link to="/admin" className="public__footer-link">
-            Панель управления
-          </Link>
-        </span>
-      </footer>
+      {footer}
     </div>
   );
 }

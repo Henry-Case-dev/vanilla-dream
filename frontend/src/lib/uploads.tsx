@@ -38,28 +38,38 @@ interface UploadsContextValue {
 const UploadsContext = createContext<UploadsContextValue | null>(null);
 const BATCH_STORAGE_KEY = 'vd.upload.batch';
 
-function readStoredBatch(): string | null {
+function batchStorageKey(stationSlug: string | null): string {
+  return stationSlug ? `${BATCH_STORAGE_KEY}:${stationSlug}` : BATCH_STORAGE_KEY;
+}
+
+function readStoredBatch(stationSlug: string | null): string | null {
   try {
-    return window.localStorage.getItem(BATCH_STORAGE_KEY);
+    return window.localStorage.getItem(batchStorageKey(stationSlug));
   } catch {
     return null;
   }
 }
 
-function storeBatch(id: string | null): void {
+function storeBatch(id: string | null, stationSlug: string | null): void {
   try {
-    if (id) window.localStorage.setItem(BATCH_STORAGE_KEY, id);
-    else window.localStorage.removeItem(BATCH_STORAGE_KEY);
+    if (id) window.localStorage.setItem(batchStorageKey(stationSlug), id);
+    else window.localStorage.removeItem(batchStorageKey(stationSlug));
   } catch {
     /* приватный режим браузера — просто не переживём перезагрузку */
   }
 }
 
-export function UploadProvider({ children }: { children: ReactNode }) {
+export function UploadProvider({
+  children,
+  stationSlug = null,
+}: {
+  children: ReactNode;
+  stationSlug?: string | null;
+}) {
   const { state: authState } = useAuth();
   const [batch, setBatch] = useState<UploadBatch | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
-  const [batchId, setBatchId] = useState<string | null>(() => readStoredBatch());
+  const [batchId, setBatchId] = useState<string | null>(() => readStoredBatch(stationSlug));
   const [localItems, setLocalItems] = useState<LocalUploadItem[]>([]);
   const batchIdRef = useRef<string | null>(batchId);
   const processing = useRef(false);
@@ -78,8 +88,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const applyBatchId = useCallback((id: string | null) => {
     batchIdRef.current = id;
     setBatchId(id);
-    storeBatch(id);
-  }, []);
+    storeBatch(id, stationSlug);
+  }, [stationSlug]);
 
   const clearBatch = useCallback(() => {
     applyBatchId(null);
@@ -91,7 +101,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     const id = batchIdRef.current;
-    if (!id) return;
+    if (!id || !stationSlug) return;
     try {
       const next = await api.admin.uploads.get(id);
       // Пока шёл запрос, операцию могли закрыть или заменить — не воскрешаем её.
@@ -106,13 +116,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       }
       setBatchError(errorMessage(caught));
     }
-  }, [clearBatch]);
+  }, [clearBatch, stationSlug]);
 
   // Восстанавливаем незавершённую операцию после перезагрузки страницы.
   useEffect(() => {
-    if (authState !== 'authenticated' || !batchIdRef.current) return;
+    if (authState !== 'authenticated' || !batchIdRef.current || !stationSlug) return;
     void refresh();
-  }, [authState, refresh]);
+  }, [authState, refresh, stationSlug]);
 
   const addFiles = useCallback((files: File[]) => {
     if (files.length === 0) return;
@@ -151,6 +161,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
     const handle = uploadTrack(next.file, {
       batchId: batchIdRef.current,
+      stationSlug,
       onProgress: (percent) => {
         setLocalItems((items) =>
           items.map((item) => (item.key === next.key ? { ...item, progress: percent } : item)),
@@ -196,7 +207,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         activeUpload.current = null;
         setLocalItems((items) => [...items]);
       });
-  }, [localItems, applyBatchId, refresh]);
+  }, [localItems, applyBatchId, refresh, stationSlug]);
 
   // Пока сервер обрабатывает файлы или остались нерешённые совпадения,
   // держим счётчики и список актуальными без ручного обновления.
@@ -208,11 +219,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       batch.counts.pending > 0);
 
   useEffect(() => {
-    if (authState !== 'authenticated' || !batchId) return;
+    if (authState !== 'authenticated' || !batchId || !stationSlug) return;
     if (!hasQueued && !batchActive) return;
     const timer = window.setInterval(() => void refresh(), 1500);
     return () => window.clearInterval(timer);
-  }, [authState, batchId, hasQueued, batchActive, refresh]);
+  }, [authState, batchId, stationSlug, hasQueued, batchActive, refresh]);
 
   const cancelBatch = useCallback(async () => {
     activeUpload.current?.abort();

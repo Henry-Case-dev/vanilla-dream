@@ -4,12 +4,12 @@ import type { Page, Request } from '@playwright/test';
 const BASE = 'http://127.0.0.1:4199';
 
 async function state(page: Page): Promise<Record<string, unknown>> {
-  const response = await page.request.get(`${BASE}/api/admin/station/state`);
+  const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/station/state`);
   return (await response.json()) as Record<string, unknown>;
 }
 
 async function playlists(page: Page): Promise<Array<Record<string, unknown>>> {
-  const response = await page.request.get(`${BASE}/api/admin/playlists`);
+  const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/playlists`);
   const body = (await response.json()) as { items: Array<Record<string, unknown>> };
   return body.items;
 }
@@ -68,7 +68,7 @@ test('overview source control, real override, queue editing and one-shot shuffle
   const secondTitle = await future.nth(1).locator('.queue-row__title').textContent();
   await future.nth(1).getByRole('button', { name: 'Поставить следующим' }).click();
   await expect.poll(async () => {
-    const response = await page.request.get(`${BASE}/api/admin/queue`);
+    const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/queue`);
     const body = (await response.json()) as { items: Array<{ track: { title: string } }> };
     return body.items[0]?.track.title;
   }).toBe(secondTitle ?? '');
@@ -76,10 +76,10 @@ test('overview source control, real override, queue editing and one-shot shuffle
 
 test('playlist page distinguishes active, pending, selected and in-flight without false success', async ({ page }) => {
   await reset(page);
-  await page.request.post(`${BASE}/api/admin/playlists/p2/tracks`, {
+  await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/playlists/p2/tracks`, {
     data: { track_ids: ['t6', 't7'] },
   });
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
   const livePrimary = page.locator('.playlist-head__actions .playlist-air-btn');
   await expect(livePrimary).toHaveText(/В эфире/);
@@ -87,7 +87,7 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   await expect(livePrimary).toHaveClass(/is-live/);
   const liveWidth = (await livePrimary.boundingBox())?.width ?? 0;
 
-  await page.goto('/admin/playlists/p2');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p2');
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   const launchPrimary = page.locator('.playlist-head__actions .playlist-air-btn');
   await expect(launchPrimary).toHaveText(/В эфир/);
@@ -121,13 +121,13 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   ).toBeVisible();
 
   // Ручная вставка не перехватывает управление.
-  await page.request.post(`${BASE}/api/admin/tracks/t9/queue`);
+  await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/tracks/t9/queue`);
   await expect(
     page.locator('.player-bar .icon-btn[aria-label*="Утренний свет"]').first(),
   ).toBeVisible();
-  await page.request.post(`${BASE}/api/admin/tracks/t9/play-next`);
+  await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/tracks/t9/play-next`);
   await page.request.get(`${BASE}/api/mock/advance`);
-  const live = (await (await page.request.get(`${BASE}/api/public/now-playing`)).json()) as {
+  const live = (await (await page.request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)).json()) as {
     source: { kind: string; playlist_id: string | null };
   };
   expect(live.source.kind).toBe('manual');
@@ -146,7 +146,7 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   await expect(resumePrimary).toHaveClass(/btn--primary/);
   const playRequests: string[] = [];
   const countPlay = (request: Request) => {
-    if (request.method() === 'POST' && /\/api\/admin\/playlists\/[^/]+\/play$/.test(request.url())) {
+    if (request.method() === 'POST' && /\/api\/admin\/stations\/vanilla-dream\/playlists\/[^/]+\/play$/.test(request.url())) {
       playRequests.push(request.url());
     }
   };
@@ -170,7 +170,7 @@ test('playlist page follows status transitions without reload and never claims l
   page,
 }) => {
   await reset(page);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const primary = page.locator('.playlist-head__actions .playlist-air-btn');
   await expect(primary).toHaveText(/^В эфире$/);
   await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
@@ -229,7 +229,7 @@ test('playlist page follows status transitions without reload and never claims l
   // Пустой плейлист: действие недоступно, но станция по-прежнему вещает.
   await page.request.get(`${BASE}/api/mock/program?playlist=p2&mode=playlist`);
   await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playlist_empty`);
-  await page.goto('/admin/playlists/p2');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p2');
   await expect(primary).toHaveText(/^Запустить эфир$/);
   await expect(primary).toBeDisabled();
   await expect(primary).not.toHaveClass(/is-live/);
@@ -245,12 +245,12 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
 }) => {
   await reset(page);
   const other = await context.newPage();
-  await page.request.patch(`${BASE}/api/admin/playlists/p1`, {
+  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, {
     data: { shuffle: true, repeat_mode: 'all' },
   });
   await page.request.get(`${BASE}/api/mock/delay?ms=0`);
-  await page.goto('/admin/playlists/p1');
-  await other.goto('/admin/playlists');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await other.goto('/admin/stations/vanilla-dream/playlists');
 
   const bottom = page.locator('.player-bar');
   const shuffleButton = bottom.locator('.icon-btn[aria-label*="перемешивание"]');
@@ -311,14 +311,14 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
   await page.request.get(`${BASE}/api/mock/program?playlist=p3&mode=playlist`);
   await expect(repeatButton).toBeDisabled();
   await expect(repeatButton).toHaveAttribute('title', 'Повтор определяется ротацией');
-  await page.goto('/admin/playlists/p3');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p3');
   const pageRepeat = page
     .locator('.playlist-head__actions')
     .getByRole('button', { name: /Повтор/ });
   await expect(pageRepeat).toBeEnabled();
 
   // Repeat One: разовое перемешивание очереди недоступно и не выключает Repeat One.
-  await page.request.patch(`${BASE}/api/admin/playlists/p1`, { data: { repeat_mode: 'one' } });
+  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, { data: { repeat_mode: 'one' } });
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   await page.goto('/admin');
   const shuffleQueue = page.getByRole('button', { name: 'Перемешать' });
@@ -334,7 +334,7 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
 test('pending playlist setting is shown as saved/applying, not as applied', async ({ page }) => {
   await reset(page);
   await page.request.get(`${BASE}/api/mock/sync-pending?on=1`);
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const repeat = page.locator('.player-bar .pb-controls .icon-btn').nth(1);
   await repeat.click();
   await expect(page.locator('.playlist-sync-note')).toContainText('Настройка сохранена, применяется');
@@ -348,7 +348,7 @@ test('shared track menu exists everywhere, row play works and delete offers afte
 }) => {
   await reset(page);
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.getByLabel('Поиск по медиатеке').fill('Ночной трамвай');
   await expect(page.locator('.track-table tbody tr')).toHaveCount(1);
   await page.locator('.track-table tbody tr').first().locator('.menu .icon-btn').click();
@@ -366,26 +366,26 @@ test('shared track menu exists everywhere, row play works and delete offers afte
   }
   await page.keyboard.press('Escape');
 
-  await page.goto('/admin/playlists/library');
+  await page.goto('/admin/stations/vanilla-dream/playlists/library');
   await page.locator('.playlist-row:not(.playlist-row--head)').first().locator('.menu .icon-btn').click();
   await expect(page.getByRole('menuitem', { name: 'Убрать из плейлиста' })).toHaveCount(0);
   await expect(page.getByRole('menuitem', { name: 'Удалить из медиатеки' })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const row = page.locator('.playlist-row:not(.playlist-row--head)').first();
   await row.hover();
   const rowPlay = row.getByRole('button', { name: /Воспроизвести в эфире/ });
   await expect(rowPlay).toBeVisible();
   await rowPlay.click();
   await expect.poll(async () => {
-    const response = await page.request.get(`${BASE}/api/admin/queue`);
+    const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/queue`);
     const body = (await response.json()) as { current: { track: { id: string } } };
     return body.current.track.id;
   }).toBe('t1');
 
   // Удаление: текущий трек, режим «Сразу».
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.getByLabel('Поиск по медиатеке').fill('Ночной трамвай');
   await page.locator('.track-table tbody tr').first().locator('.menu .icon-btn').click();
   await page.getByRole('menuitem', { name: 'Удалить из медиатеки' }).click();

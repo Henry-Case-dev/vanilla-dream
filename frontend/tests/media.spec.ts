@@ -32,7 +32,7 @@ async function openUploadDialog(page: Page): Promise<Locator> {
 test('upload dialog shows per-file states, filters, decisions apply only to undecided and the indicator reopens the batch', async ({
   page,
 }) => {
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   const upload = await openUploadDialog(page);
 
   await upload.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles([
@@ -121,7 +121,7 @@ test('upload dialog shows per-file states, filters, decisions apply only to unde
   await expect(indicator).toBeVisible();
 
   // Операция переживает перезагрузку страницы: batch id сохранён, состояние
-  // перечитывается через GET /api/admin/uploads/{batch_id}.
+  // перечитывается через GET /api/admin/stations/vanilla-dream/uploads/{batch_id}.
   await page.reload();
   await expect(indicator).toBeVisible();
   await indicator.click();
@@ -137,7 +137,7 @@ test('upload dialog shows per-file states, filters, decisions apply only to unde
 test('track editor keeps focus and typed values, previews covers without saving and applies changes', async ({
   page,
 }) => {
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await page.getByLabel('Поиск по медиатеке').fill('Ночной трамвай');
   await expect(page.locator('.track-table tbody tr')).toHaveCount(1);
   const firstRow = page.locator('.track-table tbody tr').first();
@@ -207,7 +207,7 @@ test('track editor keeps focus and typed values, previews covers without saving 
 test('library and playlist downloads open the export dialog, archives poll to ready and duplicate badges are visible', async ({
   page,
 }) => {
-  await page.goto('/admin/library');
+  await page.goto('/admin/stations/vanilla-dream/library');
   await expect(page.locator('.dup-badge').first()).toBeVisible();
   await expect(page.locator('.dup-badge').first()).toHaveAttribute('title', /Совпадают теги/);
 
@@ -232,7 +232,7 @@ test('library and playlist downloads open the export dialog, archives poll to re
   await expect(exportDialog.getByText(/Подготавливаем архив:/)).toBeVisible();
   const archiveLink = exportDialog.getByRole('link', { name: 'Скачать архив' });
   await expect(archiveLink).toBeVisible({ timeout: 20_000 });
-  await expect(archiveLink).toHaveAttribute('href', /\/api\/admin\/exports\/[^/]+\/archive/);
+  await expect(archiveLink).toHaveAttribute('href', /\/api\/admin\/stations\/vanilla-dream\/exports\/[^/]+\/archive/);
   await expect(exportDialog.getByText('Vanilla Dream Radio.zip')).toBeVisible();
 
   await exportDialog.locator('.modal__footer').getByRole('button', { name: 'Закрыть' }).click();
@@ -267,14 +267,14 @@ test('library and playlist downloads open the export dialog, archives poll to re
   await selectionDialog.getByRole('button', { name: 'Отмена' }).click();
 
   // Плейлист: пустой — кнопка недоступна, непустой — открывает экспорт.
-  await page.goto('/admin/playlists/p2');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p2');
   const emptyDownload = page
     .locator('.playlist-head__actions')
     .getByRole('button', { name: 'Скачать' });
   await expect(emptyDownload).toBeDisabled();
   await expect(emptyDownload).toHaveAttribute('title', 'В плейлисте пока нет треков');
 
-  await page.goto('/admin/playlists/p1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await expect(page.locator('.playlist-row .dup-badge').first()).toBeVisible();
   await page
     .locator('.playlist-head__actions')

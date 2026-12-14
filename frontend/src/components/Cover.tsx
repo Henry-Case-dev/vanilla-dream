@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import type { ReactNode } from 'react';
 
 interface CoverProps {
   src?: string | null;
@@ -6,6 +7,8 @@ interface CoverProps {
   className?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'hero' | 'fill';
   rounded?: 'sm' | 'md' | 'lg' | 'full';
+  /** Заглушка без обложки: например, логотип станции в публичном плеере. */
+  placeholderLogo?: ReactNode;
 }
 
 const sizeClass: Record<NonNullable<CoverProps['size']>, string> = {
@@ -18,7 +21,7 @@ const sizeClass: Record<NonNullable<CoverProps['size']>, string> = {
 };
 
 /** Обложка трека с локальной SVG-заглушкой, если обложки нет или она не загрузилась. */
-export function Cover({ src, alt, className = '', size = 'md', rounded = 'md' }: CoverProps) {
+export function Cover({ src, alt, className = '', size = 'md', rounded = 'md', placeholderLogo }: CoverProps) {
   const [failed, setFailed] = useState(false);
   const gradientId = `cover-grad-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const classes = ['cover', sizeClass[size], `cover--r-${rounded}`, className].filter(Boolean).join(' ');
@@ -38,6 +41,10 @@ export function Cover({ src, alt, className = '', size = 'md', rounded = 'md' }:
           decoding="async"
           onError={() => setFailed(true)}
         />
+      ) : placeholderLogo ? (
+        <span className="cover__placeholder cover__placeholder--logo" aria-hidden="true">
+          {placeholderLogo}
+        </span>
       ) : (
         <span className="cover__placeholder" aria-hidden="true">
           <svg viewBox="0 0 64 64" width="100%" height="100%" role="presentation" focusable="false">

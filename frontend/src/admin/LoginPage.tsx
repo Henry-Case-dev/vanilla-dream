@@ -9,13 +9,16 @@ import { errorMessage } from '../lib/api';
 export function LoginPage() {
   const { state, bootError, login, refresh } = useAuth();
   const location = useLocation();
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const from = (location.state as { from?: string } | null)?.from;
   const safeFrom =
-    from && /^\/admin(?:\/|$)/.test(from) && !from.startsWith('/admin/login') ? from : null;
+    from && /^\/admin(?:\/|$)/.test(from) && !from.startsWith('/admin/login') && from !== '/admin'
+      ? from
+      : null;
   const target = safeFrom ?? '/admin';
 
   // Уже валидная сессия: не показываем форму и сразу уходим в панель.
@@ -25,16 +28,18 @@ export function LoginPage() {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!username.trim()) {
+      setError('Введите логин');
+      return;
+    }
     if (!password) {
-      setError('Введите пароль администратора');
+      setError('Введите пароль');
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      // login() переводит AuthProvider в authenticated; декларативный Navigate
-      // выше выполняет переход после коммита состояния (без гонки с guard).
-      await login(password);
+      await login(username.trim(), password);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -49,7 +54,7 @@ export function LoginPage() {
           <Logo />
         </div>
         <h1 className="login__title">Панель управления</h1>
-        <p className="login__subtitle">Введите пароль администратора станции.</p>
+        <p className="login__subtitle">Войдите, чтобы управлять доступными радиостанциями.</p>
 
         {bootError && (
           <div className="login__boot-error" role="status">
@@ -60,16 +65,23 @@ export function LoginPage() {
           </div>
         )}
 
-        <form className="login__form" onSubmit={(event) => void submit(event)}>
+        <form className="login__form" onSubmit={(event) => void submit(event)} noValidate>
+          <TextField
+            label="Логин"
+            autoComplete="username"
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+            placeholder="Ваш логин"
+            autoFocus
+          />
           <TextField
             label="Пароль"
             type="password"
             autoComplete="current-password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            placeholder="Пароль администратора"
+            placeholder="Пароль"
             error={error}
-            autoFocus
           />
           <Button type="submit" variant="primary" block loading={busy}>
             Войти
@@ -77,8 +89,7 @@ export function LoginPage() {
         </form>
 
         <p className="login__hint">
-          Пароль задаётся на сервере при установке станции. Если он утерян — восстановление
-          выполняется через CLI на сервере.
+          Нет аккаунта? Владелец может прислать одноразовую ссылку-приглашение.
         </p>
 
         <Link to="/" className="login__back">

@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
-  Database,
   HardDrive,
-  KeyRound,
-  LogOut,
   Radio,
   RefreshCw,
   Save,
   Server,
   Settings2,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -19,52 +18,167 @@ import {
   IconButton,
   PageHeader,
   Panel,
-  ProgressBar,
   SelectField,
   Spinner,
   Switch,
   TextAreaField,
   TextField,
 } from '../components/ui';
-import { ConfirmDialog, Modal } from '../components/Modal';
+import { ConfirmDialog } from '../components/Modal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
+import { StationLogo } from '../components/StationLogo';
+import { TimezoneSelect } from '../components/TimezoneSelect';
 import { useToast } from '../components/Toasts';
 import { useLive } from '../lib/live';
 import { useResource } from '../lib/hooks';
 import { useAuth } from '../lib/auth';
-import { api, errorMessage } from '../lib/api';
-import { StatusPill } from '../components/StatusPill';
+import { api, ApiError, errorMessage } from '../lib/api';
 import { notifyDataChanged, useDataChanged } from '../lib/refresh';
-import { QuantumSettingsCard } from './QuantumSettingsCard';
-import { DomainsCard } from './DomainsCard';
+import { useStationSlug } from '../lib/routes';
+import { useUnsavedChanges } from '../lib/unsaved';
 import {
   formatBytes,
   formatCount,
   formatDateTime,
   isValidTimeZone,
-  timeZoneOptions,
   transitionLabel,
 } from '../lib/format';
+import { validateSlug } from '../lib/slugs';
+import type { StationConfig } from '../lib/types';
+import { QuantumSettingsCard } from './QuantumSettingsCard';
+import { DeleteStationDialog } from './DeleteStationDialog';
 
-/**
- * Допустимые битрейты backend (`SUPPORTED_BITRATES` в `backend/app/config.py`).
- * Список должен совпадать с сервером: иначе сохранение вернёт 422.
- */
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
+const TRANSITIONS = ['after_track', 'immediate'];
+const DEFAULT_SENTINEL = '__default__';
 
-interface BroadcastForm {
-  name: string;
-  description: string;
-  genre: string;
-  bitrate: number;
-  defaultPlaylistId: string;
-  transition: string;
+interface CardState {
+  state: 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
+  error: string | null;
 }
 
-interface ScheduleForm {
-  timezone: string;
-  enabled: boolean;
-  transition: string;
+const IDLE_CARD: CardState = { state: 'idle', error: null };
+
+interface AboutDraft {
+  name: string;
+  slug: string;
+  description: string;
+  genre: string;
+  streamName: string;
+  visible: boolean;
+  icon: string;
+  color: string;
+}
+
+interface BroadcastDraft {
+  bitrate: number | null;
+  transition: string | null;
+}
+
+interface ScheduleDraft {
+  timezone: string | null;
+}
+
+function aboutFromConfig(config: StationConfig): AboutDraft {
+  return {
+    name: config.name,
+    slug: config.slug,
+    description: config.description ?? '',
+    genre: config.genre ?? '',
+    streamName: config.streamName ?? '',
+    visible: config.visible,
+    icon: config.icon,
+    color: config.color,
+  };
+}
+
+function aboutEquals(a: AboutDraft, b: AboutDraft): boolean {
+  return (
+    a.name === b.name &&
+    a.slug === b.slug &&
+    a.description === b.description &&
+    a.genre === b.genre &&
+    a.streamName === b.streamName &&
+    a.visible === b.visible &&
+    a.icon === b.icon &&
+    a.color === b.color
+  );
+}
+
+function broadcastFromConfig(config: StationConfig): BroadcastDraft {
+  return { bitrate: config.overrides.bitrate, transition: config.overrides.transition };
+}
+
+function broadcastEquals(a: BroadcastDraft, b: BroadcastDraft): boolean {
+  return a.bitrate === b.bitrate && a.transition === b.transition;
+}
+
+function scheduleFromConfig(config: StationConfig): ScheduleDraft {
+  return { timezone: config.overrides.timezone };
+}
+
+function scheduleEquals(a: ScheduleDraft, b: ScheduleDraft): boolean {
+  return a.timezone === b.timezone;
+}
+
+function SaveState({
+  card,
+  dirty,
+  conflict,
+  onRetry,
+  onLoadActual,
+}: {
+  card: CardState;
+  dirty: boolean;
+  conflict: boolean;
+  onRetry: () => void;
+  onLoadActual: () => void;
+}) {
+  if (card.state === 'saving') {
+    return (
+      <span className="save-state save-state--saving" role="status">
+        <Spinner size={13} /> Сохранение…
+      </span>
+    );
+  }
+  if (conflict) {
+    return (
+      <span className="save-state save-state--conflict" role="alert">
+        <AlertTriangle size={14} aria-hidden="true" /> Конфликт данных
+        {card.error ? `: ${card.error}` : '.'}
+        <span className="save-state__actions">
+          <Button variant="secondary" size="sm" onClick={onRetry}>
+            Применить мои изменения
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onLoadActual}>
+            Загрузить актуальные
+          </Button>
+        </span>
+      </span>
+    );
+  }
+  if (card.state === 'error') {
+    return (
+      <span className="save-state save-state--error" role="alert">
+        <XCircle size={14} aria-hidden="true" /> {card.error ?? 'Не удалось сохранить'}
+      </span>
+    );
+  }
+  if (dirty) {
+    return (
+      <span className="save-state save-state--dirty" role="status">
+        Есть изменения
+      </span>
+    );
+  }
+  if (card.state === 'saved') {
+    return (
+      <span className="save-state save-state--saved" role="status">
+        <CheckCircle2 size={14} aria-hidden="true" /> Сохранено
+      </span>
+    );
+  }
+  return <span className="save-state save-state--clean">Нет изменений</span>;
 }
 
 const serviceStateTone: Record<string, string> = {
@@ -76,97 +190,309 @@ const serviceStateTone: Record<string, string> = {
 
 export function SettingsPage() {
   const toast = useToast();
-  const { now, reload: reloadLive } = useLive();
-  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const slug = useStationSlug();
+  const { now, stationInfo, reload: reloadLive } = useLive();
+  const auth = useAuth();
+  const mounted = useRef(true);
+  const configRef = useRef<StationConfig | null>(null);
+  const aboutBaseRef = useRef<AboutDraft | null>(null);
 
-  const settings = useResource(() => api.admin.settings.get(), []);
-  const storage = useResource(() => api.admin.storage(), [], { pollMs: 60000 });
-  const services = useResource(() => api.admin.services(), [], { pollMs: 30000 });
-  const playlists = useResource(() => api.admin.playlists.list(), []);
+  const [config, setConfig] = useState<StationConfig | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [aboutDraft, setAboutDraft] = useState<AboutDraft | null>(null);
+  const [broadcastDraft, setBroadcastDraft] = useState<BroadcastDraft | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
+  const [aboutState, setAboutState] = useState<CardState>(IDLE_CARD);
+  const [broadcastState, setBroadcastState] = useState<CardState>(IDLE_CARD);
+  const [scheduleState, setScheduleState] = useState<CardState>(IDLE_CARD);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [bitrateConfirm, setBitrateConfirm] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const logoTicket = useRef(0);
+  const logoBusyRef = useRef(false);
+  const loadSeq = useRef(0);
+
+  const storage = useResource(() => api.admin.storage(), [slug, refreshTick], { pollMs: 60000 });
+  const services = useResource(() => api.admin.services(), [slug, refreshTick], { pollMs: 30000 });
+  const playlists = useResource(() => api.admin.playlists.list(), [slug, refreshTick]);
+  const oldSettings = useResource(() => api.admin.settings.get(), [slug, refreshTick]);
+  const [defaultPlaylistId, setDefaultPlaylistId] = useState<string>('');
+  const [defaultPlaylistTouched, setDefaultPlaylistTouched] = useState(false);
+
+  useEffect(() => {
+    if (oldSettings.data && !defaultPlaylistTouched) {
+      setDefaultPlaylistId(oldSettings.data.defaultPlaylistId);
+    }
+  }, [oldSettings.data, defaultPlaylistTouched]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      logoTicket.current += 1;
+      loadSeq.current += 1;
+    };
+  }, []);
+
+  const applyServerConfig = useCallback((next: StationConfig) => {
+    const old = configRef.current;
+    configRef.current = next;
+    setConfig(next);
+    setAboutDraft((previous) => {
+      const nextAbout = aboutFromConfig(next);
+      if (!previous || !old) {
+        aboutBaseRef.current = nextAbout;
+        return nextAbout;
+      }
+      if (aboutEquals(previous, aboutFromConfig(old))) {
+        aboutBaseRef.current = nextAbout;
+        return nextAbout;
+      }
+      return previous;
+    });
+    setBroadcastDraft((previous) => {
+      if (!previous) return broadcastFromConfig(next);
+      if (!old) return broadcastFromConfig(next);
+      return broadcastEquals(previous, broadcastFromConfig(old))
+        ? broadcastFromConfig(next)
+        : previous;
+    });
+    setScheduleDraft((previous) => {
+      if (!previous) return scheduleFromConfig(next);
+      if (!old) return scheduleFromConfig(next);
+      return scheduleEquals(previous, scheduleFromConfig(old))
+        ? scheduleFromConfig(next)
+        : previous;
+    });
+  }, []);
+
+  const loadConfig = useCallback(
+    async (silent = false) => {
+      const seq = ++loadSeq.current;
+      if (!silent) setLoading(true);
+      try {
+        const next = await api.stations.config(slug);
+        if (!mounted.current || seq !== loadSeq.current) return;
+        // Более старый ответ (например, фоновый GET, начатый до сохранения)
+        // не должен откатывать уже применённую более новую ревизию конфигурации.
+        if (configRef.current && next.revision < configRef.current.revision) return;
+        applyServerConfig(next);
+        setLoadError(null);
+      } catch (caught) {
+        if (!mounted.current || seq !== loadSeq.current) return;
+        if (!silent) setLoadError(errorMessage(caught));
+      } finally {
+        if (mounted.current && seq === loadSeq.current) setLoading(false);
+      }
+    },
+    [slug, applyServerConfig],
+  );
+
+  useEffect(() => {
+    configRef.current = null;
+    setConfig(null);
+    aboutBaseRef.current = null;
+    setAboutDraft(null);
+    setBroadcastDraft(null);
+    setScheduleDraft(null);
+    setAboutState(IDLE_CARD);
+    setBroadcastState(IDLE_CARD);
+    setScheduleState(IDLE_CARD);
+    void loadConfig();
+  }, [slug, loadConfig]);
+
   useDataChanged(() => {
-    void settings.reload(true);
+    void loadConfig(true);
     void storage.reload(true);
     void services.reload(true);
     void playlists.reload(true);
+    void oldSettings.reload(true);
   });
 
-  const [broadcast, setBroadcast] = useState<BroadcastForm | null>(null);
-  const [schedule, setSchedule] = useState<ScheduleForm | null>(null);
-  const [broadcastBusy, setBroadcastBusy] = useState(false);
-  const [scheduleBusy, setScheduleBusy] = useState(false);
-  const [bitrateConfirm, setBitrateConfirm] = useState(false);
-  const [passwordOpen, setPasswordOpen] = useState(false);
-  const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
-  const [passwordBusy, setPasswordBusy] = useState(false);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [quantumRefresh, setQuantumRefresh] = useState(0);
-
+  // Лёгкий фоновый опрос статуса станции (ANU, эффективные значения): не
+  // сбрасывает черновики и фокус, но обновляет внешние изменения.
   useEffect(() => {
-    if (settings.data && !broadcast) {
-      setBroadcast({
-        name: settings.data.stationName,
-        description: settings.data.stationDescription,
-        genre: settings.data.stationGenre,
-        bitrate: settings.data.bitrate,
-        defaultPlaylistId: settings.data.defaultPlaylistId,
-        transition: settings.data.defaultTransition,
-      });
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadConfig(true);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [loadConfig]);
+
+  const aboutDirty = Boolean(config && aboutDraft && !aboutEquals(aboutDraft, aboutFromConfig(config)));
+  const playlistDirty = Boolean(
+    oldSettings.data && defaultPlaylistId !== oldSettings.data.defaultPlaylistId,
+  );
+  const broadcastOnlyDirty = Boolean(
+    config && broadcastDraft && !broadcastEquals(broadcastDraft, broadcastFromConfig(config)),
+  );
+  const broadcastDirty = broadcastOnlyDirty || playlistDirty;
+  const scheduleDirty = Boolean(
+    config && scheduleDraft && !scheduleEquals(scheduleDraft, scheduleFromConfig(config)),
+  );
+  useUnsavedChanges(aboutDirty || broadcastDirty || scheduleDirty);
+
+  const handleConflict = async (card: 'about' | 'broadcast' | 'schedule', message: string) => {
+    const setter =
+      card === 'about' ? setAboutState : card === 'broadcast' ? setBroadcastState : setScheduleState;
+    setter({ state: 'conflict', error: message });
+    // Подтягиваем актуальную revision, не трогая черновик пользователя.
+    await loadConfig(true);
+  };
+
+  const runConfigSave = async (
+    card: 'about' | 'broadcast' | 'schedule',
+    patch: Record<string, unknown>,
+    onSaved: (next: StationConfig) => void,
+  ) => {
+    const setter =
+      card === 'about' ? setAboutState : card === 'broadcast' ? setBroadcastState : setScheduleState;
+    if (!configRef.current) return;
+    const revision = configRef.current.revision;
+    setter({ state: 'saving', error: null });
+    try {
+      const next = await api.stations.updateConfig(slug, { ...patch, revision });
+      if (!mounted.current) return;
+      loadSeq.current += 1;
+      applyServerConfig(next);
+      onSaved(next);
+      setter({ state: 'saved', error: null });
+      notifyDataChanged();
+      reloadLive();
+      toast.notify('success', 'Изменения сохранены');
+    } catch (caught) {
+      if (!mounted.current) return;
+      if (caught instanceof ApiError && caught.status === 409) {
+        await handleConflict(card, errorMessage(caught));
+      } else if (caught instanceof ApiError && caught.status === 403) {
+        setter({ state: 'error', error: 'Доступ к станции отозван' });
+      } else {
+        setter({ state: 'error', error: errorMessage(caught) });
+      }
     }
-  }, [settings.data, broadcast]);
+  };
 
-  useEffect(() => {
-    if (settings.data && !schedule) {
-      setSchedule({
-        timezone: settings.data.timezone,
-        enabled: settings.data.scheduleEnabled,
-        transition: settings.data.defaultTransition,
-      });
-    }
-  }, [settings.data, schedule]);
-
-  const zones = useMemo(() => timeZoneOptions(), []);
-
-  const persistBroadcast = async () => {
-    if (!broadcast) return;
-    if (!broadcast.name.trim()) {
-      toast.notify('error', 'Название станции не может быть пустым');
+  const saveAbout = async () => {
+    if (!config || !aboutDraft) return;
+    const name = aboutDraft.name.trim();
+    if (!name) {
+      setAboutState({ state: 'error', error: 'Название станции не может быть пустым' });
       return;
     }
-    setBroadcastBusy(true);
-    try {
-      const saved = await api.admin.settings.save({
-        station_name: broadcast.name.trim(),
-        station_description: broadcast.description.trim(),
-        station_genre: broadcast.genre.trim(),
-        bitrate: broadcast.bitrate,
-        default_playlist_id: broadcast.defaultPlaylistId,
-        default_transition: broadcast.transition,
-      });
-      setBroadcast({
-        name: saved.stationName,
-        description: saved.stationDescription,
-        genre: saved.stationGenre,
-        bitrate: saved.bitrate,
-        defaultPlaylistId: saved.defaultPlaylistId,
-        transition: saved.defaultTransition,
-      });
-      setSchedule((current) =>
-        current ? { ...current, transition: saved.defaultTransition } : current,
+    const slugError = validateSlug(aboutDraft.slug);
+    if (slugError) {
+      setAboutState({ state: 'error', error: slugError });
+      return;
+    }
+    const nextAbout: AboutDraft = {
+      name,
+      slug: aboutDraft.slug.trim(),
+      description: aboutDraft.description.trim(),
+      genre: aboutDraft.genre.trim(),
+      streamName: aboutDraft.streamName.trim(),
+      visible: aboutDraft.visible,
+      icon: aboutDraft.icon,
+      color: aboutDraft.color,
+    };
+    const base = aboutBaseRef.current ?? aboutFromConfig(config);
+    const patch: Record<string, unknown> = {};
+    if (nextAbout.name !== base.name) patch.name = nextAbout.name;
+    if (nextAbout.slug !== base.slug) patch.slug = nextAbout.slug;
+    if (nextAbout.description !== base.description) patch.description = nextAbout.description;
+    if (nextAbout.genre !== base.genre) patch.genre = nextAbout.genre;
+    if (nextAbout.streamName !== base.streamName) patch.stream_name = nextAbout.streamName;
+    if (nextAbout.visible !== base.visible) patch.visible = nextAbout.visible;
+    // Незнакомый старый значок не перезаписываем и не отправляем без явной смены.
+    if (nextAbout.icon !== base.icon || nextAbout.color !== base.color) {
+      patch.icon = nextAbout.icon;
+      patch.color = nextAbout.color;
+    }
+    if (Object.keys(patch).length === 0) {
+      const actual = aboutFromConfig(config);
+      aboutBaseRef.current = actual;
+      setAboutDraft(actual);
+      setAboutState(IDLE_CARD);
+      return;
+    }
+    await runConfigSave(
+      'about',
+      patch,
+      (next) => {
+        const savedAbout = aboutFromConfig(next);
+        aboutBaseRef.current = savedAbout;
+        setAboutDraft(savedAbout);
+        if (next.slug && next.slug !== slug) {
+          // Адрес станции изменился: переходим на канонический URL и
+          // обновляем список доступных станций, чтобы ссылки не устарели.
+          void auth.refreshStations();
+          try {
+            window.sessionStorage.setItem('vd.admin.station', next.slug);
+          } catch {
+            /* приватный режим */
+          }
+          navigate(`/admin/stations/${encodeURIComponent(next.slug)}/settings`, {
+            replace: true,
+          });
+        }
+      },
+    );
+  };
+
+  const effectiveDefaultBitrate = config?.defaults?.bitrate ??
+    (config && config.overrides.bitrate === null ? config.effective.bitrate : null);
+  const effectiveDefaultTransition = config?.defaults?.transition ??
+    (config && config.overrides.transition === null ? config.effective.transition : null);
+  const effectiveDefaultTimezone = config?.defaults?.timezone ??
+    (config && config.overrides.timezone === null ? config.effective.timezone : null);
+
+  const nextEffectiveBitrate = broadcastDraft
+    ? broadcastDraft.bitrate ?? effectiveDefaultBitrate ?? config?.effective.bitrate ?? 128
+    : config?.effective.bitrate ?? 128;
+
+  const persistBroadcast = async () => {
+    if (!broadcastDraft || !config) return;
+    let playlistSaved = false;
+    if (playlistDirty && oldSettings.data) {
+      setBroadcastState({ state: 'saving', error: null });
+      try {
+        const savedOld = await api.admin.settings.save({
+          default_playlist_id: defaultPlaylistId || '',
+        });
+        if (!mounted.current) return;
+        setDefaultPlaylistId(savedOld.defaultPlaylistId);
+        setDefaultPlaylistTouched(false);
+        playlistSaved = true;
+        void oldSettings.reload(true);
+      } catch (caught) {
+        if (!mounted.current) return;
+        setBroadcastState({ state: 'error', error: errorMessage(caught) });
+        return;
+      }
+    }
+    if (broadcastOnlyDirty) {
+      await runConfigSave(
+        'broadcast',
+        { bitrate: broadcastDraft.bitrate, transition: broadcastDraft.transition },
+        (next) => setBroadcastDraft(broadcastFromConfig(next)),
       );
-      toast.notify('success', 'Настройки вещания сохранены');
-      reloadLive();
+      return;
+    }
+    if (playlistSaved) {
+      setBroadcastState({ state: 'saved', error: null });
       notifyDataChanged();
-      void settings.reload(true);
-    } catch (caught) {
-      toast.notify('error', errorMessage(caught));
-    } finally {
-      setBroadcastBusy(false);
+      reloadLive();
+      toast.notify('success', 'Изменения сохранены');
     }
   };
 
   const saveBroadcast = () => {
-    if (!broadcast || !settings.data) return;
-    if (broadcast.bitrate !== settings.data.bitrate) {
+    if (!broadcastDraft || !config) return;
+    const bitrateChanging = broadcastOnlyDirty && nextEffectiveBitrate !== config.effective.bitrate;
+    if (bitrateChanging) {
       setBitrateConfirm(true);
       return;
     }
@@ -174,204 +500,448 @@ export function SettingsPage() {
   };
 
   const saveSchedule = async () => {
-    if (!schedule) return;
-    if (!isValidTimeZone(schedule.timezone)) {
-      toast.notify('error', 'Неизвестный часовой пояс. Например: Asia/Magadan или Europe/Moscow');
+    if (!scheduleDraft) return;
+    if (scheduleDraft.timezone !== null && !isValidTimeZone(scheduleDraft.timezone)) {
+      setScheduleState({ state: 'error', error: 'Неизвестный часовой пояс. Например: Asia/Magadan' });
       return;
     }
-    setScheduleBusy(true);
+    await runConfigSave(
+      'schedule',
+      { timezone: scheduleDraft.timezone },
+      (next) => setScheduleDraft(scheduleFromConfig(next)),
+    );
+  };
+
+  const loadActual = async (card: 'about' | 'broadcast' | 'schedule') => {
+    await loadConfig(true);
+    const current = configRef.current;
+    if (!current) return;
+    if (card === 'about') {
+      const actual = aboutFromConfig(current);
+      aboutBaseRef.current = actual;
+      setAboutDraft(actual);
+      setAboutState(IDLE_CARD);
+      setLogoError(null);
+    } else if (card === 'broadcast') {
+      setBroadcastDraft(broadcastFromConfig(current));
+      setBroadcastState(IDLE_CARD);
+    } else {
+      setScheduleDraft(scheduleFromConfig(current));
+      setScheduleState(IDLE_CARD);
+    }
+  };
+
+  const shuffleLogo = () => {
+    if (logoBusyRef.current) return;
+    logoBusyRef.current = true;
+    const ticket = ++logoTicket.current;
+    setLogoBusy(true);
+    setLogoError(null);
+    void api.stations
+      .logoRandom(slug)
+      .then((choice) => {
+        if (!mounted.current || ticket !== logoTicket.current) return;
+        setAboutDraft((previous) =>
+          previous ? { ...previous, icon: choice.icon, color: choice.color } : previous,
+        );
+      })
+      .catch((caught) => {
+        if (!mounted.current || ticket !== logoTicket.current) return;
+        setLogoError(errorMessage(caught));
+      })
+      .finally(() => {
+        if (ticket === logoTicket.current) {
+          logoBusyRef.current = false;
+          if (mounted.current) setLogoBusy(false);
+        }
+      });
+  };
+
+  const checkStationAnu = async (apiKey: string) => {
+    const result = await api.stations.anuCheck(slug, apiKey);
+    return result;
+  };
+
+  // ANU сохраняется отдельным действием, не смешиваясь с черновиком «О станции».
+  const saveAnuConfig = async (patch: { anu_mode: 'own' | 'inherit'; anu_key?: string }) => {
+    if (!configRef.current) return;
+    const revision = configRef.current.revision;
     try {
-      const saved = await api.admin.settings.save({
-        timezone: schedule.timezone,
-        schedule_enabled: schedule.enabled,
-        default_transition: schedule.transition,
-      });
-      setSchedule({
-        timezone: saved.timezone,
-        enabled: saved.scheduleEnabled,
-        transition: saved.defaultTransition,
-      });
-      setBroadcast((current) =>
-        current ? { ...current, transition: saved.defaultTransition } : current,
-      );
-      toast.notify('success', 'Настройки расписания сохранены');
-      reloadLive();
+      const next = await api.stations.updateConfig(slug, { ...patch, revision });
+      if (!mounted.current) return;
+      loadSeq.current += 1;
+      applyServerConfig(next);
       notifyDataChanged();
-      void settings.reload(true);
+      reloadLive();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
-    } finally {
-      setScheduleBusy(false);
+      if (caught instanceof ApiError && caught.status === 409) {
+        await loadConfig(true);
+        throw new Error('Настройки станции изменились. Данные обновлены — повторите сохранение ключа.');
+      }
+      throw caught;
     }
   };
 
-  const changePassword = async () => {
-    setPasswordError(null);
-    if (!passwordForm.current) {
-      setPasswordError('Введите текущий пароль');
-      return;
-    }
-    if (passwordForm.next.length < 8) {
-      setPasswordError('Новый пароль должен содержать минимум 8 символов');
-      return;
-    }
-    if (passwordForm.next !== passwordForm.confirm) {
-      setPasswordError('Новый пароль и подтверждение не совпадают');
-      return;
-    }
-    setPasswordBusy(true);
-    try {
-      await api.auth.changePassword(passwordForm.current, passwordForm.next);
-      toast.notify('success', 'Пароль изменён');
-      setPasswordOpen(false);
-      setPasswordForm({ current: '', next: '', confirm: '' });
-    } catch (caught) {
-      setPasswordError(errorMessage(caught));
-    } finally {
-      setPasswordBusy(false);
-    }
+  const saveOwnAnuReal = async (apiKey: string) => {
+    await saveAnuConfig({ anu_mode: 'own', anu_key: apiKey });
   };
 
-  const storageUsed = storage.data?.bytes ?? 0;
-  const free = storage.data?.freeBytes ?? null;
-  const total = storage.data?.totalBytes ?? null;
-  const diskUsed = total && free !== null ? Math.max(0, total - free) : null;
-  const diskProgress = total && diskUsed !== null ? diskUsed / total : null;
+  const useSharedAnu = async () => {
+    await saveAnuConfig({ anu_mode: 'inherit' });
+  };
 
-  if (settings.loading && !settings.data) {
+  const refreshAll = () => {
+    void loadConfig(true);
+    void storage.reload();
+    void services.reload();
+    void playlists.reload();
+    void oldSettings.reload();
+    setRefreshTick((value) => value + 1);
+  };
+
+  const stationServices = useMemo(
+    () =>
+      (services.data ?? []).filter(
+        (service) =>
+          service.id !== 'icecast' && !(service.unit ?? '').toLowerCase().includes('icecast'),
+      ),
+    [services.data],
+  );
+
+  if (loading && !config) {
     return (
       <div className="page">
-        <PageHeader title="Настройки" subtitle="Вещание, расписание, хранилище и службы" />
+        <PageHeader title="Настройки" subtitle="Параметры радиостанции" />
         <LoadingState label="Загружаем настройки…" rows={4} />
       </div>
     );
   }
 
-  if (settings.error && !settings.data) {
+  if (loadError && !config) {
     return (
       <div className="page">
-        <PageHeader title="Настройки" subtitle="Вещание, расписание, хранилище и службы" />
-        <ErrorState message={settings.error} onRetry={() => void settings.reload()} />
+        <PageHeader title="Настройки" subtitle="Параметры радиостанции" />
+        <ErrorState message={loadError} onRetry={() => void loadConfig()} />
       </div>
     );
   }
+
+  if (!config || !aboutDraft || !broadcastDraft || !scheduleDraft) return null;
+
+  const stationName = aboutDraft.name || config.name || stationInfo?.name || slug;
+  const baseUrl = window.location.origin;
+  const slugPreview = `${baseUrl}/${aboutDraft.slug.trim() || '…'}/`;
+  const slugChanged = aboutDraft.slug.trim() !== config.slug;
+  const oldSlugUrl = `${baseUrl}/${config.slug}/`;
+  const nextSlugUrl = `${baseUrl}/${aboutDraft.slug.trim()}/`;
+  const slugValidation = validateSlug(aboutDraft.slug);
 
   return (
     <div className="page page--settings">
       <PageHeader
         title="Настройки"
-        subtitle="Вещание, расписание, хранилище и службы"
+        subtitle={`Станция: ${stationName}`}
         actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={RefreshCw}
-            onClick={() => {
-              void settings.reload();
-              void storage.reload();
-              void services.reload();
-              void playlists.reload();
-              setQuantumRefresh((current) => current + 1);
-            }}
-          >
+          <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
             Обновить
           </Button>
         }
       />
 
       <div className="settings-grid">
+        <Panel className="settings-panel settings-panel--about">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">
+                <Radio size={16} aria-hidden="true" /> О станции
+              </h2>
+              <p className="panel-subtitle">Название, адрес, описание и оформление</p>
+            </div>
+          </div>
+          <div className="form-grid">
+            <div className="station-logo-picker">
+              <StationLogo icon={aboutDraft.icon} color={aboutDraft.color} size={60} />
+              <div className="station-logo-picker__text">
+                <span className="station-logo-picker__label">Значок станции</span>
+                <span className="station-logo-picker__hint">Меняется в черновике до сохранения</span>
+                <div className="station-logo-picker__actions">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={RefreshCw}
+                    loading={logoBusy}
+                    disabled={logoBusy || aboutState.state === 'saving'}
+                    onClick={shuffleLogo}
+                  >
+                    Другой значок
+                  </Button>
+                  {logoError && (
+                    <span className="station-logo-picker__error" role="alert">
+                      {logoError}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <TextField
+              label="Название станции"
+              value={aboutDraft.name}
+              onChange={(event) =>
+                setAboutDraft({ ...aboutDraft, name: event.target.value })
+              }
+              disabled={aboutState.state === 'saving'}
+            />
+            <div className="slug-field">
+              <TextField
+                label="Адрес станции"
+                value={aboutDraft.slug}
+                onChange={(event) =>
+                  setAboutDraft({
+                    ...aboutDraft,
+                    slug: event.target.value.toLowerCase().trim(),
+                  })
+                }
+                spellCheck={false}
+                autoCapitalize="none"
+                disabled={aboutState.state === 'saving'}
+                error={slugValidation}
+                hint={`Полный адрес: ${slugPreview}`}
+              />
+              <div className="slug-preview" aria-label="Предпросмотр адреса станции">
+                <span className="slug-preview__origin">{baseUrl}/</span>
+                <strong>{aboutDraft.slug.trim() || '…'}</strong>
+                <span>/</span>
+              </div>
+            </div>
+            {slugChanged && !slugValidation && (
+              <div className="banner banner--warning" role="status">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <div>
+                  <strong>Старые ссылки перестанут работать</strong>
+                  <p>
+                    После сохранения <code>{oldSlugUrl}</code> перестанет открывать станцию и не
+                    будет перенаправлять на неё. Новый адрес: <code>{nextSlugUrl}</code>.
+                  </p>
+                </div>
+              </div>
+            )}
+            <TextAreaField
+              label="Описание"
+              rows={2}
+              value={aboutDraft.description}
+              onChange={(event) =>
+                setAboutDraft({ ...aboutDraft, description: event.target.value })
+              }
+              disabled={aboutState.state === 'saving'}
+            />
+            <TextField
+              label="Жанр"
+              value={aboutDraft.genre}
+              onChange={(event) =>
+                setAboutDraft({ ...aboutDraft, genre: event.target.value })
+              }
+              disabled={aboutState.state === 'saving'}
+            />
+            <details className="station-extra">
+              <summary>Дополнительно</summary>
+              <TextField
+                label="Название в потоке"
+                value={aboutDraft.streamName}
+                onChange={(event) =>
+                  setAboutDraft({ ...aboutDraft, streamName: event.target.value })
+                }
+                placeholder={`По умолчанию: ${aboutDraft.name || config.name}`}
+                hint="Используется в метаданных ICY вместо названия станции, если задано"
+                disabled={aboutState.state === 'saving'}
+              />
+            </details>
+            <div className="settings-inline">
+              <Switch
+                checked={aboutDraft.visible}
+                onChange={(checked) => setAboutDraft({ ...aboutDraft, visible: checked })}
+                label="Показывать в списке радио"
+                description={
+                  aboutDraft.visible
+                    ? 'Станция видна в публичном списке радиостанций'
+                    : 'Доступно по прямой ссылке'
+                }
+                disabled={aboutState.state === 'saving'}
+              />
+            </div>
+            <div className="settings-actions">
+              <Button
+                variant="primary"
+                icon={Save}
+                onClick={() => void saveAbout()}
+                loading={aboutState.state === 'saving'}
+                disabled={!aboutDirty || Boolean(slugValidation)}
+              >
+                Сохранить
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  if (aboutState.state === 'saving') return;
+                  logoTicket.current += 1;
+                  logoBusyRef.current = false;
+                  setLogoBusy(false);
+                  setLogoError(null);
+                  const actual = aboutFromConfig(config);
+                  aboutBaseRef.current = actual;
+                  setAboutDraft(actual);
+                  setAboutState(IDLE_CARD);
+                }}
+                disabled={!aboutDirty || aboutState.state === 'saving'}
+              >
+                Отмена
+              </Button>
+              <SaveState
+                card={aboutState}
+                dirty={aboutDirty}
+                conflict={aboutState.state === 'conflict'}
+                onRetry={() => void saveAbout()}
+                onLoadActual={() => void loadActual('about')}
+              />
+            </div>
+          </div>
+        </Panel>
+
         <Panel className="settings-panel">
           <div className="panel-head">
             <div>
               <h2 className="panel-title">
-                <Radio size={16} aria-hidden="true" /> Вещание
+                <Settings2 size={16} aria-hidden="true" /> Вещание
               </h2>
-              <p className="panel-subtitle">Название, описание и параметры эфира</p>
+              <p className="panel-subtitle">Битрейт и переход по умолчанию</p>
             </div>
-            <><StatusPill status={now?.station.status ?? "unknown"} reason={now?.station.reason} /><Chip tone="neutral">Движок: {now?.station.bitrate ?? settings.data?.bitrate ?? "—"} кбит/с</Chip></>
+            {now?.station.bitrate ? (
+              <Chip tone="neutral">Фактический битрейт: {now.station.bitrate} кбит/с</Chip>
+            ) : null}
           </div>
-
-          {broadcast ? (
-            <div className="form-grid">
-              <TextField
-                label="Название станции"
-                value={broadcast.name}
-                onChange={(event) => setBroadcast({ ...broadcast, name: event.target.value })}
+          <div className="form-grid">
+            <SelectField
+              label="Битрейт"
+              value={
+                broadcastDraft.bitrate === null ? DEFAULT_SENTINEL : String(broadcastDraft.bitrate)
+              }
+              onChange={(event) =>
+                setBroadcastDraft({
+                  ...broadcastDraft,
+                  bitrate:
+                    event.target.value === DEFAULT_SENTINEL ? null : Number(event.target.value),
+                })
+              }
+              disabled={broadcastState.state === 'saving'}
+              hint="Изменение битрейта потребует перезапуска движка этой станции"
+            >
+              <option value={DEFAULT_SENTINEL}>
+                {effectiveDefaultBitrate !== null
+                  ? `По умолчанию — ${effectiveDefaultBitrate} кбит/с`
+                  : 'По умолчанию (настройка платформы)'}
+              </option>
+              {BITRATES.map((bitrate) => (
+                <option key={bitrate} value={bitrate}>
+                  {bitrate} кбит/с
+                </option>
+              ))}
+              {broadcastDraft.bitrate !== null && !BITRATES.includes(broadcastDraft.bitrate) && (
+                <option value={broadcastDraft.bitrate}>
+                  {broadcastDraft.bitrate} кбит/с (текущий)
+                </option>
+              )}
+            </SelectField>
+            <SelectField
+              label="Плейлист по умолчанию"
+              className="settings-source-select"
+              value={defaultPlaylistId}
+              onChange={(event) => {
+                setDefaultPlaylistId(event.target.value);
+                setDefaultPlaylistTouched(true);
+                setBroadcastState((previous) =>
+                  previous.state === 'saved' || previous.state === 'error'
+                    ? IDLE_CARD
+                    : previous,
+                );
+              }}
+              disabled={broadcastState.state === 'saving' || !oldSettings.data}
+              hint="Если ротация и расписание не задают источник"
+            >
+              <option value="">Вся медиатека (автоматически)</option>
+              {defaultPlaylistId &&
+                playlists.data &&
+                !playlists.data.some((playlist) => playlist.id === defaultPlaylistId) && (
+                  <option value={defaultPlaylistId}>Плейлист недоступен</option>
+                )}
+              {(playlists.data ?? [])
+                .filter((playlist) => !playlist.system)
+                .map((playlist) => (
+                  <option key={playlist.id} value={playlist.id}>
+                    {playlist.name}
+                  </option>
+                ))}
+            </SelectField>
+            <SelectField
+              label="Переход по умолчанию"
+              value={
+                broadcastDraft.transition === null
+                  ? DEFAULT_SENTINEL
+                  : broadcastDraft.transition
+              }
+              onChange={(event) =>
+                setBroadcastDraft({
+                  ...broadcastDraft,
+                  transition:
+                    event.target.value === DEFAULT_SENTINEL ? null : event.target.value,
+                })
+              }
+              disabled={broadcastState.state === 'saving'}
+            >
+              <option value={DEFAULT_SENTINEL}>
+                {effectiveDefaultTransition
+                  ? `По умолчанию — ${transitionLabel(effectiveDefaultTransition)}`
+                  : 'По умолчанию (настройка платформы)'}
+              </option>
+              <option value="after_track">После трека</option>
+              <option value="immediate">Немедленно</option>
+              {broadcastDraft.transition !== null &&
+                !TRANSITIONS.includes(broadcastDraft.transition) && (
+                  <option value={broadcastDraft.transition}>
+                    {transitionLabel(broadcastDraft.transition)}
+                  </option>
+                )}
+            </SelectField>
+            <div className="settings-actions">
+              <Button
+                variant="primary"
+                icon={Save}
+                onClick={saveBroadcast}
+                loading={broadcastState.state === 'saving'}
+                disabled={!broadcastDirty}
+              >
+                Сохранить вещание
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setBroadcastDraft(broadcastFromConfig(config));
+                  if (oldSettings.data) setDefaultPlaylistId(oldSettings.data.defaultPlaylistId);
+                  setDefaultPlaylistTouched(false);
+                  setBroadcastState(IDLE_CARD);
+                }}
+                disabled={!broadcastDirty || broadcastState.state === 'saving'}
+              >
+                Отмена
+              </Button>
+              <SaveState
+                card={broadcastState}
+                dirty={broadcastDirty}
+                conflict={broadcastState.state === 'conflict'}
+                onRetry={() => void persistBroadcast()}
+                onLoadActual={() => void loadActual('broadcast')}
               />
-              <TextAreaField
-                label="Описание"
-                rows={2}
-                value={broadcast.description}
-                onChange={(event) => setBroadcast({ ...broadcast, description: event.target.value })}
-                hint="Используется в публичном плеере и метаданных Icecast"
-              />
-              <div className="form-grid form-grid--2">
-                <TextField
-                  label="Жанр"
-                  value={broadcast.genre}
-                  onChange={(event) => setBroadcast({ ...broadcast, genre: event.target.value })}
-                />
-                <SelectField
-                  label="Битрейт"
-                  value={String(broadcast.bitrate)}
-                  onChange={(event) => setBroadcast({ ...broadcast, bitrate: Number(event.target.value) })}
-                  hint="Изменение перезапускает движок"
-                >
-                  {BITRATES.map((bitrate) => (
-                    <option key={bitrate} value={bitrate}>
-                      {bitrate} кбит/с
-                    </option>
-                  ))}
-                  {!BITRATES.includes(broadcast.bitrate) && (
-                    <option value={broadcast.bitrate}>{broadcast.bitrate} кбит/с (текущий)</option>
-                  )}
-                </SelectField>
-              </div>
-              <div className="form-grid form-grid--2">
-                <SelectField
-                  label="Плейлист по умолчанию"
-                  className="settings-source-select"
-                  value={broadcast.defaultPlaylistId}
-                  onChange={(event) => setBroadcast({ ...broadcast, defaultPlaylistId: event.target.value })}
-                  hint="Если ротация и расписание не задают источник"
-                >
-                  <option value="">Вся медиатека (автоматически)</option>
-                  {broadcast.defaultPlaylistId &&
-                    playlists.data &&
-                    !playlists.data.some((playlist) => playlist.id === broadcast.defaultPlaylistId) && (
-                      <option value={broadcast.defaultPlaylistId}>Плейлист недоступен</option>
-                    )}
-                  {(playlists.data ?? []).filter((playlist) => !playlist.system).map((playlist) => (
-                    <option key={playlist.id} value={playlist.id}>
-                      {playlist.name}
-                    </option>
-                  ))}
-                </SelectField>
-                <SelectField
-                  label="Переход по умолчанию"
-                  value={broadcast.transition}
-                  onChange={(event) => setBroadcast({ ...broadcast, transition: event.target.value })}
-                >
-                  <option value="after_track">После трека</option>
-                  <option value="immediate">Немедленно</option>
-                  {!['after_track', 'immediate'].includes(broadcast.transition) && (
-                    <option value={broadcast.transition}>{transitionLabel(broadcast.transition)}</option>
-                  )}
-                </SelectField>
-              </div>
-
-              <div className="settings-actions">
-                <Button variant="primary" icon={Save} onClick={saveBroadcast} loading={broadcastBusy}>
-                  Сохранить вещание
-                </Button>
-                {now?.station.bitrate ? (
-                  <span className="muted">Фактический битрейт эфира: {now.station.bitrate} кбит/с</span>
-                ) : null}
-              </div>
             </div>
-          ) : (
-            <EmptyState compact title="Настройки недоступны" description="Сервер не вернул параметры вещания." />
-          )}
+          </div>
         </Panel>
 
         <Panel className="settings-panel">
@@ -380,56 +950,66 @@ export function SettingsPage() {
               <h2 className="panel-title">
                 <Settings2 size={16} aria-hidden="true" /> Расписание
               </h2>
-              <p className="panel-subtitle">Часовой пояс станции и режим переходов</p>
+              <p className="panel-subtitle">Часовой пояс расписания станции</p>
             </div>
           </div>
-
-          {schedule ? (
-            <div className="form-grid">
-              <TextField
-                label="Часовой пояс станции"
-                value={schedule.timezone}
-                list="timezone-options"
-                onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })}
-                hint="Формат IANA, например Asia/Magadan"
-              />
-              <datalist id="timezone-options">
-                {zones.map((zone) => (
-                  <option key={zone} value={zone} />
-                ))}
-              </datalist>
-              <div className="settings-inline">
-                <Switch
-                  checked={schedule.enabled}
-                  onChange={(checked) => setSchedule({ ...schedule, enabled: checked })}
-                  label="Расписание включено"
-                  description="Если выключено, применяется ротация или плейлист по умолчанию"
-                />
-              </div>
-              <SelectField
-                label="Переход по умолчанию"
-                value={schedule.transition}
-                onChange={(event) => setSchedule({ ...schedule, transition: event.target.value })}
+          <div className="form-grid">
+            <TimezoneSelect
+              label="Часовой пояс"
+              value={scheduleDraft.timezone}
+              onChange={(value) => setScheduleDraft({ ...scheduleDraft, timezone: value })}
+              defaultLabel={
+                effectiveDefaultTimezone ??
+                (config.overrides.timezone === null ? config.effective.timezone : null)
+              }
+              disabled={scheduleState.state === 'saving'}
+              error={
+                scheduleDraft.timezone !== null && !isValidTimeZone(scheduleDraft.timezone)
+                  ? 'Неизвестный часовой пояс'
+                  : null
+              }
+              hint="История в публичном плеере всегда показывается во времени браузера слушателя"
+            />
+            <div className="settings-actions">
+              <Button
+                variant="primary"
+                icon={Save}
+                onClick={() => void saveSchedule()}
+                loading={scheduleState.state === 'saving'}
+                disabled={!scheduleDirty}
               >
-                <option value="after_track">После трека</option>
-                <option value="immediate">Немедленно</option>
-                {!['after_track', 'immediate'].includes(schedule.transition) && (
-                  <option value={schedule.transition}>{transitionLabel(schedule.transition)}</option>
-                )}
-              </SelectField>
-              <div className="settings-actions">
-                <Button variant="primary" icon={Save} onClick={() => void saveSchedule()} loading={scheduleBusy}>
-                  Сохранить расписание
-                </Button>
-              </div>
+                Сохранить расписание
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setScheduleDraft(scheduleFromConfig(config));
+                  setScheduleState(IDLE_CARD);
+                }}
+                disabled={!scheduleDirty || scheduleState.state === 'saving'}
+              >
+                Отмена
+              </Button>
+              <SaveState
+                card={scheduleState}
+                dirty={scheduleDirty}
+                conflict={scheduleState.state === 'conflict'}
+                onRetry={() => void saveSchedule()}
+                onLoadActual={() => void loadActual('schedule')}
+              />
             </div>
-          ) : (
-            <EmptyState compact title="Настройки недоступны" description="Сервер не вернул параметры расписания." />
-          )}
+          </div>
         </Panel>
 
-        <DomainsCard refreshToken={quantumRefresh} />
-        <QuantumSettingsCard refreshToken={quantumRefresh} />
+        <QuantumSettingsCard
+          anu={config.anu}
+          stationName={stationName}
+          onCheckKey={checkStationAnu}
+          onSaveOwn={saveOwnAnuReal}
+          onUseShared={useSharedAnu}
+          onRefresh={() => void loadConfig(true)}
+          disabled={false}
+        />
 
         <Panel className="settings-panel">
           <div className="panel-head">
@@ -437,10 +1017,15 @@ export function SettingsPage() {
               <h2 className="panel-title">
                 <HardDrive size={16} aria-hidden="true" /> Хранилище
               </h2>
-              <p className="panel-subtitle">Медиатека и свободное место на сервере</p>
+              <p className="panel-subtitle">Медиатека этой станции</p>
             </div>
+            <IconButton
+              icon={RefreshCw}
+              label="Обновить хранилище"
+              size="sm"
+              onClick={() => void storage.reload()}
+            />
           </div>
-
           {storage.loading && !storage.data ? (
             <LoadingState label="Считаем хранилище…" rows={2} />
           ) : storage.error && !storage.data ? (
@@ -454,43 +1039,31 @@ export function SettingsPage() {
                 </div>
                 <div className="storage__stat">
                   <span className="storage__label">Музыка</span>
-                  <span className="storage__value">{formatBytes(storageUsed)}</span>
+                  <span className="storage__value">{formatBytes(storage.data.bytes)}</span>
                 </div>
                 <div className="storage__stat">
                   <span className="storage__label">Обложки</span>
                   <span className="storage__value">{formatBytes(storage.data.coverBytes)}</span>
                 </div>
                 <div className="storage__stat">
-                  <span className="storage__label">Свободно на диске</span>
-                  <span className="storage__value">{formatBytes(free)}</span>
-                </div>
-                <div className="storage__stat">
-                  <span className="storage__label">Всего на диске</span>
-                  <span className="storage__value">{formatBytes(total)}</span>
+                  <span className="storage__label">База данных</span>
+                  <span className="storage__value">{formatBytes(storage.data.dbBytes)}</span>
                 </div>
               </div>
-              {diskProgress !== null && (
-                <div className="storage__disk">
-                  <ProgressBar value={diskProgress} label="Занято дискового пространства" />
-                  <span className="muted">
-                    {formatBytes(diskUsed)} из {formatBytes(total)} занято на диске
-                  </span>
-                </div>
-              )}
               {storage.data.freeBytes < 3 * 1024 * 1024 * 1024 && (
                 <div className="banner banner--warning" role="status">
                   <AlertTriangle size={16} aria-hidden="true" />
                   <div>
                     <strong>Мало свободного места</strong>
-                    <p>Загрузка может быть отклонена сервером при остатке менее 3 ГБ.</p>
+                    <p>Загрузка новых файлов может быть отклонена сервером.</p>
                   </div>
                 </div>
               )}
-              <p className="panel-note storage__breakdown">
-                База данных: {formatBytes(storage.data.dbBytes)} · музыка хранится отдельно от
-                системного диска
-                {storage.data.limitGb > 0 ? ` · лимит медиатеки: ${storage.data.limitGb} ГБ` : ''}
-              </p>
+              {storage.data.limitGb > 0 && (
+                <p className="panel-note">
+                  Лимит медиатеки станции: {storage.data.limitGb} ГБ
+                </p>
+              )}
             </div>
           ) : null}
         </Panel>
@@ -499,26 +1072,27 @@ export function SettingsPage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">
-                <Server size={16} aria-hidden="true" /> Службы
+                <Server size={16} aria-hidden="true" /> Службы станции
               </h2>
-              <p className="panel-subtitle">Icecast, Liquidsoap и backend</p>
+              <p className="panel-subtitle">Backend и движок только этой станции</p>
             </div>
-            <IconButton icon={RefreshCw} label="Обновить службы" size="sm" onClick={() => void services.reload()} />
+            <IconButton
+              icon={RefreshCw}
+              label="Обновить службы станции"
+              size="sm"
+              onClick={() => void services.reload()}
+            />
           </div>
-
           {services.loading && !services.data ? (
             <LoadingState label="Проверяем службы…" rows={3} />
           ) : services.error && !services.data ? (
             <ErrorState message={services.error} onRetry={() => void services.reload()} />
-          ) : services.data && services.data.length > 0 ? (
+          ) : stationServices.length > 0 ? (
             <ul className="service-list">
-              {services.data.map((service) => (
+              {stationServices.map((service) => (
                 <li key={service.id} className="service-row">
                   <span className={`dot ${serviceStateTone[service.state]}`} aria-hidden="true" />
-                  <span className="service-row__name">
-                    {service.label}
-                    {service.unit && <code className="service-row__unit">{service.unit}</code>}
-                  </span>
+                  <span className="service-row__name">{service.label}</span>
                   <span className="service-row__state">
                     {service.state === 'active' ? (
                       <CheckCircle2 size={14} aria-hidden="true" />
@@ -532,7 +1106,6 @@ export function SettingsPage() {
                       ? `Последний запуск: ${formatDateTime(service.lastStart)}`
                       : 'Запуск ещё не зафиксирован'}
                   </span>
-                  {service.detail && <span className="service-row__detail">{service.detail}</span>}
                   {service.lastError && (
                     <span className="service-row__error">Ошибка: {service.lastError}</span>
                   )}
@@ -540,65 +1113,60 @@ export function SettingsPage() {
               ))}
             </ul>
           ) : (
-            <EmptyState compact title="Нет данных о службах" description="Сервер не вернул список служб." />
+            <EmptyState
+              compact
+              title="Нет данных о службах станции"
+              description="Сервер не вернул список служб станции."
+            />
           )}
-
-          <div className="service-engine">
-            <span className="muted">Движок</span>
-            {settings.data?.engineLastStart ? (
-              <span>Последний запуск: {formatDateTime(settings.data.engineLastStart)}</span>
-            ) : (
-              <span className="muted">Запусков ещё не было</span>
-            )}
-            {settings.data?.engineLastError && (
+          {config.raw && typeof config.raw.engine_last_error === 'string' && config.raw.engine_last_error && (
+            <div className="service-engine">
               <span className="service-engine__error">
-                <AlertTriangle size={14} aria-hidden="true" /> {settings.data.engineLastError}
+                <AlertTriangle size={14} aria-hidden="true" /> {config.raw.engine_last_error}
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </Panel>
 
-        <Panel className="settings-panel">
-          <div className="panel-head">
-            <div>
-              <h2 className="panel-title">
-                <KeyRound size={16} aria-hidden="true" /> Доступ
-              </h2>
-              <p className="panel-subtitle">Пароль администратора и сессия</p>
+        {auth.isOwner && (
+          <Panel className="settings-panel settings-panel--danger">
+            <div className="panel-head">
+              <div>
+                <h2 className="panel-title">
+                  <Trash2 size={16} aria-hidden="true" /> Опасные действия
+                </h2>
+                <p className="panel-subtitle">Удаление станции без возможности восстановления</p>
+              </div>
             </div>
-          </div>
-          <p className="panel-note">
-            После смены пароля текущая сессия остаётся активной. Другие сессии продолжают действовать
-            до истечения срока.
-          </p>
-          <Button variant="secondary" icon={KeyRound} onClick={() => setPasswordOpen(true)}>
-            Сменить пароль
-          </Button>
-          <Button variant="ghost" icon={LogOut} onClick={() => void logout()}>
-            Выйти из панели
-          </Button>
-          <div className="settings-db">
-            <Database size={14} aria-hidden="true" />
-            <span>Состояние хранится в SQLite станции; резервные копии настраиваются на сервере.</span>
-          </div>
-        </Panel>
+            <div className="danger-zone">
+              <p className="panel-note">
+                Будут остановлены службы этой станции и удалены её медиатека, плейлисты, история и
+                настройки. Другие станции продолжат работу.
+              </p>
+              <Button variant="danger" icon={Trash2} onClick={() => setDeleteOpen(true)}>
+                Удалить радио
+              </Button>
+            </div>
+          </Panel>
+        )}
       </div>
 
       <ConfirmDialog
         open={bitrateConfirm}
-        title="Изменить битрейт эфира?"
+        title="Изменить битрейт этой станции?"
         description={
-          broadcast && settings.data ? (
+          broadcastDraft && config ? (
             <>
-              Битрейт изменится с {settings.data.bitrate} на {broadcast.bitrate} кбит/с. Это требует
-              перезапуска движка: эфир прервётся на несколько секунд, слушатели переподключатся.
-              Остальные настройки вещания сохранятся вместе с битрейтом.
+              Битрейт этой станции изменится с {config.effective.bitrate} на {nextEffectiveBitrate}{' '}
+              кбит/с. Для применения потребуется перезапуск движка этой станции кнопкой в нижней
+              панели: эфир прервётся на несколько секунд, слушатели переподключатся. Другие станции
+              не затронуты.
             </>
           ) : null
         }
-        confirmLabel="Изменить и перезапустить"
+        confirmLabel="Сохранить"
         danger
-        busy={broadcastBusy}
+        busy={broadcastState.state === 'saving'}
         onConfirm={async () => {
           await persistBroadcast();
           setBitrateConfirm(false);
@@ -606,53 +1174,23 @@ export function SettingsPage() {
         onCancel={() => setBitrateConfirm(false)}
       />
 
-      <Modal
-        open={passwordOpen}
-        onClose={() => (passwordBusy ? undefined : setPasswordOpen(false))}
-        title="Смена пароля"
-        description="Минимум 8 символов. Пароль хранится только в виде хеша на сервере."
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setPasswordOpen(false)} disabled={passwordBusy}>
-              Отмена
-            </Button>
-            <Button variant="primary" onClick={() => void changePassword()} loading={passwordBusy}>
-              Сменить пароль
-            </Button>
-          </>
-        }
-      >
-        <div className="form-grid">
-          <TextField
-            label="Текущий пароль"
-            type="password"
-            autoComplete="current-password"
-            value={passwordForm.current}
-            onChange={(event) => setPasswordForm({ ...passwordForm, current: event.target.value })}
-          />
-          <TextField
-            label="Новый пароль"
-            type="password"
-            autoComplete="new-password"
-            value={passwordForm.next}
-            onChange={(event) => setPasswordForm({ ...passwordForm, next: event.target.value })}
-            hint="Минимум 8 символов"
-          />
-          <TextField
-            label="Повторите новый пароль"
-            type="password"
-            autoComplete="new-password"
-            value={passwordForm.confirm}
-            onChange={(event) => setPasswordForm({ ...passwordForm, confirm: event.target.value })}
-            error={passwordError}
-          />
-        </div>
-        {passwordBusy && (
-          <p className="muted inline-loading">
-            <Spinner size={14} /> Сохраняем…
-          </p>
-        )}
-      </Modal>
+      <DeleteStationDialog
+        open={deleteOpen}
+        slug={slug}
+        name={config.name}
+        onClose={() => setDeleteOpen(false)}
+        onDeleted={() => {
+          setDeleteOpen(false);
+          toast.notify('success', 'Радио удалено');
+          void auth.refreshStations();
+          try {
+            window.sessionStorage.removeItem('vd.admin.station');
+          } catch {
+            /* приватный режим */
+          }
+          navigate('/admin/all-stations');
+        }}
+      />
     </div>
   );
 }

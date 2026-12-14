@@ -255,7 +255,7 @@ function mergeRemainderItems(
 }
 
 export function OverviewPage() {
-  const { now, control, loading, error, reload, queueRevision, historyRevision } = useLive();
+  const { now, control, loading, error, reload, queueRevision, historyRevision, stationSlug, stationInfo } = useLive();
   const toast = useToast();
   const settingsStore = usePlaylistSettings();
   useTick(30000);
@@ -516,7 +516,7 @@ export function OverviewPage() {
   const radioLinks = links.data?.links ?? [];
   const origins: PublicOrigin[] = station?.publicOrigins ?? [];
   const adminGroups = links.data?.origins ?? [];
-  const groups = origins.length ? linksByOrigin(origins, radioLinks).map((group) => {
+  const groups = origins.length ? linksByOrigin(origins, radioLinks, stationSlug ?? station?.slug).map((group) => {
     const saved = adminGroups.find(({ origin }) => origin.origin === group.origin.origin);
     return saved ? { origin: group.origin, links: saved.links } : group;
   }) : adminGroups;
@@ -644,10 +644,12 @@ export function OverviewPage() {
     void moveItem(item.id, index);
   };
 
+  const pageTitle = stationInfo?.name ?? now?.station.name ?? 'Радиостанция';
+
   if (loading && !now) {
     return (
       <div className="page">
-        <PageHeader title="Радиостанция" subtitle="Текущее состояние эфира" />
+        <PageHeader title={pageTitle} subtitle="Текущее состояние эфира" />
         <LoadingState label="Загружаем состояние эфира…" rows={4} />
       </div>
     );
@@ -656,7 +658,7 @@ export function OverviewPage() {
   if (error && !now) {
     return (
       <div className="page">
-        <PageHeader title="Радиостанция" subtitle="Текущее состояние эфира" />
+        <PageHeader title={pageTitle} subtitle="Текущее состояние эфира" />
         <ErrorState message={error} onRetry={reload} />
       </div>
     );
@@ -665,7 +667,7 @@ export function OverviewPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Радиостанция"
+        title={pageTitle}
         subtitle={
           <span className="page-header__status">
             <StatusPill status={displayStatus} reason={displayReason} />
@@ -677,7 +679,7 @@ export function OverviewPage() {
           </span>
         }
         actions={
-          <Link className="btn btn--ghost btn--md" to="/">
+          <Link className="btn btn--ghost btn--md" to={stationSlug ? `/${encodeURIComponent(stationSlug)}/` : '/'}>
             Публичный плеер
           </Link>
         }
