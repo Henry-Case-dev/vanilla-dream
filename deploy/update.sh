@@ -675,6 +675,7 @@ fi
 vdr_harden_app_layout "$APP_DIR" || die "could not normalize application permissions"
 
 vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
+chmod 0751 "$ETC_DIR" || die 'Check radio configuration directory traversal.'
 PREV="$(readlink -f "$APP_DIR/current" || true)"
 REL="$APP_DIR/releases/$SHA"
 ENGINE_UNIT_FILE=/etc/systemd/system/vanilla-dream-radio-liquidsoap.service

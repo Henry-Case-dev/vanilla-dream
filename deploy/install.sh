@@ -179,6 +179,7 @@ fi
 chown root:"$RADIO_GROUP" "$ETC_DIR/encoder.liq" "$ETC_DIR/station.liq"
 chmod 0660 "$ETC_DIR/encoder.liq" "$ETC_DIR/station.liq"
 vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
+chmod 0751 "$ETC_DIR" || die 'Check radio configuration directory traversal.'
 
 # ---------------------------------------------------------------- units
 log "Installing systemd units, sudoers, logrotate, tmpfiles"
