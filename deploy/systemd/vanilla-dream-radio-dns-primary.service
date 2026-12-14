@@ -1,13 +1,13 @@
 [Unit]
 Description=Vanilla Dream Radio hidden DNS primary (BIND)
-Documentation=file:/etc/bind/vanilla-dream/v1/primary.conf
+Documentation=file:/etc/bind/vanilla-dream/current/primary.conf
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStartPre=/usr/bin/named-checkconf -z /etc/bind/vanilla-dream/v1/primary.conf
-ExecStart=/usr/sbin/named -f -c /etc/bind/vanilla-dream/v1/primary.conf -u bind
+ExecStartPre=/usr/bin/named-checkconf -z /etc/bind/vanilla-dream/current/primary.conf
+ExecStart=/usr/sbin/named -f -c /etc/bind/vanilla-dream/current/primary.conf -u bind
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1024
