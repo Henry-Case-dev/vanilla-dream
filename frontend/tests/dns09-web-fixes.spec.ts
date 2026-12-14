@@ -164,6 +164,90 @@ test('an already open admin overview follows an external shutdown without reload
   expect(errors).toEqual([]);
 });
 
+test('an open admin overview drops a stale runtime stop after the station resumes', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  const runtimeStates: string[] = [];
+  page.on('response', async (response) => {
+    if (!response.url().endsWith('/api/admin/station/status') || !response.ok()) return;
+    try {
+      const body = (await response.json()) as { state?: string };
+      if (body.state) runtimeStates.push(body.state);
+    } catch {
+      /* ответ мог быть отменён при уходе со страницы */
+    }
+  });
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(`${BASE}/admin`);
+  const header = page.locator('.page-header__status .status-pill');
+  const heroTitle = page.locator('.np-hero__title');
+  const airText = page.locator('.pb-air__text');
+  await expect(header).toContainText('В эфире');
+
+  await page.evaluate(() => {
+    (window as unknown as { __vdAdminNoReload?: boolean }).__vdAdminNoReload = true;
+  });
+
+  await request.get(`${BASE}/api/mock/station?desired=stopped`);
+  await expect(header).toHaveText('Эфир остановлен', { timeout: 6000 });
+  await expect(heroTitle).toHaveText('Эфир остановлен', { timeout: 6000 });
+  await expect(airText).toHaveText('Остановлен');
+
+  // Ждём настоящий 15-секундный runtime-опрос, который запомнил off.
+  await expect
+    .poll(() => runtimeStates[runtimeStates.length - 1], { timeout: 25_000 })
+    .toBe('off');
+
+  await page.evaluate(() => {
+    (window as unknown as { __vdResumeStartedAt?: number }).__vdResumeStartedAt = Date.now();
+  });
+  await request.get(`${BASE}/api/mock/station?desired=playing`);
+
+  // Свежий SSE-resume должен сразу перекрыть устаревший runtime off.
+  await expect(header).toHaveText('В эфире', { timeout: 6000 });
+  await expect(heroTitle).toHaveText('Ночной трамвай', { timeout: 6000 });
+  await expect(page.locator('.np-hero .eyebrow')).toHaveText('Сейчас в эфире');
+  await expect(airText).toHaveText('В эфире');
+  await expect(
+    page.getByRole('button', { name: 'Остановить эфир для всех слушателей' }),
+  ).toBeEnabled();
+  const resumedIn = await page.evaluate(
+    () =>
+      Date.now() -
+      ((window as unknown as { __vdResumeStartedAt?: number }).__vdResumeStartedAt ??
+        Date.now()),
+  );
+  expect(resumedIn).toBeLessThan(6000);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __vdAdminNoReload?: boolean }).__vdAdminNoReload ===
+        true,
+    ),
+  ).toBe(true);
+
+  for (const [width, height] of VIEWPORTS) {
+    await page.setViewportSize({ width, height });
+    await expect(header).toHaveText('В эфире');
+    await expect(heroTitle).toHaveText('Ночной трамвай');
+    await expect(airText).toHaveText('В эфире');
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+    if (shots) {
+      await page.screenshot({
+        path: `${shots}/a1-admin-stale-runtime-resume-${width}.png`,
+        fullPage: false,
+      });
+    }
+  }
+
+  expect(errors).toEqual([]);
+});
+
 test('stale or failed autorenew checks are not presented as a current fact', async ({
   page,
   request,

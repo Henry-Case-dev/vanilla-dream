@@ -303,14 +303,28 @@ export function OverviewPage() {
   const runtimeStatus = runtime.data;
   // Свежий SSE-снимок приходит раньше 15-секундного опроса runtime. Остановка
   // извне должна сразу согласовать шапку, героя и нижнюю панель, а не ждать
-  // устаревший технический ответ.
+  // устаревший технический ответ. После возобновления runtime может ещё
+  // показывать off — этот снимок перекрывается свежим SSE-состоянием эфира.
   const stationStopped = station?.desired === 'stopped' || station?.status === 'off';
+  const runtimeStaleStop = Boolean(
+    station &&
+      station.status !== 'unknown' &&
+      station.status !== 'off' &&
+      runtimeStatus?.state === 'off',
+  );
+  const runtimeCurrent = !runtimeStaleStop;
   const audioSilent =
-    !stationStopped && runtimeStatus?.desired === 'playing' && runtimeStatus.audioReality === false;
-  const recoveryBlocked = !stationStopped && (runtimeStatus?.recoveryBlocked ?? false);
-  const recoveryPending = !stationStopped && (runtimeStatus?.recoveryPending ?? false);
+    !stationStopped &&
+    runtimeCurrent &&
+    runtimeStatus?.desired === 'playing' &&
+    runtimeStatus.audioReality === false;
+  const recoveryBlocked =
+    !stationStopped && runtimeCurrent && (runtimeStatus?.recoveryBlocked ?? false);
+  const recoveryPending =
+    !stationStopped && runtimeCurrent && (runtimeStatus?.recoveryPending ?? false);
   const sourceEmpty =
     !stationStopped &&
+    runtimeCurrent &&
     runtimeStatus?.desired === 'playing' &&
     runtimeStatus.sourceHasTracks === false;
   const runtimeState =
@@ -319,12 +333,14 @@ export function OverviewPage() {
     ? 'off'
     : audioSilent
       ? 'no_music'
-      : runtimeState ?? station?.status ?? 'unknown';
+      : (runtimeCurrent ? runtimeState : null) ?? station?.status ?? 'unknown';
   const displayReason = stationStopped
     ? 'stopped_by_owner'
     : audioSilent
       ? 'audio_silent'
-      : runtimeStatus?.reason ?? station?.reason ?? null;
+      : runtimeCurrent
+        ? runtimeStatus?.reason ?? station?.reason ?? null
+        : station?.reason ?? null;
   const statusView = describeStationStatus(displayStatus, displayReason);
   const recoveryNote = recoveryBlocked
     ? 'Восстановление остановлено: проверьте службу вещания.'
