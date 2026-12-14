@@ -14,6 +14,8 @@ const origin = host => `https://${host}`;
 const file = name => fs.readFileSync(path.join(process.env.HOME, name));
 const calls = [], streams = [], active = new Set(), faults = new Map();
 let holdHistory, offlineEvents = false, audio = file('music/Alpha.mp3');
+const hangApis = new Set(), hungResponses = [];
+const releaseHung = () => { for (const send of hungResponses.splice(0)) send(); };
 
 const expectedErrors = [];
 function stream(host, res, url) {
@@ -58,8 +60,19 @@ function serve(req, res) {
         expectedErrors.push({url, status:response.statusCode});
       }
       const send = () => {
-        if (!res.destroyed) response.pipe(res.writeHead(response.statusCode, response.headers));
+        if (res.destroyed) return;
+        try {
+          response.pipe(res.writeHead(response.statusCode, response.headers));
+        } catch {
+          res.destroy();
+        }
       };
+      // Accepted connection that never answers: the client must time the single
+      // attempt out and continue with the next origin.
+      if (hangApis.has(`${host} ${route}`)) {
+        hungResponses.push(send);
+        return;
+      }
       if (holdHistory && host === primary && route === '/api/public/history') {
         holdHistory.push(send);
       } else send();
@@ -87,7 +100,7 @@ async function copyAndOpen(page, row, url, preferred) {
   const link = row.locator('a');
   await expect(link).toHaveAttribute('href', url);
   await page.evaluate(() => navigator.clipboard.writeText(''));
-  await row.locator('button').click();
+  await row.locator('.copy-btn').first().click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
   const target = new URL(url);
   const ext = target.pathname.split('.').pop();
@@ -153,7 +166,8 @@ async function settingsLinks(admin, host, preferred, phase) {
   for (const candidate of hosts) {
     const row = rows.filter({has:admin.getByText(candidate, {exact:true})});
     await expect(row.locator('strong')).toBeVisible();
-    await expect(row.locator('.domain-row__name span')).toHaveText(candidate === preferred ? 'Основной адрес' : 'Резервный адрес');
+    await expect(row.locator('.domain-row__name > span:not(.domain-row__broadcast)'))
+      .toHaveText(candidate === preferred ? 'Основной адрес' : 'Резервный адрес');
     await copyAndOpen(admin, row, origin(candidate), preferred);
   }
   await expect(admin).toHaveURL(origin(host) + '/admin/settings');
@@ -333,6 +347,141 @@ async function exercise(context, password) {
   assert.equal(streams.length, retry + 3);
   assert.equal(active.size, 0);
   console.log('PASS stalled primary disconnect, all unavailable, backoff and cancel');
+
+  // A public API that accepts the connection but never answers must not keep
+  // metadata hostage: each attempt times out, origins are tried in order, and
+  // history switches with the working metadata origin. The reserve audio stream
+  // and the listener volume stay untouched.
+  offlineEvents = true; // force the polling path for this page
+  const hangPage = await context.newPage();
+  await hangPage.addInitScript(() => {
+    const original = window.fetch;
+    const state = { active: 0, peak: 0, calls: 0, requests: [], history: [] };
+    window.__vdNowPlaying = state;
+    window.fetch = (...args) => {
+      const input = args[0];
+      const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+      if (url.pathname.endsWith('/api/public/history')) {
+        state.history.push(url.origin);
+        return original(...args);
+      }
+      if (!url.pathname.endsWith('/api/public/now-playing')) return original(...args);
+      state.active += 1;
+      state.calls += 1;
+      state.requests.push(url.origin);
+      state.peak = Math.max(state.peak, state.active);
+      const done = () => { state.active -= 1; };
+      return original(...args).finally(done);
+    };
+  });
+  try {
+    await hangPage.goto(origin(primary));
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo', {timeout:20000});
+    await hangPage.waitForFunction(() => document.querySelector('.public-hero img')?.naturalWidth === 96);
+    await hangPage.evaluate(() => {
+      window.__vdNoReload = true;
+    });
+    await hangPage.locator('.volume__range').press('ArrowLeft');
+    const hangVolume = await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume);
+    await hangPage.locator('.play-fab').click();
+    await playing(hangPage, primary);
+    await expect(hangPage.locator('.link-group__origin')).toHaveText(primary);
+
+    // The primary metadata API accepts the connection but stays silent while
+    // its MP3 keeps playing: metadata, history and cover move to the reserve
+    // without touching the audio element.
+    const primaryStreams = streams.length;
+    const primaryMark = await hangPage.evaluate(() => ({
+      nowPlaying: window.__vdNowPlaying.requests.length,
+      history: window.__vdNowPlaying.history.length,
+    }));
+    hangApis.add(`${primary} /api/public/now-playing`);
+    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
+      window.__vdNowPlaying.requests.slice(index).includes(expected),
+    [primaryMark.nowPlaying, origin(reserve)]), {timeout:16000}).toBe(true);
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
+    await expect(hangPage.locator('.public-hero img'))
+      .toHaveAttribute('src', new RegExp('^' + origin(reserve).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/api/public/cover/'));
+    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
+      window.__vdNowPlaying.history.slice(index).includes(expected),
+    [primaryMark.history, origin(reserve)]), {timeout:12000}).toBe(true);
+    assert.equal(streams.length, primaryStreams);
+    assert.equal(active.size, 1);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => new URL(a.currentSrc).host), primary);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume), hangVolume);
+    await screenshots(hangPage, 'metadata-fallback');
+    console.log('PASS silent primary metadata API falls back while its MP3 keeps playing');
+    hangApis.delete(`${primary} /api/public/now-playing`);
+
+    // The reserve audio must survive later metadata movement and keep volume.
+    faults.set(primary, 'error');
+    await playing(hangPage, reserve);
+    faults.clear();
+    await expect(hangPage.locator('.link-group__origin')).toHaveText(reserve);
+
+    const fallbackStreams = streams.length;
+    const mark = await hangPage.evaluate(() => ({
+      nowPlaying: window.__vdNowPlaying.requests.length,
+      history: window.__vdNowPlaying.history.length,
+    }));
+    hangApis.add(`${reserve} /api/public/now-playing`);
+    hangApis.add(`${reserve} /api/public/history`);
+    // Keep the page polling while the fallback history request is silent.
+    hangApis.add(`${primary} /api/public/history`);
+    // visibility/reload-style refresh must queue, not abort the pending fallback.
+    await hangPage.bringToFront();
+    await hangPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
+      window.__vdNowPlaying.requests.slice(index).includes(expected),
+    [mark.nowPlaying, origin(primary)]), {timeout:16000}).toBe(true);
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
+    await expect(hangPage.locator('.public-hero img'))
+      .toHaveAttribute('src', new RegExp('^' + origin(primary).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/api/public/cover/'));
+    await expect(hangPage.locator('.public-history')).toContainText('Не удалось обновить историю.', {timeout:12000});
+    // The previous history stays visible while the silent attempt times out.
+    await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    await expect.poll(() => hangPage.evaluate(([index, expected]) =>
+      window.__vdNowPlaying.history.slice(index).includes(expected),
+    [mark.history, origin(primary)]), {timeout:12000}).toBe(true);
+
+    // Restore history: the bounded timeout retries by itself, without reload.
+    hangApis.delete(`${primary} /api/public/history`);
+    await expect(hangPage.locator('.public-history')).not.toContainText('Не удалось обновить историю.', {timeout:16000});
+    assert.equal(streams.length, fallbackStreams);
+    assert.equal(active.size, 1);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume), hangVolume);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => new URL(a.currentSrc).host), reserve);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.paused), false);
+    assert.equal(await hangPage.evaluate(() => window.__vdNoReload), true);
+    assert.equal(await hangPage.evaluate(() => window.__vdNowPlaying.peak), 1, 'parallel now-playing requests');
+    console.log('PASS silent metadata API times out, falls back with history/cover and keeps reserve audio');
+
+    // Every origin silent at once: keep the last snapshot, then recover by itself.
+    const outageStreams = streams.length;
+    for (const host of hosts) {
+      hangApis.add(`${host} /api/public/now-playing`);
+      hangApis.add(`${host} /api/public/history`);
+    }
+    await expect(hangPage.locator('p[role="status"]')).toBeVisible({timeout:30000});
+    await expect(hangPage.locator('#now-title')).toHaveText('Bravo');
+    assert.equal(streams.length, outageStreams);
+    assert.equal(active.size, 1);
+    await screenshots(hangPage, 'metadata-unavailable');
+    hangApis.clear();
+    releaseHung();
+    await expect(hangPage.locator('p[role="status"]')).toHaveCount(0, {timeout:25000});
+    await expect(hangPage.locator('.public-history__title').first()).toHaveText('Bravo');
+    assert.equal(streams.length, outageStreams);
+    assert.equal(active.size, 1);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => a.volume), hangVolume);
+    assert.equal(await hangPage.locator('audio[data-local-audio]').evaluate(a => new URL(a.currentSrc).host), reserve);
+    console.log('PASS all silent origins keep the last snapshot and recover without touching audio');
+  } finally {
+    hangApis.clear();
+    releaseHung();
+    await hangPage.close();
+    offlineEvents = false;
+  }
 
   // Exercise the application's GET polling path while SSE is unavailable.
   // Keep reserve.test a reserve throughout, including for the active fallback.

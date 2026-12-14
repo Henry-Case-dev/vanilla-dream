@@ -33,6 +33,9 @@ import type {
   NowPlaying,
   NowStation,
   NowTrack,
+  OriginBroadcast,
+  OriginBroadcastState,
+  OriginCertificateStatus,
   PassRemainder,
   PassRemainderItem,
   PendingMatch,
@@ -41,6 +44,7 @@ import type {
   PlaylistDetail,
   PlaylistPlayResult,
   PublicOrigin,
+  RegistrationState,
   QueueItem,
   QueueSnapshot,
   RadioLink,
@@ -545,6 +549,10 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       };
     });
     const https = isObject(detail.https) ? detail.https : {};
+    const expiry = asStringOrNull(https.certificate_expires_at);
+    const certificateStatus = ORIGIN_CERTIFICATE_STATES.find(
+      (value) => value === https.certificate_status,
+    ) ?? null;
     const status = data.status;
     const originStatus: PublicOrigin['status'] =
       status === 'online' || status === 'dns_error' || status === 'https_error' ||
@@ -556,6 +564,9 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       origin, primary: data.primary, status: originStatus,
       checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
       httpsChecked: isObject(detail.https), httpsStatusCode: asNumber(https.http_status),
+      certificateExpiresAt: expiry && Number.isFinite(Date.parse(expiry)) ? expiry : null,
+      certificateStatus,
+      broadcast: normalizeOriginBroadcast(detail.broadcast),
     });
   }
   const list = [...entries.values()];
@@ -563,6 +574,25 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     throw contractError('основной адрес');
   }
   return list.sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+
+const ORIGIN_BROADCAST_STATES: readonly OriginBroadcastState[] = [
+  'on_air', 'stopped', 'unavailable', 'degraded', 'unknown',
+];
+const ORIGIN_CERTIFICATE_STATES: readonly OriginCertificateStatus[] = [
+  'valid', 'expiring', 'expired', 'invalid', 'unknown',
+];
+
+function normalizeOriginBroadcast(raw: unknown): OriginBroadcast | null {
+  if (!isObject(raw)) return null;
+  const state = ORIGIN_BROADCAST_STATES.find((value) => value === raw.state) ?? 'unknown';
+  const desired = raw.desired === 'playing' || raw.desired === 'stopped' ? raw.desired : null;
+  return {
+    state,
+    desired,
+    status: asStringOrNull(raw.status),
+    streamOk: typeof raw.stream_ok === 'boolean' ? raw.stream_ok : null,
+  };
 }
 
 /** The backend names the resolver; older stored observations have no server. */
@@ -584,16 +614,36 @@ function utcTimestamp(value: unknown, field: string): string | null {
   return timestamp;
 }
 
+const REGISTRATION_STATES: readonly RegistrationState[] = [
+  'unconfigured', 'no_data', 'attention', 'stale', 'not_required',
+  'automatic', 'manual', 'unknown',
+];
+
+/** Optional extension fields must not break the card on an unexpected value. */
+function optionalTimestamp(value: unknown): string | null {
+  const text = asStringOrNull(value);
+  return text && Number.isFinite(Date.parse(text)) ? text : null;
+}
+
 function normalizeRegistration(raw: unknown): DomainRegistration | null {
   if (!isObject(raw)) return null;
   return {
     domain: asStringOrNull(raw.domain),
     expiresAt: utcTimestamp(raw.expires_at, 'срок регистрации домена'),
+    observedExpiresAt: optionalTimestamp(raw.observed_expires_at),
     neverExpires: nullableBoolean(raw.never_expires),
     autoRenew: nullableBoolean(raw.auto_renew),
     checkedAt: utcTimestamp(raw.checked_at, 'дата проверки регистрации'),
     lastSuccessAt: utcTimestamp(raw.last_success_at, 'последняя успешная проверка регистрации'),
     error: asStringOrNull(raw.error),
+    // Optional fields of the extended worker DTO. Older snapshots omit them.
+    errorCode: asStringOrNull(raw.error_code),
+    state: REGISTRATION_STATES.find((value) => value === raw.state) ?? null,
+    renewedUntil: optionalTimestamp(raw.renewed_until),
+    renewalWindowDays: asNumber(raw.renewal_window_days),
+    pending: raw.pending === true,
+    chargeUnconfirmed: raw.charge_unconfirmed === true,
+    warning: asStringOrNull(raw.warning),
   };
 }
 

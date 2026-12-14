@@ -82,8 +82,17 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
             detail: observed
               ? {
                   A: { status: index === 1 ? 'offline' : 'online', addresses: index === 1 ? [] : ['192.0.2.15'] },
-                  https: index === 1 ? undefined : { http_status: 200 },
+                  https: index === 1 ? undefined : {
+                    http_status: 200,
+                    certificate_status: index === 2 ? 'expiring' : 'valid',
+                    certificate_expires_at: '2027-06-01T00:00:00.000Z',
+                  },
                   AAAA: { status: index === 2 ? 'unknown' : 'offline', addresses: [] },
+                  broadcast: index === 0
+                    ? { state: 'on_air', desired: 'playing', status: 'on_air', stream_ok: true }
+                    : index === 2
+                      ? { state: 'degraded', desired: 'playing', status: 'on_air', stream_ok: false }
+                      : { state: 'unknown', desired: null, status: null, stream_ok: null },
                   observers: index === 2
                     ? [
                         {
@@ -162,7 +171,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await expect(card.locator('.domain-row')).toHaveCount(3);
     const draft = page.getByLabel('Название станции');
     await draft.fill('Черновик');
-    await expect(card.locator('.domain-card__summary')).toContainText('Не проверено');
+    await expect(card.locator('.domains-section--providers')).toContainText('не проверено');
     await expect(card).not.toContainText('0 из 3');
     await card.locator('.domain-card__details > summary').press('Enter');
     await card.getByRole('button', { name: 'Проверить' }).click();
@@ -176,11 +185,17 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await expect(card.locator('span[data-tone="danger"]').filter({ hasText: 'Наблюдатель 8.8.8.8: Ошибка DNS' }))
       .toHaveText('Наблюдатель 8.8.8.8: Ошибка DNS');
     await expect(card).toContainText('HTTPS: 200');
-    await expect(card).toContainText('Serial: 42');
+    await expect(card).toContainText('SOA serial: 42');
     await expect(card).toContainText('Проверено:');
-    await expect(card).toContainText('DNSHE');
+    await expect(card).toContainText('Регистрация домена');
     await expect(card).toContainText('Автопродление не поддерживается.');
-    await card.locator('.domain-detail__provider summary').first().press('Enter');
+    // Broadcast is observed separately: the domain stays reachable while the stream is broken.
+    await expect(card).toContainText('Эфир: В эфире');
+    await expect(card).toContainText('Эфир: Поток не отвечает');
+    await expect(card).toContainText('Сертификат: Действителен');
+    await expect(card).toContainText('Сертификат: Истекает');
+    await expect(card).toContainText('HTTPS проверяется с сервера станции.');
+    await card.locator('.dns-provider__details summary').first().press('Enter');
     await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
     await expect(card.getByText(/Новые адреса/)).toBeVisible();
     await expect(draft).toHaveValue('Черновик');
@@ -191,20 +206,62 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
       await card.locator('.domain-detail').filter({ hasText: new URL(extra).hostname })
         .screenshot({ path: `${shots}/observers-${width}.png` });
     }
-    await card.locator('.domain-row').nth(1).locator('button').click();
+    await card.locator('.domain-row').nth(1).locator('.copy-btn').click();
     await expect(page.getByText('Ссылка скопирована')).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reserve);
     if (width === 1366) {
-      state = 'stale';
       await draft.press('End');
       await draft.press('ArrowLeft');
+      const scrollY = await page.evaluate(() => {
+        window.scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight));
+        return window.scrollY;
+      });
+      state = 'stale';
+      // The 30-second background refresh only replaces the changed status text.
       await expect(rows.first()).toHaveText('Нет свежих данных', { timeout: 35000 });
       await expect(rows.nth(1)).toHaveText('Ошибка DNS');
       await expect(draft).toBeFocused();
       await expect(draft).toHaveValue('Черновик');
       expect(await draft.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([7, 7]);
+      await expect(card.locator('.domain-card__details')).toHaveAttribute('open', '');
+      await expect(card.locator('.dns-provider__details').first()).toHaveAttribute('open', '');
       await expect(card.getByText(/ns1.example: Доступен/)).toBeVisible();
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
     }
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const [width, height] of [[1366, 768], [390, 844]]) {
+  test(`a reserve address becomes primary through the settings API at ${width}`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.setViewportSize({ width, height });
+    await page.request.get(`${local}/api/mock/origins`);
+    let savedPrimary: string | null = null;
+    await page.route('**/api/admin/settings', async (route) => {
+      if (route.request().method() !== 'PUT') {
+        await route.continue();
+        return;
+      }
+      const body = await route.request().postDataJSON() as { public_base_url?: string };
+      savedPrimary = body.public_base_url ?? null;
+      const response = await route.fetch();
+      await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
+      await route.fulfill({ response });
+    });
+    await page.goto('/admin/settings');
+    const card = page.locator('.domains-card');
+    await expect(card.locator('.domain-row')).toHaveCount(2);
+    await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
+    await card.getByRole('button', { name: 'Сделать reserve.example основным адресом' }).click();
+    await expect.poll(() => savedPrimary).toBe('https://reserve.example');
+    await expect(page.getByText('Основной адрес: reserve.example')).toBeVisible();
+    await expect(card.locator('.domain-row').first()).toContainText('reserve.example');
+    await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
+    await expect(page).toHaveURL(/\/admin\/settings$/);
+    await checkWidth(page);
     expect(errors).toEqual([]);
   });
 }

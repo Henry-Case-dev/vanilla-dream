@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Application deploy/update units only. The hidden BIND primary is deliberately
+# absent: an ordinary release must never start, restart or reconfigure it.
+# Install or restore it with deploy/dns/install_primary.sh (docs/DNS.md).
 DNS_UNITS=(dns-monitor.service dns-monitor.timer dnshe-renew.service dnshe-renew.timer)
 DNS_TIMERS=(vanilla-dream-radio-dns-monitor.timer)
 DNS_NEW_ENABLED=()

@@ -290,10 +290,12 @@ test('stale or failed autorenew checks are not presented as a current fact', asy
 
   await page.goto('/admin/settings');
   const card = page.locator('.domains-card');
+  const registration = card.locator('.domains-section--registration');
   await card.locator('.domain-card__details > summary').press('Enter');
 
-  await expect(card).toContainText('Нет свежих данных о регистрации.');
-  await expect(card).toContainText('Автопродление: нет данных');
+  await expect(registration).toContainText('Нет свежих данных о регистрации.');
+  await expect(registration).toContainText('Нет свежих данных');
+  await expect(registration).not.toContainText('Автопродление включено');
   await expect(card).not.toContainText('Автопродление не поддерживается.');
 
   for (const [width, height] of VIEWPORTS) {
@@ -309,13 +311,154 @@ test('stale or failed autorenew checks are not presented as a current fact', asy
   await page.setViewportSize({ width: 1366, height: 768 });
   mode = 'fresh';
   await page.getByRole('button', { name: 'Обновить', exact: true }).first().click();
-  await expect(card).toContainText('Автопродление не поддерживается.');
+  await expect(registration).toContainText('Не настроено');
+  await expect(registration).toContainText('Автопродление не поддерживается.');
 
   mode = 'error';
   await page.getByRole('button', { name: 'Обновить', exact: true }).first().click();
   await expect(card).toContainText('Не удалось обновить список адресов.');
-  await expect(card).toContainText('Автопродление: нет данных');
+  await expect(registration).toContainText('Нет свежих данных');
   await expect(card).not.toContainText('Автопродление не поддерживается.');
+
+  expect(errors).toEqual([]);
+});
+
+test('registration states separate an automatic renewal from a blocking problem', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await request.get(`${BASE}/api/mock/origins`);
+  const checkedAt = new Date().toISOString();
+  let registration: Record<string, unknown> = {};
+
+  await page.route('**/api/admin/settings/origins', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        registration: {
+          domain: 'radio.example',
+          expires_at: '2027-12-14T00:00:00.000Z',
+          never_expires: false,
+          auto_renew: null,
+          checked_at: checkedAt,
+          last_success_at: checkedAt,
+          error: null,
+          error_code: null,
+          state: 'automatic',
+          warning: null,
+          charge_unconfirmed: false,
+          ...registration,
+        },
+      },
+    });
+  });
+
+  await page.goto('/admin/settings');
+  const card = page.locator('.domains-card');
+  const section = card.locator('.domains-section--registration');
+  const details = card.locator('.domain-card__details');
+  const refresh = page.getByRole('button', { name: 'Обновить', exact: true }).first();
+  await details.locator('summary').press('Enter');
+
+  await expect(section).toContainText('Автопродление включено');
+  await expect(card).not.toContainText('Требует внимания');
+
+  // No configured domain is shown as not configured even without a check time.
+  registration = { state: 'unconfigured', domain: null, checked_at: null, auto_renew: false };
+  await refresh.click();
+  await expect(section).toContainText('Не настроено');
+  await expect(section).not.toContainText('Нет свежих данных');
+
+  registration = { state: 'manual', auto_renew: false, checked_at: null };
+  await refresh.click();
+  await expect(section).toContainText('Не настроено');
+  await expect(section).not.toContainText('Нет свежих данных');
+
+  registration = { state: 'no_data', auto_renew: null, checked_at: null };
+  await refresh.click();
+  await expect(section).toContainText('Нет свежих данных');
+
+  registration = { state: 'not_required', never_expires: true, auto_renew: null };
+  await refresh.click();
+  await expect(section).toContainText('Продление не требуется');
+  await expect(section).toContainText('Бессрочный');
+
+  // An unconfirmed charge is a confirmed problem without a protocol error.
+  registration = {
+    state: 'attention',
+    charge_unconfirmed: true,
+    warning: 'Продление выполнено, но бесплатность не подтверждена ответом DNSHE.',
+    error: null,
+    error_code: null,
+  };
+  await refresh.click();
+  await expect(section).toContainText('Требует внимания');
+  await expect(section).toContainText('бесплатность не подтверждена');
+  await expect(section.getByRole('alert')).toHaveCount(0);
+  await expect(details).toContainText('Регистрация домена');
+  await expect(details).toContainText('бесплатность не подтверждена');
+
+  registration = {
+    state: 'attention',
+    charge_unconfirmed: false,
+    error_code: 'credentials',
+    error: 'DNSHE отклонил запрос. Проверьте доступ к API.',
+  };
+  await refresh.click();
+  await expect(section).toContainText('Требует внимания');
+  await expect(section.getByRole('alert')).toContainText('Проверьте доступ к API');
+
+  registration = { state: 'stale', error_code: 'unavailable', error: 'Нет свежих данных DNSHE.' };
+  await refresh.click();
+  await expect(section).toContainText('Нет свежих данных');
+  await expect(section).not.toContainText('Требует внимания');
+
+  // A closed renewal window is a normal scheduling state, not an error.
+  registration = {
+    state: 'automatic',
+    auto_renew: true,
+    error_code: null,
+    error: 'DNSHE пока не разрешает продление.',
+  };
+  await refresh.click();
+  await expect(section).toContainText('Автопродление включено');
+  await expect(section).not.toContainText('Требует внимания');
+  await expect(section.getByRole('alert')).toHaveCount(0);
+
+  registration = {
+    state: 'automatic',
+    auto_renew: true,
+    error_code: 'window',
+    error: null,
+  };
+  await refresh.click();
+  await expect(section).toContainText('Автопродление включено');
+  await expect(section).not.toContainText('Требует внимания');
+
+  registration = {
+    state: 'automatic',
+    auto_renew: true,
+    charge_unconfirmed: true,
+    warning: 'Продление выполнено, но бесплатность не подтверждена ответом DNSHE.',
+  };
+  await refresh.click();
+  await expect(section).toContainText('Автопродление включено');
+  await expect(section).toContainText('бесплатность не подтверждена');
+
+  for (const [width, height] of VIEWPORTS) {
+    await page.setViewportSize({ width, height });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+  }
 
   expect(errors).toEqual([]);
 });

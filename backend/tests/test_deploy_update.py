@@ -1720,7 +1720,9 @@ def test_radio_site_transaction(tmp_path, mode):
     (assets / 'app.js').write_text('alert(1)')
     env = 'VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org\n'
     if action == 'update':
-        env += 'VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd\n'
+        # Production keeps both the new primary and the legacy DuckDNS reserve.
+        env += ('VD_PUBLIC_ORIGINS=https://vanilla-dream.cc.cd,'
+                'https://vanilladream.duckdns.org\n')
     if mode == 'invalid':
         env = 'VD_PUBLIC_BASE_URL=https://bad.test/path\n'
     (tmp_path / 'env').write_text(env)
@@ -1805,6 +1807,52 @@ curl() {
         for index, entry in enumerate(calls):
             if entry == 'reload caddy':
                 assert calls[index - 1] == 'validate'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux deployment')
+def test_radio_origins_follow_explicit_pool_and_legacy_default(tmp_path):
+    """An explicit pool is authoritative; absent configuration keeps DuckDNS."""
+
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    release = SCRIPT.parents[1]
+    env_file = tmp_path / 'env'
+    program = r'''
+set -Eeuo pipefail
+ETC_DIR=$PWD; STAGE=$PWD; APP_DIR=$PWD
+. "$1/deploy/caddy/site.sh"
+radio_render_site "$1" "$2"
+'''
+    run_env = dict(os.environ, RELEASE_VENV=sys.prefix)
+
+    def render(text):
+        env_file.write_text(text)
+        return subprocess.run(
+            [bash, '-s', '--', str(release), str(env_file)],
+            input=program, cwd=tmp_path, text=True, capture_output=True,
+            timeout=30, env=run_env,
+        )
+
+    explicit = render(
+        'VD_PUBLIC_BASE_URL=https://new.example.test\n'
+        'VD_PUBLIC_ORIGINS=https://new.example.test\n'
+    )
+    assert explicit.returncode == 0, explicit.stderr
+    assert 'new.example.test {' in explicit.stdout
+    assert 'vanilladream.duckdns.org' not in explicit.stdout
+
+    legacy = render('VD_PUBLIC_BASE_URL=https://new.example.test\n')
+    assert legacy.returncode == 0, legacy.stderr
+    assert 'new.example.test' in legacy.stdout
+    assert 'vanilladream.duckdns.org' in legacy.stdout
+
+    invalid = render(
+        'VD_PUBLIC_BASE_URL=https://vanilladream.duckdns.org\n'
+        'VD_PUBLIC_ORIGINS=https://new.example.test\n'
+    )
+    assert invalid.returncode == 1
+    assert 'VD_PUBLIC_BASE_URL must be included in VD_PUBLIC_ORIGINS' in invalid.stderr
 
 
 def test_hidden_primary_and_serial_rollback(tmp_path):

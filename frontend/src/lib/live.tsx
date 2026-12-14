@@ -65,6 +65,157 @@ export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp)
   return incoming.revision < current.revision;
 }
 
+/* ------------------------------------------------------------------ */
+/* Публичный опрос now-playing                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Предел одной попытки публичного API на конкретном origin.
+ *
+ * Основной домен может принять TCP-соединение и не ответить: без отдельного
+ * таймаута такой запрос висит до отмены общим циклом, и метаданные не
+ * переходят на резервный адрес. Ограничение действует на одну попытку и не
+ * управляет всем циклом опроса.
+ */
+export const PUBLIC_API_TIMEOUT_MS = 3500;
+
+/** Попытка не уложилась в отведённое время; переходим к следующему origin. */
+export class PublicFeedTimeoutError extends Error {
+  constructor() {
+    super('Сервер не ответил вовремя. Проверьте подключение и повторите попытку.');
+    this.name = 'PublicFeedTimeoutError';
+  }
+}
+
+export interface PublicFeedOptions {
+  /** Упорядоченные кандидаты: текущий рабочий origin, затем остальные. */
+  candidates: () => string[];
+  load: (origin: string, signal: AbortSignal) => Promise<NowPlaying>;
+  /** true — снимок принят; false — устарел, пробуем следующий origin. */
+  accept: (snapshot: NowPlaying, origin: string) => boolean;
+  onOrigin?: (origin: string) => void;
+  onError?: (error: unknown) => void;
+  timeoutMs?: number;
+  setTimeout?: (handler: () => void, delay: number) => number;
+  clearTimeout?: (id: number) => void;
+}
+
+/**
+ * Порядок обхода адресов публичного API:
+ * текущий рабочий origin, собственный origin страницы, остальные резервы.
+ */
+export function feedCandidates(
+  publicOrigin: string,
+  allowedOrigins: string[],
+  selfOrigin: string,
+): string[] {
+  return [...new Set([
+    publicOrigin,
+    '',
+    ...allowedOrigins.filter((origin) => origin !== selfOrigin),
+  ])];
+}
+
+/**
+ * Единственный цикл опроса публичного API.
+ *
+ * В отличие от прежнего поведения запросы не отменяют друг друга: пока цикл
+ * работает, повторный запрос лишь помечает необходимость одного перезапуска
+ * после завершения (последний вызов побеждает). Незавершённый fallback не
+ * обрывается приходящим polling/visibility/reload. Каждая попытка ограничена
+ * собственным таймаутом, а origin перебираются последовательно.
+ */
+export class PublicFeed {
+  private readonly options: PublicFeedOptions;
+  private readonly timeoutMs: number;
+  private readonly schedule: (handler: () => void, delay: number) => number;
+  private readonly cancel: (id: number) => void;
+  private running: Promise<void> | null = null;
+  private queued = false;
+  private disposed = false;
+  private active: AbortController | null = null;
+
+  constructor(options: PublicFeedOptions) {
+    this.options = options;
+    this.timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
+    this.schedule = options.setTimeout ?? ((handler, delay) => window.setTimeout(handler, delay));
+    this.cancel = options.clearTimeout ?? ((id) => window.clearTimeout(id));
+  }
+
+  busy(): boolean {
+    return this.running !== null;
+  }
+
+  /** Запустить цикл; повторные вызовы не создают параллельных запросов. */
+  request(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.running) {
+      this.queued = true;
+      return this.running;
+    }
+    this.running = this.run();
+    return this.running;
+  }
+
+  /** Остановить цикл и оборвать текущую попытку (размонтирование). */
+  dispose(): void {
+    this.disposed = true;
+    this.queued = false;
+    this.active?.abort();
+    this.active = null;
+  }
+
+  private async run(): Promise<void> {
+    try {
+      do {
+        this.queued = false;
+        await this.poll();
+      } while (this.queued && !this.disposed);
+    } finally {
+      this.running = null;
+    }
+  }
+
+  private async poll(): Promise<void> {
+    let lastError: unknown;
+    for (const origin of this.options.candidates()) {
+      if (this.disposed) return;
+      const controller = new AbortController();
+      this.active = controller;
+      let timedOut = false;
+      const timer = this.schedule(() => {
+        timedOut = true;
+        controller.abort();
+      }, this.timeoutMs);
+      try {
+        const snapshot = await this.options.load(origin, controller.signal);
+        if (this.disposed) return;
+        if (controller.signal.aborted) {
+          if (timedOut) {
+            lastError = new PublicFeedTimeoutError();
+            continue;
+          }
+          return;
+        }
+        if (this.options.accept(snapshot, origin)) {
+          this.options.onOrigin?.(origin);
+          return;
+        }
+      } catch (caught) {
+        if (this.disposed) return;
+        // Внешняя отмена — только dispose; таймаут переводит на следующий origin.
+        if (!timedOut && controller.signal.aborted) return;
+        lastError = timedOut ? new PublicFeedTimeoutError() : caught;
+      } finally {
+        this.cancel(timer);
+        if (this.active === controller) this.active = null;
+      }
+    }
+    // Все адреса недоступны: последний снимок остаётся, цикл повторится позже.
+    if (!this.disposed && lastError !== undefined) this.options.onError?.(lastError);
+  }
+}
+
 /** Единый источник текущего эфира и состояния управления. */
 export function LiveProvider({ children }: { children: ReactNode }) {
   const { state: authState } = useAuth();
@@ -81,7 +232,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       setDataOrigin(origin);
     }
   }, []);
-  const pending = useRef<AbortController | null>(null);
+  const feedRef = useRef<PublicFeed | null>(null);
+  const publicOriginRef = useRef(publicOrigin);
+  publicOriginRef.current = publicOrigin;
   const [control, setControl] = useState<StationState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -142,31 +295,38 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     [applySnapshot],
   );
 
-  const loadOnce = useCallback(async () => {
-    pending.current?.abort();
-    const controller = new AbortController();
-    pending.current = controller;
-    const candidates = new Set([publicOrigin, '', ...allowedOrigins.current.filter((origin) => origin !== window.location.origin)]);
-    let lastError: unknown;
-    let latestAccepted = false;
-    for (const origin of candidates) {
-      try {
-        const data = await api.public.nowPlaying(origin, controller.signal);
-        if (disposed.current || controller.signal.aborted) return;
-        if (!applySnapshot(data, origin)) continue;
-        latestAccepted = true;
-        setDataOrigin(origin);
-      } catch (caught) {
-        if (disposed.current || controller.signal.aborted) return;
-        lastError = caught;
-      }
-      if (latestAccepted) return;
-    }
-    if (disposed.current || controller.signal.aborted) return;
-    if (lastError === undefined) return;
-    setError((previous) => previous ?? errorMessage(lastError));
-    setLoading(false);
-  }, [applySnapshot, publicOrigin]);
+  const loadOnce = useCallback((): Promise<void> => {
+    return feedRef.current?.request() ?? Promise.resolve();
+  }, []);
+
+  // Один живой цикл опроса на провайдер. Пересоздаётся только при
+  // размонтировании (StrictMode в разработке монтирует компонент дважды).
+  const acceptRef = useRef(applySnapshot);
+  acceptRef.current = applySnapshot;
+  useEffect(() => {
+    const feed = new PublicFeed({
+      candidates: () => feedCandidates(
+        publicOriginRef.current,
+        allowedOrigins.current,
+        window.location.origin,
+      ),
+      load: (origin, signal) =>
+        // Публичный API не должен получать cookies/CSRF даже на своём origin.
+        api.public.nowPlaying(origin || window.location.origin, signal),
+      accept: (snapshot, origin) => acceptRef.current(snapshot, origin),
+      onOrigin: setDataOrigin,
+      onError: (caught) => {
+        if (disposed.current) return;
+        setError((previous) => previous ?? errorMessage(caught));
+        setLoading(false);
+      },
+    });
+    feedRef.current = feed;
+    return () => {
+      feed.dispose();
+      if (feedRef.current === feed) feedRef.current = null;
+    };
+  }, []);
 
   const reloadControl = useCallback(async () => {
     if (authState !== 'authenticated') return;
@@ -278,7 +438,6 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed.current = true;
-      pending.current?.abort();
       document.removeEventListener('visibilitychange', onVisibility);
       if (source) source.close();
       source = null;
@@ -309,6 +468,13 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     void loadOnce();
     void reloadControl();
   }, [loadOnce, reloadControl]);
+  // Consumers use this callback in effects (for example, the pending-sync
+  // timer). Keep the context function identity stable while public snapshots
+  // change `now`; otherwise a 1 s SSE stream recreates the interval before it
+  // can fire and an applied revision is never observed.
+  const reloadControlValue = useCallback(() => {
+    void reloadControl();
+  }, [reloadControl]);
 
   useDataChanged(() => {
     void loadOnce();
@@ -328,9 +494,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       queueRevision: now?.queueRevision ?? null,
       historyRevision: now?.historyRevision ?? null,
       reload,
-      reloadControl: () => void reloadControl(),
+      reloadControl: reloadControlValue,
     }),
-    [now, control, loading, error, controlError, feed, reload, reloadControl, reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin],
+    [now, control, loading, error, controlError, feed, reload, reloadControlValue, reserveEntry, playbackOrigin, setPlaybackOrigin, publicOrigin],
   );
 
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;

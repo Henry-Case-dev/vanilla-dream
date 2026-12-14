@@ -8,52 +8,92 @@ export interface Resource<T> {
   reload: (silent?: boolean) => Promise<void>;
 }
 
+/** Ответ не пришёл за отведённое время: показываем ошибку, не блокируя экран. */
+export const RESOURCE_TIMEOUT_MESSAGE = 'Сервер не ответил вовремя';
+
 /**
  * Загрузка данных с ручным обновлением и опциональным экономным опросом.
  * При изменении deps запрос выполняется заново, устаревшие ответы отбрасываются.
+ * `timeoutMs` ограничивает одну попытку, чтобы зависший origin не оставлял
+ * раздел в вечной загрузке; `retryMs` повторяет неудачную попытку, чтобы
+ * раздел сам восстановился после возврата связи.
  */
 export function useResource<T>(
   loader: (signal: AbortSignal) => Promise<T>,
   deps: unknown[] = [],
-  options: { pollMs?: number } = {},
+  options: { pollMs?: number; timeoutMs?: number; retryMs?: number } = {},
 ): Resource<T> {
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
+  const timeoutRef = useRef(options.timeoutMs);
+  timeoutRef.current = options.timeoutMs;
+  const retryRef = useRef(options.retryMs);
+  retryRef.current = options.retryMs;
 
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const requestId = useRef(0);
   const active = useRef<AbortController | null>(null);
+  const retryTimer = useRef<number | null>(null);
   const mounted = useRef(true);
+  const runRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
+
+  const clearRetry = () => {
+    if (retryTimer.current !== null) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+  };
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       active.current?.abort();
+      clearRetry();
     };
   }, []);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(async (silent = false) => {
     const id = ++requestId.current;
+    clearRetry();
     if (!silent) setLoading(true);
+    let timedOut = false;
+    let timer: number | null = null;
     try {
       active.current?.abort();
-      active.current = new AbortController();
-      const result = await loaderRef.current(active.current.signal);
+      const controller = new AbortController();
+      active.current = controller;
+      const timeout = timeoutRef.current;
+      if (timeout && timeout > 0) {
+        timer = window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeout);
+      }
+      const result = await loaderRef.current(controller.signal);
       if (id !== requestId.current || !mounted.current) return;
       setData(result);
       setError(null);
     } catch (caught) {
       if (id !== requestId.current || !mounted.current) return;
-      setError(errorMessage(caught));
+      setError(timedOut ? RESOURCE_TIMEOUT_MESSAGE : errorMessage(caught));
+      const retry = retryRef.current;
+      if (retry && retry > 0) {
+        retryTimer.current = window.setTimeout(() => {
+          retryTimer.current = null;
+          void runRef.current?.(true);
+        }, retry);
+      }
     } finally {
+      if (timer !== null) window.clearTimeout(timer);
       if (id === requestId.current && mounted.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+  runRef.current = run;
 
   useEffect(() => {
     void run();

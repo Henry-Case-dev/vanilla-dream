@@ -73,8 +73,22 @@ def _safe_detail(value) -> dict:
             result["https"][field] = code if isinstance(code, int) and 100 <= code <= 599 else None
         expiry = https.get("certificate_expires_at")
         result["https"]["certificate_expires_at"] = to_iso(parse_iso(expiry)) if isinstance(expiry, str) else None
-        stream = https.get("stream_ok")
-        result["https"]["stream_ok"] = stream if isinstance(stream, bool) else None
+        state = https.get("certificate_status")
+        result["https"]["certificate_status"] = (
+            state if state in {"valid", "expiring", "expired", "invalid", "unknown"} else None
+        )
+    broadcast = value.get("broadcast")
+    if isinstance(broadcast, dict):
+        state = broadcast.get("state")
+        desired = broadcast.get("desired")
+        status = broadcast.get("status")
+        stream = broadcast.get("stream_ok")
+        result["broadcast"] = {
+            "state": state if state in {"on_air", "stopped", "unavailable", "degraded", "unknown"} else "unknown",
+            "desired": desired if desired in {"playing", "stopped"} else None,
+            "status": status if status in dns_probes.BROADCAST_STATUSES else None,
+            "stream_ok": stream if isinstance(stream, bool) else None,
+        }
     observers = value.get("observers")
     if isinstance(observers, list):
         result["observers"] = [_safe_observer(item) for item in observers]
@@ -310,9 +324,13 @@ def snapshot(settings, entries, now) -> dict:
 
 
 def _answers(value: dict) -> dict:
-    """Compare DNS answers without the observer identity wrapper."""
+    """Compare the required IPv4 answer without the observer identity wrapper.
 
-    return {family: value.get(family) for family in ("A", "AAAA")}
+    Observers may legitimately disagree about optional AAAA data on an
+    IPv4-only installation; that is shown in the detail but is not an outage.
+    """
+
+    return {"A": value.get("A")}
 
 
 async def _check_origin(origin: str, settings, semaphore) -> dict:
@@ -321,7 +339,8 @@ async def _check_origin(origin: str, settings, semaphore) -> dict:
         dns_probes.addresses(host, server, semaphore)
         for server in (None, *settings.dns_resolvers)
     ))
-    details = {**local, "observers": observers}
+    details = {**local, "observers": observers,
+               "broadcast": {"state": "unknown", "desired": None, "status": None, "stream_ok": None}}
     expected = settings.dns_ipv4
     addresses = local["A"]["addresses"]
     if local["A"]["status"] == "unknown":
@@ -331,11 +350,16 @@ async def _check_origin(origin: str, settings, semaphore) -> dict:
     elif not expected:
         status = "unknown"
     else:
-        status, details["https"] = await dns_probes.website(host, expected, semaphore)
-        if status == "online" and (
-            addresses != [expected] or local["AAAA"]["status"] != "offline"
-        ):
+        status, website_detail = await dns_probes.website(host, expected, semaphore)
+        details["broadcast"] = website_detail.pop(
+            "broadcast", {"state": "unknown", "desired": None, "status": None, "stream_ok": None}
+        )
+        details["https"] = website_detail
+        if status == "online" and addresses != [expected]:
             status = "degraded"
+    # A blank AAAA RRset is normal for an IPv4-only installation. Only the
+    # configured IPv4 answer is required, so optional IPv6 observations stay
+    # visible in the detail without changing availability.
     if any(_answers(observer) != _answers(local) for observer in observers):
         status = "degraded"
     return {"status": status, "detail": details}

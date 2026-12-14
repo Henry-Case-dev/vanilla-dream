@@ -8,11 +8,12 @@
 | `vanilla-dream-radio-icecast.service` | Icecast on 127.0.0.1:8101 | yes |
 | `vanilla-dream-radio-liquidsoap.service` | encoder/engine, started by the backend when the station is on air | no |
 | `vanilla-dream-radio.slice` | memory/CPU/IO limits for all radio units | — |
+| `vanilla-dream-radio-dns-primary.service` | hidden DNS primary (BIND) on `192.255.209.205:53` | yes |
 | `vanilla-dream-radio-backup.timer` | daily database + configuration backup | yes |
 
 ## Everyday operations
 
-Everything below is available in the panel; the commands are for recovery.
+Most day-to-day actions are in the panel; the commands are for recovery.
 
 ```bash
 systemctl status vanilla-dream-radio-api vanilla-dream-radio-icecast vanilla-dream-radio-liquidsoap
@@ -127,6 +128,115 @@ Backups contain the settings table including the provider key, so they are
 created with `UMask=0077` and stored as `0600` under
 `/var/backups/vanilla-dream-radio`. Keep that mode when copying a snapshot around
 and delete any temporary copy afterwards.
+
+### Hidden DNS primary (BIND)
+
+The station is authoritative for `vanilla-dream.cc.cd` through
+`vanilla-dream-radio-dns-primary.service`, a separate BIND instance that listens
+on `192.255.209.205:53` only; the distribution `named.service` stays disabled.
+Application deploys never touch it: the primary unit is not in `DNS_UNITS`, and
+no install/update script starts, reloads or reconfigures BIND.
+
+```bash
+systemctl status vanilla-dream-radio-dns-primary.service
+named-checkconf -z /etc/bind/vanilla-dream/current/primary.conf
+dig +short @192.255.209.205 vanilla-dream.cc.cd SOA
+ss -lntup | grep ':53 '
+journalctl -u vanilla-dream-radio-dns-primary.service -n 50 --no-pager
+```
+
+A zone or ACL change stages a new version directory and lets the install script
+validate it, switch `current` and restart the unit. It keeps the previous version
+and restores it automatically when the daemon does not come up or does not answer
+the new SOA serial; an unchanged tree is a no-op. The TSIG include
+(`keys/<name>.conf`, `0640 root:bind`) must be in the new version directory
+first. The complete procedure is in [DNS and origin rollout](DNS.md).
+
+```bash
+sudo /opt/vanilla-dream-radio/current/deploy/dns/install_primary.sh \
+  --stage /etc/bind/vanilla-dream/v4 ... --check-only
+sudo /opt/vanilla-dream-radio/current/deploy/dns/install_primary.sh \
+  --stage /etc/bind/vanilla-dream/v4 ...
+```
+
+The only copy of the TSIG secret, the DNSHE API credentials, the renewal
+snapshot and `/etc/vanilla-dream-radio/env` (the `VD_DNS_*` monitor settings and
+`VD_PUBLIC_ORIGINS`, needed to restore the DNS/HTTPS monitor) is the private
+archive, never in Git. The current one is
+`/home/node/.secrets/vanilla-dream-dns/vanilla-dream-dns-backup-20261214T142859Z.tar.gz`
+(`0600`, with a `.sha256` next to it, alongside the existing
+`dns-credentials.txt`). After a host loss, upload it and restore:
+
+```bash
+sudo /opt/vanilla-dream-radio/current/deploy/dns/install_primary.sh \
+  --restore /root/dns-backup.tar.gz --restore-state
+dig +short @<secondary> vanilla-dream.cc.cd SOA   # transfers still work
+rm /root/dns-backup.tar.gz                         # do not leave it on the host
+```
+
+`--restore-state` writes `renew.env`, `registration.json` and the radio env only
+when they are absent or identical; a differing live file stops the restore so
+real settings are never overwritten. Compare and merge it by hand, then re-run.
+
+Refresh the archive with `deploy/dns/backup_primary.sh` from the checkout after
+a zone, TSIG or renewal change and copy it off the workstation as well.
+
+After a `bind9` package upgrade check that `named.service` stayed disabled and
+that the hidden primary is active. The versioned configuration and the `current`
+symlink are not part of the package.
+
+### DNSHE domain renewal
+
+`vanilla-dream-radio-dnshe-renew.timer` checks the free `vanilla-dream.cc.cd`
+registration daily. The free renewal window opens 180 days before expiry;
+`VD_DNSHE_FREE_WINDOW_DAYS` is optional (unset or not positive means 180) and
+`VD_DNSHE_FREE_POLICY_UNTIL` is diagnostic only. A closed window (`422
+renewal_not_yet_available`, `not_due`) is normal and is not an error. A normal
+renewal of an active free domain inside the window is free; `renewal_price` and
+`renewal_cost` are optional in the read responses. A non-zero price or charge in
+a read response vetoes the POST; a `paid`/`402` answer to the renewal request is
+sticky for that expiry until DNSHE shows a later term or an operator re-arms it
+with `--resolve=retry-refused`.
+
+```bash
+systemctl list-timers 'vanilla-dream-radio-dnshe*'
+systemctl status vanilla-dream-radio-dnshe-renew.service
+sudo cat /var/lib/vanilla-dream-dns/registration.json   # status snapshot, no secrets
+```
+
+A `pending` marker means a POST whose answer was lost. The worker keeps reading
+and never repeats the POST; confirm the term in the DNSHE cabinet and resolve it
+explicitly. Root reads the root-only `renew.env`, the worker runs as `vdrenew`:
+
+```bash
+sudo systemd-run --unit=vd-dnshe-resolve --property=Type=oneshot --wait --collect \
+  --uid=vdrenew \
+  --property=EnvironmentFile=/etc/vanilla-dream-dns/renew.env \
+  --property=WorkingDirectory=/opt/vanilla-dream-radio/current/backend \
+  /opt/vanilla-dream-radio/venv/bin/python -B -m app.dnshe_renew \
+  --resolve=renewed --expires="2027-06-12 00:00:00"
+```
+
+Replace the last line with the decision that matches the cabinet:
+
+- `--resolve=renewed` — the read API already shows the later term.
+- `--resolve=renewed --expires="<term>"` — the cabinet shows a later term but the
+  API is stale; pass it exactly as shown (`YYYY-MM-DD HH:MM:SS`, in
+  `VD_DNSHE_TIMEZONE`).
+- `--resolve=renewed --charge-confirmed` — the renewal happened and nothing was
+  charged.
+- `--resolve=not-performed` — the old term is still in place and nothing was
+  charged (refused while a possible charge is recorded).
+- `--resolve=retry-refused` — re-arm a `paid` refusal after an explicit decision.
+
+`pending` is required for `renewed`/`not-performed`; `--resolve=renewed
+--charge-confirmed` also works after automatic reconciliation closed `pending`
+but left `charge_unconfirmed` (an optional later `--expires` updates the term).
+Otherwise the command changes nothing. If the timer currently holds
+`registration.lock`, it exits non-zero; retry after it finishes.
+`charge_unconfirmed: true` means the renewal is confirmed but the absence of a
+charge is not: check the cabinet. It is a warning, not a failed renewal, and it
+does not block the next period.
 
 ### Deploy / rollback
 
@@ -290,6 +400,10 @@ version hold, so short-term free space can be lower than the catalog size.
 ## Safety notes
 
 - Never disable `caddy`, `admin_bot.service`, fail2ban or the firewall.
+- The hidden DNS primary is not part of an application release. Never add its
+  unit to `DNS_UNITS`, never restart or reconfigure BIND from a deploy, and never
+  copy the TSIG include into Git or a shared directory; use
+  `deploy/dns/install_primary.sh` for every BIND change.
 - Never publish ports 8100/8101 or the UNIX socket.
 - Never log or paste the ANU key or raw QRNG bytes. The settings API returns only
   status; `/etc/vanilla-dream-radio/env` and the database are not public. The

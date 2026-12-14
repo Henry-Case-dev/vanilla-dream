@@ -1467,9 +1467,122 @@
 
 .domains-card__body {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px 32px;
   margin-bottom: 12px;
+}
+
+.domains-section {
+  min-width: 0;
+}
+
+.domains-section--providers {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.domains-section--registration,
+.domains-card__body > .domain-card__details {
+  grid-column: 1 / -1;
+}
+
+.domains-section__title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.domains-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.domain-row__broadcast {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.domains-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 24px;
+  margin: 8px 0 0;
+}
+
+.domains-facts > div {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.domains-facts dt {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.domains-facts dd {
+  margin: 0;
+  font-weight: 560;
+}
+
+.domains-fact__note {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.dns-provider-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.dns-provider {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.dns-provider__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dns-provider__head strong {
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+
+.dns-provider__details {
+  margin-top: 4px;
+}
+
+.dns-provider__details > summary {
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.dns-provider__details p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.domain-detail__hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .domain-row {
@@ -1520,11 +1633,14 @@
 
 @media (max-width: 1000px) {
   .domains-card__body { grid-template-columns: minmax(0, 1fr); }
+  .domains-section--providers { grid-column: 1; grid-row: auto; }
+  .domains-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 560px) {
   .domain-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .domain-row__actions { grid-column: 2; grid-row: 1 / span 2; }
+  .domain-row__actions { grid-column: 2; grid-row: 1 / span 2; flex-wrap: wrap; justify-content: flex-end; }
+  .domains-facts { grid-template-columns: minmax(0, 1fr); }
 }
 
 .settings-actions {

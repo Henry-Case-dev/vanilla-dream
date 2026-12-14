@@ -86,6 +86,39 @@ export interface NowSource {
   name: string | null;
 }
 
+export type OriginBroadcastState =
+  | 'on_air'
+  | 'stopped'
+  | 'unavailable'
+  | 'degraded'
+  | 'unknown';
+
+/** Наблюдение эфира отдельно от доступности домена и HTTPS. */
+export interface OriginBroadcast {
+  state: OriginBroadcastState;
+  desired: 'playing' | 'stopped' | null;
+  status: string | null;
+  streamOk: boolean | null;
+}
+
+export interface OriginDnsRecord {
+  name: string;
+  status: string;
+  addresses: string[];
+}
+
+export interface OriginObserver {
+  server: string | null;
+  records: OriginDnsRecord[];
+}
+
+export type OriginCertificateStatus =
+  | 'valid'
+  | 'expiring'
+  | 'expired'
+  | 'invalid'
+  | 'unknown';
+
 export interface PublicOrigin {
   id: string;
   label: string;
@@ -93,20 +126,41 @@ export interface PublicOrigin {
   primary: boolean;
   status: 'online' | 'dns_error' | 'https_error' | 'degraded' | 'offline' | 'stale' | 'unknown';
   checkedAt: string | null;
-  records: { name: string; status: string; addresses: string[] }[];
-  observers: { records: { name: string; status: string; addresses: string[] }[] }[];
+  records: OriginDnsRecord[];
+  observers: OriginObserver[];
   httpsChecked: boolean;
   httpsStatusCode: number | null;
+  certificateExpiresAt: string | null;
+  certificateStatus: OriginCertificateStatus | null;
+  broadcast: OriginBroadcast | null;
 }
+
+export type RegistrationState =
+  | 'unconfigured'
+  | 'no_data'
+  | 'attention'
+  | 'stale'
+  | 'not_required'
+  | 'automatic'
+  | 'manual'
+  | 'unknown';
 
 export interface DomainRegistration {
   domain: string | null;
   expiresAt: string | null;
+  observedExpiresAt: string | null;
   neverExpires: boolean | null;
   autoRenew: boolean | null;
   checkedAt: string | null;
   lastSuccessAt: string | null;
   error: string | null;
+  errorCode: string | null;
+  state: RegistrationState | null;
+  renewedUntil: string | null;
+  renewalWindowDays: number | null;
+  pending: boolean;
+  chargeUnconfirmed: boolean;
+  warning: string | null;
 }
 
 export interface HiddenPrimaryStatus {

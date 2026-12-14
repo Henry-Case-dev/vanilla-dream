@@ -12,8 +12,8 @@ import socket
 import ssl
 import struct
 import subprocess
-from datetime import datetime, timezone
-from .util import to_iso
+from datetime import datetime, timedelta, timezone
+from .util import parse_iso, to_iso
 
 DNS_TIMEOUT = 2.0
 DNS_TYPES = {"A": 1, "NS": 2, "SOA": 6, "CNAME": 5, "AAAA": 28, "DS": 43}
@@ -445,34 +445,85 @@ def _fetch(host, address, path, limit):
                         to_iso(datetime.fromtimestamp(expiry, timezone.utc)))
 
 
+CERTIFICATE_WARNING = timedelta(days=30)
+BROADCAST_STATUSES = {"off", "starting", "on_air", "no_music", "reconnecting", "error"}
+
+
+def certificate_status(expiry: str | None) -> str:
+    """Describe the verified certificate without inventing a check that did not run."""
+
+    parsed = parse_iso(expiry)
+    if parsed is None:
+        return "unknown"
+    remaining = parsed - datetime.now(timezone.utc)
+    if remaining <= timedelta():
+        return "expired"
+    return "expiring" if remaining <= CERTIFICATE_WARNING else "valid"
+
+
 async def website(host: str, address: str, semaphore) -> tuple[str, dict]:
-    """Pinned IP and verified SNI. Never follow redirects or retain audio."""
+    """Pinned IP and verified SNI. Never follow redirects or retain audio.
+
+    Availability and broadcast are separate observations: a broken page or
+    stream does not make the domain unavailable, and a reachable HTTPS origin
+    does not prove that the station is on air.
+    """
     async def get(path, limit):
         async with semaphore:
             return await asyncio.wait_for(asyncio.to_thread(_fetch, host, address, path, limit), DNS_TIMEOUT + 1)
 
-    detail = {"http_status": None, "stream_ok": None}
+    detail: dict = {
+        "http_status": None,
+        "broadcast": {"state": "unknown", "desired": None, "status": None, "stream_ok": None},
+    }
+    station = None
     try:
         code, mime, data, expiry = await get("/api/public/now-playing", 1024 * 1024)
-        detail.update(http_status=code, certificate_expires_at=expiry)
+        detail.update(http_status=code, certificate_expires_at=expiry,
+                      certificate_status=certificate_status(expiry))
         if code != 200 or mime != "application/json":
             return "https_error", detail
         station = json.loads(data)["station"]
-        if station["desired"] not in ("playing", "stopped") or not isinstance(station["status"], str):
+        if (station["desired"] not in ("playing", "stopped")
+                or station.get("status") not in BROADCAST_STATUSES):
             return "https_error", detail
+        detail["broadcast"] = {
+            "state": "unknown",
+            "desired": station["desired"],
+            "status": station["status"],
+            "stream_ok": None,
+        }
         code, mime, page, _ = await get("/", 4096)
         detail["page_status"] = code
         if code != 200 or mime != "text/html" or b'id="root"' not in page:
             return "https_error", detail
+    except ssl.SSLCertVerificationError:
+        # The handshake already rejected the certificate; this is a certificate
+        # observation, not proof about the broadcast.
+        if "certificate_expires_at" not in detail:
+            detail["certificate_status"] = "invalid"
+        return "https_error", detail
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RecursionError):
         return "https_error", detail
-    if station["desired"] == "playing" and station["status"] == "on_air":
+    broadcast = detail["broadcast"]
+    if station["desired"] == "stopped":
+        # An intentionally stopped station is not a domain or HTTPS fault.
+        broadcast["state"] = "stopped"
+    elif station["status"] != "on_air":
+        # Desired=playing but the engine is not on air: a real broadcast
+        # fault independent of the reachable website.
+        broadcast["state"] = "unavailable"
+    else:
         try:
             code, mime, audio, _ = await get("/radio.mp3", 4096)
-            detail["stream_ok"] = code == 200 and mime == "audio/mpeg" and bool(re.search(rb"\xff[\xfa\xfb]", audio))
-        except (OSError, http.client.HTTPException, ValueError, KeyError):
-            detail["stream_ok"] = False
-    return ("degraded" if detail["stream_ok"] is False else "online"), detail
+            broadcast["stream_ok"] = (
+                code == 200 and mime == "audio/mpeg" and bool(re.search(rb"\xff[\xfa\xfb]", audio))
+            )
+        except (ssl.SSLCertVerificationError, OSError, http.client.HTTPException,
+                ValueError, KeyError):
+            broadcast["stream_ok"] = False
+        broadcast["state"] = "on_air" if broadcast["stream_ok"] else "degraded"
+    return "online", detail
 
 
 async def _direct_server(zone: str, server: dict, expected_serial: int | None,

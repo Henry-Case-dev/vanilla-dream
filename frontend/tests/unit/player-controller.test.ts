@@ -278,6 +278,35 @@ describe('local player intent', () => {
     expect(ctx.snapshot.confirmedUrl).toBe('https://reserve.radio.example/radio.mp3');
   });
 
+  it('keeps a healthy reserve across metadata status changes without rotating it', async () => {
+    const primary = 'https://primary.example/radio.mp3';
+    const reserve = 'https://reserve.example/radio.mp3';
+    const ctx = setup(station({ streamUrl: primary, alternatives: [reserve] }));
+    ctx.adapter.playImpl = () => Promise.reject(new Error('primary down'));
+    ctx.controller.play();
+    await flush();
+    ctx.adapter.playImpl = () => new Promise<void>(() => undefined);
+    ctx.clock.advance(1000);
+    const reserveUrl = ctx.adapter.sources[1];
+    expect(reserveUrl).toMatch(/^https:\/\/reserve\.example\/radio\.mp3\?t=/);
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing', reserveUrl);
+    expect(ctx.snapshot.state).toBe('playing');
+    expect(ctx.snapshot.confirmedUrl).toBe(reserve);
+
+    const sources = ctx.adapter.sources.length;
+    const playCalls = ctx.adapter.playCalls;
+    // Пока metadata обновляется, статус станции может мигнуть между значениями.
+    ctx.setStation(station({ streamUrl: primary, alternatives: [reserve], status: 'reconnecting' }));
+    ctx.setStation(station({ streamUrl: primary, alternatives: [reserve], status: 'on_air' }));
+    ctx.clock.advance(500);
+
+    expect(ctx.adapter.sources).toHaveLength(sources);
+    expect(ctx.adapter.playCalls).toBe(playCalls);
+    expect(ctx.snapshot.state).toBe('playing');
+    expect(ctx.snapshot.confirmedUrl).toBe(reserve);
+  });
+
   it('keeps rotating across configured addresses when a reserve attempt hangs', async () => {
     const ctx = setup(station({
       alternatives: ['https://reserve.radio.example/radio.mp3'],

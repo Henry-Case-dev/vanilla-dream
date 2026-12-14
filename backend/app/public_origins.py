@@ -44,20 +44,38 @@ def normalize_public_base(value: str, *, allow_local_http: bool = False) -> str 
     return normalize_origin(value)
 
 
-def configured_origins(raw: str | tuple[str, ...], seed: str | None = None) -> tuple[str, ...]:
-    """Preserve deployment order, including the original DuckDNS site."""
-    values = raw.split(",") if isinstance(raw, str) else raw
+def configured_origins(
+    raw: str | tuple[str, ...] | None = None, seed: str | None = None
+) -> tuple[str, ...]:
+    """Build the public origin pool.
+
+    An explicit ``VD_PUBLIC_ORIGINS`` list is the only source of truth: the
+    DuckDNS site is *not* appended to it, and the stored/seed primary must be a
+    member. Duplicating the current layout silently would hide a real
+    configuration drift. Only installations without that variable keep the
+    historical DuckDNS default (plus their configured seed) for compatibility.
+    """
+
+    if seed is not None and normalize_origin(seed) != seed:
+        raise ValueError("Invalid VD_PUBLIC_BASE_URL")
+    if raw is None:
+        values = [DEFAULT_PUBLIC_ORIGINS]
+        if seed and seed not in values:
+            values.append(seed)
+    else:
+        values = raw.split(",") if isinstance(raw, str) else list(raw)
+        if not values or all(not str(value).strip(" ") for value in values):
+            raise ValueError("VD_PUBLIC_ORIGINS requires at least one HTTPS hostname")
+        values = list(values)
     origins = []
-    for value in (*values, DEFAULT_PUBLIC_ORIGINS):
+    for value in values:
         origin = normalize_origin(value.strip(" "))
         if origin is None:
             raise ValueError("VD_PUBLIC_ORIGINS requires HTTPS hostnames")
         if origin not in origins:
             origins.append(origin)
-    if seed and seed not in origins:
-        if seed != normalize_origin(seed):
-            raise ValueError("Invalid VD_PUBLIC_BASE_URL")
-        origins.append(seed)
+    if raw is not None and seed and seed not in origins:
+        raise ValueError("VD_PUBLIC_BASE_URL must be included in VD_PUBLIC_ORIGINS")
     return tuple(origins)
 
 

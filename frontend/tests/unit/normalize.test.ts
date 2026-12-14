@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PayloadError,
   normalizeAddTracksResult,
+  normalizeAdminOriginsStatus,
   normalizeLinks,
   normalizeOrigins,
   observerServer,
@@ -424,6 +425,68 @@ describe('configured public origins', () => {
     'https://192.0.2.8',
   ])('rejects an unconfigured or non-origin address: %s', (origin) => {
     expect(() => normalizeOrigins([{ ...reserve, origin, primary: true }])).toThrow(PayloadError);
+  });
+
+  it('keeps certificate and broadcast observations separate from availability', () => {
+    const origins = normalizeOrigins([{
+      ...primary,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        https: {
+          http_status: 200,
+          certificate_status: 'expiring',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+        },
+        broadcast: {
+          state: 'degraded', desired: 'playing', status: 'on_air', stream_ok: false,
+        },
+      },
+    }, reserve]);
+    expect(origins[0]?.status).toBe('online');
+    expect(origins[0]?.certificateStatus).toBe('expiring');
+    expect(origins[0]?.certificateExpiresAt).toBe('2027-01-05T00:00:00.000Z');
+    expect(origins[0]?.broadcast).toEqual({
+      state: 'degraded', desired: 'playing', status: 'on_air', streamOk: false,
+    });
+    expect(origins[1]?.broadcast).toBeNull();
+  });
+
+  it('accepts the optional DNSHE registration state and error code safely', () => {
+    const status = normalizeAdminOriginsStatus({
+      config_only: true,
+      origins: [primary],
+      registration: {
+        domain: 'radio.example',
+        expires_at: '2027-12-14T00:00:00.000Z',
+        never_expires: false,
+        auto_renew: true,
+        checked_at: '2026-12-14T10:00:00.000Z',
+        last_success_at: '2026-12-14T10:00:00.000Z',
+        error: null,
+        error_code: null,
+        state: 'automatic',
+        warning: null,
+        charge_unconfirmed: false,
+      },
+    });
+    expect(status.registration?.state).toBe('automatic');
+    expect(status.registration?.errorCode).toBeNull();
+    expect(status.registration?.chargeUnconfirmed).toBe(false);
+
+    const unknown = normalizeAdminOriginsStatus({
+      config_only: true,
+      origins: [primary],
+      registration: {
+        domain: 'radio.example',
+        error_code: 'window',
+        state: 'not-a-real-state',
+        pending: 'yes',
+      },
+    });
+    expect(unknown.registration?.errorCode).toBe('window');
+    expect(unknown.registration?.state).toBeNull();
+    expect(unknown.registration?.pending).toBe(false);
   });
 });
 

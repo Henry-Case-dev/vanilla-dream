@@ -9,7 +9,7 @@ import { EmptyState, InlineError, LoadingState } from '../components/States';
 import { IconButton, MetaRow, ProgressBar } from '../components/ui';
 import { VolumeControl } from '../components/VolumeControl';
 import { useAudio } from '../lib/audio';
-import { useLive } from '../lib/live';
+import { useLive, PUBLIC_API_TIMEOUT_MS } from '../lib/live';
 import { useResource } from '../lib/hooks';
 import { api, linksByOrigin, publicLinksFromStation } from '../lib/api';
 import { formatDuration, formatTime, formatUntil, effectiveSourceName, pluralRu } from '../lib/format';
@@ -26,7 +26,11 @@ export function PublicPlayerPage() {
   const station = now?.station ?? null;
   const track = now?.track ?? null;
   const historySignal = now?.historyRevision ?? track?.startedAt ?? null;
-  const history = useResource((signal) => api.public.history(6, publicOrigin, signal), [historySignal, publicOrigin]);
+  const history = useResource(
+    (signal) => api.public.history(6, publicOrigin || window.location.origin, signal),
+    [historySignal, publicOrigin],
+    { timeoutMs: PUBLIC_API_TIMEOUT_MS, retryMs: 6000 },
+  );
   // «Сейчас в эфире» показывает источник фактически звучащего трека, а не
   // только что выбранный/ожидающий источник, пока старый трек доигрывает.
   const sourceName = effectiveSourceName(now?.source);

@@ -9,6 +9,12 @@ import re
 import stat
 import subprocess
 
+# The private cache directory BIND runs in. It must stay writable for the
+# daemon user because journals and managed keys are written there, so the
+# versioned configuration under /etc/bind is never made writable instead.
+CACHE_DIRECTORY = "/var/cache/bind"
+WRAPPER_HEADER = "// Vanilla Dream Radio hidden primary. Generated config kept under /etc/bind."
+
 
 def hostname(value: str) -> str:
     name = value.lower().removesuffix(".")
@@ -58,6 +64,7 @@ def render(
     rname: str,
     peers: list[tuple[str, str, str, str | None]],
     base_dir: Path,
+    cache_directory: str = CACHE_DIRECTORY,
 ) -> dict[str, str]:
     names = "".join(f"@ 3600 IN NS {ns}.\n" for ns in dict.fromkeys(peer[0] for peer in peers) if ns != '-')
     primary_ip = ipaddress.ip_address(primary)
@@ -127,6 +134,8 @@ def render(
         f"    also-notify {{ {' '.join(dict.fromkeys(also_notify))} }};\n"
         "};\n"
     )
+    # Offline validation keeps the versioned directory as working directory so
+    # it also works on a staging host that has no BIND cache directory.
     primary_check = (
         "options {\n"
         f"    directory {bind_quote(base)};\n"
@@ -134,10 +143,23 @@ def render(
         + "};\n"
         + f"include {bind_quote(f'{base}/primary.zones.conf')};\n"
     )
+    # The configuration the daemon actually reads. Includes are absolute, so it
+    # is only valid in the versioned directory it was generated for.
+    primary = (
+        WRAPPER_HEADER + "\n"
+        "options {\n"
+        f"    directory {bind_quote(cache_directory)};\n"
+        "    dnssec-validation no;\n"
+        "    version none;\n"
+        f"    include {bind_quote(f'{base}/primary.options.conf')};\n"
+        "};\n"
+        f"include {bind_quote(f'{base}/primary.zones.conf')};\n"
+    )
     result = {
         "radio.zone": records,
         "primary.options.conf": options,
         "primary.zones.conf": zones,
+        "primary.conf": primary,
         "check-primary.conf": primary_check,
     }
     result.update(secondary_files)
@@ -165,6 +187,10 @@ def main() -> None:
         help="Use - for a pending NS, unsupported NOTIFY, or an IP-only transfer ACL.",
     )
     parser.add_argument("--previous", type=Path, help="Previous generated zone for serial comparison")
+    parser.add_argument(
+        "--cache-directory", type=Path, default=Path(CACHE_DIRECTORY),
+        help="BIND working directory in the generated primary.conf (default /var/cache/bind)",
+    )
     parser.add_argument("--check", action="store_true", help="Run offline named-checkzone/named-checkconf")
     args = parser.parse_args()
 
@@ -210,8 +236,12 @@ def main() -> None:
     stage = args.directory.absolute()
     if stage.exists() and (stage.is_symlink() or not stage.is_dir()):
         parser.error("Stage path must be a plain directory.")
+    if not args.cache_directory.is_absolute() or "\n" in str(args.cache_directory):
+        parser.error("--cache-directory must be an absolute path without line breaks.")
     stage.mkdir(mode=0o700, parents=True, exist_ok=True)
-    files = render(args.zone, args.serial, args.primary, args.origin, mname, rname, peers, stage)
+    files = render(
+        args.zone, args.serial, args.primary, args.origin, mname, rname, peers, stage, str(args.cache_directory)
+    )
     if args.previous:
         old = args.previous.read_text(encoding='ascii')
         match = re.search(r'^@ IN SOA \S+ \S+ \( (\d+) ', old, re.M)
@@ -230,6 +260,7 @@ def main() -> None:
                 output.write(text)
             path.chmod(0o600 if name.startswith("check-") else 0o644)
     print(f"Staged zone {args.zone}, serial {args.serial}, {len(keys)} transfer source(s).")
+    print(f"Daemon configuration: {stage / 'primary.conf'}")
 
     if args.check:
         for _, _, _, key_name in peers:
@@ -237,8 +268,12 @@ def main() -> None:
                 key = stage / "keys" / f"{key_name}.conf"
                 if key.parent.is_symlink() or key.is_symlink() or not key.is_file():
                     parser.error(f"Missing TSIG include {key.relative_to(stage)}.")
-                if stat.S_IMODE(key.stat().st_mode) & 0o077:
-                    parser.error(f"TSIG include {key.relative_to(stage)} must not be group/world accessible.")
+                # The daemon identity reads the key through its group, so the
+                # deployed mode is 0640 root:bind. Anything wider is refused.
+                if stat.S_IMODE(key.stat().st_mode) & 0o037:
+                    parser.error(
+                        f"TSIG include {key.relative_to(stage)} must be 0600 or 0640 for the BIND group."
+                    )
         commands = [
             ["named-checkzone", args.zone, str(stage / "radio.zone")],
             ["named-checkconf", "-z", str(stage / "check-primary.conf")],

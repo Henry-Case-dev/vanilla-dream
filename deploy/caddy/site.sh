@@ -27,11 +27,11 @@ primary = normalize_origin(base)
 if primary is None:
     raise SystemExit("invalid VD_PUBLIC_BASE_URL")
 try:
-    origins = configured_origins(values.get("VD_PUBLIC_ORIGINS", DEFAULT_PUBLIC_ORIGINS) or DEFAULT_PUBLIC_ORIGINS, primary)
+    # Without an explicit list the historical DuckDNS default plus the primary
+    # seed is used; an explicit pool is authoritative and may omit DuckDNS.
+    origins = configured_origins(values.get("VD_PUBLIC_ORIGINS"), primary)
 except ValueError as exc:
     raise SystemExit(str(exc))
-if DEFAULT_PUBLIC_ORIGINS not in origins:
-    raise SystemExit("the DuckDNS reserve origin must remain configured")
 for origin in origins:
     print(origin.removeprefix("https://"))
 PY
@@ -139,12 +139,16 @@ radio_restored_site_ok() (
   header=${header%\{}; header=${header//,/ }
   read -ra previous <<< "$header"
   ((${#previous[@]})) || return 1
-  RADIO_HOSTS=(vanilladream.duckdns.org)
+  # Restore exactly the hosts the previous fragment served. Older releases
+  # always listed DuckDNS, so no implicit host is added here; an explicit
+  # pool may legitimately omit it.
+  RADIO_HOSTS=()
   for host in "${previous[@]}"; do
     host=${host#https://}
     [[ "$host" =~ ^[a-z0-9.-]+[a-z]$ ]] || return 1
-    [[ "$host" == vanilladream.duckdns.org ]] || RADIO_HOSTS+=("$host")
+    [[ " ${RADIO_HOSTS[*]} " == *" $host "* ]] || RADIO_HOSTS+=("$host")
   done
+  ((${#RADIO_HOSTS[@]})) || return 1
   local failed=0 body
   for host in "${RADIO_HOSTS[@]}"; do
     body="$(radio_caddy_http_body "https://$host/api/public/now-playing" "$host")" &&

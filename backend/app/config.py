@@ -99,7 +99,9 @@ class Settings:
     anu_api_key: str = ""
     anu_api_url: str = "https://api.quantumnumbers.anu.edu.au"
     lfdr_api_url: str = "https://lfdr.de/qrng_api/qrng"
-    public_origins: tuple[str, ...] | str = DEFAULT_PUBLIC_ORIGINS
+    # ``None`` means "no explicit VD_PUBLIC_ORIGINS" and keeps the historical
+    # DuckDNS default. Any explicit list (even a single host) is authoritative.
+    public_origins: tuple[str, ...] | str | None = None
     dns_domain: str = ""
     dns_zone_file: Path | None = None
     dns_primary_unit: str = ""
@@ -116,13 +118,9 @@ class Settings:
             raise ValueError("VD_PUBLIC_BASE_URL requires an HTTPS hostname")
         object.__setattr__(self, "public_base_url", seed)
         seed_origin = normalize_origin(seed)
-        if isinstance(self.public_origins, str):
-            origins = configured_origins(self.public_origins, seed_origin)
-        else:
-            origins = configured_origins(self.public_origins)
-            if seed_origin is not None and seed_origin not in origins:
-                raise ValueError("VD_PUBLIC_BASE_URL must be included in VD_PUBLIC_ORIGINS")
-        object.__setattr__(self, "public_origins", origins)
+        object.__setattr__(
+            self, "public_origins", configured_origins(self.public_origins, seed_origin)
+        )
         if self.public_http_base_url:
             legacy = self.public_http_base_url
             if not legacy.startswith("http://") or not normalize_origin("https://" + legacy[7:]):
@@ -224,8 +222,9 @@ class Settings:
             or "https://api.quantumnumbers.anu.edu.au",
             lfdr_api_url=_env("VD_LFDR_API_URL", "https://lfdr.de/qrng_api/qrng")
             or "https://lfdr.de/qrng_api/qrng",
-            public_origins=_env("VD_PUBLIC_ORIGINS", DEFAULT_PUBLIC_ORIGINS)
-            or DEFAULT_PUBLIC_ORIGINS,
+            # ``None`` when absent: the default DuckDNS pool is applied by
+            # ``configured_origins`` only for installations without an explicit list.
+            public_origins=_env("VD_PUBLIC_ORIGINS"),
             dns_domain=_env("VD_DNS_DOMAIN", "") or "",
             dns_zone_file=Path(_env("VD_DNS_ZONE_FILE", "") or "") if _env("VD_DNS_ZONE_FILE", "") else None,
             dns_primary_unit=_env("VD_DNS_PRIMARY_UNIT", "") or "",

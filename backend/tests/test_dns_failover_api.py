@@ -6,8 +6,16 @@ import asyncio
 import json
 from datetime import timedelta
 
+import pytest
+
 from app import api_admin, db, dns_probes, dns_status
-from app.public_origins import configured_origins, normalize_origin
+from app.config import Settings
+from app.public_origins import (
+    DEFAULT_PUBLIC_ORIGINS,
+    configured_origins,
+    normalize_origin,
+    origin_entries,
+)
 from app.util import to_iso
 
 
@@ -22,6 +30,67 @@ def test_origin_normalization_and_allowlist_reject_url_components(settings):
     ):
         assert normalize_origin(invalid) is None
     assert "https://vanilladream.duckdns.org" in configured_origins(settings.public_origins)
+
+
+def test_explicit_origin_pool_never_adds_the_duckdns_default():
+    duck = "https://vanilladream.duckdns.org"
+    main = "https://vanilla-dream.cc.cd"
+    # No explicit configuration: the historical DuckDNS installation keeps
+    # working, including an explicitly configured HTTPS seed.
+    assert configured_origins(None) == (duck,)
+    assert configured_origins(None, main) == (duck, main)
+    # An explicit list is the only source of truth, in deployment order.
+    assert configured_origins(f" {main} , {duck} ", main) == (main, duck)
+    assert configured_origins((main, duck), main) == (main, duck)
+    assert configured_origins(main, main) == (main,)
+    assert configured_origins("https://one.example.test,https://two.example.test",
+                              "https://two.example.test") == (
+        "https://one.example.test", "https://two.example.test")
+    # A seed outside the explicit pool is a configuration error, not a reason
+    # to silently re-add DuckDNS or an arbitrary host.
+    with pytest.raises(ValueError, match="VD_PUBLIC_BASE_URL"):
+        configured_origins(main, duck)
+    with pytest.raises(ValueError, match="VD_PUBLIC_BASE_URL"):
+        configured_origins((main,), duck)
+    with pytest.raises(ValueError):
+        configured_origins(" , ", main)
+    with pytest.raises(ValueError):
+        configured_origins("http://radio.example.test", "http://radio.example.test")
+    with pytest.raises(ValueError):
+        configured_origins("https://radio.example.test/path", "https://radio.example.test")
+
+
+def test_settings_from_env_distinguishes_absent_and_explicit_origin_pools(monkeypatch):
+    duck = "https://vanilladream.duckdns.org"
+    main = "https://vanilla-dream.cc.cd"
+    monkeypatch.setenv("VD_PUBLIC_BASE_URL", duck)
+    monkeypatch.delenv("VD_PUBLIC_ORIGINS", raising=False)
+    assert Settings.from_env().public_origins == (duck,)
+    monkeypatch.setenv("VD_PUBLIC_BASE_URL", main)
+    monkeypatch.setenv("VD_PUBLIC_ORIGINS", f"{main},{duck}")
+    assert Settings.from_env().public_origins == (main, duck)
+    # An explicit single-host pool must not re-add DuckDNS behind the operator's back.
+    monkeypatch.setenv("VD_PUBLIC_ORIGINS", main)
+    assert Settings.from_env().public_origins == (main,)
+    monkeypatch.setenv("VD_PUBLIC_BASE_URL", duck)
+    with pytest.raises(ValueError, match="VD_PUBLIC_BASE_URL"):
+        Settings.from_env()
+
+
+def test_multiple_origins_work_without_any_provider_configuration(settings, clock):
+    from dataclasses import replace
+
+    duck = "https://vanilladream.duckdns.org"
+    pool = ("https://radio.example.test", "https://reserve.example.test",
+            "https://third.example.test", duck)
+    settings = replace(settings, public_base_url="https://radio.example.test", public_origins=pool)
+    primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    assert primary == "radio.example.test"
+    assert [entry["origin"] for entry in entries] == [pool[0], pool[1], pool[2], pool[3]]
+    result = dns_status.snapshot(settings, entries, clock.now())
+    assert [origin["status"] for origin in result["origins"]] == ["unknown"] * 4
+    assert result["providers"] == []
+    assert result["registration"]["auto_renew"] is False
 
 
 def test_dns_answer_owner_filter_rejects_glue_and_unrelated_rrs():
@@ -61,7 +130,7 @@ def test_recursive_address_results_ignore_unrelated_answers_and_conflicting_cnam
         dns_probes.answer_addresses(response, "radio.example.test", "A")
 
 
-def test_https_probe_checks_site_and_only_reads_stream_when_on_air(monkeypatch):
+def test_https_probe_separates_origin_availability_from_broadcast(monkeypatch):
     requests = []
 
     def fake_fetch(host, address, path, limit):
@@ -75,7 +144,11 @@ def test_https_probe_checks_site_and_only_reads_stream_when_on_air(monkeypatch):
 
     monkeypatch.setattr(dns_probes, "_fetch", fake_fetch)
     status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(2)))
-    assert status == "online" and detail["stream_ok"] is None
+    assert status == "online"
+    assert detail["broadcast"] == {
+        "state": "stopped", "desired": "stopped", "status": "off", "stream_ok": None,
+    }
+    assert detail["certificate_status"] in {"valid", "expiring"}
     assert requests == ["/api/public/now-playing", "/"]
 
     requests.clear()
@@ -89,8 +162,75 @@ def test_https_probe_checks_site_and_only_reads_stream_when_on_air(monkeypatch):
 
     monkeypatch.setattr(dns_probes, "_fetch", live_fetch)
     status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(2)))
-    assert status == "online" and detail["stream_ok"] is True
+    assert status == "online"
+    assert detail["broadcast"]["state"] == "on_air" and detail["broadcast"]["stream_ok"] is True
     assert requests == ["/api/public/now-playing", "/", "/radio.mp3"]
+
+
+def test_broadcast_faults_do_not_change_domain_availability(monkeypatch):
+    """A reachable origin stays online when the stream or engine is broken."""
+
+    def broken_stream(host, address, path, limit):
+        if path == "/api/public/now-playing":
+            return (200, "application/json",
+                    b'{"station":{"desired":"playing","status":"on_air"}}', "2030-01-01T00:00:00Z")
+        if path == "/":
+            return 200, "text/html", b'<html><div id="root"></div></html>', None
+        return 200, "text/html", b"<html>error</html>", None
+
+    monkeypatch.setattr(dns_probes, "_fetch", broken_stream)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(1)))
+    assert status == "online"
+    assert detail["broadcast"] == {
+        "state": "degraded", "desired": "playing", "status": "on_air", "stream_ok": False,
+    }
+
+    requests = []
+
+    def engine_error(host, address, path, limit):
+        requests.append(path)
+        if path == "/api/public/now-playing":
+            return (200, "application/json",
+                    b'{"station":{"desired":"playing","status":"error"}}', "2030-01-01T00:00:00Z")
+        return 200, "text/html", b'<html><div id="root"></div></html>', None
+
+    monkeypatch.setattr(dns_probes, "_fetch", engine_error)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(1)))
+    assert status == "online"
+    assert detail["broadcast"]["state"] == "unavailable"
+    assert detail["broadcast"]["status"] == "error"
+    assert "/radio.mp3" not in requests
+
+    def unreachable(host, address, path, limit):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(dns_probes, "_fetch", unreachable)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(1)))
+    assert status == "https_error"
+    assert detail["broadcast"]["state"] == "unknown"
+
+
+def test_certificate_status_distinguishes_valid_expiring_and_expired():
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    assert dns_probes.certificate_status(None) == "unknown"
+    assert dns_probes.certificate_status(to_iso(now + timedelta(days=90))) == "valid"
+    assert dns_probes.certificate_status(to_iso(now + timedelta(days=5))) == "expiring"
+    assert dns_probes.certificate_status(to_iso(now - timedelta(days=1))) == "expired"
+
+
+def test_invalid_certificate_is_reported_without_inventing_broadcast_state(monkeypatch):
+    import ssl
+
+    def invalid_certificate(host, address, path, limit):
+        raise ssl.SSLCertVerificationError("certificate verify failed")
+
+    monkeypatch.setattr(dns_probes, "_fetch", invalid_certificate)
+    status, detail = asyncio.run(dns_probes.website("radio.example.test", "8.8.8.8", asyncio.Semaphore(1)))
+    assert status == "https_error"
+    assert detail["certificate_status"] == "invalid"
+    assert detail["broadcast"]["state"] == "unknown"
 
 
 def test_topology_keeps_healthy_provider_when_peer_ns_times_out(settings, monkeypatch, clock):
@@ -271,9 +411,133 @@ def test_origin_check_keeps_observer_identity_and_degraded_semantics(settings, m
     assert [observer["server"] for observer in result["detail"]["observers"]] == ["1.1.1.1", "8.8.8.8"]
 
 
+def test_origin_check_does_not_treat_optional_aaaa_or_broadcast_as_domain_fault(
+    settings, monkeypatch
+):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_ipv4="8.8.4.4", dns_resolvers=("1.1.1.1",))
+
+    async def fake_addresses(host, server, _semaphore):
+        if server is None:
+            return {"A": {"status": "online", "addresses": ["8.8.4.4"]},
+                    "AAAA": {"status": "offline", "addresses": []}}
+        # A second resolver sees an optional AAAA record; this is not an outage.
+        return {"server": server,
+                "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                "AAAA": {"status": "online", "addresses": ["2001:db8::4"]}}
+
+    async def fake_website(_host, _address, _semaphore):
+        return "online", {
+            "http_status": 200, "page_status": 200,
+            "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+            "certificate_status": "valid",
+            "broadcast": {"state": "degraded", "desired": "playing",
+                          "status": "on_air", "stream_ok": False},
+        }
+
+    monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+    monkeypatch.setattr(dns_probes, "website", fake_website)
+    result = asyncio.run(
+        dns_status._check_origin("https://radio.example.test", settings, asyncio.Semaphore(4))
+    )
+    assert result["status"] == "online"
+    assert result["detail"]["broadcast"]["state"] == "degraded"
+    assert result["detail"]["https"]["certificate_status"] == "valid"
+    assert result["detail"]["AAAA"]["status"] == "offline"
+    assert result["detail"]["observers"][0]["AAAA"]["status"] == "online"
+
+
+def test_origin_check_keeps_broadcast_unknown_when_dns_is_unknown(settings, monkeypatch):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_ipv4="8.8.4.4", dns_resolvers=())
+
+    async def fake_addresses(_host, _server, _semaphore):
+        return {"A": {"status": "unknown", "addresses": []},
+                "AAAA": {"status": "unknown", "addresses": []}}
+
+    async def unexpected(*_args):
+        raise AssertionError("HTTPS cannot be observed without a resolved address")
+
+    monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+    monkeypatch.setattr(dns_probes, "website", unexpected)
+    result = asyncio.run(
+        dns_status._check_origin("https://radio.example.test", settings, asyncio.Semaphore(2))
+    )
+    assert result["status"] == "unknown"
+    assert result["detail"]["broadcast"]["state"] == "unknown"
+    assert "https" not in result["detail"]
+
+
+def test_origins_dto_keeps_certificate_and_broadcast_facts(settings, clock):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_resolvers=("1.1.1.1",))
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings),
+        "checked_at": stamp,
+        "origins": {entries[0]["origin"]: {
+            "status": "online", "checked_at": stamp,
+            "detail": {
+                "A": {"status": "online", "addresses": ["192.0.2.15"]},
+                "AAAA": {"status": "offline", "addresses": []},
+                "https": {
+                    "http_status": 200, "page_status": 200,
+                    "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+                    "certificate_status": "expiring",
+                },
+                "broadcast": {"state": "on_air", "desired": "playing",
+                              "status": "on_air", "stream_ok": True},
+            },
+        }},
+        "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+        "providers": [],
+        "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+    }))
+    origin = dns_status.snapshot(settings, entries, clock.now())["origins"][0]
+    assert origin["status"] == "online"
+    assert origin["detail"]["https"]["certificate_status"] == "expiring"
+    assert origin["detail"]["https"]["certificate_expires_at"] == "2030-01-01T00:00:00.000Z"
+    assert origin["detail"]["broadcast"] == {
+        "state": "on_air", "desired": "playing", "status": "on_air", "stream_ok": True,
+    }
+
+
+def test_unsafe_broadcast_and_certificate_values_are_dropped(settings, clock):
+    from dataclasses import replace
+
+    settings = replace(settings, dns_resolvers=())
+    _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
+    stamp = clock.now().isoformat()
+    path = settings.db_path.parent / "dns-observations.json"
+    path.write_text(json.dumps({
+        "profile": dns_status._profile(settings),
+        "checked_at": stamp,
+        "origins": {entries[0]["origin"]: {
+            "status": "online", "checked_at": stamp,
+            "detail": {
+                "https": {"http_status": 200, "certificate_status": "forged"},
+                "broadcast": {"state": "healthy", "desired": "on", "status": "custom",
+                              "stream_ok": "yes"},
+            },
+        }},
+        "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},
+        "providers": [],
+        "delegation": {"status": "unknown", "ns": [], "ds_present": None, "checked_at": None},
+    }))
+    origin = dns_status.snapshot(settings, entries, clock.now())["origins"][0]
+    assert origin["detail"]["https"]["certificate_status"] is None
+    assert origin["detail"]["broadcast"] == {
+        "state": "unknown", "desired": None, "status": None, "stream_ok": None,
+    }
+
+
 def test_origins_dto_keeps_observer_resolver_and_drops_invalid_identity(settings, clock):
     from dataclasses import replace
-    from app.public_origins import origin_entries
 
     settings = replace(settings, dns_resolvers=("1.1.1.1",))
     _primary, entries = origin_entries(settings.public_origins, settings.public_base_url)
@@ -741,12 +1005,17 @@ def test_https_stopped_station_and_short_stream(monkeypatch):
         return asyncio.run(dns_probes.website('radio.example.test', '8.8.4.4', asyncio.Semaphore(1)))
 
     status, detail = probe()
-    assert status == 'online' and detail['stream_ok'] is None and '/radio.mp3' not in paths
+    assert status == 'online' and detail['broadcast']['stream_ok'] is None and '/radio.mp3' not in paths
     assert detail['certificate_expires_at'] == '2030-01-01T00:00:00.000Z'
+    assert detail['certificate_status'] == 'valid'
     station.update(desired='playing', status='on_air')
-    assert probe()[0] == 'degraded'
+    # The origin remains available; only the broadcast observation degrades.
+    assert probe()[0] == 'online'
+    assert probe()[1]['broadcast']['state'] == 'degraded'
     audio = b'\xff\xfb\x90\x00' + bytes(413)
-    assert probe()[1]['stream_ok'] is True
+    assert probe()[1]['broadcast'] == {
+        'state': 'on_air', 'desired': 'playing', 'status': 'on_air', 'stream_ok': True,
+    }
 
 
 def test_dns_peer_and_question_match():
