@@ -16,7 +16,7 @@
 Время: 18:09:16–18:09:17Z; cwd `backend`; exit 0.
 
 ```sh
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 TMPDIR=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/tmp .venv/bin/python -c 'import app; import app.main; print("backend_import=ok"); print("app_version=" + app.__version__)'
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 TMPDIR=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/tmp .venv/bin/python -c 'import app; import app.main; print("backend_import=ok"); print("app_version=" + app.__version__)'
 ```
 
 stdout:
@@ -33,7 +33,7 @@ stderr пустой; exit code `0`.
 Время: 18:09:17–18:09:23Z; cwd `backend`; exit 0. Пять существующих тестов по recovery, здоровому idempotent reselect и revision transitions; полный suite не запускался.
 
 ```sh
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 TMPDIR=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/tmp .venv/bin/python -m pytest -q \
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 TMPDIR=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/tmp .venv/bin/python -m pytest -q \
   tests/test_corrective_07_station.py::test_stalled_engine_reselect_runs_bounded_recovery \
   tests/test_corrective_07_station.py::test_healthy_on_air_reselect_stays_idempotent \
   tests/test_corrective_07_station.py::test_inactive_unit_reselect_starts_engine_via_existing_path \
@@ -45,10 +45,10 @@ stdout итог: `5 passed, 2 warnings in 4.01s`; stderr пустой; exit code
 
 ### Frontend build
 
-Кандидатный frontend извлечён без модификации repo: `git archive --format=tar eb9ab8ec974ce2128b8eb6a573b224258a8172f1 frontend | tar -xf - -C "$F" --strip-components=1`; `$F=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/frontend-candidate`. `node_modules` — symlink на уже установленный `/workspace/vanilla-dream/frontend/node_modules`. Время: 18:10:52–18:11:00Z; exit 0.
+Кандидатный frontend извлечён без модификации repo: `git archive --format=tar eb9ab8ec974ce2128b8eb6a573b224258a8172f1 frontend | tar -xf - -C "$F" --strip-components=1`; `$F=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/frontend-candidate`. `node_modules` — symlink на уже установленный `/workspace/vanilla-dream/frontend/node_modules`. Время: 18:10:52–18:11:00Z; exit 0.
 
 ```sh
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/tmp npm run build
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/tmp npm run build
 ```
 
 stdout: TypeScript check успешен; Vite `6.4.6`, 1634 modules transformed; build успешен. `dist/index.html` 0.81 kB; CSS `index-BNhxBvKx.css` 92,587 B; JS `index-C9eIzRlW.js` 481,726 B, SHA-256 `9cb79299d14b5726c70ab6cf53b1672310fe7ba53ce6c6b602d7d798bd628a28`. stderr пустой; exit code `0`.
@@ -58,7 +58,7 @@ stdout: TypeScript check успешен; Vite `6.4.6`, 1634 modules transformed;
 Время: 18:12:04–18:12:05Z; cwd кандидатной копии; `frontend/tests/unit/playlist-air.test.ts`; exit 0.
 
 ```sh
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/tmp npm run test:unit -- tests/unit/playlist-air.test.ts -t 'keeps the station broadcasting but not this playlist playing during technical silence|does not call engine_starting technical silence an active program|never shows live before the engine start is confirmed|treats reconnecting as waiting, not as live|reports a requested switch as pending, never live|keeps an accepted but unconfirmed switch pending even if the source id already changed|keeps the legacy informational answer when no recovery was needed|reports a performed recovery without claiming a confirmed air|turns a failed restart into an error' --reporter=verbose
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/tmp npm run test:unit -- tests/unit/playlist-air.test.ts -t 'keeps the station broadcasting but not this playlist playing during technical silence|does not call engine_starting technical silence an active program|never shows live before the engine start is confirmed|treats reconnecting as waiting, not as live|reports a requested switch as pending, never live|keeps an accepted but unconfirmed switch pending even if the source id already changed|keeps the legacy informational answer when no recovery was needed|reports a performed recovery without claiming a confirmed air|turns a failed restart into an error' --reporter=verbose
 ```
 
 stdout: `Tests 9 passed | 8 skipped (17)` in this one file (the other eight tests were excluded by the name filter); stderr empty; exit code `0`. Nine selected IDs: technical silence; engine-starting silence; confirmed-start requirement; reconnecting state; pending source switch; unconfirmed changed source; legacy no-recovery message; performed recovery without false on-air; failed restart error.
@@ -68,7 +68,7 @@ stdout: `Tests 9 passed | 8 skipped (17)` in this one file (the other eight test
 Файл `frontend/tests/core03-live.spec.ts` содержит ровно шесть сценариев. Первая попытка в 18:12:24–18:12:34Z завершилась с exit 1 до запуска browser interactions: стандартный browser cache не содержал `chromium_headless_shell-1248`; 6 launch failures, общий текст — executable missing; stderr пустой. Браузер не устанавливался. Обнаружена локальная соответствующая сборка Chromium в `/scratch/cache/xdg/ms-playwright`, поэтому тот же набор был повторён с явным путём cache.
 
 ```sh
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/tmp PLAYWRIGHT_BROWSERS_PATH=/scratch/cache/xdg/ms-playwright npm run test:e2e -- tests/core03-live.spec.ts --output=test-results-cached
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/tmp PLAYWRIGHT_BROWSERS_PATH=/scratch/cache/xdg/ms-playwright npm run test:e2e -- tests/core03-live.spec.ts --output=test-results-cached
 ```
 
 Время повторного прогона: 18:15:24–18:15:38Z; exit 0; stdout: `Running 6 tests using 1 worker`, затем `6 passed (12.8s)`; stderr пустой. Сценарии: stale HTTP vs SSE revision; polling fallback при недоступном SSE; отмена local player без изменения global station; public player reconnect/cancel; queue refetch при track start; сохранение focus/typing при смене settings в другой вкладке. Playwright webServer использовал локальный mock server. Raw result: `cached.stdout`, `cached.stderr`, `frontend-playwright-cached.status` (0), `frontend-playwright-cached.meta` в [каталоге логов](recovery-local-raw/).
@@ -76,7 +76,7 @@ env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node TMPDIR=/scratch/temp/in
 ## Изменения, сохранённые outputs и gaps
 
 - Единственный изменённый путь репозитория: ignored evidence `plans/recovery-local.md`; source, tracked config/dependencies, Git refs и production не изменялись. Этот файл исключён правилом `.gitignore` для `plans/`.
-- Точные временные сырые stdout/stderr/status и кандидатная сборка сохранены в `/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-local-recovery-eb9ab8e-20261213T181000Z/` для воспроизводимого handoff. Предыдущий scratch оставлен без изменений; ни один артефакт не удалялся.
+- Точные временные сырые stdout/stderr/status и кандидатная сборка сохранены в `/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-local-recovery-<redacted>/` для воспроизводимого handoff. Предыдущий scratch оставлен без изменений; ни один артефакт не удалялся.
 - Никакой независимой acceptance/review этим результатом не заявляется. Следующий этап — Reviewer. Playwright был запущен только на указанном 6-сценарном mock smoke; full suite, real backend/live UI, production/VPS и cross-size visual checks не запускались и не являются частью этого локального readiness evidence.
 
 ## Доступные raw-log evidence и актуальная метаинформация Git

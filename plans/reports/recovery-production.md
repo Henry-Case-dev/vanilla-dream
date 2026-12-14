@@ -27,13 +27,13 @@ The checked application endpoints and stream responded. The bounded stream check
 
 ## Evidence and handoff
 
-Scrubbed raw command-category results are retained in the task-owned temporary directory `/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-prod-d8f56/`: `ssh.txt`, `dns.txt`, and `public-http.txt`. These contain status/metadata only; no secrets, raw config, private keys, database rows, track data, or API response bodies. Captured windows: 2026-12-13 18:27:56–18:30:53 UTC.
+Scrubbed raw command-category results are retained in the task-owned temporary directory `/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-prod-<redacted>/`: `ssh.txt`, `dns.txt`, and `public-http.txt`. These contain status/metadata only; no secrets, raw config, private keys, database rows, track data, or API response bodies. Captured windows: 2026-12-13 18:27:56–18:30:53 UTC.
 
 The workflow task lookup/bind could not be completed from this child session: `workflow_tasks` rejected the request with “requires verified primary session in canonical project.” No task record was changed. Primary Orchestrator must bind this actual child (`<session-id>`) as Builder and record this handoff; do not treat inability to bind as completion of workflow bookkeeping.
 
 ## Delta 2026-12-13 19:02:50–19:03:06 UTC
 
-Child `<session-id>` checked only the local container and prior scrubbed evidence. No SSH, authentication or production mutations by this child. Prior candidate and production identities unchanged in this record. Command details in `/scratch/temp/intelligence/adminbot-3c68d624037f/tmp/opencode/vdr-prod-d8f56/delta-1903.txt`.
+Child `<session-id>` checked only the local container and prior scrubbed evidence. No SSH, authentication or production mutations by this child. Prior candidate and production identities unchanged in this record. Command details in `/scratch/temp/intelligence/adminbot-<redacted>/tmp/opencode/vdr-prod-<redacted>/delta-1903.txt`.
 
 - `command -v` returned 1 for dig, drill, host, nslookup and kdig. Python DNS module lookup returned False. Prior NS set available, direct A/AAAA queries not executed. UDP reachability untested.
 - Local radio DuckDNS `systemctl list-unit-files` and `show` each exited 1. PID 1 is docker-init, system bus unavailable. Unit-scoped `journalctl` last hour returned zero records (exit 0). Production updater identity and state unverified.

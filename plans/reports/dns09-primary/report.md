@@ -103,7 +103,7 @@ ufw allow 53/udp
 | Снаружи (из этой рабочей среды) напрямую к `<VPS_IPV4>`, UDP и TCP | SOA/A — `NOERROR`, `AA`; A `<VPS_IPV4>` |
 | `hidden-primary.vanilla-dream.cc.cd A` | `<VPS_IPV4>` |
 | AXFR без TSIG (VPS и внешний источник) | `REFUSED`, `; Transfer failed.` |
-| AXFR с валидным TSIG с неразрешённого IP (`<VPS_IPV4>`, внешний `45.85.105.28`) | `REFUSED` |
+| AXFR с валидным TSIG с неразрешённого IP (`<VPS_IPV4>`, внешний `<external-test-ip>`) | `REFUSED` |
 | AXFR из le_dns (`51.75.96.82`, `51.89.95.33`) | `AXFR started/ended`, 6 records, serial 1, `06:01:00 UTC` |
 | NS le_dns `51.83.90.178`, `51.89.103.206` | `NOERROR`, `AA`, SOA serial 1, A `<VPS_IPV4>` |
 | le_dns API `GET /api/v1/zones/vanilla-dream.cc.cd` | HTTP 200; `last_transfer_status=success`, `serial=1`, `last_transfer_at=2026-12-14T06:02:23Z` |
