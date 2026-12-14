@@ -99,6 +99,11 @@ audio; timers are operational infrastructure. See
 Exact pins are in `backend/requirements.txt`, `backend/requirements-dev.txt`
 and `frontend/package-lock.json`.
 
+Runtime configuration uses `VD_*` environment variables (see `.env.example`).
+An explicit `VD_PUBLIC_ORIGINS` list is authoritative (DuckDNS is not added
+implicitly); when it is omitted or empty, older installations keep the legacy
+DuckDNS default.
+
 ## Quick start
 
 Local development needs no production credentials or audio engine. Production
