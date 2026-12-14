@@ -12,11 +12,11 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from . import db, dns_status, exports, media, playlists, queue_engine, randomness, scheduler, uploads
+from . import api_exports, db, dns_status, exports, media, playlists, queue_engine, randomness, scheduler, uploads
 from .auth import get_conn, require_csrf, require_session
 from .config import SUPPORTED_BITRATES, SYSTEM_PLAYLIST_ID, Settings
 from .models import (
@@ -1022,65 +1022,7 @@ def _manual_add(request: Request, conn, track_id: str, mode: str, skip: bool) ->
     )
 
 
-@router.post("/exports")
-def create_export(
-    request: Request,
-    background: BackgroundTasks,
-    body: dict = Body(default={}),
-    conn: sqlite3.Connection = Depends(get_conn),
-    session: dict = Depends(require_csrf),
-):
-    settings = _settings(request)
-    now = _now(request)
-    status, payload = exports.create_export(conn, settings, body or {}, now)
-    if status == 202:
-        background.add_task(exports.process_job, settings, payload["job"]["id"], now)
-    return JSONResponse(payload, status_code=status)
-
-
-@router.get("/exports/{job_id}")
-def get_export(
-    job_id: str,
-    request: Request,
-    conn: sqlite3.Connection = Depends(get_conn),
-):
-    return {"job": exports.get_job(conn, job_id)}
-
-
-@router.get("/exports/{job_id}/archive")
-def get_export_archive(
-    job_id: str,
-    request: Request,
-    conn: sqlite3.Connection = Depends(get_conn),
-):
-    settings = _settings(request)
-    path, name = exports.archive_file(conn, settings, job_id)
-    return exports.leased_archive_response(settings, job_id, _now(request), path, name)
-
-
-@router.post("/exports/{job_id}/cancel")
-def cancel_export(
-    job_id: str,
-    request: Request,
-    conn: sqlite3.Connection = Depends(get_conn),
-    session: dict = Depends(require_csrf),
-):
-    return exports.cancel_job(conn, _settings(request), job_id, _now(request))
-
-
-@router.post("/exports/{job_id}/retry")
-def retry_export(
-    job_id: str,
-    request: Request,
-    background: BackgroundTasks,
-    conn: sqlite3.Connection = Depends(get_conn),
-    session: dict = Depends(require_csrf),
-):
-    settings = _settings(request)
-    now = _now(request)
-    result = exports.retry_job(conn, settings, job_id, now)
-    background.add_task(exports.process_job, settings, job_id, now)
-    return result
+router.include_router(api_exports.router)
 
 
 @router.post("/tracks/{track_id}/play-now")

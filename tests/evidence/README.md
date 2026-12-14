@@ -10,12 +10,15 @@ Release evidence for this project is kept twice:
 
 ## Reproduce the checks
 
+For current Linux/Docker/WSL development commands and isolated test setup see
+[`README.md`](../../README.md) and [`docs/DEVELOPMENT.md`](../../docs/DEVELOPMENT.md).
+
 ```bash
 # backend behaviour (no external services)
-cd backend && .venv/Scripts/python -m pytest -q
+cd backend && ../.venv/bin/python -m pytest -q
 
 # frontend build and type check
-cd frontend && npx tsc --noEmit && npm run build
+cd frontend && npm run typecheck && npm run build
 
 # on the production host: real audio, metadata, listeners, Adminbot health
 python3 tests/e2e/server_check.py
@@ -51,7 +54,7 @@ candidate verification that preceded the release.
 
 | Check | Command | Local result |
 | --- | --- | --- |
-| Backend | `cd backend && .venv/Scripts/python -m pytest -q` | **623 passed**, 3 skipped (POSIX-only permission tests) |
+| Backend | `cd backend && ../.venv/bin/python -m pytest -q` | **623 passed**, 3 skipped (POSIX-only permission tests) |
 | Frontend unit | `cd frontend && npx vitest run` | **70 passed** (7 files) |
 | Frontend browser | `cd frontend && npx playwright test` | **70 passed** (11 files, real Chromium against the mock server) |
 | Frontend types/build | `cd frontend && npx tsc --noEmit && npm run build` | clean |

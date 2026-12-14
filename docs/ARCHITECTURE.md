@@ -1,5 +1,10 @@
 # Architecture
 
+Companion documents: [README](../README.md) ·
+[Development](DEVELOPMENT.md) · [Media library](MEDIA_LIBRARY.md) ·
+[Public interfaces](PUBLIC_INTERFACES.md) · [Runbook](RUNBOOK.md) ·
+[DNS](DNS.md).
+
 ## Data flow
 
 ```
@@ -33,6 +38,13 @@ decides *how* it is decoded and encoded. Every listener receives the same stream
 | `backend/app/exports.py` | per-job archives, independent download leases, versioned snapshots, honest missing-item reporting |
 | `backend/app/liquidsoap.py` | engine queue file + `vd_sync` command, full/partial ACK parsing, skip, honest error reporting |
 | `backend/app/icecast.py` | listener/bitrate statistics, `stats_unavailable` when Icecast cannot answer |
+| `backend/app/api_public.py` | read-only now-playing/history/SSE/covers and M3U/PLS endpoints |
+| `backend/app/api_admin.py` | session-protected panel API for media, playlists, rotation, schedule, queue, station, settings, DNS and QRNG state |
+| `backend/app/api_internal.py` | localhost + token-protected engine callbacks and health/status |
+| `backend/app/auth.py` | single-admin scrypt password, server sessions, cookies, CSRF and login rate limiting |
+| `backend/app/public_origins.py` | configured HTTPS origin pool, Host validation and public-read CORS policy |
+| `backend/app/dns_status.py`, `dns_probes.py`, `dnshe.py`, `dnshe_renew.py` | DNS/HTTPS/certificate/provider observations and DNSHE renewal state |
+| `frontend/src/` | React/TypeScript public player and admin panel (built into static assets) |
 | `radio/liquidsoap.liq` | playback, MP3 encoding, track-start reporting, silence fallback |
 
 ## State model
@@ -231,6 +243,19 @@ The running instance keeps the duration captured in `playback_state.duration`
 when it started. Replacing a 5-minute file with a 2-minute file does not make the
 current instance look finished; catalog duration, future positions and downloads
 use the new version.
+
+## Public access, DNS and environment
+
+Caddy is the only public HTTP/HTTPS listener; FastAPI and Icecast bind to
+localhost only, and Liquidsoap's command socket is a local UNIX socket. Public
+routes, origin fallback and authentication boundaries are specified in
+[Public interfaces](PUBLIC_INTERFACES.md). A Hidden Primary BIND 9 instance
+holds the authoritative zone while le_dns and 1984 Hosting act as independent
+secondaries delegated by DNSHE; DuckDNS remains an independent reserve origin.
+Monitoring and renewal timers are separate operational processes, not part of
+the audio path. Details are in [DNS](DNS.md). Production runs as native systemd
+services on a single Ubuntu 24.04 VPS; Docker/WSL is used only as a development
+workspace (see [Development](DEVELOPMENT.md)).
 
 ## Failure behaviour
 
