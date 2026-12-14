@@ -41,7 +41,9 @@ jobs:
         run: python -m pip install -r backend/requirements-dev.txt
       - name: Run deterministic pytest suite
         working-directory: backend
-        run: python -m pytest -q
+        run: |
+          set -o pipefail
+          python -m pytest -q --tb=short 2>&1 | tee /tmp/backend-pytest.log
       - name: Report failed tests
         if: failure()
         working-directory: backend
@@ -49,12 +51,20 @@ jobs:
           python3 - <<'PY'
           import json
           import pathlib
+          messages = []
           cache = pathlib.Path('.pytest_cache/v/cache/lastfailed')
           if cache.exists():
               for node in json.loads(cache.read_text(encoding='utf-8')):
-                  print(f'::error::FAILED {node}')
-          else:
-              print('::error::pytest failed before writing lastfailed')
+                  messages.append(f'FAILED {node}')
+          log = pathlib.Path('/tmp/backend-pytest.log')
+          if log.exists():
+              for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
+                  if line.startswith(('E   ', 'FAILED ', '____')):
+                      messages.append(line)
+          if not messages:
+              messages.append('pytest failed before writing diagnostics')
+          for message in messages[:20]:
+              print(f'::error::{message[:800]}')
           PY
 
   frontend:
