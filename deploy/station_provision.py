@@ -363,8 +363,8 @@ def render_station_liquidsoap(source: str, station_etc: Path) -> str:
     if f"{station_base}/liquidsoap.env.liq" not in text:
         raise ValueError("Liquidsoap source has no expected include lines")
     if 'user="source",' in text:
-        text = text.replace('user="source",', "user=radio_icecast_user,", 1)
-    elif "user=radio_icecast_user," not in text:
+        text = text.replace('user="source",', "user=radio_icecast_source_user,", 1)
+    elif "user=radio_icecast_source_user," not in text:
         raise ValueError("Liquidsoap source output.icecast user line not found")
     if "radio_mount" not in text or "radio_icecast_source_password" not in text:
         raise ValueError("Liquidsoap source does not use the configured mount/password")

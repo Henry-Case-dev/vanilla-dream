@@ -773,7 +773,7 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     station_etc = etc / "stations" / "st_000000000001"
     liq_text = (station_etc / "liquidsoap.liq").read_text()
     assert f'%include "{station_etc}/liquidsoap.env.liq"' in liq_text
-    assert "user=radio_icecast_user," in liq_text
+    assert "user=radio_icecast_source_user," in liq_text
     assert "radio_mount" in liq_text and "radio_icecast_source_password" in liq_text
     assert (station_etc / "encoder.liq").read_text() == "encoder_bitrate = 192\n"
     station_data = station_root / "st_000000000001"
