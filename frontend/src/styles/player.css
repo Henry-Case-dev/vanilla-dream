@@ -230,16 +230,17 @@
   min-width: 0;
   display: flex;
   justify-content: flex-start;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .player__top .public-switcher {
-  max-width: min(460px, 54vw);
+  max-width: min(100%, 460px, 54vw);
 }
 
 .player__top .public-switcher__trigger {
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   padding: 6px 12px 6px 8px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -254,6 +255,14 @@
 
 .player__top .public-switcher__text {
   min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.public-switcher__menu--portal {
+  position: fixed;
+  transform: none;
+  z-index: 100;
 }
 
 .player__top .public-switcher__name {

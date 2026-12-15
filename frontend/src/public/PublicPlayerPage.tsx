@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -33,6 +34,7 @@ function StationSwitcher({
   currentDescription,
   isHiddenDirect,
   nowStatus,
+  sheetFull,
   onSelect,
 }: {
   visible: StationSummary[];
@@ -43,18 +45,60 @@ function StationSwitcher({
   currentDescription: string | null | undefined;
   isHiddenDirect: boolean;
   nowStatus: string | null | undefined;
+  sheetFull?: boolean;
   onSelect: (slug: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (sheetFull && open) setOpen(false);
+  }, [sheetFull, open]);
+
+  // Меню рендерится в portal поверх hero/шторки, позиционируется от trigger
+  // и не обрезается overflow/stacking-контекстом шапки или плеера.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      const trigger = buttonRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const width = Math.max(220, Math.min(380, window.innerWidth - 24));
+      const left = Math.max(
+        12,
+        Math.min(rect.left, Math.max(12, window.innerWidth - width - 12)),
+      );
+      const top = Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 160));
+      const maxHeight = Math.max(160, Math.min(430, window.innerHeight - top - 12));
+      setMenuStyle({
+        position: 'fixed',
+        top: Math.round(top),
+        left: Math.round(left),
+        width: Math.round(width),
+        maxHeight: Math.round(maxHeight),
+        zIndex: 100,
+      });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('orientationchange', updatePosition);
+    window.visualViewport?.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('orientationchange', updatePosition);
+      window.visualViewport?.removeEventListener('resize', updatePosition);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent | globalThis.TouchEvent) => {
       const target = event.target as Node;
-      if (rootRef.current?.contains(target)) return;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -109,8 +153,14 @@ function StationSwitcher({
         <ChevronDown size={18} aria-hidden="true" />
       </button>
 
-      {open && (
-        <div className="public-switcher__menu" role="listbox" aria-label="Список радиостанций">
+      {open && typeof document !== 'undefined' && createPortal(
+        <div
+          className="public-switcher__menu public-switcher__menu--portal"
+          role="listbox"
+          aria-label="Список радиостанций"
+          ref={menuRef}
+          style={menuStyle}
+        >
           {isHiddenDirect && (
             <p className="public-switcher__note">
               Станция открыта по прямой ссылке и не показывается в общем списке.
@@ -165,7 +215,8 @@ function StationSwitcher({
               })}
             </ul>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -518,6 +569,7 @@ export function PublicPlayerPage() {
               currentDescription={stationDescription}
               isHiddenDirect={isHiddenDirect}
               nowStatus={station?.status ?? null}
+              sheetFull={snap === 'full'}
               onSelect={goToSlug}
             />
           ) : null}

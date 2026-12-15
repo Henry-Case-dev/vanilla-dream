@@ -219,6 +219,153 @@ test('single, two, three, zero and hidden stations have honest deck and catalog 
   await expect(page.getByRole('tab')).toHaveCount(0);
 });
 
+test('station selector menu is visible and clickable by real pointer over hero and sheet on desktop/mobile', async ({
+  page,
+  request,
+}) => {
+  const visibleStations = [
+    ['second-radio', 'Второе радио'],
+    ['third-radio', 'Третье радио'],
+    ['fourth-radio', 'Четвёртое радио'],
+    ['fifth-radio', 'Пятое радио'],
+    ['sixth-radio', 'Шестое радио'],
+    ['seventh-radio', 'Седьмое радио'],
+  ] as const;
+  for (const [slug, name] of visibleStations) {
+    await addStation(request, { slug, name, desired: 'playing' });
+  }
+  await addStation(request, {
+    slug: 'secret-radio',
+    name: 'Секретное радио',
+    visible: 0,
+    desired: 'playing',
+  });
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+
+  const openMenuWithMouse = async () => {
+    const trigger = page.locator('.public-switcher__trigger');
+    const box = await trigger.boundingBox();
+    expect(box).toBeTruthy();
+    await page.mouse.click(
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    );
+    const menu = page.getByRole('listbox', { name: 'Список радиостанций' });
+    await expect(menu).toBeVisible();
+    return menu;
+  };
+
+  const clickOptionWithMouse = async (
+    menu: ReturnType<typeof page.getByRole>,
+    name: string,
+    viewport: { width: number; height: number },
+    minimumCenterY?: number,
+  ) => {
+    await expect(menu.getByRole('option')).toHaveCount(7);
+    await expect(menu).not.toContainText('Секретное радио');
+    const menuBox = await menu.boundingBox();
+    expect(menuBox).toBeTruthy();
+    // Меню не должно быть обрезано до высоты шапки/родителя и должно влезать в viewport.
+    expect(menuBox?.height ?? 0).toBeGreaterThan(140);
+    expect(menuBox?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect(menuBox?.y ?? -1).toBeGreaterThanOrEqual(0);
+    expect((menuBox?.x ?? 0) + (menuBox?.width ?? 0)).toBeLessThanOrEqual(viewport.width + 1);
+    expect((menuBox?.y ?? 0) + (menuBox?.height ?? 0)).toBeLessThanOrEqual(viewport.height + 1);
+    const option = menu.getByRole('option', { name: new RegExp(name) });
+    await option.scrollIntoViewIfNeeded();
+    const box = await option.boundingBox();
+    expect(box).toBeTruthy();
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2;
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x).toBeLessThanOrEqual(viewport.width);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y).toBeLessThanOrEqual(viewport.height);
+    if (minimumCenterY !== undefined) expect(y).toBeGreaterThan(minimumCenterY);
+    const hit = await page.evaluate(
+      ({ px, py }) => {
+        const element = document.elementFromPoint(px, py);
+        const optionElement = element?.closest('[role="option"]');
+        return {
+          role: optionElement?.getAttribute('role') ?? null,
+          text: optionElement?.textContent ?? '',
+        };
+      },
+      { px: x, py: y },
+    );
+    expect(hit.role).toBe('option');
+    expect(hit.text).toContain(name);
+    await page.mouse.click(x, y);
+  };
+
+  // Desktop collapsed: menu поверх hero, реальный pointer click выбирает станцию.
+  const desktopMenu = await openMenuWithMouse();
+  await clickOptionWithMouse(desktopMenu, 'Второе радио', { width: 1366, height: 768 });
+  await expect(page).toHaveURL(/\/second-radio\/$/);
+  await expect(page.locator('.public-switcher__name')).toHaveText('Второе радио');
+  await expect(desktopMenu).toHaveCount(0);
+
+  // Escape и outside click закрывают меню без смены станции.
+  const escapeMenu = await openMenuWithMouse();
+  await page.keyboard.press('Escape');
+  await expect(escapeMenu).toHaveCount(0);
+  await expect(page.locator('.public-switcher__trigger')).toBeFocused();
+  await expect(page).toHaveURL(/\/second-radio\/$/);
+  const outsideMenu = await openMenuWithMouse();
+  const logoBox = await page.locator('.logo').boundingBox();
+  await page.mouse.click(
+    (logoBox?.x ?? 0) + (logoBox?.width ?? 0) / 2,
+    (logoBox?.y ?? 0) + (logoBox?.height ?? 0) / 2,
+  );
+  await expect(outsideMenu).toHaveCount(0);
+  await expect(page).toHaveURL(/\/second-radio\/$/);
+
+  // Desktop half sheet: нижние опции меню перекрывают область шторки и кликабельны поверх неё.
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await waitSettled(page);
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  const sheetTop = (await page.locator('.player-sheet').boundingBox())?.y ?? 0;
+  const halfMenu = await openMenuWithMouse();
+  await clickOptionWithMouse(
+    halfMenu,
+    'Седьмое радио',
+    { width: 1366, height: 768 },
+    sheetTop,
+  );
+  await expect(page).toHaveURL(/\/seventh-radio\/$/);
+  await expect(page.locator('.public-switcher__name')).toHaveText('Седьмое радио');
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  await page.keyboard.press('Escape');
+  await waitSettled(page);
+
+  // Mobile: меню влезает в viewport, кликабельно в collapsed и поверх half-шторки.
+  const mobile = { width: 390, height: 640 };
+  await page.setViewportSize(mobile);
+  await page.waitForTimeout(80);
+  const mobileMenu = await openMenuWithMouse();
+  await clickOptionWithMouse(mobileMenu, 'Третье радио', mobile);
+  await expect(page).toHaveURL(/\/third-radio\/$/);
+  await expect(page.locator('.public-switcher__name')).toHaveText('Третье радио');
+
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await waitSettled(page);
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  const mobileSheetTop = (await page.locator('.player-sheet').boundingBox())?.y ?? 0;
+  const mobileHalfMenu = await openMenuWithMouse();
+  await clickOptionWithMouse(
+    mobileHalfMenu,
+    'Пятое радио',
+    mobile,
+    mobileSheetTop,
+  );
+  await expect(page).toHaveURL(/\/fifth-radio\/$/);
+  await expect(page.locator('.public-switcher__name')).toHaveText('Пятое радио');
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+});
+
 test('artwork fallback, no-cover, 404, light/black rectangular cover and long text keep layout stable', async ({
   page,
   request,
