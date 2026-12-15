@@ -13,6 +13,7 @@ import {
   normalizeApplyResults,
   normalizeBackupDeleteResult,
   normalizeBackupRestoreResult,
+  normalizePlatformEffectiveApply,
   normalizeRuntimeApply,
   normalizeSyncMutation,
 } from '../../src/lib/apply-result';
@@ -28,11 +29,12 @@ describe('runtime_apply and apply_results normalization', () => {
     };
     const failed = normalizeStationConfig({
       ...base,
-      runtime_apply: { applied: false, error: 'unreachable', status_code: 502 },
+      runtime_apply: { applied: false, error: 'unreachable', error_id: 'err_apply_1', status_code: 502 },
     });
     expect(failed.runtimeApply).toMatchObject({
       applied: false,
       error: 'unreachable',
+      errorId: 'err_apply_1',
       statusCode: 502,
       restartRequired: null,
     });
@@ -114,9 +116,52 @@ describe('runtime_apply and apply_results normalization', () => {
     expect(isPendingSync({ engineSynced: null, application: 'pending' })).toBe(true);
     expect(isPendingSync({ engineSynced: true, application: 'applied' })).toBe(false);
     expect(isFailedSync({ application: 'error', error: 'engine_sync_failed' })).toBe(true);
+    expect(isFailedSync({ application: 'error', error: null })).toBe(true);
+    expect(isPendingSync({ application: 'error', engineSynced: false })).toBe(false);
     expect(isStaleStateError(new ApiError(409, 'stale', 'stale_state'))).toBe(true);
     expect(isStaleStateError(new ApiError(409, 'other', 'other'))).toBe(false);
     expect(isStaleStateError(new ApiError(422, 'stale', 'stale_state'))).toBe(false);
+  });
+
+  it('normalizes platform effective-settings apply with applied/failed/restart lists', () => {
+    const partial = normalizePlatformEffectiveApply({
+      ok: false,
+      apply_results: [
+        { station_id: 'st_a', slug: 'a', name: 'Радио A', applied: true },
+        { station_id: 'st_b', slug: 'b', name: 'Радио B', applied: false, error: 'unreachable' },
+      ],
+      applied_stations: ['a'],
+      failed: [{ slug: 'b', name: 'Радио B', error: 'unreachable' }],
+    });
+    expect(partial.ok).toBe(false);
+    expect(partial.applyResults?.status).toBe('partial');
+    expect(partial.appliedStations).toEqual(['a']);
+    expect(partial.applyResults?.failed[0]?.slug).toBe('b');
+
+    const restart = normalizePlatformEffectiveApply({
+      ok: true,
+      apply_results: [
+        { slug: 'a', name: 'Радио A', applied: true, restart_required: true },
+        { slug: 'b', name: 'Радио B', applied: true },
+      ],
+      applied_stations: ['a', 'b'],
+      restart_required: true,
+      restart_stations: ['a'],
+    });
+    expect(restart.ok).toBe(true);
+    expect(restart.restartRequired).toBe(true);
+    expect(restart.restartStations).toEqual(['a']);
+    expect(restart.applyResults?.status).toBe('restart_required');
+
+    const failedOnly = normalizePlatformEffectiveApply({
+      ok: false,
+      applied_stations: [],
+      failed: [{ slug: 'a', name: 'Радио A', error: 'unreachable' }],
+      error_id: 'err_platform_1',
+    });
+    expect(failedOnly.ok).toBe(false);
+    expect(failedOnly.errorId).toBe('err_platform_1');
+    expect(failedOnly.applyResults?.status).toBe('failed');
   });
 
   it('reads minimum reserve from platform disk settings', () => {

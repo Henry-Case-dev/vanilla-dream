@@ -77,6 +77,8 @@ function DefaultsCard({
   const [saved, setSaved] = useState(false);
   const [applySummary, setApplySummary] = useState<ApplyResultsSummary | null>(null);
   const [applyBitrate, setApplyBitrate] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const busyRef = useRef(false);
 
   const draftRef = useRef<{ bitrate: number; timezone: string; transition: string } | null>(null);
@@ -113,6 +115,7 @@ function DefaultsCard({
     setError(null);
     setApplySummary(null);
     setApplyBitrate(false);
+    setRetryError(null);
   };
 
   const dirty = Boolean(
@@ -204,6 +207,7 @@ function DefaultsCard({
     busyRef.current = true;
     setSaving(true);
     setError(null);
+    setRetryError(null);
     try {
       const next = await api.platform.defaults.update({
         bitrate: draft.bitrate,
@@ -251,6 +255,55 @@ function DefaultsCard({
     }
   };
 
+  const retryApply = async () => {
+    if (!defaults.data || retrying || busyRef.current) return;
+    busyRef.current = true;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const result = await api.platform.applyEffectiveSettings();
+      const summary = result.applyResults;
+      const issue = summary && summary.status !== 'applied' ? summary : null;
+      if (issue) {
+        setApplySummary(issue);
+        const bitrateIssue =
+          issue.restartRequired.length > 0 || issue.restartStations.length > 0;
+        if (bitrateIssue) setApplyBitrate(true);
+        setSaved(false);
+        if (issue.status === 'restart_required') {
+          toast.notify('info', 'Настройки применены; для части станций требуется перезапуск движка');
+        } else if (issue.status === 'partial') {
+          toast.notify(
+            'error',
+            `Повторное применение не удалось на части станций (${issue.appliedCount} из ${issue.total})`,
+          );
+        } else {
+          toast.notify('error', 'Повторное применение не удалось ни на одной станции');
+        }
+      } else if (!result.ok) {
+        const message = result.errorId
+          ? `Не удалось применить настройки (ID: ${result.errorId})`
+          : result.error ?? 'Не удалось применить настройки';
+        setRetryError(message);
+        toast.notify('error', message);
+      } else {
+        setApplySummary(null);
+        setApplyBitrate(false);
+        setSaved(true);
+        toast.notify('success', 'Настройки применены на всех станциях');
+      }
+      await defaults.reload(true);
+      onSaved();
+    } catch (caught) {
+      const message = errorMessage(caught);
+      setRetryError(message);
+      toast.notify('error', message);
+    } finally {
+      busyRef.current = false;
+      setRetrying(false);
+    }
+  };
+
   return (
     <Panel className="settings-panel">
       <div className="panel-head">
@@ -267,6 +320,7 @@ function DefaultsCard({
           onClick={() => {
             setApplySummary(null);
             setApplyBitrate(false);
+            setRetryError(null);
             void defaults.reload();
           }}
           loading={defaults.loading && !defaults.data}
@@ -374,6 +428,9 @@ function DefaultsCard({
               summary={applySummary}
               isOwner
               bitrateChanged={applyBitrate}
+              onRetry={() => void retryApply()}
+              retrying={retrying}
+              retryError={retryError}
             />
           )}
         </div>

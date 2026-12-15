@@ -167,6 +167,7 @@ export function RotationPanel() {
       const fp = rotationFingerprint(fresh);
       if (dirtyRef.current && baselineFp !== null && fp !== baselineFp) {
         setConflict({ remote: fresh });
+        setBaselineRevision(fresh.revision ?? baselineRevision);
         setError('Ротация изменена другим администратором. Черновик не перезаписан.');
         return;
       }
@@ -193,18 +194,23 @@ export function RotationPanel() {
     setSyncNotice(null);
     try {
       let targetRevision = revisionOverride;
-      if (!force || targetRevision === undefined) {
+      if (!force || targetRevision === undefined || targetRevision === null) {
         const latest = await api.admin.rotation.get();
         if (!mounted.current) return;
         const fp = rotationFingerprint(latest);
         if (baselineFp === null || fp !== baselineFp) {
           setConflict({ remote: latest });
+          setBaselineRevision(latest.revision ?? baselineRevision);
           setError(
             'Ротация изменена другим администратором. Загрузите актуальные данные или явно примените свои изменения.',
           );
           return;
         }
         targetRevision = latest.revision;
+      }
+      if (targetRevision === null || targetRevision === undefined) {
+        setError('Не удалось получить ревизию ротации. Обновите данные и повторите.');
+        return;
       }
       const result = await api.admin.rotation.save({
         mode: draft.mode,
@@ -214,7 +220,7 @@ export function RotationPanel() {
           track_count: item.trackCount,
           position: index,
         })),
-        revision: targetRevision ?? baselineRevision,
+        revision: targetRevision,
       });
       if (!mounted.current) return;
       let confirmed = result.rotation;
@@ -248,7 +254,10 @@ export function RotationPanel() {
       if (isStaleStateError(caught)) {
         try {
           const fresh = await api.admin.rotation.get();
-          if (mounted.current) setConflict({ remote: fresh });
+          if (mounted.current) {
+            setConflict({ remote: fresh });
+            setBaselineRevision(fresh.revision ?? baselineRevision);
+          }
         } catch {
           /* черновик и сообщение конфликта сохраняются */
         }

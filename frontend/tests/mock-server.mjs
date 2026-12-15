@@ -300,6 +300,8 @@ const state = {
     overrideSync: null,
     scheduleSync: null,
     rotationSync: null,
+    configApply: null,
+    effectiveApply: null,
     minReserveBytes: null,
     backupHold: false,
     deleteSyncFail: false,
@@ -471,6 +473,8 @@ function resetMock() {
     overrideSync: null,
     scheduleSync: null,
     rotationSync: null,
+    configApply: null,
+    effectiveApply: null,
     minReserveBytes: null,
     backupHold: false,
     deleteSyncFail: false,
@@ -1964,6 +1968,56 @@ function syncFields(mode) {
   return {};
 }
 
+function parseStateRevision(body) {
+  const invalid = (message) => ({ error: message });
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !('state_revision' in body)) {
+    return invalid('Передайте state_revision в теле запроса.');
+  }
+  const raw = body.state_revision;
+  if (raw === null || raw === undefined || typeof raw === 'boolean') {
+    return invalid('Некорректная ревизия состояния.');
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 0) return invalid('Некорректная ревизия состояния.');
+    return { value: raw };
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const value = Number(raw);
+    if (Number.isInteger(value) && value >= 0) return { value };
+  }
+  return invalid('Некорректная ревизия состояния.');
+}
+
+function checkRequiredRevision(res, body, current, options) {
+  const parsed = parseStateRevision(body);
+  if (parsed.error) {
+    json(res, 422, { detail: { code: 'invalid_revision', message: parsed.error } });
+    return false;
+  }
+  if (parsed.value !== current) {
+    json(res, 409, {
+      detail: {
+        code: 'stale_state',
+        message: options.message,
+        state_revision: current,
+        ...(options.state ? { state: options.state } : {}),
+        ...(options.current ? { current: options.current } : {}),
+      },
+    });
+    return false;
+  }
+  return true;
+}
+
+function schedulePayload() {
+  return {
+    timezone: 'Asia/Magadan',
+    schedule_enabled: true,
+    rules: state.scheduleRules,
+    state_revision: state.scheduleRevision,
+  };
+}
+
 function mockApplyResults(mode, rows) {
   if (!mode) return {};
   const stations = rows.map((station) => ({
@@ -2078,6 +2132,8 @@ const server = http.createServer(async (req, res) => {
       override_sync: 'overrideSync',
       schedule_sync: 'scheduleSync',
       rotation_sync: 'rotationSync',
+      config_apply: 'configApply',
+      effective_apply: 'effectiveApply',
     };
     for (const [param, key] of Object.entries(map)) {
       if (!params.has(param)) continue;
@@ -2831,6 +2887,28 @@ const server = http.createServer(async (req, res) => {
         ...mockApplyResults(state.mockC.defaultsApply, allStations()),
       });
     }
+    if (route === '/api/platform/effective-settings/apply' && req.method === 'POST') {
+      const rows = allStations();
+      const result = mockApplyResults(state.mockC.effectiveApply || 'applied', rows);
+      const applyResults = Array.isArray(result.apply_results) ? result.apply_results : [];
+      const appliedStations = applyResults
+        .filter((item) => item.applied && !item.error)
+        .map((item) => item.slug)
+        .filter(Boolean);
+      const failed = applyResults
+        .filter((item) => !item.applied || item.error)
+        .map((item) => ({
+          slug: item.slug,
+          name: item.name,
+          error: item.error ?? 'apply_failed',
+        }));
+      return json(res, 200, {
+        ...result,
+        ok: applyResults.length === rows.length && failed.length === 0,
+        applied_stations: appliedStations,
+        failed,
+      });
+    }
     if (route === '/api/platform/anu' && req.method === 'GET') {
       return json(res, 200, platformAnuPayload());
     }
@@ -3426,6 +3504,65 @@ const server = http.createServer(async (req, res) => {
     }
     if (restPath === '/delete-preview' && req.method === 'GET') {
       return json(res, 200, deletePreviewPayload(station));
+    }
+    if (restPath === '/config/apply' && req.method === 'POST') {
+      const service = stationServiceRecord(station);
+      const maintenance = Boolean(
+        service.maintenance ||
+          (isPrimaryStation(station) && state.platformServicesGlobalMaintenance),
+      );
+      if (maintenance || state.mockC.configApply === 'maintenance') {
+        return json(res, 409, {
+          detail: {
+            code: 'maintenance_active',
+            message: 'Станция на техническом обслуживании. Применение настроек временно отложено.',
+            error_id: 'err_apply_maintenance_mock',
+          },
+        });
+      }
+      if (state.mockC.configApply === 'unreachable') {
+        return json(res, 200, {
+          ok: false,
+          runtime_apply: { applied: false, error: 'unreachable' },
+          restarted: false,
+          station: stationConfigPayload(station),
+          error_id: 'err_apply_unreachable_mock',
+        });
+      }
+      if (state.mockC.configApply === 'error') {
+        return json(res, 503, {
+          detail: {
+            code: 'station_unavailable',
+            message: 'Служба станции недоступна. Повторите применение после восстановления.',
+            error_id: 'err_apply_unavailable_mock',
+          },
+        });
+      }
+      const desired = isPrimaryStation(station) ? state.desired : station.desired || 'stopped';
+      const playing = desired === 'playing';
+      const eff = effectiveSettings(station);
+      let restarted = false;
+      if (playing) {
+        restarted = true;
+        if (isPrimaryStation(station)) {
+          state.settings.bitrate = eff.bitrate;
+          state.settings.engine_last_start = nowIso();
+          state.revision += 1;
+          state.appliedRevision = state.revision;
+          if (state.status === 'off' || state.status === 'error' || state.status === 'starting') {
+            state.status = 'on_air';
+            state.reason = 'playing';
+          }
+        } else {
+          station.bitrate_runtime = eff.bitrate;
+        }
+      }
+      return json(res, 200, {
+        ok: true,
+        runtime_apply: { applied: true, restart_required: false, restarted },
+        restarted,
+        station: stationConfigPayload(station),
+      });
     }
     if (restPath === '' && req.method === 'DELETE') {
       const body = await readBody(req);
@@ -4707,6 +4844,14 @@ const server = http.createServer(async (req, res) => {
     if (playMatch && req.method === 'POST') {
       const playlistId = decodeURIComponent(playMatch[1]);
       const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние станции изменилось другим администратором',
+          state: stationStatePayload(),
+        })
+      ) {
+        return;
+      }
       const mode = body.mode === 'next' ? 'next' : 'now';
       const restart = Boolean(body.restart);
       if (
@@ -4773,6 +4918,15 @@ const server = http.createServer(async (req, res) => {
     const restartMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/restart$/);
     if (restartMatch && req.method === 'POST') {
       const playlistId = decodeURIComponent(restartMatch[1]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние станции изменилось другим администратором',
+          state: stationStatePayload(),
+        })
+      ) {
+        return;
+      }
       state.mode = 'playlist';
       state.selectedPlaylistId = playlistId;
       state.effectivePlaylistId = playlistId;
@@ -5142,11 +5296,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/api/admin/station/mode' && req.method === 'PUT') {
       const body = await readBody(req);
-      if (state.mockC.modeSync === 'stale') {
-        state.mockC.modeSync = null;
-        return json(res, 409, {
-          detail: { code: 'stale_state', message: 'Состояние станции изменилось другим администратором' },
-        });
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние станции изменилось другим администратором',
+          state: stationStatePayload(),
+        })
+      ) {
+        return;
       }
       const mode = body.mode === 'auto' ? 'auto' : 'playlist';
       state.mode = mode;
@@ -5171,13 +5327,15 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (route === '/api/admin/station/override' && req.method === 'POST') {
-      if (state.mockC.overrideSync === 'stale') {
-        state.mockC.overrideSync = null;
-        return json(res, 409, {
-          detail: { code: 'stale_state', message: 'Состояние станции изменилось другим администратором' },
-        });
-      }
       const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние станции изменилось другим администратором',
+          state: stationStatePayload(),
+        })
+      ) {
+        return;
+      }
       const playlistId = body.playlist_id || 'p2';
       state.overrideInfo = {
         playlist_id: playlistId,
@@ -5194,6 +5352,15 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (route === '/api/admin/station/override' && req.method === 'DELETE') {
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние станции изменилось другим администратором',
+          state: stationStatePayload(),
+        })
+      ) {
+        return;
+      }
       state.overrideInfo = null;
       state.revision += 1;
       return json(res, 200, {
@@ -5262,21 +5429,18 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (route === '/api/admin/schedule' && req.method === 'GET') {
-      return json(res, 200, {
-        timezone: 'Asia/Magadan',
-        schedule_enabled: true,
-        rules: state.scheduleRules,
-        state_revision: state.scheduleRevision,
-      });
+      return json(res, 200, schedulePayload());
     }
     if (route === '/api/admin/schedule' && req.method === 'POST') {
-      if (state.mockC.scheduleSync === 'stale') {
-        state.mockC.scheduleSync = null;
-        return json(res, 409, {
-          detail: { code: 'stale_state', message: 'Расписание изменено другим администратором' },
-        });
-      }
       const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.scheduleRevision, {
+          message: 'Расписание изменено другим администратором',
+          current: schedulePayload(),
+        })
+      ) {
+        return;
+      }
       state.scheduleRevision += 1;
       const rule = {
         id: `rule_${state.scheduleRevision}`,
@@ -5303,12 +5467,20 @@ const server = http.createServer(async (req, res) => {
     const scheduleRuleMatch = route.match(/^\/api\/admin\/schedule\/([^/]+)$/);
     if (scheduleRuleMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
       const id = decodeURIComponent(scheduleRuleMatch[1]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.scheduleRevision, {
+          message: 'Расписание изменено другим администратором',
+          current: schedulePayload(),
+        })
+      ) {
+        return;
+      }
       const index = state.scheduleRules.findIndex((rule) => rule.id === id);
       if (index < 0) return json(res, 404, { detail: { code: 'rule_not_found', message: 'Правило не найдено' } });
       if (req.method === 'DELETE') {
         state.scheduleRules.splice(index, 1);
       } else {
-        const body = await readBody(req);
         const current = state.scheduleRules[index];
         state.scheduleRules[index] = {
           ...current,
@@ -5336,22 +5508,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, rotationPayload());
     }
     if (route === '/api/admin/rotation' && req.method === 'PUT') {
-      if (state.mockC.rotationSync === 'stale') {
-        state.mockC.rotationSync = null;
-        return json(res, 409, {
-          detail: { code: 'stale_state', message: 'Ротация изменена другим администратором' },
-        });
-      }
       const body = await readBody(req);
-      const provided = body.state_revision ?? body.revision;
-      if (provided !== undefined && provided !== null && Number(provided) !== state.rotation.revision) {
-        return json(res, 409, {
-          detail: {
-            code: 'stale_state',
-            message: 'Ротация изменена другим администратором',
-            current: rotationPayload(),
-          },
-        });
+      if (
+        !checkRequiredRevision(res, body, state.rotation.revision, {
+          message: 'Ротация изменена другим администратором',
+          current: rotationPayload(),
+        })
+      ) {
+        return;
       }
       const items = Array.isArray(body.items) ? body.items : [];
       state.rotation = {

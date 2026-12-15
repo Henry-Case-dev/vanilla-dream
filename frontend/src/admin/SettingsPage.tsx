@@ -23,7 +23,7 @@ import {
   TextAreaField,
   TextField,
 } from '../components/ui';
-import { ConfirmDialog } from '../components/Modal';
+import { Modal } from '../components/Modal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { StationLogo } from '../components/StationLogo';
 import { TimezoneSelect } from '../components/TimezoneSelect';
@@ -48,7 +48,7 @@ import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
-import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
+import { ApplyOutcomeNotice, applyErrorText } from '../components/ApplyOutcomeNotice';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -226,6 +226,8 @@ export function SettingsPage() {
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [bitrateConfirm, setBitrateConfirm] = useState(false);
+  const [bitrateActionBusy, setBitrateActionBusy] = useState<'save' | 'save-restart' | null>(null);
+  const [applyBusy, setApplyBusy] = useState<'about' | 'broadcast' | 'schedule' | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -325,6 +327,8 @@ export function SettingsPage() {
     setAboutState(IDLE_CARD);
     setBroadcastState(IDLE_CARD);
     setScheduleState(IDLE_CARD);
+    setApplyBusy(null);
+    setBitrateActionBusy(null);
     void loadConfig();
   }, [slug, loadConfig]);
 
@@ -372,6 +376,7 @@ export function SettingsPage() {
     card: 'about' | 'broadcast' | 'schedule',
     patch: Record<string, unknown>,
     onSaved: (next: StationConfig) => void,
+    options: { deferRuntimeNotice?: boolean } = {},
   ): Promise<boolean> => {
     const setter =
       card === 'about' ? setAboutState : card === 'broadcast' ? setBroadcastState : setScheduleState;
@@ -388,17 +393,19 @@ export function SettingsPage() {
       const bitrateChanged = 'bitrate' in patch;
       notifyDataChanged();
       reloadLive();
-      if (runtimeApply && !runtimeApply.applied) {
+      if (runtimeApply && (!runtimeApply.applied || runtimeApply.error)) {
         setter({
           state: 'warning',
           error: 'Сохранено в платформе, но не применено на станции',
           runtimeApply,
           bitrateChanged,
         });
-        toast.notify(
-          'error',
-          'Настройки сохранены в платформе, но станция их не получила. Повторите сохранение.',
-        );
+        if (!options.deferRuntimeNotice) {
+          toast.notify(
+            'error',
+            'Настройки сохранены в платформе, но станция их не получила. Повторите применение.',
+          );
+        }
         return true;
       }
       if (runtimeApply?.applied && runtimeApply.restartRequired === true) {
@@ -408,12 +415,14 @@ export function SettingsPage() {
           runtimeApply,
           bitrateChanged,
         });
-        toast.notify(
-          'info',
-          bitrateChanged
-            ? 'Битрейт сохранён; для применения перезапустите движок станции'
-            : 'Настройки сохранены; для применения перезапустите движок станции',
-        );
+        if (!options.deferRuntimeNotice) {
+          toast.notify(
+            'info',
+            bitrateChanged
+              ? 'Битрейт сохранён; перезапустите эфир станции для применения'
+              : 'Настройки сохранены; перезапустите эфир станции для применения',
+          );
+        }
         return true;
       }
       setter({ state: 'saved', error: null, runtimeApply, bitrateChanged });
@@ -509,8 +518,10 @@ export function SettingsPage() {
     ? broadcastDraft.bitrate ?? effectiveDefaultBitrate ?? config?.effective.bitrate ?? 128
     : config?.effective.bitrate ?? 128;
 
-  const persistBroadcast = async () => {
-    if (!broadcastDraft || !config) return;
+  const persistBroadcast = async (
+    options: { deferRuntimeNotice?: boolean } = {},
+  ): Promise<boolean> => {
+    if (!broadcastDraft || !config) return false;
     let playlistSaved = false;
     if (playlistDirty && oldSettings.data) {
       setBroadcastState({ state: 'saving', error: null });
@@ -519,31 +530,33 @@ export function SettingsPage() {
           slug,
           defaultPlaylistId || '',
         );
-        if (!mounted.current) return;
+        if (!mounted.current) return false;
         setDefaultPlaylistId(savedOld.defaultPlaylistId);
         setDefaultPlaylistTouched(false);
         playlistSaved = true;
         void oldSettings.reload(true);
       } catch (caught) {
-        if (!mounted.current) return;
+        if (!mounted.current) return false;
         setBroadcastState({ state: 'error', error: errorMessage(caught) });
-        return;
+        return false;
       }
     }
     if (broadcastOnlyDirty) {
-      await runConfigSave(
+      return runConfigSave(
         'broadcast',
         { bitrate: broadcastDraft.bitrate, transition: broadcastDraft.transition },
         (next) => setBroadcastDraft(broadcastFromConfig(next)),
+        options,
       );
-      return;
     }
     if (playlistSaved) {
       setBroadcastState({ state: 'saved', error: null });
       notifyDataChanged();
       reloadLive();
-      toast.notify('success', 'Изменения сохранены');
+      if (!options.deferRuntimeNotice) toast.notify('success', 'Изменения сохранены');
+      return true;
     }
+    return true;
   };
 
   const saveBroadcast = () => {
@@ -661,6 +674,150 @@ export function SettingsPage() {
     setRefreshTick((value) => value + 1);
   };
 
+  const runStationApply = async (): Promise<RuntimeApplyResult | null> => {
+    const result = await api.stations.applyConfig(slug);
+    if (!mounted.current) return null;
+    await loadConfig(true);
+    if (!mounted.current) return null;
+    reloadLive();
+    notifyDataChanged();
+    const runtime = result.runtimeApply;
+    const failed =
+      !result.ok ||
+      !runtime ||
+      !runtime.applied ||
+      runtime.restartRequired === true ||
+      Boolean(runtime.error);
+    if (failed) {
+      return {
+        applied: false,
+        restartRequired: runtime?.restartRequired ?? null,
+        error: runtime?.error ?? 'apply_failed',
+        errorId: result.errorId ?? runtime?.errorId ?? null,
+        statusCode: runtime?.statusCode ?? null,
+        path: runtime?.path ?? null,
+        raw: runtime?.raw ?? {},
+      };
+    }
+    return {
+      ...runtime,
+      applied: true,
+      restartRequired: false,
+      error: null,
+      errorId: runtime?.errorId ?? result.errorId ?? null,
+    };
+  };
+
+  const retryCardApply = async (
+    card: 'about' | 'broadcast' | 'schedule',
+    successMessage?: string,
+  ): Promise<void> => {
+    if (applyBusy) return;
+    const setter =
+      card === 'about'
+        ? setAboutState
+        : card === 'broadcast'
+          ? setBroadcastState
+          : setScheduleState;
+    setApplyBusy(card);
+    try {
+      const runtime = await runStationApply();
+      if (!mounted.current || !runtime) return;
+      if (runtime.applied && runtime.restartRequired !== true && !runtime.error) {
+        setter({
+          state: 'saved',
+          error: null,
+          runtimeApply: runtime,
+          bitrateChanged: false,
+        });
+        toast.notify('success', successMessage ?? 'Настройки применены на станции');
+      } else {
+        setter((previous) => ({
+          ...previous,
+          state: 'warning',
+          error: 'Сохранено в платформе, но не применено на станции',
+          runtimeApply: runtime,
+          bitrateChanged: previous.bitrateChanged,
+        }));
+        const detail = `${applyErrorText(runtime.error)}${
+          runtime.errorId ? ` (ID: ${runtime.errorId})` : ''
+        }`;
+        toast.notify('error', `Не удалось применить настройки: ${detail}`);
+      }
+    } catch (caught) {
+      if (!mounted.current) return;
+      const message = caught instanceof ApiError ? caught.message : errorMessage(caught);
+      const runtime: RuntimeApplyResult = {
+        applied: false,
+        restartRequired: null,
+        error: message || 'apply_failed',
+        errorId: caught instanceof ApiError ? caught.diagnosticId : null,
+        statusCode: caught instanceof ApiError ? caught.status : null,
+        path: null,
+        raw: {},
+      };
+      setter((previous) => ({
+        ...previous,
+        state: 'warning',
+        error: 'Сохранено в платформе, но не применено на станции',
+        runtimeApply: runtime,
+        bitrateChanged: previous.bitrateChanged,
+      }));
+      toast.notify('error', `Не удалось применить настройки: ${errorMessage(caught)}`);
+    } finally {
+      if (mounted.current) setApplyBusy(null);
+    }
+  };
+
+  const retryAnyStationApply = async (): Promise<RuntimeApplyResult | null> => {
+    try {
+      const runtime = await runStationApply();
+      if (!mounted.current || !runtime) return null;
+      if (runtime.applied && runtime.restartRequired !== true && !runtime.error) {
+        toast.notify('success', 'Настройки применены на станции');
+      } else {
+        toast.notify(
+          'error',
+          `Не удалось применить настройки: ${applyErrorText(runtime.error)}${
+            runtime.errorId ? ` (ID: ${runtime.errorId})` : ''
+          }`,
+        );
+      }
+      return runtime;
+    } catch (caught) {
+      if (!mounted.current) return null;
+      const runtime: RuntimeApplyResult = {
+        applied: false,
+        restartRequired: null,
+        error: caught instanceof ApiError ? caught.message : errorMessage(caught),
+        errorId: caught instanceof ApiError ? caught.diagnosticId : null,
+        statusCode: caught instanceof ApiError ? caught.status : null,
+        path: null,
+        raw: {},
+      };
+      toast.notify('error', `Не удалось применить настройки: ${errorMessage(caught)}`);
+      return runtime;
+    }
+  };
+
+  const confirmBitrate = async (restartAfterSave: boolean) => {
+    if (bitrateActionBusy) return;
+    setBitrateActionBusy(restartAfterSave ? 'save-restart' : 'save');
+    try {
+      const saved = await persistBroadcast({
+        deferRuntimeNotice: restartAfterSave,
+      });
+      if (saved && restartAfterSave) {
+        await retryCardApply('broadcast', 'Битрейт применён на станции');
+      }
+    } finally {
+      if (mounted.current) {
+        setBitrateActionBusy(null);
+        setBitrateConfirm(false);
+      }
+    }
+  };
+
   const stationServices = useMemo(
     () =>
       (services.data ?? []).filter(
@@ -698,6 +855,8 @@ export function SettingsPage() {
   const stationStatus = now?.station.status ?? null;
   const stationReason = now?.station.reason ?? null;
   const stationStopped = now?.station.desired === 'stopped' || stationStatus === 'off';
+  const stationApplyStopped = (now?.station.desired ?? 'stopped') === 'stopped';
+  const stationMaintenance = Boolean(now?.station.maintenance);
   const raw = config.raw ?? {};
   const engineLastError =
     rawText(raw.engine_last_error) ?? (oldSettings.data?.engineLastError || null);
@@ -886,6 +1045,10 @@ export function SettingsPage() {
                 runtimeApply={aboutState.runtimeApply}
                 isOwner={auth.isOwner}
                 bitrateChanged={aboutState.bitrateChanged}
+                stationStopped={stationApplyStopped}
+                onRetry={() => void retryCardApply('about')}
+                retryLabel="Повторить применение"
+                retrying={applyBusy === 'about'}
               />
             )}
           </div>
@@ -917,11 +1080,7 @@ export function SettingsPage() {
                 })
               }
               disabled={broadcastState.state === 'saving'}
-              hint={
-                auth.isOwner
-                  ? 'Изменение битрейта применится после перезапуска движка этой станции (кнопка в блоке «Движок»)'
-                  : 'Изменение битрейта применится после перезапуска движка станции владельцем платформы'
-              }
+              hint="Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются"
             >
               <option value={DEFAULT_SENTINEL}>
                 {effectiveDefaultBitrate !== null
@@ -1034,6 +1193,26 @@ export function SettingsPage() {
                 runtimeApply={broadcastState.runtimeApply}
                 isOwner={auth.isOwner}
                 bitrateChanged={broadcastState.bitrateChanged}
+                stationStopped={stationApplyStopped}
+                onRetry={() =>
+                  void retryCardApply(
+                    'broadcast',
+                    broadcastState.bitrateChanged ? 'Битрейт применён на станции' : undefined,
+                  )
+                }
+                retryLabel={
+                  broadcastState.runtimeApply.applied &&
+                  broadcastState.runtimeApply.restartRequired === true
+                    ? broadcastState.bitrateChanged
+                      ? stationApplyStopped
+                        ? 'Применить настройки'
+                        : 'Перезапустить эфир для применения битрейта'
+                      : stationApplyStopped
+                        ? 'Применить настройки'
+                        : 'Перезапустить эфир для применения'
+                    : 'Повторить применение'
+                }
+                retrying={applyBusy === 'broadcast'}
               />
             )}
           </div>
@@ -1098,6 +1277,10 @@ export function SettingsPage() {
                 runtimeApply={scheduleState.runtimeApply}
                 isOwner={auth.isOwner}
                 bitrateChanged={scheduleState.bitrateChanged}
+                stationStopped={stationApplyStopped}
+                onRetry={() => void retryCardApply('schedule')}
+                retryLabel="Повторить применение"
+                retrying={applyBusy === 'schedule'}
               />
             )}
           </div>
@@ -1111,6 +1294,8 @@ export function SettingsPage() {
           onSaveOwn={saveOwnAnuReal}
           onUseShared={useSharedAnu}
           onRefresh={() => void loadConfig(true)}
+          onRetryApply={retryAnyStationApply}
+          stationStopped={stationApplyStopped}
           disabled={false}
         />
 
@@ -1295,30 +1480,61 @@ export function SettingsPage() {
         )}
       </div>
 
-      <ConfirmDialog
+      <Modal
         open={bitrateConfirm}
-        title="Изменить битрейт этой станции?"
-        description={
-          broadcastDraft && config ? (
-            <>
-              Битрейт этой станции изменится с {config.effective.bitrate} на {nextEffectiveBitrate}{' '}
-              кбит/с. Для применения потребуется перезапуск движка этой станции: эфир прервётся на
-              несколько секунд, слушатели переподключатся. Другие станции не затронуты.{' '}
-              {auth.isOwner
-                ? 'Перезапустить движок можно в блоке «Движок» нижней панели.'
-                : 'Обычный администратор не может перезапускать службы — попросите владельца платформы перезапустить движок этой станции.'}
-            </>
-          ) : null
+        onClose={() =>
+          bitrateActionBusy || broadcastState.state === 'saving'
+            ? undefined
+            : setBitrateConfirm(false)
         }
-        confirmLabel="Сохранить"
-        danger
-        busy={broadcastState.state === 'saving'}
-        onConfirm={async () => {
-          await persistBroadcast();
-          setBitrateConfirm(false);
-        }}
-        onCancel={() => setBitrateConfirm(false)}
-      />
+        title="Изменить битрейт этой станции?"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setBitrateConfirm(false)}
+              disabled={Boolean(bitrateActionBusy) || broadcastState.state === 'saving'}
+            >
+              Отмена
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => void confirmBitrate(false)}
+              loading={bitrateActionBusy === 'save'}
+              disabled={Boolean(bitrateActionBusy) || broadcastState.state === 'saving'}
+            >
+              Сохранить
+            </Button>
+            {!stationApplyStopped && (
+              <Button
+                variant="primary"
+                onClick={() => void confirmBitrate(true)}
+                loading={bitrateActionBusy === 'save-restart'}
+                disabled={Boolean(bitrateActionBusy) || broadcastState.state === 'saving'}
+              >
+                Сохранить и перезапустить эфир
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="confirm-text">
+          {broadcastDraft && config ? (
+            <>
+              Битрейт этой станции «{config.name}» изменится с {config.effective.bitrate} на{' '}
+              {nextEffectiveBitrate} кбит/с. Изменение затрагивает только эту станцию. Другие
+              станции не затронуты.{' '}
+              {stationApplyStopped
+                ? 'Станция остановлена — новый битрейт применится при следующем запуске эфира, эфир не запускается.'
+                : 'Для применения потребуется короткий перезапуск движка этой станции: эфир прервётся на несколько секунд, слушатели переподключатся.'}
+              {stationMaintenance &&
+                !stationApplyStopped &&
+                ' Сейчас станция на техническом обслуживании: применение может быть отложено.'}
+            </>
+          ) : null}
+        </div>
+      </Modal>
 
       <DeleteStationDialog
         open={deleteOpen}

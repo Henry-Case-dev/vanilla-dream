@@ -15,7 +15,7 @@ export type RepeatMode = 'none' | 'all' | 'one';
 
 export type RepeatGovernedBy = 'playlist' | 'rotation' | null;
 
-export type ApplicationState = 'saved' | 'applied' | 'pending';
+export type ApplicationState = 'saved' | 'applied' | 'pending' | 'error';
 
 export interface EffectiveSource {
   kind: string;
@@ -392,6 +392,7 @@ export interface AddTracksResult {
   engineSynced: boolean | null;
   stateRevision: number | null;
   appliedRevision: number | null;
+  error: string | null;
 }
 
 export interface RemoveTrackResult {
@@ -434,6 +435,7 @@ export interface ScheduleData {
   rules: ScheduleRule[];
   timezone: string | null;
   enabled: boolean | null;
+  stateRevision: number | null;
 }
 
 export interface RotationItem {
@@ -624,6 +626,8 @@ export interface PlaylistPlayResult {
   status: 'switching' | 'applied' | 'already_active';
   started: boolean;
   engineSynced: boolean;
+  application: string | null;
+  error: string | null;
   playlist: Playlist;
   station: StationState | null;
   stateRevision: number | null;
@@ -636,6 +640,7 @@ export interface PlaylistUpdateResult {
   engineSynced: boolean;
   stateRevision: number | null;
   appliedRevision: number | null;
+  error: string | null;
 }
 
 export interface StationModeResult {
@@ -663,6 +668,7 @@ export interface RuntimeApplyResult {
   applied: boolean;
   restartRequired: boolean | null;
   error: string | null;
+  errorId?: string | null;
   statusCode: number | null;
   path: string | null;
   raw: Record<string, unknown>;
@@ -691,6 +697,26 @@ export interface PlatformAnuMutationResult {
   status: PlatformAnuStatus;
   applyResults: ApplyResultsSummary | null;
   affectedStations: StationRef[];
+}
+
+export interface StationConfigApplyResult {
+  ok: boolean;
+  runtimeApply: RuntimeApplyResult | null;
+  restarted: boolean | null;
+  station: StationConfig | null;
+  errorId: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface PlatformEffectiveApplyResult {
+  ok: boolean;
+  applyResults: ApplyResultsSummary | null;
+  appliedStations: string[];
+  restartRequired: boolean;
+  restartStations: string[];
+  error: string | null;
+  errorId: string | null;
+  raw: Record<string, unknown>;
 }
 
 export interface BackupDeleteResult {

@@ -3,7 +3,7 @@ import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
 import { Button, IconButton, Panel, Spinner } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
 import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
-import { errorMessage, type AnuCheckOutcome } from '../lib/api';
+import { ApiError, errorMessage, type AnuCheckOutcome } from '../lib/api';
 import type { RuntimeApplyResult, StationAnuStatus } from '../lib/types';
 import { formatDateTime } from '../lib/format';
 
@@ -22,6 +22,8 @@ interface QuantumSettingsCardProps {
   onSaveOwn: (apiKey: string) => Promise<RuntimeApplyResult | null | void>;
   onUseShared: () => Promise<RuntimeApplyResult | null | void>;
   onRefresh?: () => void;
+  onRetryApply?: () => Promise<RuntimeApplyResult | null | void>;
+  stationStopped?: boolean;
   disabled?: boolean;
 }
 
@@ -84,6 +86,8 @@ export function QuantumSettingsCard({
   onSaveOwn,
   onUseShared,
   onRefresh,
+  onRetryApply,
+  stationStopped = false,
   disabled = false,
 }: QuantumSettingsCardProps) {
   const fieldId = useId();
@@ -104,6 +108,7 @@ export function QuantumSettingsCard({
   const [checkCached, setCheckCached] = useState(false);
   const [confirmShared, setConfirmShared] = useState(false);
   const [applyNotice, setApplyNotice] = useState<RuntimeApplyResult | null>(null);
+  const [applyRetrying, setApplyRetrying] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -293,6 +298,42 @@ export function QuantumSettingsCard({
       }
     })();
   };
+
+  const retryApply = () => {
+    if (!onRetryApply || busyRef.current) return;
+    busyRef.current = true;
+    setApplyRetrying(true);
+    void (async () => {
+      try {
+        const runtime = await onRetryApply();
+        if (!mounted.current || !runtime) return;
+        const notice = !runtime.applied || runtime.error || runtime.restartRequired === true
+          ? runtime
+          : null;
+        setApplyNotice(notice);
+      } catch (caught) {
+        if (!mounted.current) return;
+        setApplyNotice({
+          applied: false,
+          restartRequired: null,
+          error: caught instanceof ApiError ? caught.message : errorMessage(caught),
+          errorId: caught instanceof ApiError ? caught.diagnosticId : null,
+          statusCode: caught instanceof ApiError ? caught.status : null,
+          path: null,
+          raw: {},
+        });
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) setApplyRetrying(false);
+      }
+    })();
+  };
+
+  const retryLabel = applyNotice?.applied && applyNotice.restartRequired === true
+    ? stationStopped
+      ? 'Применить настройки'
+      : 'Перезапустить эфир для применения'
+    : 'Повторить применение';
 
   const isOwn = anu.mode === 'own';
   const ownConfigured = isOwn && anu.ownConfigured;
@@ -533,7 +574,13 @@ export function QuantumSettingsCard({
         </p>
       )}
       {applyNotice && (
-        <ApplyOutcomeNotice runtimeApply={applyNotice} />
+        <ApplyOutcomeNotice
+          runtimeApply={applyNotice}
+          stationStopped={stationStopped}
+          onRetry={onRetryApply ? retryApply : undefined}
+          retryLabel={retryLabel}
+          retrying={applyRetrying}
+        />
       )}
       {checkedOk && !actionError && localFailure === null && (
         <p className="quantum-note" role="status">

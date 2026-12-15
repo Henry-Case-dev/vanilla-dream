@@ -233,7 +233,13 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
           [id]: { application: result.application, revision: result.stateRevision },
         }));
         if (result.application === 'pending') reloadControl();
-        setError(null);
+        if (result.application === 'error' || result.error) {
+          const message = `Настройка сохранена, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`;
+          setError(message);
+          toast.notify('error', message);
+        } else {
+          setError(null);
+        }
       } catch (caught) {
         if (isCurrent(id, field, token)) {
           const message = errorMessage(caught);
