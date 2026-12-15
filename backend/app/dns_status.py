@@ -6,8 +6,11 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import stat
 from datetime import timedelta
+from pathlib import Path
 
 from . import dns_probes, dnshe
 from .util import ApiError, atomic_write_text, parse_iso, to_iso
@@ -362,8 +365,9 @@ def primary_verified(settings, origin: str, now) -> bool | None:
     ``None`` means the monitor is not configured at all, so the request cannot be
     judged here and the UI remains responsible for hiding the action. Any
     partial configuration is treated as active and fails closed: only a fresh
-    online observation with both the API and the public page at 200 and a
-    verified certificate is eligible.
+    online observation with explicit, valid DNS, API, page and TLS/HTTPS
+    checks at 200 and a verified certificate is eligible. Missing or legacy
+    partial detail fields are never treated as verified.
     """
 
     if not settings.dns_domain and not settings.dns_ipv4:
@@ -374,27 +378,51 @@ def primary_verified(settings, origin: str, now) -> bool | None:
         return False
     if observation.get("status") != "online":
         return False
-    detail = _safe_detail(observation.get("detail", {}))
-    https = detail.get("https") or {}
-    if not (
-        https.get("http_status") == 200
-        and https.get("page_status") == 200
-        and https.get("certificate_status") in {"valid", "expiring"}
-    ):
+    raw_detail = observation.get("detail")
+    if not isinstance(raw_detail, dict):
         return False
-    if https.get("connection_status") not in {None, "ok"}:
+    raw_https = raw_detail.get("https")
+    if not isinstance(raw_https, dict):
         return False
-    if https.get("error") not in {None}:
+    raw_error = raw_https.get("error")
+    if raw_error is not None and raw_error not in {
+        "certificate_expired",
+        "certificate_invalid",
+        "connection_failed",
+        "connection_timeout",
+    }:
+        return False
+    detail = _safe_detail(raw_detail)
+    https = detail.get("https")
+    if not isinstance(https, dict):
+        return False
+    if https.get("http_status") != 200 or https.get("page_status") != 200:
+        return False
+    if https.get("connection_status") != "ok":
+        return False
+    if https.get("certificate_status") not in {"valid", "expiring"}:
+        return False
+    if "error" not in https or https.get("error") is not None:
+        return False
+    expiry_text = https.get("certificate_expires_at")
+    expiry = parse_iso(expiry_text) if isinstance(expiry_text, str) else None
+    if expiry is None or expiry <= now:
+        return False
+    dns = detail.get("dns")
+    if not isinstance(dns, dict) or dns.get("status") != "ok":
+        return False
+    if dns.get("mismatch") is not False:
+        return False
+    expected = dns.get("expected_ipv4")
+    if not isinstance(expected, str) or not _is_ipv4(expected):
         return False
     for field in ("page", "api"):
         check = detail.get(field)
-        if isinstance(check, dict) and check.get("status") != "ok":
+        if not isinstance(check, dict):
             return False
-    dns = detail.get("dns")
-    if isinstance(dns, dict) and dns.get("status") != "ok":
-        return False
+        if check.get("status") != "ok" or check.get("http_status") != 200:
+            return False
     return True
-
 
 def snapshot(settings, entries, now) -> dict:
     """Build the frontend DTO from fresh observations only; never probe on GET."""
@@ -468,6 +496,35 @@ async def _check_origin(origin: str, settings, semaphore) -> dict:
     return {"status": status, "detail": details}
 
 
+
+def write_snapshot(path, text: str) -> None:
+    """Persist the observation snapshot atomically as a 0600 regular file.
+
+    ``atomic_write_text`` preserves an existing file's mode; a legacy snapshot
+    created with looser permissions must still end up private. Symlinked or
+    non-regular targets are refused instead of followed.
+    """
+
+    path = Path(path)
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        before = None
+    if before is not None and (
+        stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode)
+    ):
+        raise OSError("observation snapshot path is not a regular file")
+    atomic_write_text(path, text, default_mode=0o600)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("observation snapshot path is not a regular file")
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
 async def collect(settings, now) -> None:
     """Take one locked, bounded pass and atomically persist completed observations."""
     import fcntl
@@ -529,7 +586,7 @@ async def collect(settings, now) -> None:
             "origins": results,
             **topology,
         }
-        atomic_write_text(path, json.dumps(data, separators=(",", ":")), default_mode=0o600)
+        write_snapshot(path, json.dumps(data, separators=(",", ":")))
 
 
 if __name__ == "__main__":

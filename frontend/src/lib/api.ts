@@ -715,6 +715,12 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
   };
 }
 
+function validIpv4Address(value: string): boolean {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) =>
+    /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
 export function normalizeOrigins(raw: unknown): PublicOrigin[] {
   const entries = new Map<string, PublicOrigin>();
   for (const item of requireArray(raw, 'адреса станции')) {
@@ -785,26 +791,69 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
         : 'unknown';
     const rawPage = isObject(detail.page) ? detail.page : null;
     const rawApi = isObject(detail.api) ? detail.api : null;
-    const httpsStatusCode = asNumber(rawApi?.http_status) ?? asNumber(https.http_status);
-    const pageStatusCode = asNumber(rawPage?.http_status) ?? asNumber(https.page_status);
+    const rawPageStatus = rawPage
+      ? ORIGIN_CHECK_STATES.find((value) => value === rawPage.status) ?? null
+      : null;
+    const rawApiStatus = rawApi
+      ? ORIGIN_CHECK_STATES.find((value) => value === rawApi.status) ?? null
+      : null;
+    // Structured probes own their status codes. Legacy https codes are shown
+    // only when the structured section is absent; they never make a snapshot
+    // eligible as primary.
+    const httpsStatusCode = rawApi ? asNumber(rawApi.http_status) : asNumber(https.http_status);
+    const pageStatusCode = rawPage ? asNumber(rawPage.http_status) : asNumber(https.page_status);
     const pageState: OriginCheckStatus = rawPage
-      ? ORIGIN_CHECK_STATES.find((value) => value === rawPage.status) ?? 'unknown'
+      ? (rawPageStatus === 'ok' && pageStatusCode !== 200 ? 'unknown' : rawPageStatus ?? 'unknown')
       : pageStatusCode === null ? 'unknown' : pageStatusCode === 200 ? 'ok' : 'http_error';
     const apiState: OriginCheckStatus = rawApi
-      ? ORIGIN_CHECK_STATES.find((value) => value === rawApi.status) ?? 'unknown'
+      ? (rawApiStatus === 'ok' && httpsStatusCode !== 200 ? 'unknown' : rawApiStatus ?? 'unknown')
       : httpsStatusCode === null ? 'unknown' : httpsStatusCode === 200 ? 'ok' : 'http_error';
+    const pageChecked = Boolean(rawPage)
+      && rawPageStatus !== null
+      && (rawPageStatus !== 'ok' || pageStatusCode === 200);
+    const apiChecked = Boolean(rawApi)
+      && rawApiStatus !== null
+      && (rawApiStatus !== 'ok' || httpsStatusCode === 200);
     const rawDns = isObject(detail.dns) ? detail.dns : null;
+    const rawDnsStatus = rawDns
+      ? ORIGIN_DNS_STATES.find((value) => value === rawDns.status) ?? null
+      : null;
     const localA = records.find((record) => record.name === 'A');
     const dnsStatus: OriginDnsStatus = rawDns
-      ? ORIGIN_DNS_STATES.find((value) => value === rawDns.status) ?? 'unknown'
+      ? (rawDnsStatus === 'ok' && rawDns.mismatch === true ? 'mismatch' : rawDnsStatus ?? 'unknown')
       : localA?.status === 'online' && localA.addresses.length > 0
         ? 'ok'
         : localA?.status === 'offline' ? 'mismatch'
           : 'unknown';
-    const dnsExpectedIpv4 = rawDns ? asStringOrNull(rawDns.expected_ipv4) : null;
-    const connectionStatus: OriginConnectionStatus | null =
-      ORIGIN_CONNECTION_STATES.find((value) => value === https.connection_status) ??
-      (httpsChecked ? (originStatus === 'https_error' ? 'error' : 'ok') : null);
+    const dnsChecked = rawDns !== null
+      && rawDnsStatus !== null
+      && typeof rawDns.mismatch === 'boolean';
+    const dnsExpectedIpv4 = rawDns
+      && typeof rawDns.expected_ipv4 === 'string'
+      && validIpv4Address(rawDns.expected_ipv4)
+      ? rawDns.expected_ipv4
+      : null;
+
+    const connectionFieldPresent = httpsChecked && 'connection_status' in https;
+    const errorFieldPresent = httpsChecked && 'error' in https;
+    const httpsErrorMalformed = errorFieldPresent
+      && https.error !== null
+      && https.error !== undefined
+      && !ORIGIN_HTTPS_ERRORS.some((value) => value === https.error);
+    const rawConnectionStatus: OriginConnectionStatus | null = connectionFieldPresent
+      ? ORIGIN_CONNECTION_STATES.find((value) => value === https.connection_status) ?? null
+      : httpsChecked
+        ? (originStatus === 'https_error' ? 'error' : 'ok')
+        : null;
+    const connectionStatus = httpsErrorMalformed ? null : rawConnectionStatus;
+    const connectionChecked =
+      connectionFieldPresent
+      && errorFieldPresent
+      && !httpsErrorMalformed
+      && rawConnectionStatus !== null;
+    const httpsStatusChecked =
+      httpsChecked && asNumber(https.http_status) === 200 && asNumber(https.page_status) === 200;
+    const certificateChecked = httpsChecked && certificateStatus !== null;
     const httpsError = ORIGIN_HTTPS_ERRORS.find((value) => value === https.error) ?? null;
     entries.set(origin, {
       id: asString(data.id) || parsed.hostname, label: parsed.hostname,
@@ -812,6 +861,12 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
       httpsChecked, httpsStatusCode,
       pageStatusCode,
+      dnsChecked,
+      pageChecked,
+      apiChecked,
+      connectionChecked,
+      httpsStatusChecked,
+      certificateChecked,
       connectionStatus,
       httpsError,
       dnsStatus,

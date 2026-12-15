@@ -461,10 +461,24 @@ def test_primary_switch_requires_a_fresh_verified_https_observation(
                 "status": status, "checked_at": checked,
                 "detail": {
                     "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                    "dns": {
+                        "status": "ok", "mismatch": False,
+                        "expected_ipv4": "8.8.4.4",
+                    },
                     "https": {
                         "http_status": http, "page_status": page,
+                        "connection_status": "ok",
                         "certificate_status": "valid",
                         "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+                        "error": None,
+                    },
+                    "page": {
+                        "status": "ok" if page == 200 else "http_error",
+                        "http_status": page,
+                    },
+                    "api": {
+                        "status": "ok" if http == 200 else "http_error",
+                        "http_status": http,
                     },
                 },
             }},
@@ -522,11 +536,22 @@ def test_primary_switch_partial_monitor_configuration_fails_closed(
                 "status": status, "checked_at": checked,
                 "detail": {
                     "A": {"status": "online", "addresses": ["8.8.4.4"]},
+                    "dns": {
+                        "status": "ok", "mismatch": False,
+                        "expected_ipv4": "8.8.4.4",
+                    },
                     "https": {
                         "http_status": 200, "page_status": page,
+                        "connection_status": "ok",
                         "certificate_status": "valid",
                         "certificate_expires_at": "2030-01-01T00:00:00.000Z",
+                        "error": None,
                     },
+                    "page": {
+                        "status": "ok" if page == 200 else "http_error",
+                        "http_status": page,
+                    },
+                    "api": {"status": "ok", "http_status": 200},
                 },
             }},
             "hidden_primary": {"status": "unknown", "serial": None, "checked_at": None},

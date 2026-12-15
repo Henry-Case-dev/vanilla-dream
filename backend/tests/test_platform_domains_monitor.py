@@ -453,6 +453,59 @@ def test_periodic_cli_module_runs_in_isolated_tmp_platform_env(tmp_path):
     assert origin["detail"]["broadcast"]["state"] == "no_stations"
 
 
+def test_platform_collect_forces_legacy_snapshot_and_lock_to_0600(tmp_path, monkeypatch):
+    with platform_env(
+        tmp_path,
+        dns_domain="radio.example.test",
+        dns_ipv4="8.8.8.8",
+        dns_resolvers=(),
+        dns_parent_servers=(),
+        dns_providers=(),
+    ) as env:
+        async def fake_addresses(host, server, semaphore):
+            return {
+                "A": {"status": "online", "addresses": ["8.8.8.8"]},
+                "AAAA": {"status": "offline", "addresses": []},
+            }
+
+        async def fake_topology(settings, now, semaphore, *, observations=None):
+            return observations
+
+        def fake_fetch(host, address, path, limit):
+            expiry = "2099-01-01T00:00:00Z"
+            if path == "/":
+                return 200, "text/html", b'<html><div id="root"></div></html>', expiry
+            if path == "/api/public/stations":
+                return 200, "application/json", b'{"stations": []}', expiry
+            raise AssertionError(f"unexpected platform probe path {path}")
+
+        monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+        monkeypatch.setattr(dns_probes, "topology", fake_topology)
+        monkeypatch.setattr(dns_probes, "_fetch", fake_fetch)
+
+        snapshot_path = env.settings.db_path.parent / "dns-observations.json"
+        lock_path = snapshot_path.with_suffix(".lock")
+        snapshot_path.write_text("{}", encoding="utf-8")
+        lock_path.write_text("", encoding="ascii")
+        os.chmod(snapshot_path, 0o644)
+        os.chmod(lock_path, 0o644)
+
+        asyncio.run(domains.collect(env.settings, env.clock.now()))
+
+        assert snapshot_path.is_file() and not snapshot_path.is_symlink()
+        assert stat.S_IMODE(snapshot_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+
+        # A symlinked snapshot path is refused and its target is not touched.
+        target = tmp_path / "outside.json"
+        target.write_text("keep", encoding="utf-8")
+        snapshot_path.unlink()
+        snapshot_path.symlink_to(target)
+        with pytest.raises(OSError):
+            asyncio.run(domains.collect(env.settings, env.clock.now()))
+        assert target.read_text(encoding="utf-8") == "keep"
+
+
 def _write_snapshot(settings, stamp, status="online", detail=None):
     origin = "https://reserve.example.test"
     path = settings.db_path.parent / "dns-observations.json"
@@ -546,6 +599,52 @@ def test_primary_verified_requires_online_tls_page_and_api(tmp_path):
     _write_snapshot(settings, stamp, status="api_error", detail=healthy)
     assert dns_status.primary_verified(settings, origin, now) is False
     _write_snapshot(settings, to_iso(now - timedelta(minutes=20)), detail=healthy)
+    assert dns_status.primary_verified(settings, origin, now) is False
+
+    # Missing or legacy partial check fields fail closed even when the
+    # top-level status/codes/certificate look healthy.
+    legacy_partial = {
+        "A": {"status": "online", "addresses": ["8.8.8.8"]},
+        "https": {
+            "http_status": 200,
+            "page_status": 200,
+            "certificate_status": "valid",
+            "certificate_expires_at": "2099-01-01T00:00:00Z",
+        },
+    }
+    _write_snapshot(settings, stamp, detail=legacy_partial)
+    assert dns_status.primary_verified(settings, origin, now) is False
+    for field in ("dns", "page", "api"):
+        detail = json.loads(json.dumps(healthy))
+        detail.pop(field)
+        _write_snapshot(settings, stamp, detail=detail)
+        assert dns_status.primary_verified(settings, origin, now) is False, field
+    for field in (
+        "connection_status",
+        "certificate_status",
+        "certificate_expires_at",
+        "error",
+    ):
+        detail = json.loads(json.dumps(healthy))
+        detail["https"].pop(field)
+        _write_snapshot(settings, stamp, detail=detail)
+        assert dns_status.primary_verified(settings, origin, now) is False, field
+    detail = json.loads(json.dumps(healthy))
+    detail["dns"] = {"status": "ok", "mismatch": False}
+    _write_snapshot(settings, stamp, detail=detail)
+    assert dns_status.primary_verified(settings, origin, now) is False
+    for field in ("page", "api"):
+        detail = json.loads(json.dumps(healthy))
+        detail[field] = {"status": "ok"}
+        _write_snapshot(settings, stamp, detail=detail)
+        assert dns_status.primary_verified(settings, origin, now) is False, field
+    detail = json.loads(json.dumps(healthy))
+    detail["https"]["certificate_expires_at"] = "2000-01-01T00:00:00Z"
+    _write_snapshot(settings, stamp, detail=detail)
+    assert dns_status.primary_verified(settings, origin, now) is False
+    detail = json.loads(json.dumps(healthy))
+    detail["https"]["error"] = "raw invalid error"
+    _write_snapshot(settings, stamp, detail=detail)
     assert dns_status.primary_verified(settings, origin, now) is False
 
     # Snapshot sanitization preserves the separate fields and rejects unsafe values.

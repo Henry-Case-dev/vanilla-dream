@@ -382,6 +382,7 @@ function resetMock() {
   stateMedia.exports.clear();
   stateMedia.seq = 0;
   stateMedia.requests = [];
+  stateMedia.uploadAttempts = [];
   stateMedia.replaceStaleOnce = false;
   stateMedia.replaceFailOnce = false;
   stateMedia.replaceFailAttempt = 0;
@@ -518,6 +519,7 @@ function defaultDiskState() {
     availableOverride: null,
     fail: false,
     upload507: false,
+    uploadDelayMs: 0,
   };
 }
 
@@ -526,6 +528,7 @@ const stateMedia = {
   exports: new Map(),
   seq: 0,
   requests: [],
+  uploadAttempts: [],
   replaceStaleOnce: false,
   replaceFailOnce: false,
   replaceFailAttempt: 0,
@@ -1962,12 +1965,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.searchParams.has('fail')) stateMedia.disk.fail = url.searchParams.get('fail') === '1';
     if (url.searchParams.has('upload_507')) stateMedia.disk.upload507 = url.searchParams.get('upload_507') === '1';
+    if (url.searchParams.has('upload_delay_ms')) {
+      const delay = Number(url.searchParams.get('upload_delay_ms'));
+      stateMedia.disk.uploadDelayMs = Number.isFinite(delay) && delay >= 0 ? Math.trunc(delay) : 0;
+    }
     return json(res, 200, {
       disk: stateMedia.disk,
       status: stateMedia.disk.fail ? null : stationDiskPayload(),
       platform: platformDiskPayload(),
       settings: platformDiskSettingsPayload(),
     });
+  }
+  if (route === '/api/mock/upload-attempts') {
+    return json(res, 200, { attempts: stateMedia.uploadAttempts });
   }
   if (route === '/api/mock/replace-stale') {
     stateMedia.replaceStaleOnce = url.searchParams.get('on') === '1';
@@ -3100,13 +3110,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (route === '/api/admin/tracks/upload' && req.method === 'POST') {
+      const attempt = { filename: null, started_at: nowIso() };
+      stateMedia.uploadAttempts.push(attempt);
       const buffer = await readRaw(req);
       const filename = multipartFilename(buffer);
+      attempt.filename = filename;
       const requestedBatch = multipartField(buffer, 'batch_id');
       let batch = requestedBatch ? stateMedia.batches.get(requestedBatch) : null;
       if (!batch) {
         batch = { id: requestedBatch || nextId('b'), items: [], cancelled: false };
         stateMedia.batches.set(batch.id, batch);
+      }
+      if (stateMedia.disk.uploadDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, stateMedia.disk.uploadDelayMs));
       }
       const lower = filename.toLowerCase();
       const base = filename.replace(/\.[^.]+$/, '');

@@ -10,9 +10,11 @@ import {
 import type { ReactNode } from 'react';
 import { ApiError, api, errorMessage } from './api';
 import { uploadTrack } from './upload';
-import type { UploadBatch, UploadResponse } from './types';
+import type { DiskSpaceStatus, UploadBatch, UploadResponse } from './types';
 import { notifyDataChanged } from './refresh';
 import { useAuth } from './auth';
+
+export type LocalUploadPreflight = 'checking' | 'held' | 'ready';
 
 export interface LocalUploadItem {
   key: string;
@@ -20,6 +22,15 @@ export interface LocalUploadItem {
   status: 'queued' | 'uploading' | 'error';
   progress: number;
   error: string | null;
+  preflight: LocalUploadPreflight;
+}
+
+export type UploadPreflightPhase = 'idle' | 'checking' | 'held' | 'unavailable';
+
+export interface UploadPreflightState {
+  phase: UploadPreflightPhase;
+  selectedBytes: number;
+  availableBytes: number | null;
 }
 
 interface UploadsContextValue {
@@ -28,6 +39,12 @@ interface UploadsContextValue {
   batchId: string | null;
   localItems: LocalUploadItem[];
   uploading: boolean;
+  disk: DiskSpaceStatus | null;
+  diskLoading: boolean;
+  diskError: string | null;
+  refreshDisk: () => Promise<DiskSpaceStatus | null>;
+  preflight: UploadPreflightState;
+  confirmPreflight: () => void;
   addFiles: (files: File[]) => void;
   retry: (key: string) => void;
   refresh: () => Promise<void>;
@@ -37,6 +54,11 @@ interface UploadsContextValue {
 
 const UploadsContext = createContext<UploadsContextValue | null>(null);
 const BATCH_STORAGE_KEY = 'vd.upload.batch';
+const IDLE_PREFLIGHT: UploadPreflightState = {
+  phase: 'idle',
+  selectedBytes: 0,
+  availableBytes: null,
+};
 
 function batchStorageKey(stationSlug: string | null): string {
   return stationSlug ? `${BATCH_STORAGE_KEY}:${stationSlug}` : BATCH_STORAGE_KEY;
@@ -59,6 +81,14 @@ function storeBatch(id: string | null, stationSlug: string | null): void {
   }
 }
 
+function unconfirmedItems(items: LocalUploadItem[]): LocalUploadItem[] {
+  return items.filter((item) => item.status === 'queued' && item.preflight !== 'ready');
+}
+
+function unconfirmedBytes(items: LocalUploadItem[]): number {
+  return unconfirmedItems(items).reduce((sum, item) => sum + item.file.size, 0);
+}
+
 export function UploadProvider({
   children,
   stationSlug = null,
@@ -71,18 +101,36 @@ export function UploadProvider({
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(() => readStoredBatch(stationSlug));
   const [localItems, setLocalItems] = useState<LocalUploadItem[]>([]);
+  const [disk, setDisk] = useState<DiskSpaceStatus | null>(null);
+  const [diskLoading, setDiskLoading] = useState(false);
+  const [diskError, setDiskError] = useState<string | null>(null);
+  const [preflight, setPreflight] = useState<UploadPreflightState>(IDLE_PREFLIGHT);
+  const localItemsRef = useRef<LocalUploadItem[]>(localItems);
+  const preflightRef = useRef<UploadPreflightState>(preflight);
+  const preflightSeq = useRef(0);
+  const diskSeq = useRef(0);
   const batchIdRef = useRef<string | null>(batchId);
   const processing = useRef(false);
   const activeUpload = useRef<ReturnType<typeof uploadTrack> | null>(null);
   const mounted = useRef(true);
 
+  localItemsRef.current = localItems;
+  preflightRef.current = preflight;
   batchIdRef.current = batchId;
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      preflightSeq.current += 1;
+      diskSeq.current += 1;
     };
+  }, []);
+
+  const commitItems = useCallback((updater: (items: LocalUploadItem[]) => LocalUploadItem[]) => {
+    const next = updater(localItemsRef.current);
+    localItemsRef.current = next;
+    setLocalItems(next);
   }, []);
 
   const applyBatchId = useCallback((id: string | null) => {
@@ -96,8 +144,13 @@ export function UploadProvider({
     setBatch(null);
     setBatchError(null);
     // Ошибки, оставшиеся только на клиенте, тоже относятся к закрытой операции.
-    setLocalItems((items) => items.filter((item) => item.status === 'queued' || item.status === 'uploading'));
-  }, [applyBatchId]);
+    commitItems((items) => items.filter((item) =>
+      item.status === 'queued' || item.status === 'uploading'));
+    if (unconfirmedItems(localItemsRef.current).length === 0) {
+      preflightSeq.current += 1;
+      setPreflight(IDLE_PREFLIGHT);
+    }
+  }, [applyBatchId, commitItems]);
 
   const refresh = useCallback(async () => {
     const id = batchIdRef.current;
@@ -118,6 +171,84 @@ export function UploadProvider({
     }
   }, [clearBatch, stationSlug]);
 
+  const refreshDisk = useCallback(async (): Promise<DiskSpaceStatus | null> => {
+    if (!mounted.current) return null;
+    const seq = ++diskSeq.current;
+    setDiskLoading(true);
+    try {
+      const next = await api.admin.storageDisk();
+      if (!mounted.current) return next;
+      if (seq === diskSeq.current) {
+        setDisk(next);
+        setDiskError(null);
+      }
+      return next;
+    } catch {
+      if (!mounted.current) return null;
+      if (seq === diskSeq.current) {
+        setDisk(null);
+        setDiskError('Не удалось получить данные о месте на диске');
+      }
+      return null;
+    } finally {
+      if (mounted.current && seq === diskSeq.current) setDiskLoading(false);
+    }
+  }, []);
+
+  const runPreflight = useCallback(async () => {
+    const seq = ++preflightSeq.current;
+    setPreflight({
+      phase: 'checking',
+      selectedBytes: unconfirmedBytes(localItemsRef.current),
+      availableBytes: null,
+    });
+    const nextDisk = await refreshDisk();
+    if (!mounted.current || seq !== preflightSeq.current) return;
+    if (!nextDisk) {
+      // Состояние диска недоступно: не показываем фиктивные значения и не
+      // блокируем отправку. Сервер всё равно проверяет место при загрузке.
+      commitItems((items) => items.map((item) =>
+        item.status === 'queued' && item.preflight !== 'ready'
+          ? { ...item, preflight: 'ready' }
+          : item));
+      setPreflight({ phase: 'unavailable', selectedBytes: 0, availableBytes: null });
+      return;
+    }
+    const pending = unconfirmedItems(localItemsRef.current);
+    if (pending.length === 0) {
+      setPreflight(IDLE_PREFLIGHT);
+      return;
+    }
+    const selectedBytes = unconfirmedBytes(pending);
+    if (selectedBytes <= nextDisk.availableBytes) {
+      commitItems((items) => items.map((item) =>
+        item.status === 'queued' && item.preflight !== 'ready'
+          ? { ...item, preflight: 'ready' }
+          : item));
+      setPreflight(IDLE_PREFLIGHT);
+      return;
+    }
+    commitItems((items) => items.map((item) =>
+      item.status === 'queued' && item.preflight !== 'ready'
+        ? { ...item, preflight: 'held' }
+        : item));
+    setPreflight({
+      phase: 'held',
+      selectedBytes,
+      availableBytes: nextDisk.availableBytes,
+    });
+  }, [commitItems, refreshDisk]);
+
+  const confirmPreflight = useCallback(() => {
+    if (preflightRef.current.phase !== 'held') return;
+    preflightSeq.current += 1;
+    commitItems((items) => items.map((item) =>
+      item.status === 'queued' && item.preflight === 'held'
+        ? { ...item, preflight: 'ready' }
+        : item));
+    setPreflight(IDLE_PREFLIGHT);
+  }, [commitItems]);
+
   // Восстанавливаем незавершённую операцию после перезагрузки страницы.
   useEffect(() => {
     if (authState !== 'authenticated' || !batchIdRef.current || !stationSlug) return;
@@ -127,43 +258,62 @@ export function UploadProvider({
   const addFiles = useCallback((files: File[]) => {
     if (files.length === 0) return;
     const now = Date.now();
-    setLocalItems((items) => [
-      ...items,
+    commitItems((items) => [
+      ...items.map((item) =>
+        item.status === 'queued' && item.preflight !== 'ready'
+          ? { ...item, preflight: 'checking' as const }
+          : item),
       ...files.map((file, index) => ({
         key: `${now}-${index}-${file.name}-${Math.random().toString(36).slice(2, 8)}`,
         file,
         status: 'queued' as const,
         progress: 0,
         error: null,
+        preflight: 'checking' as const,
       })),
     ]);
-  }, []);
+    void runPreflight();
+  }, [commitItems, runPreflight]);
 
   const retry = useCallback((key: string) => {
-    setLocalItems((items) =>
-      items.map((item) =>
-        item.key === key ? { ...item, status: 'queued', progress: 0, error: null } : item,
-      ),
+    commitItems((items) =>
+      items.map((item) => {
+        if (item.key === key) {
+          return {
+            ...item,
+            status: 'queued' as const,
+            progress: 0,
+            error: null,
+            preflight: 'checking' as const,
+          };
+        }
+        if (item.status === 'queued' && item.preflight !== 'ready') {
+          return { ...item, preflight: 'checking' as const };
+        }
+        return item;
+      }),
     );
-  }, []);
+    void runPreflight();
+  }, [commitItems, runPreflight]);
 
   // Последовательная отправка: один XHR за раз, batch_id сохраняется между файлами.
+  // Новые файлы ждут явного разрешения preflight, чтобы предупреждение о месте
+  // появилось до начала отправки.
   useEffect(() => {
     if (processing.current) return;
-    const next = localItems.find((item) => item.status === 'queued');
+    const next = localItems.find((item) => item.status === 'queued' && item.preflight === 'ready');
     if (!next) return;
     processing.current = true;
-    setLocalItems((items) =>
+    commitItems((items) =>
       items.map((item) =>
-        item.key === next.key ? { ...item, status: 'uploading', progress: 0, error: null } : item,
-      ),
+        item.key === next.key ? { ...item, status: 'uploading', progress: 0, error: null } : item),
     );
 
     const handle = uploadTrack(next.file, {
       batchId: batchIdRef.current,
       stationSlug,
       onProgress: (percent) => {
-        setLocalItems((items) =>
+        commitItems((items) =>
           items.map((item) => (item.key === next.key ? { ...item, progress: percent } : item)),
         );
       },
@@ -173,7 +323,7 @@ export function UploadProvider({
     handle.promise
       .then((result: UploadResponse) => {
         applyBatchId(result.batchId);
-        setLocalItems((items) => items.filter((item) => item.key !== next.key));
+        commitItems((items) => items.filter((item) => item.key !== next.key));
         if (result.status === 'added') notifyDataChanged();
         void refresh();
       })
@@ -185,11 +335,11 @@ export function UploadProvider({
         const recordedByServer =
           Boolean(batchIdRef.current) && [413, 422, 500, 507].includes(status);
         if (recordedByServer) {
-          setLocalItems((items) => items.filter((item) => item.key !== next.key));
+          commitItems((items) => items.filter((item) => item.key !== next.key));
           void refresh();
           return;
         }
-        setLocalItems((items) =>
+        commitItems((items) =>
           items.map((item) =>
             item.key === next.key
               ? {
@@ -205,13 +355,15 @@ export function UploadProvider({
       .finally(() => {
         processing.current = false;
         activeUpload.current = null;
-        setLocalItems((items) => [...items]);
+        commitItems((items) => [...items]);
       });
-  }, [localItems, applyBatchId, refresh, stationSlug]);
+  }, [localItems, applyBatchId, refresh, stationSlug, commitItems]);
 
   // Пока сервер обрабатывает файлы или остались нерешённые совпадения,
   // держим счётчики и список актуальными без ручного обновления.
   const hasQueued = localItems.some((item) => item.status === 'queued' || item.status === 'uploading');
+  const uploading = localItems.some((item) =>
+    item.status === 'uploading' || (item.status === 'queued' && item.preflight === 'ready'));
   const batchActive =
     batch !== null &&
     (batch.status === 'uploading' ||
@@ -226,14 +378,16 @@ export function UploadProvider({
   }, [authState, batchId, stationSlug, hasQueued, batchActive, refresh]);
 
   const cancelBatch = useCallback(async () => {
+    preflightSeq.current += 1;
     activeUpload.current?.abort();
-    setLocalItems((items) =>
+    commitItems((items) =>
       items.map((item) =>
         item.status === 'queued' || item.status === 'uploading'
           ? { ...item, status: 'error', progress: 0, error: 'Загрузка отменена' }
           : item,
       ),
     );
+    setPreflight(IDLE_PREFLIGHT);
     const id = batchIdRef.current;
     if (!id) return;
     try {
@@ -243,7 +397,7 @@ export function UploadProvider({
       if (!mounted.current) return;
       setBatchError(errorMessage(caught));
     }
-  }, [refresh]);
+  }, [commitItems, refresh]);
 
   const value = useMemo<UploadsContextValue>(
     () => ({
@@ -251,14 +405,23 @@ export function UploadProvider({
       batchError,
       batchId,
       localItems,
-      uploading: hasQueued,
+      uploading,
+      disk,
+      diskLoading,
+      diskError,
+      refreshDisk,
+      preflight,
+      confirmPreflight,
       addFiles,
       retry,
       refresh,
       cancelBatch,
       clearBatch,
     }),
-    [batch, batchError, batchId, localItems, hasQueued, addFiles, retry, refresh, cancelBatch, clearBatch],
+    [
+      batch, batchError, batchId, localItems, uploading, disk, diskLoading, diskError,
+      refreshDisk, preflight, confirmPreflight, addFiles, retry, refresh, cancelBatch, clearBatch,
+    ],
   );
 
   return <UploadsContext.Provider value={value}>{children}</UploadsContext.Provider>;

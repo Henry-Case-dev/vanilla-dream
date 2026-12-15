@@ -5,17 +5,19 @@ Starlette/FastAPI parse and spool ``UploadFile`` bodies to a temporary file in
 copy is invisible to the shared disk ledger: a large upload could fill the VPS
 or eat the protected reserve before ``receive_upload`` starts its own claim.
 
-For the known upload endpoints the middleware:
+Every mutating multipart route (track upload, track editor cover/update, track
+cover and playlist cover) is guarded. The middleware:
 
-* reserves the incoming ``Content-Length`` (or each chunk when the request is
-  chunked) through the same :class:`app.media.SpaceReservation` ledger used by
-  uploads/backups, so denial is a real 507 before/while the body is read;
-* hands the claim back with ``note_written`` for every received chunk, which
-  matches the real free-space reduction of the spooled request body and avoids
-  counting the same bytes twice (the handler later reserves its own pending
-  file copy);
-* releases any remainder on success, error, 507 or client disconnect and never
-  leaves a stale claim behind.
+* reserves the incoming ``Content-Length`` (or chunks in ahead-of-time blocks
+  when the request is chunked) through the same
+  :class:`app.media.SpaceReservation` ledger used by uploads/backups, so denial
+  is a real 507 before/while the body is read;
+* hands the claim back with ``note_written`` in bounded batches, matching the
+  real free-space reduction of the spooled request body without issuing a
+  ledger RPC for every 64 KiB chunk (and avoiding counting the same bytes twice
+  because the handler later reserves its own pending file copy);
+* flushes the remaining written bytes and releases any residual claim on
+  success, error, 507 or client disconnect and never leaves a stale claim.
 """
 
 from __future__ import annotations
@@ -31,8 +33,11 @@ from .util import ApiError
 
 LOGGER = logging.getLogger("vdradio.upload_space")
 
+# Ledger release batches: a few calls per MiB instead of one per chunk.
+UPLOAD_SPACE_BATCH_BYTES = 1024 * 1024
+
 _UPLOAD_PATHS = re.compile(
-    r"^/api/admin/(?:tracks/upload|tracks/[^/]+/cover|playlists/[^/]+/cover)$"
+    r"^/api/admin/(?:tracks/upload|tracks/[^/]+|tracks/[^/]+/cover|playlists/[^/]+/cover)$"
 )
 
 
@@ -54,6 +59,9 @@ def _is_guarded(scope) -> bool:
         return False
     content_type = _header(scope, "content-type").lower()
     return content_type.startswith("multipart/form-data")
+
+
+is_guarded = _is_guarded
 
 
 class UploadSpaceMiddleware:
@@ -87,6 +95,14 @@ class UploadSpaceMiddleware:
         content_length: int | None = None
         if raw_length.isdigit():
             content_length = int(raw_length)
+        batch_bytes = max(1, int(UPLOAD_SPACE_BATCH_BYTES))
+        # Cumulative accounting:
+        #   accepted: bytes handed to the downstream app (spooled to disk)
+        #   noted:    bytes already returned to the ledger via note_written
+        #   reserved: cumulative bytes the ledger claim has covered before notes
+        accepted = 0
+        noted = 0
+        reserved = 0
         response_started = False
 
         async def tracked_send(message):
@@ -95,31 +111,63 @@ class UploadSpaceMiddleware:
                 response_started = True
             await send(message)
 
+        async def flush_written(force: bool = False) -> None:
+            nonlocal noted
+            pending = accepted - noted
+            if pending <= 0 or (not force and pending < batch_bytes):
+                return
+            # Advance the accounted watermark before awaiting so cancellation
+            # during the worker call cannot note the same bytes twice; the
+            # finally cleanup still releases any residual claim.
+            noted += pending
+            await asyncio.to_thread(space.note_written, pending)
+
+        async def reserve_for(next_accepted: int) -> None:
+            nonlocal reserved
+            if next_accepted <= reserved:
+                return
+            # Bytes already spooled to disk must stop counting as a claim
+            # before an availability check grows the reservation, otherwise
+            # the ledger would double-count written bytes and falsely reject.
+            if accepted > noted:
+                await flush_written(force=True)
+            if content_length is not None:
+                target_coverage = next_accepted
+            else:
+                blocks = (next_accepted + batch_bytes - 1) // batch_bytes
+                target_coverage = blocks * batch_bytes
+            try:
+                await asyncio.to_thread(space.ensure, target_coverage - noted)
+            except ApiError:
+                if target_coverage <= next_accepted:
+                    raise
+                # A block-ahead reservation must never falsely reject a chunk
+                # that fits in the current free space: retry exact coverage.
+                await asyncio.to_thread(space.ensure, next_accepted - noted)
+                target_coverage = next_accepted
+            reserved = max(reserved, target_coverage)
+
         try:
-            if content_length:
+            if content_length is not None and content_length > 0:
                 await asyncio.to_thread(space.ensure, content_length)
-            budget = content_length or 0
+                reserved = content_length
 
             async def tracked_receive():
-                nonlocal budget
+                nonlocal accepted, noted
                 message = await receive()
-                if message.get("type") == "http.request":
-                    chunk = message.get("body") or b""
-                    if chunk:
-                        length = len(chunk)
-                        if content_length is None:
-                            await asyncio.to_thread(
-                                space.ensure, space.reserved + length
-                            )
-                        elif length > budget:
-                            extra = length - budget
-                            await asyncio.to_thread(
-                                space.ensure, space.reserved + extra
-                            )
-                            budget += extra
-                        if content_length is not None:
-                            budget = max(0, budget - length)
-                        await asyncio.to_thread(space.note_written, length)
+                if message.get("type") != "http.request":
+                    return message
+                chunk = message.get("body") or b""
+                if chunk:
+                    length = len(chunk)
+                    await reserve_for(accepted + length)
+                    accepted += length
+                    if not message.get("more_body", False):
+                        await flush_written(force=True)
+                    else:
+                        await flush_written()
+                elif not message.get("more_body", False):
+                    await flush_written(force=True)
                 return message
 
             await self.app(scope, tracked_receive, tracked_send)
@@ -130,7 +178,20 @@ class UploadSpaceMiddleware:
             else:
                 raise
         finally:
+            pending_at_exit = accepted - noted
+
+            def _cleanup() -> None:
+                if pending_at_exit > 0:
+                    try:
+                        space.note_written(pending_at_exit)
+                    except Exception:  # noqa: BLE001 - cleanup must not break response
+                        LOGGER.warning("upload space write accounting failed", exc_info=False)
+                try:
+                    space.release()
+                except Exception:  # noqa: BLE001 - cleanup must never break response
+                    LOGGER.warning("upload space claim release failed", exc_info=False)
+
             try:
-                await asyncio.to_thread(space.release)
-            except Exception:  # noqa: BLE001 - cleanup must never break response
-                LOGGER.warning("upload space claim release failed", exc_info=False)
+                await asyncio.to_thread(_cleanup)
+            except Exception:  # noqa: BLE001 - cleanup must never mask original error
+                LOGGER.warning("upload space cleanup failed", exc_info=False)

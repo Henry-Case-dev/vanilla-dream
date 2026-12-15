@@ -2671,6 +2671,13 @@
   color: var(--warning);
 }
 
+.upload-disk-warning__body {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+
 .upload-progress {
   display: grid;
   gap: 6px;

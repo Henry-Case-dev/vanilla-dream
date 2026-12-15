@@ -36,9 +36,16 @@ playlist:
   never transcoded in the library.
 - Upload size is controlled by the `max_upload_mb` station setting (default
   300 MB); library quota is controlled by `max_library_gb` (0 means no library
-  quota). The shared disk guard reserves `VD_MIN_FREE_BYTES` plus
-  `VD_EXPORT_RESERVE_BYTES` for imports, pending files, replacements and
-  exports.
+  quota). In platform mode the shared disk ledger uses the persisted owner
+  setting `disk_reserve_bytes` (default 3 GiB, editable in the platform
+  settings) as its single authoritative floor; station-local
+  `VD_MIN_FREE_BYTES` and `VD_EXPORT_RESERVE_BYTES` are not added on top.
+  Incoming multipart bodies, pending files, replacements, covers, exports and
+  backups reserve their peak bytes through that ledger (`note_written` returns
+  claims as data reaches disk) and fail with HTTP 507 instead of overcommitting.
+  In standalone mode without the platform ledger the station-local
+  `VD_MIN_FREE_BYTES` floor applies, with `VD_EXPORT_RESERVE_BYTES` as the
+  additional local-only reserve for replacement and export staging paths.
 - Metadata comes from Mutagen tags and embedded covers. Missing title falls
   back to the file name stem; display metadata can later be edited in SQLite
   without changing the source file.

@@ -144,27 +144,49 @@ fix_ownership() {
 station_state_snapshot() {
   local id="$1" db="$STATION_ROOT/$1/app.db"
   if [[ ! -f "$db" ]]; then
-    printf '|\n'
+    printf '%s\n' 'e30='
     return 0
   fi
   "$PYTHON_BIN" - "$db" <<'PY'
-import sqlite3, sys
-desired = ""
-stopping = ""
+import base64, json, sqlite3, sys
+MANAGED_KEYS = (
+    "desired_state",
+    "_stopping",
+    "_engine_suspect_since",
+    "_engine_recovery_blocked",
+    "_engine_recovery_attempts",
+    "_last_engine_recovery",
+    "_engine_failures",
+    "engine_last_error",
+    "_engine_last_error_id",
+    "_engine_last_error_correlation_id",
+    "_engine_sync_error",
+    "_platform_bitrate_restart_required",
+    "_engine_start_at",
+    "_engine_start_synced",
+    "_engine_audio_state",
+    "_engine_audio_checked_at",
+    "_sync_warned",
+    "_last_auto_start",
+    "_engine_active_since",
+)
+snapshot = {}
 try:
     conn = sqlite3.connect(sys.argv[1], timeout=5)
-    conn.execute("PRAGMA busy_timeout = 5000")
-    rows = dict(
-        conn.execute(
-            "SELECT key, value FROM settings "
-            "WHERE key IN ('desired_state', '_stopping')"
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        placeholders = ",".join("?" for _ in MANAGED_KEYS)
+        rows = conn.execute(
+            f"SELECT key, value FROM settings WHERE key IN ({placeholders})",
+            MANAGED_KEYS,
         ).fetchall()
-    )
-    desired = str(rows.get("desired_state") or "")
-    stopping = str(rows.get("_stopping") or "")
+        snapshot = {str(key): value for key, value in rows}
+    finally:
+        conn.close()
 except Exception:
-    pass
-print(f"{desired}|{stopping}")
+    snapshot = {}
+payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+print(base64.b64encode(payload.encode("utf-8")).decode("ascii"))
 PY
 }
 
@@ -242,29 +264,59 @@ PY
 }
 
 station_restore_state() {
-  local id="$1" desired="$2" stopping="$3" db="$STATION_ROOT/$1/app.db"
+  local id="$1" snapshot="${2:-}" db="$STATION_ROOT/$1/app.db"
   [[ -f "$db" ]] || return 0
-  if [[ "$desired" != "playing" && "$desired" != "stopped" ]]; then
-    desired="stopped"
-  fi
-  "$PYTHON_BIN" - "$db" "$desired" "$stopping" <<'PY'
-import sqlite3, sys
+  "$PYTHON_BIN" - "$db" "$snapshot" <<'PY'
+import base64, json, sqlite3, sys
+MANAGED_KEYS = (
+    "desired_state",
+    "_stopping",
+    "_engine_suspect_since",
+    "_engine_recovery_blocked",
+    "_engine_recovery_attempts",
+    "_last_engine_recovery",
+    "_engine_failures",
+    "engine_last_error",
+    "_engine_last_error_id",
+    "_engine_last_error_correlation_id",
+    "_engine_sync_error",
+    "_platform_bitrate_restart_required",
+    "_engine_start_at",
+    "_engine_start_synced",
+    "_engine_audio_state",
+    "_engine_audio_checked_at",
+    "_sync_warned",
+    "_last_auto_start",
+    "_engine_active_since",
+)
+try:
+    raw = base64.b64decode(sys.argv[2].strip().encode("ascii"), validate=True)
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("invalid snapshot")
+except Exception:
+    raise SystemExit(0)
+managed = set(MANAGED_KEYS)
+snapshot = {
+    str(key): value for key, value in data.items() if str(key) in managed
+}
 try:
     conn = sqlite3.connect(sys.argv[1], timeout=5)
-    conn.execute("PRAGMA busy_timeout = 5000")
-    with conn:
-        conn.execute(
-            "INSERT INTO settings(key, value) VALUES('desired_state', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (sys.argv[2],),
-        )
-        if sys.argv[3] == "1":
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        with conn:
+            placeholders = ",".join("?" for _ in MANAGED_KEYS)
             conn.execute(
-                "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = '1'"
+                f"DELETE FROM settings WHERE key IN ({placeholders})",
+                MANAGED_KEYS,
             )
-        else:
-            conn.execute("DELETE FROM settings WHERE key = '_stopping'")
+            for key, value in snapshot.items():
+                conn.execute(
+                    "INSERT INTO settings(key, value) VALUES(?, ?)",
+                    (key, value),
+                )
+    finally:
+        conn.close()
 except Exception:
     pass
 PY
@@ -294,8 +346,6 @@ case "$action" in
         exec "$SYSTEMCTL_BIN" is-active "vanilla-dream-radio-station@$id.service"
       fi
       snapshot="$(station_state_snapshot "$id")"
-      prev_desired="${snapshot%%|*}"
-      prev_stopping="${snapshot#*|}"
       if [[ "$action" == start || "$action" == restart ]]; then
         auto_provision "$id"
         fix_ownership "$id" >/dev/null
@@ -308,12 +358,12 @@ case "$action" in
         run_systemctl enable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
         if [[ "$action" == start ]]; then
           if ! run_systemctl start "vanilla-dream-radio-liquidsoap@$id.service"; then
-            station_restore_state "$id" "$prev_desired" "$prev_stopping"
+            station_restore_state "$id" "$snapshot"
             die "engine start failed"
           fi
         else
           if ! run_systemctl restart "vanilla-dream-radio-liquidsoap@$id.service"; then
-            station_restore_state "$id" "$prev_desired" "$prev_stopping"
+            station_restore_state "$id" "$snapshot"
             die "engine restart failed"
           fi
         fi
@@ -326,7 +376,7 @@ case "$action" in
       # never auto-start it back while the stop is in flight.
       station_mark_desired "$id" stopped
       if ! stop_engine_unit_or_ok "vanilla-dream-radio-liquidsoap@$id.service"; then
-        station_restore_state "$id" "$prev_desired" "$prev_stopping"
+        station_restore_state "$id" "$snapshot"
         die "engine stop failed"
       fi
       if station_deleting "$id"; then

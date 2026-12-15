@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -16,11 +16,10 @@ import { Modal } from '../components/Modal';
 import { InlineError } from '../components/States';
 import { useUploads } from '../lib/uploads';
 import type { LocalUploadItem } from '../lib/uploads';
-import type { DiskSpaceStatus, UploadBatchItem, UploadItemState } from '../lib/types';
+import type { UploadBatchItem, UploadItemState } from '../lib/types';
 import { duplicateReasonLabel } from '../lib/media';
 import { formatBytes } from '../lib/format';
 import { UPLOAD_ACCEPT } from '../lib/upload';
-import { api } from '../lib/api';
 import {
   diskSpaceAriaLabel,
   diskSpaceSegments,
@@ -101,6 +100,12 @@ export function UploadDialog({
     batchError,
     localItems,
     uploading,
+    disk,
+    diskLoading,
+    diskError,
+    refreshDisk,
+    preflight,
+    confirmPreflight,
     addFiles,
     retry,
     cancelBatch,
@@ -173,65 +178,33 @@ export function UploadDialog({
   const errors = (batch?.counts.errors ?? 0) + localItems.filter((item) => item.status === 'error').length;
   const active = uploading || (batch?.counts.pending ?? 0) > 0;
 
-  const [disk, setDisk] = useState<DiskSpaceStatus | null>(null);
-  const [diskLoading, setDiskLoading] = useState(false);
-  const [diskError, setDiskError] = useState<string | null>(null);
-  const diskSeq = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      diskSeq.current += 1;
-    };
-  }, []);
-
-  const loadDisk = useCallback(async () => {
-    if (!open) return;
-    const seq = ++diskSeq.current;
-    setDiskLoading(true);
-    try {
-      const next = await api.admin.storageDisk();
-      if (!mountedRef.current || seq !== diskSeq.current || !open) return;
-      setDisk(next);
-      setDiskError(null);
-    } catch {
-      if (!mountedRef.current || seq !== diskSeq.current || !open) return;
-      setDisk(null);
-      setDiskError('Не удалось получить данные о месте на диске');
-    } finally {
-      if (mountedRef.current && seq === diskSeq.current) setDiskLoading(false);
-    }
-  }, [open]);
-
   const localSignature = localItems
-    .map((item) => `${item.key}:${item.file.size}:${item.status}`)
+    .map((item) => `${item.key}:${item.file.size}:${item.status}:${item.preflight}`)
     .join('|');
   const batchSignature = batch
     ? `${batch.id}:${batch.items.length}:${batch.status}:${batch.counts.added}:${batch.counts.errors}:${batch.counts.replaced}`
     : '';
 
   useEffect(() => {
-    if (!open) {
-      diskSeq.current += 1;
-      setDiskLoading(false);
-      return;
-    }
-    void loadDisk();
-  }, [open, localSignature, batchSignature, uploading, loadDisk]);
+    if (!open) return;
+    void refreshDisk();
+  }, [open, localSignature, batchSignature, uploading, refreshDisk]);
 
   useEffect(() => {
     if (!open) return;
     const interval = window.setInterval(
-      () => void loadDisk(),
+      () => void refreshDisk(),
       uploading || active ? 2000 : 5000,
     );
     return () => window.clearInterval(interval);
-  }, [open, uploading, active, loadDisk]);
+  }, [open, uploading, active, refreshDisk]);
 
   const selectedBytes = localItems.reduce((sum, item) => sum + item.file.size, 0);
-  const warning = diskSpaceWarning(disk, selectedBytes);
+  const liveWarning = diskSpaceWarning(disk, selectedBytes);
+  const heldWarning = preflight.phase === 'held' && preflight.availableBytes !== null
+    ? { selectedBytes: preflight.selectedBytes, availableBytes: preflight.availableBytes }
+    : null;
+  const warning = heldWarning ?? liveWarning;
   const segments = diskSpaceSegments(disk);
 
   const close = () => {
@@ -288,7 +261,7 @@ export function UploadDialog({
             type="button"
             className="icon-btn icon-btn--sm upload-disk__refresh"
             aria-label="Обновить данные о месте на диске"
-            onClick={() => void loadDisk()}
+            onClick={() => void refreshDisk()}
             disabled={diskLoading}
           >
             <RefreshCw size={13} aria-hidden="true" />
@@ -298,7 +271,7 @@ export function UploadDialog({
           <div className="upload-disk__error" role="status">
             <CircleAlert size={14} aria-hidden="true" />
             <span>{diskError}</span>
-            <Button variant="secondary" size="sm" onClick={() => void loadDisk()}>
+            <Button variant="secondary" size="sm" onClick={() => void refreshDisk()}>
               Повторить
             </Button>
           </div>
@@ -347,7 +320,14 @@ export function UploadDialog({
         {warning && (
           <div className="upload-disk-warning" role="alert">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{diskSpaceWarningText(warning)}</span>
+            <div className="upload-disk-warning__body">
+              <span>{diskSpaceWarningText(warning)}</span>
+              {preflight.phase === 'held' && (
+                <Button variant="secondary" size="sm" onClick={confirmPreflight}>
+                  Всё равно загрузить
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -359,6 +339,10 @@ export function UploadDialog({
               <span className="inline-loading">
                 <Spinner size={14} /> Загрузка…
               </span>
+            ) : preflight.phase === 'checking' ? (
+              'Проверяем свободное место…'
+            ) : preflight.phase === 'held' ? (
+              'Загрузка ждёт подтверждения'
             ) : totalFiles > 0 ? (
               `Обработано ${settledFiles} из ${totalFiles}`
             ) : (
@@ -473,7 +457,11 @@ export function UploadDialog({
                       : row.decision === 'replace'
                         ? 'Заменён'
                         : 'Пропущен'
-                    : STATE_LABELS[row.state as UploadItemState]}
+                    : row.local && row.state === 'queued' && row.local.preflight === 'held'
+                      ? 'Ожидает подтверждения'
+                      : row.local && row.state === 'queued' && row.local.preflight === 'checking'
+                        ? 'Проверяем место'
+                        : STATE_LABELS[row.state as UploadItemState]}
                 </span>
               )}
               <div className="upload-item__actions">

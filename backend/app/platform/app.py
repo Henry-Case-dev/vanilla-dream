@@ -123,6 +123,7 @@ def create_platform_app(
     app.state.settings = settings
     app.state.clock = clock
     app.state.login_attempts = {}
+    app.state.station_lifecycle_locks = {}
     app.state.shutdown_event = asyncio.Event()
     app.state.qrng = qrng or QRNGService(settings, clock)
     app.state.station_transport = (

@@ -1,8 +1,9 @@
 # Release 2.1.1 — lifecycle движка, дисковый резерв, мониторинг и навигация админки
 
-- Основа кандидата: `main` `c58dacf` (объединены исправления runtime lifecycle,
-  storage, monitoring и admin navigation); подготовка версии 2.1.1 и
-  документации — текущее рабочее дерево. Коммит/тег/деплой на момент подготовки
+- База кандидата: `main` `c955e65` (подготовка версии 2.1.1 и документации,
+  включает `c58dacf` с исправлениями runtime lifecycle, storage, monitoring и
+  admin navigation). Исправления по замечаниям независимого ревью — в текущем
+  рабочем дереве (post-fix candidate); коммит/тег/деплой на момент подготовки
   evidence не выполнялись.
 - Документация релиза: [README](../../README.md),
   [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),

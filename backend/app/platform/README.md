@@ -481,9 +481,14 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   vocabulary; worker mutation lock serializes) and synchronizes platform DB
   `desired_state/observed_state/last_lifecycle_error/revision/updated_at`:
   start/restart success -> `playing/running` and cleared error; stop success ->
-  `stopped/stopped` and cleared error; start/restart failure -> desired
-  `playing`, observed `stopped`, sanitized error code; stop failure -> desired
-  unchanged, sanitized error code. Success returns
+  `stopped/stopped` and cleared error; start/restart failure with worker code
+  `station_stopped` -> `stopped/stopped` with error `station_stopped`;
+  `station_state_unavailable` keeps desired/observed and records that error;
+  other start/restart failures -> desired `playing`, observed `stopped`,
+  sanitized error code; stop failure -> desired unchanged, sanitized error
+  code. A shared per-station gateway lock serializes the platform lifecycle
+  endpoints and this internal engine endpoint across the worker call and DB
+  update, so platform state order matches worker action order. Success returns
   `{ok:true, station_id, action, correlation_id, desired_state, observed_state,
   revision}`. Worker failures return 502 `detail.code='engine_lifecycle_failed'`
   with a Russian message and `error_id`/`correlation_id`; raw stderr is never

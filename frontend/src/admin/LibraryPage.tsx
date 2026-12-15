@@ -126,7 +126,7 @@ export function LibraryPage() {
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionPendingId, setDecisionPendingId] = useState<string | null>(null);
   const [exportComposition, setExportComposition] = useState<ExportComposition | null>(null);
-  const { batch, localItems, uploading, addFiles, refresh: refreshBatch } = useUploads();
+  const { batch, localItems, uploading, preflight, addFiles, refresh: refreshBatch } = useUploads();
 
   useEffect(() => {
     if (searchParams.get('upload') !== '1') return;
@@ -400,9 +400,11 @@ export function LibraryPage() {
               >
                 {uploading
                   ? 'Загрузка идёт'
-                  : (batch?.counts.pending ?? 0) > 0
-                    ? `Совпадения: ${batch?.counts.pending}`
-                    : `Загрузка: ${batch?.total ?? localItems.length}`}
+                  : preflight.phase === 'held'
+                    ? `Подтвердить загрузку: ${localItems.length}`
+                    : (batch?.counts.pending ?? 0) > 0
+                      ? `Совпадения: ${batch?.counts.pending}`
+                      : `Загрузка: ${batch?.total ?? localItems.length}`}
               </Button>
             )}
             <Button variant="primary" icon={Upload} onClick={() => setUploadOpen(true)}>

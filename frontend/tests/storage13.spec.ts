@@ -85,6 +85,11 @@ test('upload dialog warns before upload and shows concrete 507 available volume'
     system_reserve: GIB,
     available: 1000,
     upload_507: 1,
+    upload_delay_ms: 400,
+  });
+  let uploadRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/tracks/upload')) uploadRequests += 1;
   });
   const dialog = await openUploadDialog(page);
   await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
@@ -95,17 +100,105 @@ test('upload dialog warns before upload and shows concrete 507 available volume'
   });
   const warning = dialog.locator('.upload-disk-warning');
   await expect(warning).toBeVisible();
+  await expect(dialog.locator('.upload-item--queued')).toContainText('Ожидает подтверждения');
   await expect(warning).toContainText('Выбрано 2,00 КБ');
   await expect(warning).toContainText('доступно для загрузки 1000 Б');
   await expect(warning).toContainText('Сервер проверит место при загрузке');
-  await expect(dialog.locator('.upload-item--error')).toContainText('Доступно для загрузки: 1000 Б');
+  // The upload XHR must not start while the selection waits for confirmation.
+  await page.waitForTimeout(300);
+  expect(uploadRequests).toBe(0);
+  const attemptsBefore = await (await request.get(`${BASE}/api/mock/upload-attempts`)).json();
+  expect(attemptsBefore.attempts).toHaveLength(0);
+  expect(await dialog.locator('.upload-item--error').count()).toBe(0);
+
+  await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
+  await expect(dialog.locator('.upload-item--error')).toContainText(
+    'Доступно для загрузки: 1000 Б',
+    { timeout: 10_000 },
+  );
   await expect(dialog.locator('.upload-item--error')).not.toContainText('{"detail"');
+  expect(uploadRequests).toBeGreaterThan(0);
+  const attemptsAfter = await (await request.get(`${BASE}/api/mock/upload-attempts`)).json();
+  expect(attemptsAfter.attempts).toHaveLength(1);
+  expect(attemptsAfter.attempts[0].filename).toBe('too-big.mp3');
+
   // When the server reports enough space after refresh, the warning disappears.
   await setDisk(request, { upload_507: 0, available: 4096 });
   await dialog.locator('.upload-disk').getByRole('button', { name: 'Обновить данные о месте на диске' }).click();
   await expect(warning).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Скрыть' }).click();
   await expect(dialog).toBeHidden();
+});
+
+test('preflight recalculates the warning when more files are added before confirmation', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    total: 40 * GIB,
+    used: 20 * GIB,
+    free: 20 * GIB,
+    reserved: 0,
+    system_reserve: GIB,
+    available: 1000,
+    upload_507: 0,
+  });
+  let uploadRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/tracks/upload')) uploadRequests += 1;
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  const input = dialog.getByLabel('Выбрать аудиофайлы для загрузки');
+  await input.setInputFiles({
+    name: 'first-large.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 1),
+  });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await expect(dialog.getByRole('button', { name: 'Всё равно загрузить' })).toBeVisible();
+  expect(uploadRequests).toBe(0);
+
+  // Adding another file before confirmation recalculates the total.
+  await input.setInputFiles({
+    name: 'second-large.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1536, 2),
+  });
+  await expect(warning).toContainText('Выбрано 3,50 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await expect(dialog.locator('.upload-item--queued')).toHaveCount(2);
+  await page.waitForTimeout(250);
+  expect(uploadRequests).toBe(0);
+
+  await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
+  await expect(dialog.getByText('Добавлено: 2')).toBeVisible({ timeout: 10_000 });
+  expect(uploadRequests).toBeGreaterThan(0);
+});
+
+test('preflight starts uploads automatically when selected files fit', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1, available: 4096, upload_507: 0 });
+  let uploadRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/tracks/upload')) uploadRequests += 1;
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'fits.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1024, 3),
+  });
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 10_000 });
+  expect(uploadRequests).toBe(1);
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Всё равно загрузить' })).toHaveCount(0);
 });
 
 test('server-recorded 507 keeps the concrete available volume in the batch error row', async ({
@@ -126,6 +219,10 @@ test('server-recorded 507 keeps the concrete available volume in the batch error
     mimeType: 'audio/mpeg',
     buffer: Buffer.alloc(2048, 1),
   });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
   const errorRow = dialog.locator('.upload-item--error');
   await expect(errorRow).toContainText('Доступно для загрузки: 1000 Б');
   await expect(errorRow).not.toContainText('{"detail"');
@@ -146,6 +243,26 @@ test('upload dialog shows honest unavailable state with retry instead of fake ze
   await disk.getByRole('button', { name: 'Повторить' }).click();
   await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
   await expect(disk).toContainText('Системный резерв 3,00 ГБ');
+});
+
+test('unavailable disk status never fakes space or blocks uploads in preflight', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1, fail: 1, upload_507: 0 });
+  const dialog = await openUploadDialog(page);
+  const disk = dialog.locator('.upload-disk');
+  await expect(disk.getByText('Не удалось получить данные о месте на диске')).toBeVisible();
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'offline-disk.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1024, 4),
+  });
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
+  await expect(dialog.locator('.upload-disk__bar')).toHaveCount(0);
+  await expect(disk).not.toContainText('Всего');
+  await expect(disk).not.toContainText('0 Б');
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 10_000 });
 });
 
 test('upload dialog refreshes disk state on selection and periodic polling', async ({
@@ -238,4 +355,39 @@ test('upload disk indicator is compact and readable on 390 and 320 widths', asyn
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   }
+});
+
+test('upload preflight warning and confirmation fit 390 and 320 widths without console errors', async ({
+  page,
+  request,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await setDisk(request, { reset: 1, available: 1000, upload_507: 0 });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/admin/stations/vanilla-dream/library');
+    await page.getByRole('button', { name: 'Загрузить', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Загрузка музыки' });
+    await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+    await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+      name: 'too-big.mp3',
+      mimeType: 'audio/mpeg',
+      buffer: Buffer.alloc(2048, 1),
+    });
+    await expect(dialog.locator('.upload-disk-warning')).toContainText('Выбрано 2,00 КБ');
+    await expect(dialog.getByRole('button', { name: 'Всё равно загрузить' })).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow, `upload warning at ${width}`).toBeLessThanOrEqual(1);
+    const box = await dialog.locator('.upload-disk-warning').boundingBox();
+    expect(box?.width ?? 0).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+  expect(errors).toEqual([]);
 });

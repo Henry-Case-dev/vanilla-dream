@@ -164,6 +164,18 @@ export interface PublicOrigin {
   httpsStatusCode: number | null;
   /** Response from the public page, which is checked separately. */
   pageStatusCode: number | null;
+  /** Explicit structured DNS probe present and parseable in this snapshot. */
+  dnsChecked: boolean;
+  /** Structured page probe present and parseable in this snapshot. */
+  pageChecked: boolean;
+  /** Structured API probe present and parseable in this snapshot. */
+  apiChecked: boolean;
+  /** Explicit TLS/HTTPS connection_status/error fields present and valid in this snapshot. */
+  connectionChecked: boolean;
+  /** HTTPS section carries verified 200 API and public-page response codes. */
+  httpsStatusChecked: boolean;
+  /** Explicit certificate_status present and valid in this snapshot. */
+  certificateChecked: boolean;
   /** TLS/HTTPS connection state, separate from the certificate. */
   connectionStatus: OriginConnectionStatus | null;
   httpsError: OriginHttpsError | null;

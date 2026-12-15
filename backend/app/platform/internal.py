@@ -82,6 +82,7 @@ from app.util import ApiError, to_iso
 
 from . import db
 from .crypto import derive_station_token, load_platform_secret
+from .lifecycle import station_lifecycle_lock
 from .registry import get_station_by_id, new_correlation_id, new_error_id
 from .runtime import RuntimeCommandError, make_runner
 from .security import get_conn
@@ -115,8 +116,10 @@ def _apply_engine_lifecycle_state(
     *,
     ok: bool,
     error: str | None = None,
+    failure_code: str | None = None,
 ) -> dict:
     now_text = to_iso(clock.now()) or ""
+    code = failure_code or error or "engine_lifecycle_failed"
     with db.transaction(conn):
         if ok:
             if action in ("start_engine", "restart_engine"):
@@ -134,12 +137,30 @@ def _apply_engine_lifecycle_state(
                     (now_text, station_id),
                 )
         elif action in ("start_engine", "restart_engine"):
-            conn.execute(
-                "UPDATE stations SET desired_state = 'playing', observed_state = 'stopped', "
-                "last_lifecycle_error = ?, updated_at = ?, revision = revision + 1 "
-                "WHERE id = ?",
-                (error or "engine_lifecycle_failed", now_text, station_id),
-            )
+            if code == "station_stopped":
+                # Worker guard rejected because the station DB was no longer
+                # playing/stopping (e.g. a concurrent stop or auto-start race).
+                conn.execute(
+                    "UPDATE stations SET desired_state = 'stopped', observed_state = 'stopped', "
+                    "last_lifecycle_error = ?, updated_at = ?, revision = revision + 1 "
+                    "WHERE id = ?",
+                    (code, now_text, station_id),
+                )
+            elif code == "station_state_unavailable":
+                # The worker could not read the station DB; do not invent a
+                # newer desired/observed state, only record the error.
+                conn.execute(
+                    "UPDATE stations SET last_lifecycle_error = ?, updated_at = ?, "
+                    "revision = revision + 1 WHERE id = ?",
+                    (code, now_text, station_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE stations SET desired_state = 'playing', observed_state = 'stopped', "
+                    "last_lifecycle_error = ?, updated_at = ?, revision = revision + 1 "
+                    "WHERE id = ?",
+                    (error or "engine_lifecycle_failed", now_text, station_id),
+                )
         else:
             conn.execute(
                 "UPDATE stations SET last_lifecycle_error = ?, updated_at = ?, "
@@ -159,7 +180,6 @@ def _apply_engine_lifecycle_state(
         "last_lifecycle_error": row["last_lifecycle_error"],
         "revision": int(row["revision"]),
     }
-
 
 def _authenticate_station(
     request: Request,
@@ -379,7 +399,9 @@ async def _serve_disk_reserve(request: Request, conn: sqlite3.Connection):
     station_id, amount = await _disk_request(request, conn)
     ledger = request.app.state.disk_ledger
     try:
-        result = ledger.reserve(request.app.state.settings, station_id, amount)
+        result = await asyncio.to_thread(
+            ledger.reserve, request.app.state.settings, station_id, amount
+        )
     except OSError:
         raise ApiError(
             507,
@@ -399,7 +421,9 @@ async def _serve_disk_reserve(request: Request, conn: sqlite3.Connection):
 async def _serve_disk_release(request: Request, conn: sqlite3.Connection):
     station_id, amount = await _disk_request(request, conn)
     ledger = request.app.state.disk_ledger
-    result = ledger.release(request.app.state.settings, station_id, amount)
+    result = await asyncio.to_thread(
+        ledger.release, request.app.state.settings, station_id, amount
+    )
     return JSONResponse(result)
 
 
@@ -478,77 +502,82 @@ async def _serve_engine_lifecycle(request: Request, conn: sqlite3.Connection):
     def _call_runner() -> dict:
         return runner(action, station_id)
 
-    try:
-        result = await asyncio.to_thread(_call_runner)
-        if not isinstance(result, dict):
-            raise RuntimeCommandError(
-                "engine lifecycle returned an invalid result",
-                code="engine_lifecycle_failed",
-                action=action,
-                station_id=station_id,
+    lock = station_lifecycle_lock(request.app, station_id)
+    async with lock:
+        try:
+            result = await asyncio.to_thread(_call_runner)
+            if not isinstance(result, dict):
+                raise RuntimeCommandError(
+                    "engine lifecycle returned an invalid result",
+                    code="engine_lifecycle_failed",
+                    action=action,
+                    station_id=station_id,
+                )
+            if result.get("ok") is False:
+                raise RuntimeCommandError(
+                    "engine lifecycle rejected",
+                    code=_safe_code(result.get("code")),
+                    correlation_id=_safe_identifier(
+                        result.get("correlation_id"), new_correlation_id()
+                    ),
+                    action=action,
+                    station_id=station_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - sanitize every runner failure
+            correlation_id = (
+                _safe_identifier(
+                    getattr(exc, "correlation_id", None), new_correlation_id()
+                )
+                if isinstance(exc, RuntimeCommandError)
+                else new_correlation_id()
             )
-        if result.get("ok") is False:
-            raise RuntimeCommandError(
-                "engine lifecycle rejected",
-                code=_safe_code(result.get("code")),
-                correlation_id=_safe_identifier(
-                    result.get("correlation_id"), new_correlation_id()
-                ),
-                action=action,
-                station_id=station_id,
+            error_id = new_error_id()
+            code = (
+                _safe_code(getattr(exc, "code", None))
+                if isinstance(exc, RuntimeCommandError)
+                else type(exc).__name__
             )
-    except Exception as exc:  # noqa: BLE001 - sanitize every runner failure
-        correlation_id = (
-            _safe_identifier(getattr(exc, "correlation_id", None), new_correlation_id())
-            if isinstance(exc, RuntimeCommandError)
-            else new_correlation_id()
+            await asyncio.to_thread(
+                _apply_engine_lifecycle_state,
+                conn,
+                clock,
+                station_id,
+                action,
+                ok=False,
+                error="engine_lifecycle_failed",
+                failure_code=code,
+            )
+            LOGGER.warning(
+                "engine lifecycle failed station_id=%s action=%s correlation_id=%s "
+                "error_id=%s code=%s",
+                station_id,
+                action,
+                correlation_id,
+                error_id,
+                _safe_identifier(code, "engine_lifecycle_failed"),
+            )
+            raise ApiError(
+                502,
+                "engine_lifecycle_failed",
+                "Не удалось выполнить действие с движком станции. Проверьте службу и журнал.",
+                extra={
+                    "error_id": error_id,
+                    "correlation_id": correlation_id,
+                },
+            ) from None
+
+        correlation_id = _safe_identifier(
+            result.get("correlation_id") if isinstance(result, dict) else None,
+            new_correlation_id(),
         )
-        error_id = new_error_id()
-        code = (
-            _safe_code(getattr(exc, "code", None))
-            if isinstance(exc, RuntimeCommandError)
-            else type(exc).__name__
-        )
-        await asyncio.to_thread(
+        state = await asyncio.to_thread(
             _apply_engine_lifecycle_state,
             conn,
             clock,
             station_id,
             action,
-            ok=False,
-            error="engine_lifecycle_failed",
+            ok=True,
         )
-        LOGGER.warning(
-            "engine lifecycle failed station_id=%s action=%s correlation_id=%s "
-            "error_id=%s code=%s",
-            station_id,
-            action,
-            correlation_id,
-            error_id,
-            _safe_identifier(code, "engine_lifecycle_failed"),
-        )
-        raise ApiError(
-            502,
-            "engine_lifecycle_failed",
-            "Не удалось выполнить действие с движком станции. Проверьте службу и журнал.",
-            extra={
-                "error_id": error_id,
-                "correlation_id": correlation_id,
-            },
-        ) from None
-
-    correlation_id = _safe_identifier(
-        result.get("correlation_id") if isinstance(result, dict) else None,
-        new_correlation_id(),
-    )
-    state = await asyncio.to_thread(
-        _apply_engine_lifecycle_state,
-        conn,
-        clock,
-        station_id,
-        action,
-        ok=True,
-    )
     return JSONResponse(
         {
             "ok": True,
@@ -558,7 +587,6 @@ async def _serve_engine_lifecycle(request: Request, conn: sqlite3.Connection):
             **state,
         }
     )
-
 
 @router.post("/internal/platform/engine/lifecycle")
 async def engine_lifecycle_internal(
@@ -618,11 +646,12 @@ def _disk_status_payload(ledger, settings) -> dict:
 async def _serve_disk_status(request: Request, conn: sqlite3.Connection, body: dict | None = None):
     body = body or {}
     _require_station_identity(request, conn, body.get("station_id"))
-    return JSONResponse(
-        _disk_status_payload(
-            request.app.state.disk_ledger, request.app.state.settings
-        )
+    payload = await asyncio.to_thread(
+        _disk_status_payload,
+        request.app.state.disk_ledger,
+        request.app.state.settings,
     )
+    return JSONResponse(payload)
 
 
 async def _serve_disk_reset(request: Request, conn: sqlite3.Connection):
@@ -633,8 +662,10 @@ async def _serve_disk_reset(request: Request, conn: sqlite3.Connection):
     station_id = _require_station_identity(request, conn, raw_station_id.strip())
     ledger = request.app.state.disk_ledger
     try:
-        result = ledger.release_station_claims(
-            station_id, settings=request.app.state.settings
+        result = await asyncio.to_thread(
+            ledger.release_station_claims,
+            station_id,
+            settings=request.app.state.settings,
         )
     except sqlite3.Error:
         raise ApiError(

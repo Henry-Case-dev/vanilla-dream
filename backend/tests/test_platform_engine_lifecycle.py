@@ -562,6 +562,222 @@ def test_gateway_engine_lifecycle_worker_failure_sanitized_and_state_rules(tmp_p
         assert row["last_lifecycle_error"] == "engine_lifecycle_failed"
 
 
+def test_gateway_engine_lifecycle_failure_codes_keep_platform_sync(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Sync Failure",
+            slug="sync-failure",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid = station["id"]
+        token = station_token(env, sid)
+        headers = {"X-VD-Platform-Token": token, "X-VD-Station-Id": sid}
+
+        class CodeRunner:
+            def __init__(self, code: str) -> None:
+                self.code = code
+                self.calls: list[tuple[str, str]] = []
+
+            def __call__(self, action, station_id):
+                self.calls.append((action, station_id))
+                raise RuntimeCommandError(
+                    "worker rejected",
+                    code=self.code,
+                    correlation_id="corr-special",
+                )
+
+        def set_row(desired: str, observed: str) -> None:
+            conn = platform_db.open_db(env.settings)
+            try:
+                conn.execute(
+                    "UPDATE stations SET desired_state = ?, observed_state = ?, "
+                    "last_lifecycle_error = NULL WHERE id = ?",
+                    (desired, observed, sid),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        # Worker guard rejected after a concurrent stop/auto-start race: the
+        # platform must stay synced to stopped instead of inventing playing.
+        set_row("stopped", "stopped")
+        guard_runner = CodeRunner("station_stopped")
+        env.app.state.runtime_runner = guard_runner
+        for action in ("start_engine", "restart_engine"):
+            failed = env.client.post(
+                "/internal/platform/engine/lifecycle",
+                headers=headers,
+                json={"station_id": sid, "action": action},
+            )
+            assert failed.status_code == 502, failed.text
+            assert failed.json()["detail"]["code"] == "engine_lifecycle_failed"
+            row = _platform_station_row(env, sid)
+            assert row["desired_state"] == "stopped"
+            assert row["observed_state"] == "stopped"
+            assert row["last_lifecycle_error"] == "station_stopped"
+        assert guard_runner.calls == [
+            ("start_engine", sid),
+            ("restart_engine", sid),
+        ]
+
+        # Unavailable station DB: preserve newer desired/observed state and
+        # only record the error.
+        set_row("playing", "running")
+        unavailable = CodeRunner("station_state_unavailable")
+        env.app.state.runtime_runner = unavailable
+        failed = env.client.post(
+            "/internal/platform/engine/lifecycle",
+            headers=headers,
+            json={"station_id": sid, "action": "start_engine"},
+        )
+        assert failed.status_code == 502
+        row = _platform_station_row(env, sid)
+        assert row["desired_state"] == "playing"
+        assert row["observed_state"] == "running"
+        assert row["last_lifecycle_error"] == "station_state_unavailable"
+
+        # Other start/restart failures keep the previous playing/stopped sync.
+        env.app.state.runtime_runner = CodeRunner("failed")
+        failed = env.client.post(
+            "/internal/platform/engine/lifecycle",
+            headers=headers,
+            json={"station_id": sid, "action": "start_engine"},
+        )
+        assert failed.status_code == 502
+        row = _platform_station_row(env, sid)
+        assert row["desired_state"] == "playing"
+        assert row["observed_state"] == "stopped"
+        assert row["last_lifecycle_error"] == "engine_lifecycle_failed"
+
+
+def test_gateway_internal_and_admin_lifecycle_are_serialized(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Serialized Lifecycle",
+            slug="serialized-lifecycle",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid = station["id"]
+        slug = station["slug"]
+        token = station_token(env, sid)
+        internal_headers = {"X-VD-Platform-Token": token, "X-VD-Station-Id": sid}
+
+        def make_runner(block_action: str, state: dict, lock, started, release):
+            class SlowRunner:
+                def __call__(self, action, station_id):
+                    with lock:
+                        state["calls"].append((action, station_id))
+                        state["active"] += 1
+                        state["max_active"] = max(
+                            state["max_active"], state["active"]
+                        )
+                    try:
+                        if action == block_action:
+                            started.set()
+                            assert release.wait(5.0)
+                    finally:
+                        with lock:
+                            state["active"] -= 1
+                    return {
+                        "ok": True,
+                        "action": action,
+                        "station_id": station_id,
+                    }
+
+            return SlowRunner()
+
+        # Internal start_engine first, admin stop waits for the same station lock.
+        lock1 = threading.Lock()
+        state1 = {"calls": [], "active": 0, "max_active": 0}
+        started1 = threading.Event()
+        release1 = threading.Event()
+        env.app.state.runtime_runner = make_runner(
+            "start_engine", state1, lock1, started1, release1
+        )
+        results1: dict = {}
+
+        def first_internal():
+            results1["internal"] = env.client.post(
+                "/internal/platform/engine/lifecycle",
+                headers=internal_headers,
+                json={"station_id": sid, "action": "start_engine"},
+            )
+
+        def first_admin_stop():
+            results1["admin"] = env.client.post(
+                f"/api/admin/stations/{slug}/stop", headers=env.owner_headers
+            )
+
+        thread_a = threading.Thread(target=first_internal)
+        thread_a.start()
+        assert started1.wait(5.0)
+        thread_b = threading.Thread(target=first_admin_stop)
+        thread_b.start()
+        time.sleep(0.2)
+        with lock1:
+            assert state1["calls"] == [("start_engine", sid)]
+        release1.set()
+        thread_a.join(timeout=5.0)
+        thread_b.join(timeout=5.0)
+        assert not thread_a.is_alive() and not thread_b.is_alive()
+        assert results1["internal"].status_code == 200, results1["internal"].text
+        assert results1["admin"].status_code == 200, results1["admin"].text
+        assert state1["calls"] == [("start_engine", sid), ("stop", sid)]
+        assert state1["max_active"] == 1
+        row = _platform_station_row(env, sid)
+        assert row["desired_state"] == "stopped"
+        assert row["observed_state"] == "stopped"
+
+        # Admin stop first, internal start_engine waits; final DB matches last worker action.
+        lock2 = threading.Lock()
+        state2 = {"calls": [], "active": 0, "max_active": 0}
+        started2 = threading.Event()
+        release2 = threading.Event()
+        env.app.state.runtime_runner = make_runner(
+            "stop", state2, lock2, started2, release2
+        )
+        results2: dict = {}
+
+        def second_admin_stop():
+            results2["admin"] = env.client.post(
+                f"/api/admin/stations/{slug}/stop", headers=env.owner_headers
+            )
+
+        def second_internal():
+            results2["internal"] = env.client.post(
+                "/internal/platform/engine/lifecycle",
+                headers=internal_headers,
+                json={"station_id": sid, "action": "start_engine"},
+            )
+
+        thread_c = threading.Thread(target=second_admin_stop)
+        thread_c.start()
+        assert started2.wait(5.0)
+        thread_d = threading.Thread(target=second_internal)
+        thread_d.start()
+        time.sleep(0.2)
+        with lock2:
+            assert state2["calls"] == [("stop", sid)]
+        release2.set()
+        thread_c.join(timeout=5.0)
+        thread_d.join(timeout=5.0)
+        assert not thread_c.is_alive() and not thread_d.is_alive()
+        assert results2["admin"].status_code == 200, results2["admin"].text
+        assert results2["internal"].status_code == 200, results2["internal"].text
+        assert state2["calls"] == [("stop", sid), ("start_engine", sid)]
+        assert state2["max_active"] == 1
+        row = _platform_station_row(env, sid)
+        assert row["desired_state"] == "playing"
+        assert row["observed_state"] == "running"
+
+
+# ---------------------------------------------------------------------------
+# Station backend remote lifecycle (production defect regression)
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Station backend remote lifecycle (production defect regression)
 # ---------------------------------------------------------------------------

@@ -2932,15 +2932,43 @@ def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
     fail_file = tmp_path / "fail-actions"
     _runtime13_write_fake_systemctl(fake, log, fail_actions=True)
 
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute(
-            "INSERT INTO settings(key, value) VALUES('desired_state', 'stopped')"
-        )
-        conn.execute("INSERT INTO settings(key, value) VALUES('_stopping', '1')")
-        conn.commit()
-    finally:
-        conn.close()
+    def seed(values):
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("DELETE FROM settings")
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO settings(key, value) VALUES(?, ?)", (key, value)
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def failed_start_state():
+        return {
+            "desired_state": "stopped",
+            "_stopping": "1",
+            "_engine_suspect_since": "2026-12-15T09:00:00Z",
+            "_engine_recovery_blocked": "1",
+            "_engine_recovery_attempts": "2",
+            "_last_engine_recovery": "2026-12-15T08:50:00Z",
+            "_engine_failures": '["2026-12-15T08:55:00Z"]',
+            "engine_last_error": "previous start error",
+            "_engine_last_error_id": "err_prev_start",
+            "_engine_last_error_correlation_id": "corr_prev_start",
+            "_engine_sync_error": "previous sync error",
+            "_platform_bitrate_restart_required": "1",
+            "_engine_start_at": "2026-12-15T08:00:00Z",
+            "_engine_start_synced": "0",
+            "_engine_audio_checked_at": "2026-12-15T08:01:00Z",
+            "_sync_warned": "1",
+            "_last_auto_start": "2026-12-15T08:02:00Z",
+            "_engine_active_since": "2026-12-15T08:03:00Z",
+            "station_name": "Keep me",
+        }
+
+    start_state = failed_start_state()
+    seed(start_state)
     fail_file.write_text("start:vanilla-dream-radio-liquidsoap@" + station_id + ".service\n")
     failed_start = _run(
         [setup["bash"], STATIONCTL, "start", station_id],
@@ -2948,17 +2976,34 @@ def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
     )
     assert failed_start.returncode != 0
     values = _settings_map(db_path)
-    assert values["desired_state"] == "stopped"
-    assert values["_stopping"] == "1"
+    for key, value in start_state.items():
+        assert values.get(key) == value, key
+    # A key absent from the snapshot stays absent after restore.
+    assert "_engine_audio_state" not in values
 
-    # Restart failure restores the previous desired playing state too.
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
-        conn.execute("DELETE FROM settings WHERE key='_stopping'")
-        conn.commit()
-    finally:
-        conn.close()
+    # Restart failure restores the previous desired playing state and all
+    # modified flags/error identifiers exactly.
+    restart_state = {
+        "desired_state": "playing",
+        "_engine_suspect_since": "2026-12-15T09:10:00Z",
+        "_engine_recovery_blocked": "1",
+        "_engine_recovery_attempts": "1",
+        "_last_engine_recovery": "2026-12-15T09:00:00Z",
+        "_engine_failures": '["2026-12-15T09:05:00Z"]',
+        "engine_last_error": "previous restart error",
+        "_engine_last_error_id": "err_prev_restart",
+        "_engine_last_error_correlation_id": "corr_prev_restart",
+        "_engine_sync_error": "restart sync error",
+        "_platform_bitrate_restart_required": "1",
+        "_engine_start_at": "2026-12-15T09:11:00Z",
+        "_engine_start_synced": "0",
+        "_engine_audio_state": "1",
+        "_engine_audio_checked_at": "2026-12-15T09:12:00Z",
+        "_sync_warned": "1",
+        "_last_auto_start": "2026-12-15T09:13:00Z",
+        "_engine_active_since": "2026-12-15T09:14:00Z",
+    }
+    seed(restart_state)
     fail_file.write_text(
         "restart:vanilla-dream-radio-liquidsoap@" + station_id + ".service\n"
     )
@@ -2968,17 +3013,14 @@ def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
     )
     assert failed_restart.returncode != 0
     values = _settings_map(db_path)
-    assert values["desired_state"] == "playing"
     assert "_stopping" not in values
+    for key, value in restart_state.items():
+        assert values.get(key) == value, key
 
-    # Stop failure: desired stays playing and _stopping is removed.
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
-        conn.execute("DELETE FROM settings WHERE key='_stopping'")
-        conn.commit()
-    finally:
-        conn.close()
+    # Stop failure: desired stays playing, _stopping is removed and all
+    # cleared flags/error fields are restored exactly.
+    stop_failure_state = dict(restart_state)
+    seed(stop_failure_state)
     fail_file.write_text("disable:--now\n")
     failed_stop = _run(
         [setup["bash"], STATIONCTL, "stop", station_id],
@@ -2986,10 +3028,22 @@ def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
     )
     assert failed_stop.returncode != 0
     values = _settings_map(db_path)
-    assert values["desired_state"] == "playing"
     assert "_stopping" not in values
+    for key, value in stop_failure_state.items():
+        assert values.get(key) == value, key
 
-    # A unit that is already inactive/failed counts as a successful stop.
+    # A unit that is already inactive/failed counts as a successful stop and
+    # still marks desired stopped plus _stopping (and clears stale flags).
+    seed(
+        {
+            "desired_state": "playing",
+            "_engine_active_since": "old",
+            "_platform_bitrate_restart_required": "1",
+            "_engine_failures": "[]",
+            "_engine_sync_error": "old",
+            "engine_last_error": "kept on stop",
+        }
+    )
     fail_file.write_text("disable:--now\n")
     failed_marker = tmp_path / "disable-failed"
     failed_marker.write_text("1")
@@ -3008,3 +3062,10 @@ def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
     values = _settings_map(db_path)
     assert values["desired_state"] == "stopped"
     assert values["_stopping"] == "1"
+    for key in (
+        "_engine_active_since",
+        "_platform_bitrate_restart_required",
+        "_engine_failures",
+        "_engine_sync_error",
+    ):
+        assert key not in values, key

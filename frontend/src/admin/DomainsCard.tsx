@@ -148,23 +148,36 @@ function providerReady(provider: AuthoritativeDnsProvider): boolean {
 
 /**
  * Owner §13.4: only a currently verified HTTPS origin may become primary.
- * An unknown, stale, DNS-error or page-error address cannot be promoted.
+ * Every mandatory structured probe (DNS, TLS connection, certificate, public
+ * page and API) must be present and healthy; legacy snapshots that only carry
+ * https/A fields are displayed but never eligible.
  */
 export function primaryEligible(origin: PublicOrigin, stale: boolean): boolean {
+  const certificateExpiry = origin.certificateExpiresAt
+    ? Date.parse(origin.certificateExpiresAt)
+    : Number.NaN;
   return !stale
     && Boolean(origin.checkedAt)
     && !expired(origin.checkedAt)
     && origin.status === 'online'
     && origin.httpsChecked
+    && origin.dnsChecked
+    && origin.pageChecked
+    && origin.apiChecked
+    && origin.connectionChecked
+    && origin.httpsStatusChecked
+    && origin.certificateChecked
     && origin.httpsStatusCode === 200
     && origin.pageStatusCode === 200
     && origin.pageState === 'ok'
     && origin.apiState === 'ok'
     && origin.dnsStatus === 'ok'
+    && origin.dnsExpectedIpv4 !== null
     && origin.httpsError === null
-    && origin.connectionStatus !== 'error'
-    && origin.connectionStatus !== 'timeout'
-    && (origin.certificateStatus === 'valid' || origin.certificateStatus === 'expiring');
+    && origin.connectionStatus === 'ok'
+    && (origin.certificateStatus === 'valid' || origin.certificateStatus === 'expiring')
+    && Number.isFinite(certificateExpiry)
+    && certificateExpiry > Date.now();
 }
 
 interface BroadcastCopy {

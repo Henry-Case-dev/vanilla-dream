@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import threading
 import urllib.error
 from pathlib import Path
@@ -14,13 +15,14 @@ import pytest
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from app import db, media, uploads, exports
+from app import db, media, uploads, exports, upload_space
 from app.platform import backups, db as platform_db
 from app.platform.app import create_platform_app
 from app.platform.disk import DiskLedger
 from app.upload_space import UploadSpaceMiddleware
 from app.util import ApiError
 from tests.helpers import (
+    jpeg_bytes,
     silent_mp3_bytes,
     upload_bytes,
     upload_and_get,
@@ -40,6 +42,7 @@ from tests.test_network08_runtime import (
     PLATFORM_TOKEN,
     STATION_ID,
     _Response,
+    _make_runtime_env,
     _platform_client,
 )
 
@@ -332,6 +335,87 @@ def test_platform_disk_status_aggregate_auth_and_reset_only_own_station(tmp_path
         assert ledger.reserved_bytes("backup:bk_status") == 500
 
 
+def test_gateway_disk_ledger_endpoints_offload_sync_work_from_event_loop(monkeypatch):
+    from app.platform import internal as platform_internal
+
+    main_thread = threading.get_ident()
+    seen: list[tuple[str, int]] = []
+
+    class FakeLedger:
+        def reserve(self, settings, station_id, amount):
+            seen.append(("reserve", threading.get_ident()))
+            return {
+                "ok": True,
+                "reserved_bytes": amount,
+                "total_reserved_bytes": amount,
+                "available_bytes": 1000,
+                "free_bytes": 5000,
+                "total_bytes": 10000,
+                "floor_bytes": 0,
+            }
+
+        def release(self, settings, station_id, amount):
+            seen.append(("release", threading.get_ident()))
+            return {"ok": True, "released_bytes": amount}
+
+        def status(self, settings):
+            seen.append(("status", threading.get_ident()))
+            return {
+                "ok": True,
+                "available": True,
+                "total_bytes": 10000,
+                "used_bytes": 5000,
+                "free_bytes": 5000,
+                "reserved_bytes": 0,
+                "system_reserve_bytes": 0,
+                "available_bytes": 5000,
+            }
+
+        def release_station_claims(self, station_id, *, settings=None):
+            seen.append(("release_station_claims", threading.get_ident()))
+            return {"ok": True, "released_bytes": 0}
+
+    state = SimpleNamespace(
+        disk_ledger=FakeLedger(),
+        settings=SimpleNamespace(),
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+
+    async def fake_disk_request(req, conn):
+        return "st_abc", 123
+
+    async def fake_read_json_optional(req):
+        return {"station_id": "st_abc"}
+
+    monkeypatch.setattr(platform_internal, "_disk_request", fake_disk_request)
+    monkeypatch.setattr(
+        platform_internal, "_require_station_identity", lambda *a, **k: "st_abc"
+    )
+    monkeypatch.setattr(
+        platform_internal, "_read_json_optional", fake_read_json_optional
+    )
+
+    async def run():
+        await platform_internal._serve_disk_reserve(request, None)
+        await platform_internal._serve_disk_release(request, None)
+        await platform_internal._serve_disk_status(
+            request, None, {"station_id": "st_abc"}
+        )
+        await platform_internal._serve_disk_reset(request, None)
+
+    asyncio.run(run())
+    assert [name for name, _tid in seen] == [
+        "reserve",
+        "release",
+        "status",
+        "release_station_claims",
+    ]
+    assert all(tid != main_thread for _name, tid in seen)
+
+
+# ---------------------------------------------------------------------------
+# Station admin status endpoint + platform mode integration
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Station admin status endpoint + platform mode integration
 # ---------------------------------------------------------------------------
@@ -543,9 +627,16 @@ def test_platform_mode_does_not_reject_with_stale_station_env_floor(tmp_path, mo
 # ---------------------------------------------------------------------------
 
 
-def _scope(settings, *, content_length=None, path="/api/admin/tracks/upload"):
+def _scope(
+    settings,
+    *,
+    content_length=None,
+    path="/api/admin/tracks/upload",
+    method="POST",
+    content_type="multipart/form-data; boundary=----test",
+):
     headers = [
-        (b"content-type", b"multipart/form-data; boundary=----test"),
+        (b"content-type", content_type.encode("latin-1")),
     ]
     if content_length is not None:
         headers.append((b"content-length", str(content_length).encode()))
@@ -554,7 +645,7 @@ def _scope(settings, *, content_length=None, path="/api/admin/tracks/upload"):
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
-        "method": "POST",
+        "method": method,
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
@@ -716,6 +807,264 @@ def test_upload_middleware_no_double_charge_for_full_upload(env, admin, monkeypa
     assert media.reserved_bytes(env.settings.music_dir) == 0
 
 
+def test_all_multipart_admin_routes_are_guarded(env):
+    schema = env.app.openapi()
+    multipart_routes = []
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            content = ((operation.get("requestBody") or {}).get("content") or {})
+            if any(ct.startswith("multipart/form-data") for ct in content):
+                multipart_routes.append((method.upper(), path))
+    expected = {
+        ("POST", "/api/admin/tracks/upload"),
+        ("PUT", "/api/admin/tracks/{track_id}"),
+        ("POST", "/api/admin/tracks/{track_id}/cover"),
+        ("POST", "/api/admin/playlists/{playlist_id}/cover"),
+    }
+    assert expected <= set(multipart_routes)
+    for method, path in multipart_routes:
+        concrete = re.sub(r"\{[^/]+\}", "sample-id", path)
+        assert upload_space.is_guarded(
+            _scope(env.settings, path=concrete, method=method)
+        ), (method, path)
+    assert not upload_space.is_guarded(
+        _scope(
+            env.settings,
+            path="/api/admin/tracks/sample-id",
+            method="PUT",
+            content_type="application/json",
+        )
+    )
+
+
+def test_upload_middleware_does_not_intercept_json_put(settings, monkeypatch):
+    calls = []
+
+    async def downstream(scope, receive, send):
+        calls.append((scope["method"], scope["path"]))
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    def unexpected_reserve(*args, **kwargs):
+        raise AssertionError("non-multipart JSON PUT must not reserve upload space")
+
+    monkeypatch.setattr(media, "reserve_space", unexpected_reserve)
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b'{"title":"x"}', "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(
+        UploadSpaceMiddleware(downstream)(
+            _scope(
+                settings,
+                path="/api/admin/tracks/trk-1",
+                method="PUT",
+                content_type="application/json",
+            ),
+            receive,
+            send,
+        )
+    )
+    assert calls == [("PUT", "/api/admin/tracks/trk-1")]
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 200
+
+
+def test_track_editor_multipart_put_guarded_507_and_success(tmp_path, monkeypatch):
+    fake = _FakePlatformDisk(free=10, total=20000, floor=0, reserved=0)
+    monkeypatch.setattr(media, "_platform_urlopen", fake)
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        cover = jpeg_bytes()
+        denied = env.client.put(
+            "/api/admin/tracks/missing-track",
+            data={"title": "Denied", "cover_action": "replace"},
+            files={"cover": ("cover.jpg", cover, "image/jpeg")},
+        )
+        assert denied.status_code == 507, denied.text
+        detail = denied.json()["detail"]
+        assert detail["code"] == "not_enough_space"
+        assert detail["available_bytes"] == 10
+        assert "Доступно для загрузки" in detail["message"]
+        assert fake.reserved == 0
+
+        # With space available the multipart track editor PUT still works.
+        fake.free = 1_000_000
+        fake.reserved = 0
+        track = upload_and_get(
+            env.client,
+            write_mp3(
+                env.settings.music_dir.parent / "editor-track.mp3",
+                title="Old title",
+                artist="Artist",
+            ),
+        )
+        fake.reserved = 0
+        fake.calls.clear()
+        updated = env.client.put(
+            f"/api/admin/tracks/{track['id']}",
+            data={"title": "New title", "cover_action": "replace"},
+            files={"cover": ("cover.jpg", cover, "image/jpeg")},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["track"]["title"] == "New title"
+        assert any(call["action"] == "reserve" for call in fake.calls)
+        assert any(call["action"] == "release" for call in fake.calls)
+        assert fake.reserved == 0
+
+
+def _run_middleware_chunks(
+    settings,
+    chunks,
+    *,
+    content_length=None,
+    downstream_handler=None,
+    on_received=None,
+):
+    index = {"i": 0}
+
+    async def receive():
+        if index["i"] >= len(chunks):
+            return {"type": "http.request", "body": b"", "more_body": False}
+        chunk = chunks[index["i"]]
+        index["i"] += 1
+        return {
+            "type": "http.request",
+            "body": chunk,
+            "more_body": index["i"] < len(chunks),
+        }
+
+    async def downstream(scope, receive, send):
+        if downstream_handler is not None:
+            await downstream_handler(scope, receive, send)
+            return
+        while True:
+            message = await receive()
+            if message.get("type") != "http.request":
+                break
+            body = message.get("body") or b""
+            if body and on_received is not None:
+                on_received(body)
+            if not message.get("more_body", False):
+                break
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def run():
+        await UploadSpaceMiddleware(downstream)(
+            _scope(settings, content_length=content_length), receive, send
+        )
+
+    asyncio.run(run())
+    return sent
+
+
+def test_upload_middleware_batches_platform_ledger_calls(tmp_path, monkeypatch):
+    runtime = _make_runtime_env(
+        tmp_path / "known",
+        platform_base_url="http://127.0.0.1:8100",
+    )
+    batch = 64 * 1024
+    monkeypatch.setattr(upload_space, "UPLOAD_SPACE_BATCH_BYTES", batch)
+    chunk_size = 4 * 1024
+    chunks = [b"x" * chunk_size for _ in range(256)]  # 1 MiB in 256 chunks
+    body_length = chunk_size * len(chunks)
+
+    fake = _FakePlatformDisk(
+        free=100_000_000, total=200_000_000, floor=0, reserved=0
+    )
+    monkeypatch.setattr(media, "_platform_urlopen", fake)
+    sent = _run_middleware_chunks(
+        runtime.settings, chunks, content_length=body_length
+    )
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 200
+    reserves = [c for c in fake.calls if c["action"] == "reserve"]
+    releases = [c for c in fake.calls if c["action"] == "release"]
+    assert len(reserves) == 1
+    assert len(releases) <= body_length // batch + 1
+    assert len(fake.calls) < len(chunks) // 4
+    assert fake.reserved == 0
+
+    # Unknown length reserves ahead in blocks and still batches releases.
+    runtime_chunked = _make_runtime_env(
+        tmp_path / "chunked",
+        platform_base_url="http://127.0.0.1:8100",
+    )
+    fake.calls.clear()
+    fake.reserved = 0
+    sent = _run_middleware_chunks(runtime_chunked.settings, chunks)
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 200
+    blocks = (body_length + batch - 1) // batch
+    reserves = [c for c in fake.calls if c["action"] == "reserve"]
+    releases = [c for c in fake.calls if c["action"] == "release"]
+    assert len(reserves) <= blocks + 1
+    assert len(releases) <= blocks + 1
+    assert len(fake.calls) < len(chunks) // 4
+    assert fake.reserved == 0
+
+
+def test_upload_middleware_chunked_block_reservation_never_false_rejects(
+    tmp_path, monkeypatch
+):
+    runtime = _make_runtime_env(
+        tmp_path / "tight",
+        platform_base_url="http://127.0.0.1:8100",
+    )
+    fake = _FakePlatformDisk(free=1500, total=5000, floor=0, reserved=0)
+    monkeypatch.setattr(media, "_platform_urlopen", fake)
+
+    def on_received(body):
+        fake.free = max(0, fake.free - len(body))
+
+    chunks = [b"a" * 1000, b"b" * 1000]
+    sent = _run_middleware_chunks(runtime.settings, chunks, on_received=on_received)
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 507
+    raw = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    detail = json.loads(raw)["detail"]
+    assert detail["code"] == "not_enough_space"
+    assert detail["available_bytes"] == 500
+    assert media.reserved_bytes(runtime.settings.pending_dir) == 0
+    assert fake.reserved == 0
+
+
+def test_upload_middleware_platform_error_flushes_and_releases(tmp_path, monkeypatch):
+    runtime = _make_runtime_env(
+        tmp_path / "platform-error",
+        platform_base_url="http://127.0.0.1:8100",
+    )
+    monkeypatch.setattr(upload_space, "UPLOAD_SPACE_BATCH_BYTES", 64 * 1024)
+    fake = _FakePlatformDisk(
+        free=100_000_000, total=200_000_000, floor=0, reserved=0
+    )
+    monkeypatch.setattr(media, "_platform_urlopen", fake)
+
+    async def boom(scope, receive, send):
+        await receive()
+        raise RuntimeError("handler failed")
+
+    chunks = [b"x" * 4096 for _ in range(4)]
+    with pytest.raises(RuntimeError):
+        _run_middleware_chunks(
+            runtime.settings,
+            chunks,
+            content_length=len(chunks) * 4096,
+            downstream_handler=boom,
+        )
+    assert fake.reserved == 0
+    assert any(call["action"] == "release" for call in fake.calls)
+
+
+# ---------------------------------------------------------------------------
+# note_written accounting: staging, replacement, exports, backups
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # note_written accounting: staging, replacement, exports, backups
 # ---------------------------------------------------------------------------

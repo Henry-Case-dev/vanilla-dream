@@ -17,7 +17,7 @@ import ssl
 from datetime import datetime
 
 from app import dns_probes, dns_status, dnshe
-from app.util import ApiError, atomic_write_text, to_iso
+from app.util import ApiError, to_iso
 
 from . import db, origins
 
@@ -460,4 +460,4 @@ async def collect(settings, now: datetime) -> None:
             "origins": results,
             **topology,
         }
-        atomic_write_text(path, json.dumps(data, separators=(",", ":")), default_mode=0o600)
+        dns_status.write_snapshot(path, json.dumps(data, separators=(",", ":")))

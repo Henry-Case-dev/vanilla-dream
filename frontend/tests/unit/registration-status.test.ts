@@ -161,6 +161,12 @@ function origin(patch: Partial<PublicOrigin> = {}): PublicOrigin {
     httpsChecked: true,
     httpsStatusCode: 200,
     pageStatusCode: 200,
+    dnsChecked: true,
+    pageChecked: true,
+    apiChecked: true,
+    connectionChecked: true,
+    httpsStatusChecked: true,
+    certificateChecked: true,
     connectionStatus: 'ok',
     httpsError: null,
     dnsStatus: 'ok',
@@ -195,6 +201,25 @@ describe('origin status helpers', () => {
     expect(primaryEligible(origin({ dnsStatus: 'mismatch' }), false)).toBe(false);
     expect(primaryEligible(origin({ connectionStatus: 'error' }), false)).toBe(false);
     expect(primaryEligible(origin({ httpsError: 'certificate_invalid' }), false)).toBe(false);
+  });
+
+  it('fails closed when any structured probe is absent, damaged or unknown', () => {
+    expect(primaryEligible(origin({ dnsChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ pageChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ apiChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ connectionChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ httpsStatusChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateChecked: false }), false)).toBe(false);
+    expect(primaryEligible(origin({ connectionStatus: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ connectionStatus: 'unknown' }), false)).toBe(false);
+    expect(primaryEligible(origin({ dnsStatus: 'unknown' }), false)).toBe(false);
+    expect(primaryEligible(origin({ dnsExpectedIpv4: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ pageState: 'unknown' }), false)).toBe(false);
+    expect(primaryEligible(origin({ apiState: 'unknown' }), false)).toBe(false);
+    expect(primaryEligible(origin({ pageStatusCode: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ httpsStatusCode: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateExpiresAt: null }), false)).toBe(false);
+    expect(primaryEligible(origin({ certificateExpiresAt: '2020-01-01T00:00:00.000Z' }), false)).toBe(false);
   });
 
   it('names every provider failure reason instead of a generic line', () => {

@@ -20,6 +20,7 @@ import {
 } from '../../src/lib/api';
 import { describeStationStatus } from '../../src/lib/status';
 import { scopeSelectionState, toggleScopeSelection } from '../../src/lib/selection';
+import { primaryEligible } from '../../src/admin/DomainsCard';
 
 const trackPayload = {
   id: 't1',
@@ -579,6 +580,176 @@ describe('configured public origins', () => {
     expect(certFailure[0]?.connectionStatus).toBe('error');
     expect(certFailure[0]?.pageState).toBe('unavailable');
     expect(certFailure[0]?.apiState).toBe('unavailable');
+    expect(certFailure[0]?.dnsChecked).toBe(true);
+    expect(certFailure[0]?.pageChecked).toBe(true);
+    expect(certFailure[0]?.apiChecked).toBe(true);
+    expect(certFailure[0]?.connectionChecked).toBe(true);
+    expect(certFailure[0]?.certificateChecked).toBe(true);
+  });
+
+  it('keeps legacy snapshots displayable but never primary-eligible without structured probes', () => {
+    const legacy = normalizeOrigins([{
+      ...primary,
+      status: 'online',
+      detail: {
+        A: { status: 'online', addresses: ['192.0.2.8'] },
+        AAAA: { status: 'offline', addresses: [] },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+        },
+      },
+    }, reserve])[0]!;
+    expect(legacy.status).toBe('online');
+    expect(legacy.certificateStatus).toBe('valid');
+    expect(legacy.dnsChecked).toBe(false);
+    expect(legacy.pageChecked).toBe(false);
+    expect(legacy.apiChecked).toBe(false);
+    expect(legacy.connectionChecked).toBe(false);
+    expect(legacy.httpsStatusChecked).toBe(true);
+    expect(legacy.certificateChecked).toBe(true);
+    expect(primaryEligible(legacy, false)).toBe(false);
+
+    const fresh = new Date().toISOString();
+    const healthy = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok', http_status: 200 },
+      },
+    }, reserve])[0]!;
+    expect(healthy.dnsChecked).toBe(true);
+    expect(healthy.pageChecked).toBe(true);
+    expect(healthy.apiChecked).toBe(true);
+    expect(healthy.connectionChecked).toBe(true);
+    expect(healthy.httpsStatusChecked).toBe(true);
+    expect(healthy.certificateChecked).toBe(true);
+    expect(primaryEligible(healthy, false)).toBe(true);
+
+    const mismatchedHttpsCode = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 500,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok', http_status: 200 },
+      },
+    }, reserve])[0]!;
+    expect(mismatchedHttpsCode.httpsStatusChecked).toBe(false);
+    expect(primaryEligible(mismatchedHttpsCode, false)).toBe(false);
+
+    const partial = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          connection_status: 'unknown',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok' },
+      },
+    }, reserve])[0]!;
+    expect(partial.apiChecked).toBe(false);
+    expect(partial.connectionStatus).toBe('unknown');
+    expect(primaryEligible(partial, false)).toBe(false);
+
+    const missingTlsError = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok', http_status: 200 },
+      },
+    }, reserve])[0]!;
+    expect(missingTlsError.connectionChecked).toBe(false);
+    expect(primaryEligible(missingTlsError, false)).toBe(false);
+
+    const corruptDns = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok' },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok', http_status: 200 },
+      },
+    }, reserve])[0]!;
+    expect(corruptDns.dnsChecked).toBe(false);
+    expect(corruptDns.dnsExpectedIpv4).toBeNull();
+    expect(primaryEligible(corruptDns, false)).toBe(false);
+
+    const mismatchedDns = normalizeOrigins([{
+      ...primary,
+      checked_at: fresh,
+      status: 'online',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: true, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 200,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'ok', http_status: 200 },
+      },
+    }, reserve])[0]!;
+    expect(mismatchedDns.dnsStatus).toBe('mismatch');
+    expect(primaryEligible(mismatchedDns, false)).toBe(false);
   });
 
   it('accepts the optional DNSHE registration state and error code safely', () => {

@@ -363,12 +363,18 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   root provisioning worker (`start|stop|restart` / fixed engine actions) and
   synchronize platform DB `desired_state`/`observed_state`/`last_lifecycle_error`
   (success start/restart → `playing/running`, success stop → `stopped/stopped`,
-  failure → sanitized error without fake success). Failures return 502 with
-  `error_id`/`correlation_id`; raw stderr is never exposed. The station
-  backend's own engine mutations use `POST /api/internal/platform/engine/lifecycle`
+  failure → sanitized error without fake success; admin failures keep the
+  desired/observed state matching stationctl's restored snapshot). Failures
+  return 502 with `error_id`/`correlation_id`; raw stderr is never exposed. The
+  station backend's own engine mutations use
+  `POST /api/internal/platform/engine/lifecycle`
   (`start_engine|stop_engine|restart_engine`) with per-station HMAC token; the
   gateway verifies token↔station↔ready/non-deleting row, invokes the same
   worker, updates platform DB and returns `error_id`/`correlation_id` on 502.
+  A shared per-station gateway lock serializes admin lifecycle actions and this
+  endpoint across the worker call and DB update; a worker `station_stopped`
+  rejection syncs platform `stopped/stopped`, and `station_state_unavailable`
+  records the error without overwriting desired/observed state.
   The worker mutation lock serializes actions and refuses
   `start_engine`/`restart_engine` (`station_stopped`) unless the station DB is
   `desired_state=playing` with `_stopping != 1`. `vd-stationctl` marks
