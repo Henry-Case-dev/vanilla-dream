@@ -711,11 +711,22 @@ def test_proxy_stream_icy_unicode_conditional_metadata_head_and_domains(tmp_path
         assert with_meta.headers["icy-name"] == "Радио Волна"
         assert env.icecast.requests[-1]["headers"].get("icy-metadata") == "1"
 
+        # Real Icecast 2.4.4 rejects HEAD with 400; the gateway probes with GET
+        # and returns headers without streaming the body.
+        env.icecast.reject_head = True
         head = asyncio.run(_request("HEAD", "/wave-radio/radio.mp3"))
         assert head.status_code == 200
         assert head.content == b""
         assert head.headers["icy-name"] == "Радио Волна"
-        assert env.icecast.requests[-1]["method"] == "HEAD"
+        assert env.icecast.requests[-1]["method"] == "GET"
+        assert "icy-metadata" not in env.icecast.requests[-1]["headers"]
+        head_meta = asyncio.run(
+            _request("HEAD", "/wave-radio/radio.mp3", {"Icy-MetaData": "1"})
+        )
+        assert head_meta.status_code == 200
+        assert head_meta.content == b""
+        assert env.icecast.requests[-1]["method"] == "GET"
+        assert env.icecast.requests[-1]["headers"].get("icy-metadata") == "1"
 
         # Unicode is preserved in JSON, M3U and PLS; requested origin is used.
         env.station.public_payload = {

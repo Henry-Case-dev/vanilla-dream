@@ -656,7 +656,11 @@ async def proxy_icecast_mount(request: Request, station_row):
 
     settings = request.app.state.settings
     url = f"{settings.icecast_base_url}/s-{station_row['id']}.mp3"
-    method = "HEAD" if request.method.upper() == "HEAD" else "GET"
+    is_head = request.method.upper() == "HEAD"
+    # Icecast 2.4.4 rejects HEAD requests on mount endpoints with 400. Probe the
+    # mount with GET and close immediately to obtain real headers without
+    # buffering the stream or failing a valid client HEAD request.
+    method = "GET"
     client = _client_for(request.app, "icecast", STREAM_TIMEOUT)
     upstream_headers = {
         "Accept": "audio/mpeg",
@@ -727,7 +731,7 @@ async def proxy_icecast_mount(request: Request, station_row):
             await upstream.aclose()
             await client.aclose()
 
-    if request.method.upper() == "HEAD":
+    if is_head:
         await upstream.aclose()
         await client.aclose()
         return Response(status_code=200, headers=headers)

@@ -713,6 +713,114 @@ def test_deploy_scripts_wire_gateway_station_templates_and_zero_station_health()
 # ---------------------------------------------------------------------------
 
 
+def test_station_public_origin_uses_persisted_primary_over_env_seed(tmp_path):
+    env_file = _make_platform_env(tmp_path, public_base="https://vanilladream.duckdns.org")
+    etc = env_file.parent
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_root.mkdir(parents=True)
+    db_path = tmp_path / "var" / "lib" / "vanilla-dream-radio" / "platform.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE platform_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO platform_settings VALUES ('public_primary_url', 'https://vanilla-dream.cc.cd', '2026-01-01')"
+    )
+    conn.commit()
+    conn.close()
+    args = [
+        sys.executable,
+        STATION_PROVISION,
+        "ensure",
+        "--id",
+        "st_000000000003",
+        "--slug",
+        "primary-check",
+        "--port",
+        "8204",
+        "--name",
+        "Primary Check",
+        "--etc-dir",
+        etc,
+        "--station-root",
+        station_root,
+        "--env-file",
+        env_file,
+        "--liquidsoap-source",
+        ROOT / "radio" / "liquidsoap.liq",
+        "--template",
+        DEPLOY / "icecast.xml.template",
+        "--no-create-user",
+        "--no-systemctl",
+    ]
+    result = _run(args)
+    assert result.returncode == 0, result.stderr
+    radio_env = _load_module("radio_env_primary", DEPLOY / "radio_env.py")
+    station_etc = etc / "stations" / "st_000000000003"
+    assert radio_env.load(str(station_etc / "env"))["VD_PUBLIC_BASE_URL"] == "https://vanilla-dream.cc.cd"
+    assert 'radio_public_url = "https://vanilla-dream.cc.cd/primary-check/"' in (
+        station_etc / "liquidsoap.env.liq"
+    ).read_text()
+    # An explicit owner choice inside the allowlist wins on refresh too.
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "UPDATE platform_settings SET value = 'https://vanilladream.duckdns.org' "
+        "WHERE key = 'public_primary_url'"
+    )
+    conn.commit()
+    conn.close()
+    refresh = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "refresh",
+            "--id",
+            "st_000000000003",
+            "--etc-dir",
+            etc,
+            "--station-root",
+            station_root,
+            "--env-file",
+            env_file,
+            "--liquidsoap-source",
+            ROOT / "radio" / "liquidsoap.liq",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            "--no-create-user",
+            "--no-systemctl",
+        ]
+    )
+    assert refresh.returncode == 0, refresh.stderr
+    assert radio_env.load(str(station_etc / "env"))["VD_PUBLIC_BASE_URL"] == "https://vanilladream.duckdns.org"
+    assert 'radio_public_url = "https://vanilladream.duckdns.org/primary-check/"' in (
+        station_etc / "liquidsoap.env.liq"
+    ).read_text()
+    # Invalid persisted primary falls back within allowlist, never to a domain
+    # outside VD_PUBLIC_ORIGINS and never to the legacy env seed when it is not
+    # allowed.
+    module = _load_module("station_provision_primary_unit", STATION_PROVISION)
+    assert (
+        module.resolve_public_origin(
+            {
+                "VD_PUBLIC_BASE_URL": "https://seed.invalid",
+                "VD_PUBLIC_ORIGINS": "https://first.example,https://second.example",
+                "VD_PLATFORM_DB": str(tmp_path / "missing-platform.db"),
+            }
+        )
+        == "https://first.example"
+    )
+    assert (
+        module.resolve_public_origin(
+            {
+                "VD_PUBLIC_BASE_URL": "https://seed.example",
+                "VD_PUBLIC_ORIGINS": "https://first.example,https://second.example",
+                "VD_PLATFORM_DB": str(tmp_path / "missing-platform.db"),
+            }
+        )
+        == "https://first.example"
+    )
+
+
 def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     env_file = _make_platform_env(tmp_path)
     etc = env_file.parent

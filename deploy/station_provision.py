@@ -24,11 +24,13 @@ import grp
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -405,6 +407,79 @@ def _platform_env_values(env_path: Path) -> dict[str, str]:
     return fields
 
 
+def _normalize_public_origin(value: str | None) -> str:
+    raw = str(value or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme not in ("https", "http")
+        or not parsed.netloc
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or "@" in parsed.netloc
+    ):
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc.lower()}"
+
+
+def _stored_platform_primary(platform: dict[str, str]) -> str:
+    db_path = platform.get("VD_PLATFORM_DB", "/var/lib/vanilla-dream-radio/platform.db")
+    if not db_path:
+        return ""
+    path = Path(db_path)
+    if path.is_symlink() or not path.is_file():
+        return ""
+    encoded = quote(str(path), safe="/")
+    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+        try:
+            conn = sqlite3.connect(f"file:{encoded}{suffix}", uri=True, timeout=1.0)
+            try:
+                row = conn.execute(
+                    "SELECT value FROM platform_settings WHERE key = 'public_primary_url'"
+                ).fetchone()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            continue
+        if row and row[0]:
+            origin = _normalize_public_origin(str(row[0]))
+            if origin:
+                return origin
+    return ""
+
+
+def resolve_public_origin(platform: dict[str, str]) -> str:
+    """Resolve the canonical primary origin for station env/Liquidsoap/ICY.
+
+    ``VD_PUBLIC_ORIGINS`` is the allowlist and the persisted platform
+    ``public_primary_url`` preference decides the primary role. The deployment
+    ``VD_PUBLIC_BASE_URL`` value is only a legacy seed/fallback, so station
+    runtime configs cannot drift to a reserve domain when the env seed does.
+    """
+
+    allowlist: list[str] = []
+    for raw in str(platform.get("VD_PUBLIC_ORIGINS", "") or "").split(","):
+        origin = _normalize_public_origin(raw)
+        if origin and origin not in allowlist:
+            allowlist.append(origin)
+    seed = _normalize_public_origin(platform.get("VD_PUBLIC_BASE_URL", ""))
+    if not allowlist and seed:
+        allowlist.append(seed)
+    stored = _stored_platform_primary(platform)
+    if stored and stored in allowlist:
+        return stored
+    if seed and seed in allowlist:
+        return seed
+    if allowlist:
+        return allowlist[0]
+    return seed or "https://vanilladream.duckdns.org"
+
+
 def _existing_secret(station_env: Path, key: str) -> str:
     if not station_env.exists() or station_env.is_symlink():
         return ""
@@ -557,7 +632,7 @@ def ensure_station(
     callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
     secret = load_platform_secret(platform_secret_path(platform, platform_secret))
     per_station_token = platform_station_token(secret, station_id)
-    public_origin = platform.get("VD_PUBLIC_BASE_URL", "https://vanilladream.duckdns.org")
+    public_origin = resolve_public_origin(platform)
     public_origins = platform.get("VD_PUBLIC_ORIGINS", "")
     station_public_url = public_origin.rstrip("/") + f"/{slug}/"
 

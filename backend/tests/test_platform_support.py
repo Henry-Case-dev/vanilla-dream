@@ -351,6 +351,7 @@ def make_fake_icecast_app():
         chunks=[b"\xff\xfb\x90\x00", b"audio-chunk-2"],
         status_code=200,
         available=True,
+        reject_head=False,
         requests=[],
         icy_headers={
             "icy-name": "Test Stream",
@@ -368,6 +369,8 @@ def make_fake_icecast_app():
         state.requests.append(
             {"method": request.method, "headers": dict(request.headers)}
         )
+        if state.reject_head and request.method == "HEAD":
+            return Response(status_code=400, text="Bad Request")
         if not state.available:
             return JSONResponse({"error": "mount not found"}, status_code=404)
         if state.status_code != 200:
