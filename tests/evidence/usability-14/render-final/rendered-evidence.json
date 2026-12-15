@@ -1,0 +1,1391 @@
+{
+  "task": "VD-RADIO-USABILITY-14-RENDER-VERIFY-FINAL4",
+  "executor": "independent non-authoring executor (DeepSeek V4.1 Flash / deepseek-flash)",
+  "verdict": "PASS",
+  "previousCandidates": [
+    "0c743c7",
+    "f28781c",
+    "6f34397",
+    "22493f1 (evidence /tmp/opencode/u14-render-22493f1)"
+  ],
+  "candidate": {
+    "sha": "ecc11406fd713a1ddcf61732ed4383cf0fcd48d7",
+    "codeCandidate": "c470679",
+    "version": "2.1.2",
+    "worktree": "/scratch/vdr-u14-render",
+    "includes": "FIX-LIVE2 admin-control-first rollback barrier with server_time and legacy revision ceiling, plus all previous F1-F6/public fallback/F2 CRUD/F6 timeout fixes",
+    "trackedFilesModified": false
+  },
+  "environment": {
+    "stand": "isolated local mock node frontend/tests/mock-server.mjs on http://127.0.0.1:4199 serving production build frontend/dist",
+    "auxHarnesses": "temporary local scripts in /tmp/opencode/u14-render-final4: live-harness (4220) and origin-harness (4210/4211)",
+    "build": {
+      "command": "npm run typecheck && npm run test:unit && npm run build",
+      "exitCode": 0,
+      "unit": "253 passed / 22 files",
+      "note": "tsc clean; Vite build clean, only existing chunk-size warning"
+    },
+    "browserPlaywright": "Playwright 1.64.0 headless Chromium 156.0.8078.4",
+    "browserUse": "Browser Use own Chromium temporary profile",
+    "productionTouched": false,
+    "systemdLive": false
+  },
+  "suites": [
+    {
+      "name": "Full Playwright suite (all 22 spec files incl. FIX-LIVE2 admin-first rollback tests)",
+      "passed": 229,
+      "failed": 0,
+      "exitCode": 0,
+      "duration": "9.7m",
+      "log": "logs/playwright-full.log"
+    },
+    {
+      "name": "Typecheck / unit / build",
+      "result": "clean; 253 unit passed / 22 files; build exit 0",
+      "log": "logs/typecheck-unit-build.log"
+    }
+  ],
+  "independentScenarios": [
+    {
+      "name": "LIVE2-1 admin-control-first rollback (server_time barrier) rejects delayed old public R100/T03, applies new R6/T05",
+      "status": "PASS",
+      "durationMs": 1435,
+      "observations": {
+        "variant": "server_time barrier",
+        "initialTitle": "До restore T00",
+        "afterControl": "В эфире",
+        "expectedTitle": "После restore R6/T05",
+        "publicRequests": 5,
+        "controlRequests": 5,
+        "modeAfterRollback": "auto",
+        "modeAfterNew": "true"
+      },
+      "log": "logs/results-live2.json"
+    },
+    {
+      "name": "LIVE2-2 admin-control-first rollback (legacy no server_time) rejects delayed old public R100, applies new R6",
+      "status": "PASS",
+      "durationMs": 1381,
+      "observations": {
+        "variant": "legacy without server_time",
+        "initialTitle": "Legacy До restore",
+        "afterControl": "В эфире",
+        "expectedTitle": "Legacy После restore R6",
+        "publicRequests": 4,
+        "controlRequests": 5,
+        "modeAfterRollback": "auto",
+        "modeAfterNew": "true"
+      },
+      "log": "logs/results-live2.json"
+    },
+    {
+      "name": "LIVE-1 public-first polling rollback keeps active audio, rejects stale HTTP and applies next snapshot",
+      "status": "PASS",
+      "durationMs": 4136,
+      "observations": {
+        "before": {
+          "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+          "time": 0.394788,
+          "paused": false,
+          "count": 1
+        },
+        "afterRb": {
+          "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+          "time": 1.156907,
+          "paused": false,
+          "count": 1
+        },
+        "afterStale": {
+          "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+          "time": 2.020575,
+          "paused": false
+        },
+        "finalAudio": {
+          "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+          "time": 2.639754,
+          "paused": false,
+          "count": 1
+        },
+        "finalTitle": "Публичный Эпсилон",
+        "reqs": 7
+      },
+      "log": "logs/results-live.json"
+    },
+    {
+      "name": "LIVE-2 SSE rollback accepted and polling continues after stream closes",
+      "status": "PASS",
+      "durationMs": 721,
+      "observations": {
+        "history": [
+          "Подключаемся к эфиру…",
+          "SSE Альфа",
+          "SSE Бета",
+          "SSE Гамма"
+        ],
+        "calls": 3
+      },
+      "log": "logs/results-live.json"
+    },
+    {
+      "name": "LIVE-3 primary recheck rollback accepted, reserve audio uninterrupted, next primary snapshot accepted",
+      "status": "PASS",
+      "durationMs": 7363,
+      "observations": {
+        "attrs": {
+          "metadataOrigin": "https://radio.example",
+          "metadataRole": "primary",
+          "audioOrigin": "https://reserve.example",
+          "audioRole": "reserve"
+        },
+        "audioBefore": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 0.416236,
+          "paused": false,
+          "count": 1
+        },
+        "audioMid": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 6.560961,
+          "paused": false,
+          "count": 1
+        },
+        "audioAfter": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 6.577488,
+          "paused": false,
+          "count": 1
+        },
+        "title": "Recheck Primary Новый"
+      },
+      "log": "logs/results-live.json"
+    },
+    {
+      "name": "PUBLIC-1 healthy primary: no reserve phrase in header/Links, factual About, roles, play/stop, mobile",
+      "status": "PASS",
+      "durationMs": 3855,
+      "observations": {
+        "attrs": {
+          "metadataOrigin": "https://radio.example",
+          "metadataRole": "primary",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://radio.example"
+        },
+        "links": {
+          "phrase": false,
+          "connectedClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "radio.example",
+              "urls": [
+                "https://radio.example/vanilla-dream/radio.mp3",
+                "https://radio.example/vanilla-dream/radio.m3u",
+                "https://radio.example/vanilla-dream/radio.pls",
+                "https://radio.example/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": null,
+              "label": "reserve.example",
+              "urls": [
+                "https://reserve.example/vanilla-dream/radio.mp3",
+                "https://reserve.example/vanilla-dream/radio.m3u",
+                "https://reserve.example/vanilla-dream/radio.pls",
+                "https://reserve.example/vanilla-dream/"
+              ]
+            }
+          ]
+        },
+        "about": {
+          "metadataOrigin": "https://radio.example",
+          "metadataRole": "primary",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://radio.example"
+        },
+        "playing": {
+          "src": "https://radio.example/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.218398
+        }
+      },
+      "log": "logs/results-public.json"
+    },
+    {
+      "name": "PUBLIC-2 fallback reserve metadata/history/queue/cover/audio, recovery primary without breaking audio, new launch primary, re-fallback",
+      "status": "PASS",
+      "durationMs": 7290,
+      "observations": {
+        "fb": {
+          "metadataOrigin": "https://reserve.example",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://reserve.example"
+        },
+        "aboutFb": {
+          "metadataOrigin": "https://reserve.example",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://reserve.example"
+        },
+        "audioFb": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 0.418807,
+          "paused": false,
+          "count": 1
+        },
+        "rec": {
+          "metadataOrigin": "https://radio.example",
+          "metadataRole": "primary",
+          "audioOrigin": "https://reserve.example",
+          "audioRole": "reserve",
+          "lastWorking": "https://radio.example"
+        },
+        "beforeRec": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 0.520405,
+          "paused": false,
+          "count": 1
+        },
+        "afterRec": {
+          "src": "https://reserve.example/vanilla-dream/radio.mp3",
+          "time": 1.569286,
+          "paused": false,
+          "count": 1
+        },
+        "aboutRec": {
+          "metadataOrigin": "https://radio.example",
+          "metadataRole": "primary",
+          "audioOrigin": "https://reserve.example",
+          "audioRole": "reserve",
+          "lastWorking": "https://radio.example"
+        },
+        "recLinks": {
+          "phrase": false,
+          "connectedClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "radio.example",
+              "urls": [
+                "https://radio.example/vanilla-dream/radio.mp3",
+                "https://radio.example/vanilla-dream/radio.m3u",
+                "https://radio.example/vanilla-dream/radio.pls",
+                "https://radio.example/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": "true",
+              "label": "reserve.example",
+              "urls": [
+                "https://reserve.example/vanilla-dream/radio.mp3",
+                "https://reserve.example/vanilla-dream/radio.m3u",
+                "https://reserve.example/vanilla-dream/radio.pls",
+                "https://reserve.example/vanilla-dream/"
+              ]
+            }
+          ]
+        },
+        "newLinks": {
+          "phrase": false,
+          "connectedClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "radio.example",
+              "urls": [
+                "https://radio.example/vanilla-dream/radio.mp3",
+                "https://radio.example/vanilla-dream/radio.m3u",
+                "https://radio.example/vanilla-dream/radio.pls",
+                "https://radio.example/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": null,
+              "label": "reserve.example",
+              "urls": [
+                "https://reserve.example/vanilla-dream/radio.mp3",
+                "https://reserve.example/vanilla-dream/radio.m3u",
+                "https://reserve.example/vanilla-dream/radio.pls",
+                "https://reserve.example/vanilla-dream/"
+              ]
+            }
+          ]
+        },
+        "newLaunch": {
+          "src": "https://radio.example/vanilla-dream/radio.mp3",
+          "paused": false
+        },
+        "reFallback": true
+      },
+      "log": "logs/results-public.json"
+    },
+    {
+      "name": "F2-CRUD-1 playlist CRUD UI revisions, stale conflicts preserve state, drag/reorder, delete, rotation",
+      "status": "PASS",
+      "durationMs": 17111,
+      "observations": {
+        "id": "p4",
+        "mutationCount": 13,
+        "revisions": [
+          "POST rev=5",
+          "POST rev=6",
+          "POST rev=7",
+          "PATCH rev=8",
+          "PATCH rev=9",
+          "PUT rev=9",
+          "PUT rev=10",
+          "DELETE rev=11",
+          "DELETE rev=12",
+          "POST rev=13",
+          "POST rev=14",
+          "DELETE rev=15",
+          "DELETE rev=16"
+        ]
+      },
+      "log": "logs/results-crud.json"
+    },
+    {
+      "name": "F2-CRUD-2 Library TrackMenu add/remove with revision; settings/lifecycle rollback without eternal 409",
+      "status": "PASS",
+      "durationMs": 3834,
+      "observations": {
+        "tmAddRev": 5,
+        "tmRemoveRev": 7,
+        "settingsRevs": [
+          10,
+          3
+        ],
+        "modeRevs": [
+          2,
+          3,
+          1
+        ]
+      },
+      "log": "logs/results-crud.json"
+    },
+    {
+      "name": "MISC-1 owner overview action layout/contrast/keyboard/viewports/zoom + state changes",
+      "status": "PASS",
+      "durationMs": 3265,
+      "observations": {
+        "stopStyle": {
+          "bg": "rgb(196, 61, 73)",
+          "color": "rgb(255, 255, 255)",
+          "icons": 1
+        },
+        "stopContrast": 5.108422957288104,
+        "startStyle": {
+          "bg": "rgb(31, 127, 78)",
+          "color": "rgb(255, 255, 255)",
+          "icons": 1
+        },
+        "startContrast": 4.99521683959815,
+        "stopBox": {
+          "x": 971,
+          "y": 24,
+          "width": 210,
+          "height": 42
+        },
+        "startBox": {
+          "x": 971,
+          "y": 24,
+          "width": 210,
+          "height": 42
+        },
+        "checks": {
+          "v1920": {
+            "button": {
+              "x": 1461,
+              "y": 24,
+              "width": 210,
+              "height": 42
+            },
+            "overflow": {
+              "innerWidth": 1920,
+              "docScrollWidth": 1920,
+              "bodyScrollWidth": 1920,
+              "overflow": false
+            }
+          },
+          "m390": {
+            "button": {
+              "x": 12,
+              "y": 150.4375,
+              "width": 366,
+              "height": 46
+            },
+            "overflow": {
+              "innerWidth": 390,
+              "docScrollWidth": 390,
+              "bodyScrollWidth": 390,
+              "overflow": false
+            }
+          },
+          "m320": {
+            "button": {
+              "x": 12,
+              "y": 150.4375,
+              "width": 296,
+              "height": 46
+            },
+            "overflow": {
+              "innerWidth": 320,
+              "docScrollWidth": 320,
+              "bodyScrollWidth": 320,
+              "overflow": false
+            }
+          },
+          "zoom200": {
+            "button": {
+              "x": 298,
+              "y": 85,
+              "width": 210,
+              "height": 42
+            },
+            "overflow": {
+              "innerWidth": 683,
+              "docScrollWidth": 683,
+              "bodyScrollWidth": 683,
+              "overflow": false
+            }
+          }
+        }
+      },
+      "log": "logs/results-misc.json"
+    },
+    {
+      "name": "MISC-2 admin no owner block/requests, own broadcast, config retry, mobile, ACL 403",
+      "status": "PASS",
+      "durationMs": 1251,
+      "observations": {
+        "dom": {
+          "engine": 0,
+          "ownerLabels": 0,
+          "airButtons": 0,
+          "local": 2,
+          "transport": 3,
+          "airText": "В эфире",
+          "barClass": "player-bar player-bar--admin"
+        },
+        "ownerApi": 403,
+        "foreign": 403,
+        "platformRequests": 0,
+        "mutations": [
+          "POST /api/admin/stations/vanilla-dream/station/stop",
+          "POST /api/admin/stations/vanilla-dream/station/start",
+          "PUT /api/admin/stations/vanilla-dream/config",
+          "POST /api/admin/stations/vanilla-dream/config/apply",
+          "POST /api/admin/stations/vanilla-dream/config/apply"
+        ]
+      },
+      "log": "logs/results-misc.json"
+    },
+    {
+      "name": "MISC-3 owner services dialog, maintenance playlist block + product stop, global restart timeout error_id + repeat",
+      "status": "PASS",
+      "durationMs": 4364,
+      "observations": {
+        "maintenance": true,
+        "svcDialog": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio",
+        "timeoutText": "Перезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила завершение вовремя: heartbeat устарел.\n\nID операции: op_restart_1. Область: все радиостанции. Станции: Vanilla Dream Radio.\n\nПерезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила заверше",
+        "repeatOp2": true
+      },
+      "log": "logs/results-misc.json"
+    },
+    {
+      "name": "MISC-4 deletion shared-file, sync-failure pending/retry/stop purge, station stale 409 revision",
+      "status": "PASS",
+      "durationMs": 3080,
+      "observations": {
+        "shared": true,
+        "syncPurged": true,
+        "stationStaleRetried": true
+      },
+      "log": "logs/results-misc.json"
+    }
+  ],
+  "fixLive2": {
+    "adminControlFirstServerTime": {
+      "variant": "server_time barrier",
+      "initialTitle": "До restore T00",
+      "afterControl": "В эфире",
+      "expectedTitle": "После restore R6/T05",
+      "publicRequests": 5,
+      "controlRequests": 5,
+      "modeAfterRollback": "auto",
+      "modeAfterNew": "true"
+    },
+    "adminControlFirstLegacy": {
+      "variant": "legacy without server_time",
+      "initialTitle": "Legacy До restore",
+      "afterControl": "В эфире",
+      "expectedTitle": "Legacy После restore R6",
+      "publicRequests": 4,
+      "controlRequests": 5,
+      "modeAfterRollback": "auto",
+      "modeAfterNew": "true"
+    },
+    "publicFirstPollingRollbackActiveAudio": {
+      "before": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 0.394788,
+        "paused": false,
+        "count": 1
+      },
+      "afterRb": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 1.156907,
+        "paused": false,
+        "count": 1
+      },
+      "afterStale": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 2.020575,
+        "paused": false
+      },
+      "finalAudio": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 2.639754,
+        "paused": false,
+        "count": 1
+      },
+      "finalTitle": "Публичный Эпсилон",
+      "reqs": 7
+    },
+    "sseRollback": {
+      "history": [
+        "Подключаемся к эфиру…",
+        "SSE Альфа",
+        "SSE Бета",
+        "SSE Гамма"
+      ],
+      "calls": 3
+    },
+    "primaryRecheck": {
+      "attrs": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "https://reserve.example",
+        "audioRole": "reserve"
+      },
+      "audioBefore": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 0.416236,
+        "paused": false,
+        "count": 1
+      },
+      "audioMid": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 6.560961,
+        "paused": false,
+        "count": 1
+      },
+      "audioAfter": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 6.577488,
+        "paused": false,
+        "count": 1
+      },
+      "title": "Recheck Primary Новый"
+    },
+    "browserUse": {
+      "harness": "/tmp/opencode/u14-render-final4/live-harness.mjs on http://127.0.0.1:4220 (SSE 503 -> polling, controlled now-playing, direct audio)",
+      "steps": [
+        {
+          "state": "initial R20/T1",
+          "title": "Live4 Browser Альфа"
+        },
+        {
+          "state": "real click play",
+          "src": "http://127.0.0.1:4220/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 2.106
+        },
+        {
+          "state": "rollback R4/T2 via polling",
+          "title": "Live4 Browser Бета",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 4.125
+        },
+        {
+          "state": "stale R99/T2 after 7.2s",
+          "titleStill": "Live4 Browser Бета",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 19.964
+        },
+        {
+          "state": "next R25/T3",
+          "title": "Live4 Browser Гамма",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 23.187
+        },
+        {
+          "state": "real click stop",
+          "paused": true,
+          "src": null,
+          "title": "Live4 Browser Гамма"
+        }
+      ],
+      "screenshot": "shots/bu-live-rollback-public.png"
+    },
+    "summary": "Admin-control R5/T04 (auto) rollback creates time barrier T04 and legacy ceiling 100; delayed old public R100/T03 (server_time) or R100 without server_time is rejected; control/mode remain fresh (auto), then new public R6/T05 applies and UI updates. Public-first polling rollback/SSE rollback/primary recheck preserve active audio and continue accepting newer snapshots."
+  },
+  "regressions": {
+    "publicFallback": {
+      "healthy": {
+        "noteCount": 0,
+        "phraseInHeaderOrBody": false,
+        "linksPhrase": false,
+        "linksConnectedClass": 0,
+        "linksGroups": [
+          {
+            "role": "primary",
+            "connected": true
+          },
+          {
+            "role": "reserve",
+            "connected": null
+          }
+        ],
+        "about": "Метаданные 127.0.0.1:4210 · основной; audioFacts=0; reserveFacts=0",
+        "play": {
+          "audioOrigin": "http://127.0.0.1:4210",
+          "role": "primary",
+          "paused": false,
+          "time": 1.71
+        },
+        "stop": {
+          "audioOrigin": "",
+          "paused": true,
+          "src": null
+        }
+      },
+      "fallback": {
+        "metadataOrigin": "http://127.0.0.1:4211",
+        "metadataRole": "reserve",
+        "noteCount": 0,
+        "phrase": false,
+        "aboutBeforePlay": "Метаданные 127.0.0.1:4211 · резервный; reserveFacts=1",
+        "play": {
+          "audioOrigin": "http://127.0.0.1:4211",
+          "role": "reserve",
+          "paused": false,
+          "time": 0.293
+        },
+        "aboutWithAudio": "Метаданные 127.0.0.1:4211 · резервный; Аудиопоток 127.0.0.1:4211 · резервный; reserveFacts=2; phrase=false"
+      },
+      "recovery": {
+        "metadataOrigin": "http://127.0.0.1:4210",
+        "metadataRole": "primary",
+        "audioOrigin": "http://127.0.0.1:4211",
+        "audioRole": "reserve",
+        "audioSrcUnchanged": true,
+        "audioTimes": [
+          0.781,
+          1.584
+        ],
+        "paused": false,
+        "singleAudio": true,
+        "phrase": false,
+        "about": "Метаданные 127.0.0.1:4210 · основной; Аудиопоток 127.0.0.1:4211 · резервный",
+        "stopThenNewLaunch": {
+          "audioOrigin": "http://127.0.0.1:4210",
+          "role": "primary",
+          "paused": false,
+          "time": 0.293
+        }
+      }
+    },
+    "publicFallbackPlaywright": {
+      "healthyNoPhraseNoFalseReserve": true,
+      "fallbackReserveDataAndAudio": true,
+      "recoveryAudioContinuity": "reserve audio src unchanged, time keeps increasing",
+      "newLaunchPrimary": true,
+      "refallback": true,
+      "mobile390And320NoOverflow": true
+    },
+    "playlistCrud": {
+      "actions": "real clicks: create Final4 Browser CRUD, add track, rename Final4 Browser CRUD2, delete playlist",
+      "capturedMutations": [
+        {
+          "method": "POST",
+          "url": "/api/admin/stations/vanilla-dream/playlists",
+          "body": {
+            "name": "Final4 Browser CRUD"
+          }
+        },
+        {
+          "method": "POST",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4/tracks",
+          "body": {
+            "track_ids": [
+              "t6"
+            ],
+            "state_revision": 5
+          }
+        },
+        {
+          "method": "PATCH",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+          "body": {
+            "name": "Final4 Browser CRUD2",
+            "description": null,
+            "state_revision": 6
+          }
+        },
+        {
+          "method": "DELETE",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+          "body": {
+            "state_revision": 6
+          }
+        }
+      ],
+      "screenshot": "shots/bu-playlist-crud.png"
+    },
+    "f2CrudPlaywright": {
+      "id": "p4",
+      "mutationCount": 13,
+      "revisions": [
+        "POST rev=5",
+        "POST rev=6",
+        "POST rev=7",
+        "PATCH rev=8",
+        "PATCH rev=9",
+        "PUT rev=9",
+        "PUT rev=10",
+        "DELETE rev=11",
+        "DELETE rev=12",
+        "POST rev=13",
+        "POST rev=14",
+        "DELETE rev=15",
+        "DELETE rev=16"
+      ]
+    },
+    "f2CrudRollback": {
+      "tmAddRev": 5,
+      "tmRemoveRev": 7,
+      "settingsRevs": [
+        10,
+        3
+      ],
+      "modeRevs": [
+        2,
+        3,
+        1
+      ]
+    },
+    "misc": [
+      {
+        "name": "MISC-1 owner overview action layout/contrast/keyboard/viewports/zoom + state changes",
+        "observations": {
+          "stopStyle": {
+            "bg": "rgb(196, 61, 73)",
+            "color": "rgb(255, 255, 255)",
+            "icons": 1
+          },
+          "stopContrast": 5.108422957288104,
+          "startStyle": {
+            "bg": "rgb(31, 127, 78)",
+            "color": "rgb(255, 255, 255)",
+            "icons": 1
+          },
+          "startContrast": 4.99521683959815,
+          "stopBox": {
+            "x": 971,
+            "y": 24,
+            "width": 210,
+            "height": 42
+          },
+          "startBox": {
+            "x": 971,
+            "y": 24,
+            "width": 210,
+            "height": 42
+          },
+          "checks": {
+            "v1920": {
+              "button": {
+                "x": 1461,
+                "y": 24,
+                "width": 210,
+                "height": 42
+              },
+              "overflow": {
+                "innerWidth": 1920,
+                "docScrollWidth": 1920,
+                "bodyScrollWidth": 1920,
+                "overflow": false
+              }
+            },
+            "m390": {
+              "button": {
+                "x": 12,
+                "y": 150.4375,
+                "width": 366,
+                "height": 46
+              },
+              "overflow": {
+                "innerWidth": 390,
+                "docScrollWidth": 390,
+                "bodyScrollWidth": 390,
+                "overflow": false
+              }
+            },
+            "m320": {
+              "button": {
+                "x": 12,
+                "y": 150.4375,
+                "width": 296,
+                "height": 46
+              },
+              "overflow": {
+                "innerWidth": 320,
+                "docScrollWidth": 320,
+                "bodyScrollWidth": 320,
+                "overflow": false
+              }
+            },
+            "zoom200": {
+              "button": {
+                "x": 298,
+                "y": 85,
+                "width": 210,
+                "height": 42
+              },
+              "overflow": {
+                "innerWidth": 683,
+                "docScrollWidth": 683,
+                "bodyScrollWidth": 683,
+                "overflow": false
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "MISC-2 admin no owner block/requests, own broadcast, config retry, mobile, ACL 403",
+        "observations": {
+          "dom": {
+            "engine": 0,
+            "ownerLabels": 0,
+            "airButtons": 0,
+            "local": 2,
+            "transport": 3,
+            "airText": "В эфире",
+            "barClass": "player-bar player-bar--admin"
+          },
+          "ownerApi": 403,
+          "foreign": 403,
+          "platformRequests": 0,
+          "mutations": [
+            "POST /api/admin/stations/vanilla-dream/station/stop",
+            "POST /api/admin/stations/vanilla-dream/station/start",
+            "PUT /api/admin/stations/vanilla-dream/config",
+            "POST /api/admin/stations/vanilla-dream/config/apply",
+            "POST /api/admin/stations/vanilla-dream/config/apply"
+          ]
+        }
+      },
+      {
+        "name": "MISC-3 owner services dialog, maintenance playlist block + product stop, global restart timeout error_id + repeat",
+        "observations": {
+          "maintenance": true,
+          "svcDialog": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio",
+          "timeoutText": "Перезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила завершение вовремя: heartbeat устарел.\n\nID операции: op_restart_1. Область: все радиостанции. Станции: Vanilla Dream Radio.\n\nПерезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила заверше",
+          "repeatOp2": true
+        }
+      },
+      {
+        "name": "MISC-4 deletion shared-file, sync-failure pending/retry/stop purge, station stale 409 revision",
+        "observations": {
+          "shared": true,
+          "syncPurged": true,
+          "stationStaleRetried": true
+        }
+      }
+    ],
+    "adminNoOwnerBlock": "MISC-2: .pb-engine=0, owner aria labels=0, airButtons=0, local controls present, player-bar--admin; owner API 403, foreign station 403, platformRequests=0; product start/stop and config retry with ID work."
+  },
+  "browserUse": {
+    "candidate": "ecc11406fd713a1ddcf61732ed4383cf0fcd48d7",
+    "liveRollbackKeyView": {
+      "harness": "/tmp/opencode/u14-render-final4/live-harness.mjs on http://127.0.0.1:4220 (SSE 503 -> polling, controlled now-playing, direct audio)",
+      "steps": [
+        {
+          "state": "initial R20/T1",
+          "title": "Live4 Browser Альфа"
+        },
+        {
+          "state": "real click play",
+          "src": "http://127.0.0.1:4220/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 2.106
+        },
+        {
+          "state": "rollback R4/T2 via polling",
+          "title": "Live4 Browser Бета",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 4.125
+        },
+        {
+          "state": "stale R99/T2 after 7.2s",
+          "titleStill": "Live4 Browser Бета",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 19.964
+        },
+        {
+          "state": "next R25/T3",
+          "title": "Live4 Browser Гамма",
+          "srcUnchanged": true,
+          "paused": false,
+          "time": 23.187
+        },
+        {
+          "state": "real click stop",
+          "paused": true,
+          "src": null,
+          "title": "Live4 Browser Гамма"
+        }
+      ],
+      "screenshot": "shots/bu-live-rollback-public.png"
+    },
+    "playlistCrud": {
+      "actions": "real clicks: create Final4 Browser CRUD, add track, rename Final4 Browser CRUD2, delete playlist",
+      "capturedMutations": [
+        {
+          "method": "POST",
+          "url": "/api/admin/stations/vanilla-dream/playlists",
+          "body": {
+            "name": "Final4 Browser CRUD"
+          }
+        },
+        {
+          "method": "POST",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4/tracks",
+          "body": {
+            "track_ids": [
+              "t6"
+            ],
+            "state_revision": 5
+          }
+        },
+        {
+          "method": "PATCH",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+          "body": {
+            "name": "Final4 Browser CRUD2",
+            "description": null,
+            "state_revision": 6
+          }
+        },
+        {
+          "method": "DELETE",
+          "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+          "body": {
+            "state_revision": 6
+          }
+        }
+      ],
+      "screenshot": "shots/bu-playlist-crud.png"
+    },
+    "publicFallback": {
+      "healthy": {
+        "noteCount": 0,
+        "phraseInHeaderOrBody": false,
+        "linksPhrase": false,
+        "linksConnectedClass": 0,
+        "linksGroups": [
+          {
+            "role": "primary",
+            "connected": true
+          },
+          {
+            "role": "reserve",
+            "connected": null
+          }
+        ],
+        "about": "Метаданные 127.0.0.1:4210 · основной; audioFacts=0; reserveFacts=0",
+        "play": {
+          "audioOrigin": "http://127.0.0.1:4210",
+          "role": "primary",
+          "paused": false,
+          "time": 1.71
+        },
+        "stop": {
+          "audioOrigin": "",
+          "paused": true,
+          "src": null
+        }
+      },
+      "fallback": {
+        "metadataOrigin": "http://127.0.0.1:4211",
+        "metadataRole": "reserve",
+        "noteCount": 0,
+        "phrase": false,
+        "aboutBeforePlay": "Метаданные 127.0.0.1:4211 · резервный; reserveFacts=1",
+        "play": {
+          "audioOrigin": "http://127.0.0.1:4211",
+          "role": "reserve",
+          "paused": false,
+          "time": 0.293
+        },
+        "aboutWithAudio": "Метаданные 127.0.0.1:4211 · резервный; Аудиопоток 127.0.0.1:4211 · резервный; reserveFacts=2; phrase=false"
+      },
+      "recovery": {
+        "metadataOrigin": "http://127.0.0.1:4210",
+        "metadataRole": "primary",
+        "audioOrigin": "http://127.0.0.1:4211",
+        "audioRole": "reserve",
+        "audioSrcUnchanged": true,
+        "audioTimes": [
+          0.781,
+          1.584
+        ],
+        "paused": false,
+        "singleAudio": true,
+        "phrase": false,
+        "about": "Метаданные 127.0.0.1:4210 · основной; Аудиопоток 127.0.0.1:4211 · резервный",
+        "stopThenNewLaunch": {
+          "audioOrigin": "http://127.0.0.1:4210",
+          "role": "primary",
+          "paused": false,
+          "time": 0.293
+        }
+      }
+    }
+  },
+  "visualInspection": {
+    "method": "Fresh PNGs opened manually: 1920×1080, 1366×768, 390×844, 320×568, zoom 200%, public About/Links, FIX-LIVE/FIX-LIVE2 admin-first, F2 stale dialogs, F6 timeout, Browser Use live/public/CRUD.",
+    "findings": [
+      "Overview action colors/contrast/fixed size preserved (red rgb(196,61,73) 5.11:1, green rgb(31,127,78) 5.00:1, 210×42; mobile 366×46/296×46), no overflow at 1920/1366/390/320/zoom.",
+      "FIX-LIVE2 admin-first screenshots show final newer public R6/T05 titles after control rollback; legacy variant likewise; no stale public title visible.",
+      "Public healthy About has only metadata primary; recovered shows metadata primary + audio reserve; Links has no reserve connection phrase; fallback/reserve screens readable.",
+      "Non-blocking observations: transient toasts can overlap dialog/notice actions until auto-dismiss; pre-existing ellipsis truncation in narrow station selector/public sheet header; sidebar may retain previously loaded playlist names after access revoke until navigation while controls/audio closed."
+    ]
+  },
+  "consoleErrors": {
+    "unexpected": 0,
+    "note": "All 229 repository Playwright tests passed with assertions. Independent scenarios asserted zero pageerror/unexpected console errors; expected Failed to load resource logs only in intentional negative scenarios (SSE disabled/ERR_FAILED, 503 origin down, 409 stale, 422, 500, 403/404)."
+  },
+  "screenshots": [
+    {
+      "file": "shots/01-overview-owner-onair-1920.png",
+      "description": "Обзор owner, в эфире, desktop 1920×1080",
+      "bytes": 210810
+    },
+    {
+      "file": "shots/01-public-healthy-primary-about-1366.png",
+      "description": "Public healthy primary About 1366: metadata radio.example основной, без audio/reserve",
+      "bytes": 192848
+    },
+    {
+      "file": "shots/02-overview-owner-onair-1366.png",
+      "description": "Обзор owner, в эфире, desktop 1366×768",
+      "bytes": 137148
+    },
+    {
+      "file": "shots/02-public-healthy-primary-390.png",
+      "description": "Public healthy primary About 390: одна metadata-строка, без reserve",
+      "bytes": 79022
+    },
+    {
+      "file": "shots/03-overview-owner-stopped-1366.png",
+      "description": "Обзор owner, остановлено, 1366×768 (зелёная кнопка запуска)",
+      "bytes": 129649
+    },
+    {
+      "file": "shots/03-public-fallback-about-1366.png",
+      "description": "Public fallback About 1366: metadata и audio reserve.example резервный",
+      "bytes": 194852
+    },
+    {
+      "file": "shots/04-overview-owner-onair-390.png",
+      "description": "Обзор owner, mobile 390×844",
+      "bytes": 53962
+    },
+    {
+      "file": "shots/04-public-recovered-about-1366.png",
+      "description": "Public recovered About 1366: metadata radio.example основной, audio reserve.example резервный",
+      "bytes": 195745
+    },
+    {
+      "file": "shots/05-overview-owner-onair-320.png",
+      "description": "Обзор owner, mobile 320×568",
+      "bytes": 39703
+    },
+    {
+      "file": "shots/05-public-recovered-links-1366.png",
+      "description": "Public recovered Links 1366: без фразы reserve-подключения, роли/маркеры корректны",
+      "bytes": 205675
+    },
+    {
+      "file": "shots/06-overview-owner-zoom200-683.png",
+      "description": "Обзор owner, zoom 200% эквивалент 683×384 CSS",
+      "bytes": 44997
+    },
+    {
+      "file": "shots/06-public-fallback-390.png",
+      "description": "Public fallback About 390: фактические reserve origins, без overflow",
+      "bytes": 82876
+    },
+    {
+      "file": "shots/07-overview-empty-source-1366.png",
+      "description": "Обзор: пустой источник, кнопка недоступна, причина и ссылки",
+      "bytes": 130391
+    },
+    {
+      "file": "shots/07b-overview-unknown-1366.png",
+      "description": "Обзор: неизвестное состояние (503), без выдуманного статуса",
+      "bytes": 67802
+    },
+    {
+      "file": "shots/07c-overview-403-1366.png",
+      "description": "Обзор: 403, безопасный экран без контролов",
+      "bytes": 42191
+    },
+    {
+      "file": "shots/08-overview-admin-1366.png",
+      "description": "Обзор обычного admin: owner-блок отсутствует в DOM",
+      "bytes": 134477
+    },
+    {
+      "file": "shots/09-playlist-stopped-1366.png",
+      "description": "Плейлист остановленной станции: зелёный запуск выбранного",
+      "bytes": 100420
+    },
+    {
+      "file": "shots/10-playlist-pending-1366.png",
+      "description": "Плейлист p2: pending switch, текущий/целевой/момент, отмена",
+      "bytes": 112873
+    },
+    {
+      "file": "shots/11-playlist-pending-390.png",
+      "description": "Плейлист p2 mobile 390: pending switch без overflow",
+      "bytes": 61034
+    },
+    {
+      "file": "shots/12-owner-services-stop-dialog-1366.png",
+      "description": "Owner: диалог остановки служб выбранной станции",
+      "bytes": 170793
+    },
+    {
+      "file": "shots/12b-overview-maintenance-1366.png",
+      "description": "Обзор в maintenance: «Обслуживание», не on_air, продуктовый stop доступен",
+      "bytes": 133108
+    },
+    {
+      "file": "shots/13-owner-global-restart-dialog-1366.png",
+      "description": "Owner: диалог глобального перезапуска радиоплатформы",
+      "bytes": 174934
+    },
+    {
+      "file": "shots/13b-owner-global-restart-completed-1366.png",
+      "description": "Owner: durable статус global restart — службы отвечают",
+      "bytes": 147067
+    },
+    {
+      "file": "shots/13c-owner-global-restart-error-1366.png",
+      "description": "Owner: ошибка запуска global restart с диагностическими ID",
+      "bytes": 146704
+    },
+    {
+      "file": "shots/14-owner-mobile-playerbar-390.png",
+      "description": "Owner mobile 390: «Движок» ниже локального плеера",
+      "bytes": 53933
+    },
+    {
+      "file": "shots/15-delete-station-dialog-1366.png",
+      "description": "DeleteStationDialog 1366: свежий preview и подтверждение названием",
+      "bytes": 147283
+    },
+    {
+      "file": "shots/15b-delete-station-tombstone-error-1366.png",
+      "description": "DeleteStationDialog: tombstone-ошибка с ID err_tomb_1",
+      "bytes": 121097
+    },
+    {
+      "file": "shots/16-delete-station-dialog-390.png",
+      "description": "DeleteStationDialog mobile 390: без overflow",
+      "bytes": 48339
+    },
+    {
+      "file": "shots/17-delete-track-pending-1366.png",
+      "description": "DeleteTrackDialog: «Ожидает удаления», причина и пометка места на диске",
+      "bytes": 108104
+    },
+    {
+      "file": "shots/17b-delete-track-error-retry-1366.png",
+      "description": "DeleteTrackDialog: ошибка unlink с ID и кнопка «Повторить»",
+      "bytes": 118704
+    },
+    {
+      "file": "shots/18-delete-track-pending-390.png",
+      "description": "DeleteTrackDialog mobile 390: pending-результат без overflow",
+      "bytes": 68921
+    },
+    {
+      "file": "shots/19-c-revoked-safe-screen-1366.png",
+      "description": "C-1 отзыв доступа в открытой вкладке: звук остановлен, безопасный экран",
+      "bytes": 40802
+    },
+    {
+      "file": "shots/20-c-runtime-apply-error-1366.png",
+      "description": "C-2 runtime_apply error: предупреждение и retry-apply без ложного успеха",
+      "bytes": 98626
+    },
+    {
+      "file": "shots/21-c-source-pending-1366.png",
+      "description": "C-4 source pending: notice/toast «применяется движком»",
+      "bytes": 137600
+    },
+    {
+      "file": "shots/22-platform-services-zero-1366.png",
+      "description": "Owner: карточка «Общие службы» при нуле станций",
+      "bytes": 107538
+    },
+    {
+      "file": "shots/23-c-platform-reserve-min-1366.png",
+      "description": "C-2 системный резерв: динамический минимум, сохранение недоступно",
+      "bytes": 122469
+    },
+    {
+      "file": "shots/24-c-rotation-conflict-1366.png",
+      "description": "C-3 rotation conflict: черновик сохранён, «Применить мои поверх»",
+      "bytes": 99333
+    },
+    {
+      "file": "shots/24b-c-backup-restore-error-1366.png",
+      "description": "C-5 restore failure: служба не перезапущена, честное предупреждение",
+      "bytes": 93558
+    },
+    {
+      "file": "shots/25-bulk-delete-result-1366.png",
+      "description": "B bulk delete: честные counts и per-track причины",
+      "bytes": 177711
+    },
+    {
+      "file": "shots/26-admin-config-retry-error-1366.png",
+      "description": "F5 admin config retry: alert с ID err_apply_unreachable_mock, без owner-блока",
+      "bytes": 119536
+    },
+    {
+      "file": "shots/29-shared-delete-toast-1366.png",
+      "description": "F4 shared file delete: «общий файл сохранён», без ложного «Удалён с диска»",
+      "bytes": 66140
+    },
+    {
+      "file": "shots/30-sync-failure-pending-1366.png",
+      "description": "F4 sync failure: честный pending с причиной и retry",
+      "bytes": 97821
+    },
+    {
+      "file": "shots/40-playlist-add-stale-dialog-1366.png",
+      "description": "F2 playlist add stale 409: диалог/поиск/выбор сохранены, alert «Данные обновлены»",
+      "bytes": 121803
+    },
+    {
+      "file": "shots/41-playlist-edit-stale-dialog-1366.png",
+      "description": "F2 playlist edit stale 409: введённые название/описание сохранены",
+      "bytes": 128986
+    },
+    {
+      "file": "shots/42-playlist-delete-stale-dialog-1366.png",
+      "description": "F2 playlist delete stale 409: диалог и плейлист сохранены, alert для повтора",
+      "bytes": 131603
+    },
+    {
+      "file": "shots/43-global-restart-timeout-error-1366.png",
+      "description": "F6 global restart timeout: failed status, heartbeat message, error_id platform_recovery_status_timeout, retry-кнопка",
+      "bytes": 153259
+    },
+    {
+      "file": "shots/44-live-rollback-admin-polling-1366.png",
+      "description": "FIX-LIVE admin polling: после rollback принят финальный новый снимок, режим Плейлист",
+      "bytes": 136573
+    },
+    {
+      "file": "shots/45-live-rollback-public-audio-1366.png",
+      "description": "FIX-LIVE public audio: после rollback/stale активный поток продолжает играть, принят новый снимок",
+      "bytes": 517899
+    },
+    {
+      "file": "shots/46-live-primary-recheck-rollback-audio-1366.png",
+      "description": "FIX-LIVE primary recheck rollback+next: metadata primary, reserve audio продолжает играть",
+      "bytes": 520896
+    },
+    {
+      "file": "shots/47-live2-admin-first-servertime-1366.png",
+      "description": "FIX-LIVE2 admin-control-first (server_time): старый public R100/T03 отклонён, применён новый R6/T05",
+      "bytes": 130779
+    },
+    {
+      "file": "shots/48-live2-admin-first-legacy-1366.png",
+      "description": "FIX-LIVE2 admin-control-first (legacy без server_time): старый public R100 отклонён, применён новый R6",
+      "bytes": 130896
+    },
+    {
+      "file": "shots/bu-live-rollback-public.png",
+      "description": "Browser Use live harness: rollback polling принят, stale R99/T2 отклонён, следующий R25/T3 применён, аудио играет",
+      "bytes": 545863
+    },
+    {
+      "file": "shots/bu-playlist-crud.png",
+      "description": "Browser Use: созданный/переименованный плейлист Final4 Browser CRUD2 с треком через UI",
+      "bytes": 116093
+    },
+    {
+      "file": "shots/bu-public-fallback-about.png",
+      "description": "Browser Use: fallback About — metadata/audio резервные, без фразы подключения",
+      "bytes": 230830
+    },
+    {
+      "file": "shots/bu-public-healthy-about.png",
+      "description": "Browser Use: healthy primary About — metadata основной, без false reserve",
+      "bytes": 227938
+    },
+    {
+      "file": "shots/bu-public-healthy-playing.png",
+      "description": "Browser Use: локальный play на healthy primary",
+      "bytes": 230584
+    },
+    {
+      "file": "shots/bu-public-recovered-about.png",
+      "description": "Browser Use: About после восстановления primary — metadata основной, audio резервный",
+      "bytes": 230925
+    }
+  ],
+  "limitations": [
+    "Local mock and temporary origin/live harnesses only; not production/VPS/Adminbot/systemd.",
+    "Real production on both public domains and real systemd/Liquidsoap/Icecast global recovery will be verified after deploy; local harness only simulates origins/rollback.",
+    "Audio used mocked MPEG stream and browser audio element, not real decoded/audible production MP3.",
+    "Zoom 200% verified with equivalent 683×384 CSS viewport.",
+    "Browser Use drove its own headless Chromium temporary profile; native select target in Library add-to-playlist was set via DOM value/change in earlier scenario, other flows were real visible clicks.",
+    "Backend pytest was not re-run by this rendered executor; release evidence logs tests/evidence/usability-14/final3-backend-tests.log for c470679 report 1095 passed/20 skipped."
+  ],
+  "evidenceFiles": {
+    "summary": "verification-summary.md",
+    "renderedEvidence": "rendered-evidence.json",
+    "browserUseObservations": "logs/browser-use-observations.json",
+    "screenshotsDir": "shots/",
+    "logsDir": "logs/"
+  }
+}

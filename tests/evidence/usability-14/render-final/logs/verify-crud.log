@@ -1,0 +1,4 @@
+PASS F2-CRUD-1 playlist CRUD UI revisions, stale conflicts preserve state, drag/reorder, delete, rotation
+PASS F2-CRUD-2 Library TrackMenu add/remove with revision; settings/lifecycle rollback without eternal 409
+
+2/2 CRUD scenarios passed

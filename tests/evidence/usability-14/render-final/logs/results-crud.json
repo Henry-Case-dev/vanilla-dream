@@ -1,0 +1,44 @@
+[
+  {
+    "name": "F2-CRUD-1 playlist CRUD UI revisions, stale conflicts preserve state, drag/reorder, delete, rotation",
+    "status": "PASS",
+    "durationMs": 17111,
+    "observations": {
+      "id": "p4",
+      "mutationCount": 13,
+      "revisions": [
+        "POST rev=5",
+        "POST rev=6",
+        "POST rev=7",
+        "PATCH rev=8",
+        "PATCH rev=9",
+        "PUT rev=9",
+        "PUT rev=10",
+        "DELETE rev=11",
+        "DELETE rev=12",
+        "POST rev=13",
+        "POST rev=14",
+        "DELETE rev=15",
+        "DELETE rev=16"
+      ]
+    }
+  },
+  {
+    "name": "F2-CRUD-2 Library TrackMenu add/remove with revision; settings/lifecycle rollback without eternal 409",
+    "status": "PASS",
+    "durationMs": 3834,
+    "observations": {
+      "tmAddRev": 5,
+      "tmRemoveRev": 7,
+      "settingsRevs": [
+        10,
+        3
+      ],
+      "modeRevs": [
+        2,
+        3,
+        1
+      ]
+    }
+  }
+]

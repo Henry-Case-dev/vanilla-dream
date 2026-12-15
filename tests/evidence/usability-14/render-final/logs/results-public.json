@@ -1,0 +1,173 @@
+[
+  {
+    "name": "PUBLIC-1 healthy primary: no reserve phrase in header/Links, factual About, roles, play/stop, mobile",
+    "status": "PASS",
+    "durationMs": 3855,
+    "observations": {
+      "attrs": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://radio.example"
+      },
+      "links": {
+        "phrase": false,
+        "connectedClass": 0,
+        "summary": "Резервные ссылки",
+        "groups": [
+          {
+            "role": "primary",
+            "connected": "true",
+            "label": "radio.example",
+            "urls": [
+              "https://radio.example/vanilla-dream/radio.mp3",
+              "https://radio.example/vanilla-dream/radio.m3u",
+              "https://radio.example/vanilla-dream/radio.pls",
+              "https://radio.example/vanilla-dream/"
+            ]
+          },
+          {
+            "role": "reserve",
+            "connected": null,
+            "label": "reserve.example",
+            "urls": [
+              "https://reserve.example/vanilla-dream/radio.mp3",
+              "https://reserve.example/vanilla-dream/radio.m3u",
+              "https://reserve.example/vanilla-dream/radio.pls",
+              "https://reserve.example/vanilla-dream/"
+            ]
+          }
+        ]
+      },
+      "about": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://radio.example"
+      },
+      "playing": {
+        "src": "https://radio.example/vanilla-dream/radio.mp3",
+        "paused": false,
+        "time": 0.218398
+      }
+    }
+  },
+  {
+    "name": "PUBLIC-2 fallback reserve metadata/history/queue/cover/audio, recovery primary without breaking audio, new launch primary, re-fallback",
+    "status": "PASS",
+    "durationMs": 7290,
+    "observations": {
+      "fb": {
+        "metadataOrigin": "https://reserve.example",
+        "metadataRole": "reserve",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://reserve.example"
+      },
+      "aboutFb": {
+        "metadataOrigin": "https://reserve.example",
+        "metadataRole": "reserve",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://reserve.example"
+      },
+      "audioFb": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 0.418807,
+        "paused": false,
+        "count": 1
+      },
+      "rec": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "https://reserve.example",
+        "audioRole": "reserve",
+        "lastWorking": "https://radio.example"
+      },
+      "beforeRec": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 0.520405,
+        "paused": false,
+        "count": 1
+      },
+      "afterRec": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 1.569286,
+        "paused": false,
+        "count": 1
+      },
+      "aboutRec": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "https://reserve.example",
+        "audioRole": "reserve",
+        "lastWorking": "https://radio.example"
+      },
+      "recLinks": {
+        "phrase": false,
+        "connectedClass": 0,
+        "summary": "Резервные ссылки",
+        "groups": [
+          {
+            "role": "primary",
+            "connected": "true",
+            "label": "radio.example",
+            "urls": [
+              "https://radio.example/vanilla-dream/radio.mp3",
+              "https://radio.example/vanilla-dream/radio.m3u",
+              "https://radio.example/vanilla-dream/radio.pls",
+              "https://radio.example/vanilla-dream/"
+            ]
+          },
+          {
+            "role": "reserve",
+            "connected": "true",
+            "label": "reserve.example",
+            "urls": [
+              "https://reserve.example/vanilla-dream/radio.mp3",
+              "https://reserve.example/vanilla-dream/radio.m3u",
+              "https://reserve.example/vanilla-dream/radio.pls",
+              "https://reserve.example/vanilla-dream/"
+            ]
+          }
+        ]
+      },
+      "newLinks": {
+        "phrase": false,
+        "connectedClass": 0,
+        "summary": "Резервные ссылки",
+        "groups": [
+          {
+            "role": "primary",
+            "connected": "true",
+            "label": "radio.example",
+            "urls": [
+              "https://radio.example/vanilla-dream/radio.mp3",
+              "https://radio.example/vanilla-dream/radio.m3u",
+              "https://radio.example/vanilla-dream/radio.pls",
+              "https://radio.example/vanilla-dream/"
+            ]
+          },
+          {
+            "role": "reserve",
+            "connected": null,
+            "label": "reserve.example",
+            "urls": [
+              "https://reserve.example/vanilla-dream/radio.mp3",
+              "https://reserve.example/vanilla-dream/radio.m3u",
+              "https://reserve.example/vanilla-dream/radio.pls",
+              "https://reserve.example/vanilla-dream/"
+            ]
+          }
+        ]
+      },
+      "newLaunch": {
+        "src": "https://radio.example/vanilla-dream/radio.mp3",
+        "paused": false
+      },
+      "reFallback": true
+    }
+  }
+]

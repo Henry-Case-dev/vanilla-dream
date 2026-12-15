@@ -1,0 +1,80 @@
+[
+  {
+    "name": "LIVE-1 public-first polling rollback keeps active audio, rejects stale HTTP and applies next snapshot",
+    "status": "PASS",
+    "durationMs": 4136,
+    "observations": {
+      "before": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 0.394788,
+        "paused": false,
+        "count": 1
+      },
+      "afterRb": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 1.156907,
+        "paused": false,
+        "count": 1
+      },
+      "afterStale": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 2.020575,
+        "paused": false
+      },
+      "finalAudio": {
+        "src": "http://127.0.0.1:4199/vanilla-dream/radio.mp3",
+        "time": 2.639754,
+        "paused": false,
+        "count": 1
+      },
+      "finalTitle": "Публичный Эпсилон",
+      "reqs": 7
+    }
+  },
+  {
+    "name": "LIVE-2 SSE rollback accepted and polling continues after stream closes",
+    "status": "PASS",
+    "durationMs": 721,
+    "observations": {
+      "history": [
+        "Подключаемся к эфиру…",
+        "SSE Альфа",
+        "SSE Бета",
+        "SSE Гамма"
+      ],
+      "calls": 3
+    }
+  },
+  {
+    "name": "LIVE-3 primary recheck rollback accepted, reserve audio uninterrupted, next primary snapshot accepted",
+    "status": "PASS",
+    "durationMs": 7363,
+    "observations": {
+      "attrs": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "https://reserve.example",
+        "audioRole": "reserve"
+      },
+      "audioBefore": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 0.416236,
+        "paused": false,
+        "count": 1
+      },
+      "audioMid": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 6.560961,
+        "paused": false,
+        "count": 1
+      },
+      "audioAfter": {
+        "src": "https://reserve.example/vanilla-dream/radio.mp3",
+        "time": 6.577488,
+        "paused": false,
+        "count": 1
+      },
+      "title": "Recheck Primary Новый"
+    }
+  }
+]

@@ -14,9 +14,11 @@
   (версия/docs/evidence) + `4806c18` FIX-A (F1/F6), `d6505a7` FIX-C-BACKEND
   (F2/F3/F5), `e2f434e` FIX-C-UI (F2/F3/F5), `18a51f7` (+ `f64fce1`) FIX-B
   (F4), `a013d48` PUBLIC-FALLBACK и merge-коммиты; `f6a475a` — тест-фикс
-  поверх `0c743c7`. Финальный docs/evidence commit будет поверх; независимое
-  финальное re-review `c470679`, rendered-проверка и hosted CI на нём ещё
-  предстоят.
+  поверх `0c743c7`. Финальный docs/evidence commit будет поверх; code candidate
+  прошёл независимое ревью (`CODE_REVIEW_CLEAN`), rendered/browser проверку
+  **PASS** и hosted CI run `49621157159` (см. ниже); финальный Reviewer
+  APPROVED на финальный evidence commit, отдельный CI run после push и
+  production live ещё предстоят.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-USABILITY-14.md`](../../plans/VD-RADIO-USABILITY-14.md)
   (в allowlist репозитория).
 - **Документация:** [README](../../README.md),
@@ -223,8 +225,9 @@
   `test_platform_recovery_executor_writes_heartbeat_on_steps_and_waits` сделан
   детерминированным: ожидание gateway-health переведено на счётчик вызовов
   вместо `time.monotonic()`-гонки; полный backend стабилен.
-- Финальное re-review `c470679`, rendered-проверка финального SHA, hosted CI на
-  новом push и production live ещё предстоят.
+- **Закрыто:** `CODE_REVIEW_CLEAN` для `ecc1140`/`c470679`, финальная
+  независимая rendered/browser проверка PASS и hosted CI run `49621157159` на
+  `ecc1140` (подробности ниже).
 
 ## Первопричины и диагностика
 
@@ -255,7 +258,12 @@
 | Backend full | **1095 passed, 20 skipped** | [`final3-backend-tests.log`](usability-14/final3-backend-tests.log) |
 | Frontend typecheck / unit | clean; **253 passed / 22 files** | [`final4-frontend-checks.log`](usability-14/final4-frontend-checks.log) (прогон на `c470679`) |
 | Frontend build | clean (только существующее Vite chunk-size предупреждение) | `final4-frontend-checks.log` |
-| Full Playwright | **229 passed** | [`final4-frontend-playwright.log`](usability-14/final4-frontend-playwright.log) (FIX-LIVE2 на точном `18ef064`, порт 4519; после test-only `c470679` frontend эквивалентен; независимый executor повторит финальный SHA) |
+| Full Playwright | **229 passed** | [`render-final/logs/playwright-full.log`](usability-14/render-final/logs/playwright-full.log) (независимый executor на `ecc1140`/`c470679`); ранее — [`final4-frontend-playwright.log`](usability-14/final4-frontend-playwright.log) (FIX-LIVE2 на `18ef064`, порт 4519) |
+
+Независимый non-authoring executor повторно подтвердил на `ecc1140`/`c470679`:
+typecheck clean, unit **253 passed / 22 files**, build clean, full Playwright
+**229 passed** (`render-final/logs/typecheck-unit-build.log`,
+`render-final/logs/playwright-full.log`).
 
 История ранних прогонов (не итог): на `715a5b2` backend **1094/20**, frontend
 **252/22** и Playwright **227** (`final2-backend-tests.log`,
@@ -271,8 +279,52 @@
 **216**, full Playwright **184**; B — backend **1042/20**, UI unit **222**,
 full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
 **189**; C-CI — backend **1026/20**. Финальный прогон является итоговым для
-локального дерева `c470679` (full Playwright выполнен на точном `18ef064`;
-`c470679` меняет только backend-тест, поэтому frontend-дерево эквивалентно).
+локального дерева `c470679` (full Playwright выполнен на `ecc1140`/`c470679`
+независимым executor и ранее на точном `18ef064`; `c470679` меняет только
+backend-тест, поэтому frontend-дерево эквивалентно).
+
+## Финальное независимое ревью (code candidate)
+
+- **`CODE_REVIEW_CLEAN`** для `ecc1140`/`c470679`: admin-control-first и
+  public-first rollback barriers закрыты; все findings ревью закрыты;
+  code/docs/tests clean. Финальный Reviewer APPROVED на финальный evidence
+  commit ещё предстоит.
+
+## Финальная независимая rendered/browser проверка
+
+- **PASS** на `ecc1140`/`c470679` (независимый non-authoring executor
+  DeepSeek V4.1 Flash / `deepseek-flash`): typecheck clean, unit **253 passed /
+  22 files**, build clean, full Playwright **229 passed** (0 failed, 9.7m),
+  собственные независимые Playwright-сценарии **13/13 PASS** (LIVE2 2, LIVE 3,
+  PUBLIC 2, CRUD 2, MISC 4), Browser Use — реальные клики/видимые элементы
+  (live polling rollback/play/stop, public fallback healthy/fallback/recovery
+  About/Links/play/stop, playlist CRUD), **57 свежих PNG**, непредусмотренных
+  console/page errors нет (ожидаемые ошибки только в намеренных негативных
+  сценариях).
+- Покрыто: admin-control-first rollback с `server_time` и legacy без него;
+  public-first polling rollback + активное аудио (один `audio`, `src`/
+  `paused`/`currentTime`), SSE rollback, primary recheck rollback; public
+  fallback обоих origins (healthy/fallback/recovery, About/Links без фразы о
+  резерве); F2 playlist CRUD `state_revision`/stale 409/rollback; A/B/C/
+  owner/admin/maintenance/recovery timeout (heartbeat-ошибка и retry
+  `op_restart_2`).
+- Evidence: [`render-final/verification-summary.md`](usability-14/render-final/verification-summary.md),
+  [`render-final/rendered-evidence.json`](usability-14/render-final/rendered-evidence.json),
+  `render-final/shots/` (57 PNG), `render-final/logs/` (13 файлов).
+- **Ограничения:** локальный mock + временные live/origin harness (остановлены),
+  не production/VPS; звук — mock MPEG/браузерный `audio`-элемент, не реальный
+  production-поток; zoom 200% проверен эквивалентным CSS-viewport 683×384;
+  Browser Use — собственный headless Chromium на временном профиле; реальные
+  production-домены (primary/reserve DNS/TLS/аудио), systemd/Liquidsoap/
+  Icecast и живой global recovery проверяются после deploy.
+
+## Hosted CI
+
+- Run **`49621157159`** на `ecc1140`: все **5 jobs completed successfully**:
+  Backend tests **9m17s**, Frontend typecheck/unit/build **36s**, Frontend
+  Playwright mock suite **12m14s**, infrastructure **34s**, secret-scan **5s**.
+- Финальный docs/evidence commit будет проверен отдельным CI run после push;
+  статус этого нового run на момент коммита ещё не известен и не выдумывается.
 
 ## Evidence artifacts
 
@@ -289,6 +341,12 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
   Playwright 222), `integration-backend-tests.log`,
   `integration-frontend-tests.log` и обновлённый
   `public-fallback-playwright.log` (full-run2, 213 passed).
+- Финальная независимая rendered/browser проверка (`render-final/`,
+  скопировано без изменений из `usability-14-render-final4/`, 72 файла 8.3M):
+  `verification-summary.md`, `rendered-evidence.json`, `shots/` (57 PNG),
+  `logs/` (13 файлов: `playwright-full.log`, `typecheck-unit-build.log`,
+  `browser-use-observations.json`, `results-*.json`, `verify-*.log`) и
+  `README.md`.
 - Отчёты и воспроизведение: `b-production-diagnosis.md`, `c-action-audit.md`,
   `c-r13-02-repro.py`, `a-ui-full-playwright.log`.
 - A UI screenshots (`a-ui-shots/`): `overview-owner-on-air-{1920,1366,390,320}.png`,
@@ -361,18 +419,16 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
 
 ## Ограничения и что ещё предстоит
 
-- **Не выполнено (не PASS):** независимое финальное re-review `c470679`;
-  независимая rendered-проверка финального SHA (Playwright + Browser Use:
-  desktop 1920/1366, mobile 390/320 и zoom; browser на обоих публичных
-  доменах для public fallback — здоровый primary, потеря primary/переход на
-  reserve, возврат primary без разрыва активного аудио, About с фактическими
-  origin, отсутствие фразы «Подключено через резервный адрес» в шапке/Links и
-  верхней technical-надписи; rollback/понижение `state_revision` продолжает
-  публичные обновления в обоих порядках public-first/admin-control-first;
-  отсутствие owner-блока в DOM обычного admin); hosted CI на новом push;
-  production deploy и live-приёмка. Production сейчас остаётся на 2.1.1.
-  Ревью и rendered verification на предыдущих SHA (`0c743c7`, `f6a475a`,
-  `f28781c`, `86ff42a`, `6f34397`, `715a5b2`, `22493f1`) — история.
+- **Статусы:** code candidate `c470679`/`ecc1140` — code review
+  `CODE_REVIEW_CLEAN`, rendered/browser verification **PASS**, hosted CI run
+  `49621157159` успешен. Остаётся: финальный **Reviewer APPROVED** на финальный
+  evidence commit; отдельный **CI run** финального evidence commit после push
+  (ещё не выполнялся); **production deploy и live-приёмка** — оба production
+  домена public fallback (healthy/fallback/recovery, реальное аудио), реальные
+  systemd/Liquidsoap/Icecast, owner services/maintenance, global recovery
+  wiring, heartbeat/timeout. Production сейчас остаётся на 2.1.1. Ревью и
+  rendered verification на предыдущих SHA (`0c743c7`, `f6a475a`, `f28781c`,
+  `86ff42a`, `6f34397`, `715a5b2`, `22493f1`) — история.
 - **Systemd:** контейнер без systemd (PID1 `docker-init`), поэтому полный live
   global restart через root oneshot в нём не исполнялся; требуется
   production-подобная/изолированная systemd-проверка либо явное отражение как

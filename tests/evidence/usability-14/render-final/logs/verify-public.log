@@ -1,0 +1,4 @@
+PASS PUBLIC-1 healthy primary: no reserve phrase in header/Links, factual About, roles, play/stop, mobile
+PASS PUBLIC-2 fallback reserve metadata/history/queue/cover/audio, recovery primary without breaking audio, new launch primary, re-fallback
+
+2/2 public scenarios passed

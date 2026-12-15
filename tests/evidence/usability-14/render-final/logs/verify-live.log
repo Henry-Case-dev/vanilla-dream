@@ -1,0 +1,5 @@
+PASS LIVE-1 public-first polling rollback keeps active audio, rejects stale HTTP and applies next snapshot
+PASS LIVE-2 SSE rollback accepted and polling continues after stream closes
+PASS LIVE-3 primary recheck rollback accepted, reserve audio uninterrupted, next primary snapshot accepted
+
+3/3 live scenarios passed

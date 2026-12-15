@@ -1,0 +1,150 @@
+{
+  "candidate": "ecc11406fd713a1ddcf61732ed4383cf0fcd48d7",
+  "liveRollbackKeyView": {
+    "harness": "/tmp/opencode/u14-render-final4/live-harness.mjs on http://127.0.0.1:4220 (SSE 503 -> polling, controlled now-playing, direct audio)",
+    "steps": [
+      {
+        "state": "initial R20/T1",
+        "title": "Live4 Browser Альфа"
+      },
+      {
+        "state": "real click play",
+        "src": "http://127.0.0.1:4220/vanilla-dream/radio.mp3",
+        "paused": false,
+        "time": 2.106
+      },
+      {
+        "state": "rollback R4/T2 via polling",
+        "title": "Live4 Browser Бета",
+        "srcUnchanged": true,
+        "paused": false,
+        "time": 4.125
+      },
+      {
+        "state": "stale R99/T2 after 7.2s",
+        "titleStill": "Live4 Browser Бета",
+        "srcUnchanged": true,
+        "paused": false,
+        "time": 19.964
+      },
+      {
+        "state": "next R25/T3",
+        "title": "Live4 Browser Гамма",
+        "srcUnchanged": true,
+        "paused": false,
+        "time": 23.187
+      },
+      {
+        "state": "real click stop",
+        "paused": true,
+        "src": null,
+        "title": "Live4 Browser Гамма"
+      }
+    ],
+    "screenshot": "shots/bu-live-rollback-public.png"
+  },
+  "playlistCrud": {
+    "actions": "real clicks: create Final4 Browser CRUD, add track, rename Final4 Browser CRUD2, delete playlist",
+    "capturedMutations": [
+      {
+        "method": "POST",
+        "url": "/api/admin/stations/vanilla-dream/playlists",
+        "body": {
+          "name": "Final4 Browser CRUD"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/admin/stations/vanilla-dream/playlists/p4/tracks",
+        "body": {
+          "track_ids": [
+            "t6"
+          ],
+          "state_revision": 5
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+        "body": {
+          "name": "Final4 Browser CRUD2",
+          "description": null,
+          "state_revision": 6
+        }
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/admin/stations/vanilla-dream/playlists/p4",
+        "body": {
+          "state_revision": 6
+        }
+      }
+    ],
+    "screenshot": "shots/bu-playlist-crud.png"
+  },
+  "publicFallback": {
+    "healthy": {
+      "noteCount": 0,
+      "phraseInHeaderOrBody": false,
+      "linksPhrase": false,
+      "linksConnectedClass": 0,
+      "linksGroups": [
+        {
+          "role": "primary",
+          "connected": true
+        },
+        {
+          "role": "reserve",
+          "connected": null
+        }
+      ],
+      "about": "Метаданные 127.0.0.1:4210 · основной; audioFacts=0; reserveFacts=0",
+      "play": {
+        "audioOrigin": "http://127.0.0.1:4210",
+        "role": "primary",
+        "paused": false,
+        "time": 1.71
+      },
+      "stop": {
+        "audioOrigin": "",
+        "paused": true,
+        "src": null
+      }
+    },
+    "fallback": {
+      "metadataOrigin": "http://127.0.0.1:4211",
+      "metadataRole": "reserve",
+      "noteCount": 0,
+      "phrase": false,
+      "aboutBeforePlay": "Метаданные 127.0.0.1:4211 · резервный; reserveFacts=1",
+      "play": {
+        "audioOrigin": "http://127.0.0.1:4211",
+        "role": "reserve",
+        "paused": false,
+        "time": 0.293
+      },
+      "aboutWithAudio": "Метаданные 127.0.0.1:4211 · резервный; Аудиопоток 127.0.0.1:4211 · резервный; reserveFacts=2; phrase=false"
+    },
+    "recovery": {
+      "metadataOrigin": "http://127.0.0.1:4210",
+      "metadataRole": "primary",
+      "audioOrigin": "http://127.0.0.1:4211",
+      "audioRole": "reserve",
+      "audioSrcUnchanged": true,
+      "audioTimes": [
+        0.781,
+        1.584
+      ],
+      "paused": false,
+      "singleAudio": true,
+      "phrase": false,
+      "about": "Метаданные 127.0.0.1:4210 · основной; Аудиопоток 127.0.0.1:4211 · резервный",
+      "stopThenNewLaunch": {
+        "audioOrigin": "http://127.0.0.1:4210",
+        "role": "primary",
+        "paused": false,
+        "time": 0.293
+      }
+    }
+  }
+}

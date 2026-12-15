@@ -1,0 +1,4 @@
+PASS LIVE2-1 admin-control-first rollback (server_time barrier) rejects delayed old public R100/T03, applies new R6/T05
+PASS LIVE2-2 admin-control-first rollback (legacy no server_time) rejects delayed old public R100, applies new R6
+
+2/2 LIVE2 scenarios passed

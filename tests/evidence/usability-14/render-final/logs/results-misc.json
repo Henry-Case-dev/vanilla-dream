@@ -1,0 +1,138 @@
+[
+  {
+    "name": "MISC-1 owner overview action layout/contrast/keyboard/viewports/zoom + state changes",
+    "status": "PASS",
+    "durationMs": 3265,
+    "observations": {
+      "stopStyle": {
+        "bg": "rgb(196, 61, 73)",
+        "color": "rgb(255, 255, 255)",
+        "icons": 1
+      },
+      "stopContrast": 5.108422957288104,
+      "startStyle": {
+        "bg": "rgb(31, 127, 78)",
+        "color": "rgb(255, 255, 255)",
+        "icons": 1
+      },
+      "startContrast": 4.99521683959815,
+      "stopBox": {
+        "x": 971,
+        "y": 24,
+        "width": 210,
+        "height": 42
+      },
+      "startBox": {
+        "x": 971,
+        "y": 24,
+        "width": 210,
+        "height": 42
+      },
+      "checks": {
+        "v1920": {
+          "button": {
+            "x": 1461,
+            "y": 24,
+            "width": 210,
+            "height": 42
+          },
+          "overflow": {
+            "innerWidth": 1920,
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "overflow": false
+          }
+        },
+        "m390": {
+          "button": {
+            "x": 12,
+            "y": 150.4375,
+            "width": 366,
+            "height": 46
+          },
+          "overflow": {
+            "innerWidth": 390,
+            "docScrollWidth": 390,
+            "bodyScrollWidth": 390,
+            "overflow": false
+          }
+        },
+        "m320": {
+          "button": {
+            "x": 12,
+            "y": 150.4375,
+            "width": 296,
+            "height": 46
+          },
+          "overflow": {
+            "innerWidth": 320,
+            "docScrollWidth": 320,
+            "bodyScrollWidth": 320,
+            "overflow": false
+          }
+        },
+        "zoom200": {
+          "button": {
+            "x": 298,
+            "y": 85,
+            "width": 210,
+            "height": 42
+          },
+          "overflow": {
+            "innerWidth": 683,
+            "docScrollWidth": 683,
+            "bodyScrollWidth": 683,
+            "overflow": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "MISC-2 admin no owner block/requests, own broadcast, config retry, mobile, ACL 403",
+    "status": "PASS",
+    "durationMs": 1251,
+    "observations": {
+      "dom": {
+        "engine": 0,
+        "ownerLabels": 0,
+        "airButtons": 0,
+        "local": 2,
+        "transport": 3,
+        "airText": "В эфире",
+        "barClass": "player-bar player-bar--admin"
+      },
+      "ownerApi": 403,
+      "foreign": 403,
+      "platformRequests": 0,
+      "mutations": [
+        "POST /api/admin/stations/vanilla-dream/station/stop",
+        "POST /api/admin/stations/vanilla-dream/station/start",
+        "PUT /api/admin/stations/vanilla-dream/config",
+        "POST /api/admin/stations/vanilla-dream/config/apply",
+        "POST /api/admin/stations/vanilla-dream/config/apply"
+      ]
+    }
+  },
+  {
+    "name": "MISC-3 owner services dialog, maintenance playlist block + product stop, global restart timeout error_id + repeat",
+    "status": "PASS",
+    "durationMs": 4364,
+    "observations": {
+      "maintenance": true,
+      "svcDialog": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio",
+      "timeoutText": "Перезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила завершение вовремя: heartbeat устарел.\n\nID операции: op_restart_1. Область: все радиостанции. Станции: Vanilla Dream Radio.\n\nПерезапуск радиоплатформы завершился с ошибкой: Операция перезапуска не подтвердила заверше",
+      "repeatOp2": true
+    }
+  },
+  {
+    "name": "MISC-4 deletion shared-file, sync-failure pending/retry/stop purge, station stale 409 revision",
+    "status": "PASS",
+    "durationMs": 3080,
+    "observations": {
+      "shared": true,
+      "syncPurged": true,
+      "stationStaleRetried": true
+    }
+  }
+]

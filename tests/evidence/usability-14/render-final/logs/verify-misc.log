@@ -1,0 +1,6 @@
+PASS MISC-1 owner overview action layout/contrast/keyboard/viewports/zoom + state changes
+PASS MISC-2 admin no owner block/requests, own broadcast, config retry, mobile, ACL 403
+PASS MISC-3 owner services dialog, maintenance playlist block + product stop, global restart timeout error_id + repeat
+PASS MISC-4 deletion shared-file, sync-failure pending/retry/stop purge, station stale 409 revision
+
+4/4 misc scenarios passed

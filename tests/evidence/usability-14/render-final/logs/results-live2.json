@@ -1,0 +1,32 @@
+[
+  {
+    "name": "LIVE2-1 admin-control-first rollback (server_time barrier) rejects delayed old public R100/T03, applies new R6/T05",
+    "status": "PASS",
+    "durationMs": 1435,
+    "observations": {
+      "variant": "server_time barrier",
+      "initialTitle": "До restore T00",
+      "afterControl": "В эфире",
+      "expectedTitle": "После restore R6/T05",
+      "publicRequests": 5,
+      "controlRequests": 5,
+      "modeAfterRollback": "auto",
+      "modeAfterNew": "true"
+    }
+  },
+  {
+    "name": "LIVE2-2 admin-control-first rollback (legacy no server_time) rejects delayed old public R100, applies new R6",
+    "status": "PASS",
+    "durationMs": 1381,
+    "observations": {
+      "variant": "legacy without server_time",
+      "initialTitle": "Legacy До restore",
+      "afterControl": "В эфире",
+      "expectedTitle": "Legacy После restore R6",
+      "publicRequests": 4,
+      "controlRequests": 5,
+      "modeAfterRollback": "auto",
+      "modeAfterNew": "true"
+    }
+  }
+]
