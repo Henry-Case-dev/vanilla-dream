@@ -630,8 +630,13 @@ export interface StationModeResult {
 }
 
 export interface DeleteTrackResult {
+  /** Физическое удаление файла с диска подтверждено сервером. */
   deleted: boolean;
   pending: boolean;
+  /** Причина ожидания удаления (код или текст сервера). */
+  pendingReason: string | null;
+  /** Сервер подтвердил отсутствие файла на диске. */
+  fileRemoved: boolean;
   playlistsCount: number | null;
   mode: DeleteMode | null;
   current: boolean;
@@ -645,6 +650,8 @@ export interface BulkDeleteResult {
   pending: string[];
   notFound: string[];
   current: string[];
+  pendingReason: string | null;
+  fileRemoved: boolean | null;
   mode: DeleteMode;
   skipped: boolean;
 }
@@ -1050,11 +1057,17 @@ export interface StationDeletePreview {
   name: string;
   slug: string;
   activeAir: boolean | null;
+  /** Активные треки медиатеки (без ожидающих удаления файлов). */
   tracks: number | null;
+  /** Физический объём данных станции на диске (музыка, обложки, БД). */
   bytes: number | null;
   musicBytes: number | null;
   coverBytes: number | null;
   dbBytes: number | null;
+  /** Треки, исключённые из медиатеки, но чьи файлы ещё ждут удаления. */
+  pendingDeleteTracks: number | null;
+  /** Объём файлов, ожидающих физического удаления. */
+  pendingDeleteBytes: number | null;
   backupsAvailable: boolean | null;
   downloadAvailable: boolean | null;
   downloadLinks: Array<{ label: string; url: string }>;

@@ -2532,6 +2532,13 @@ export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): Station
   };
 }
 
+function firstPresentField(source: JsonObject, ...keys: string[]): unknown {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) return source[key];
+  }
+  return undefined;
+}
+
 export function normalizeStationDeletePreview(
   raw: unknown,
   fallbackName = '',
@@ -2540,13 +2547,39 @@ export function normalizeStationDeletePreview(
   const data = isObject(raw) ? raw : {};
   const source = isObject(data.station) ? { ...data, ...data.station } : data;
   const sizes = isObject(source.sizes) ? source.sizes : isObject(source.storage) ? source.storage : source;
-  const musicBytes = asNumber(pickField(sizes, 'music_bytes', 'musicBytes'));
-  const coverBytes = asNumber(pickField(sizes, 'cover_bytes', 'coverBytes'));
-  const dbBytes = asNumber(pickField(sizes, 'db_bytes', 'dbBytes', 'database_bytes'));
-  const bytes = asNumber(pickField(sizes, 'total_bytes', 'bytes', 'size_bytes'))
-    ?? (musicBytes !== null || coverBytes !== null || dbBytes !== null
-      ? (musicBytes ?? 0) + (coverBytes ?? 0) + (dbBytes ?? 0)
-      : null);
+  const readField = (...keys: string[]): unknown => {
+    const fromSizes = firstPresentField(sizes, ...keys);
+    if (fromSizes !== undefined) return fromSizes;
+    const fromSource = firstPresentField(source, ...keys);
+    if (fromSource !== undefined) return fromSource;
+    return firstPresentField(data, ...keys);
+  };
+  const musicBytes = asNumber(readField('music_bytes', 'musicBytes'));
+  const coverBytes = asNumber(readField('cover_bytes', 'coverBytes'));
+  const dbBytes = asNumber(readField('db_bytes', 'dbBytes', 'database_bytes'));
+  const activeTracksRaw = firstPresentField(sizes, 'active_tracks', 'activeTracks');
+  const activeTracksValue = activeTracksRaw !== undefined
+    ? activeTracksRaw
+    : firstPresentField(source, 'active_tracks', 'activeTracks') !== undefined
+      ? firstPresentField(source, 'active_tracks', 'activeTracks')
+      : readField('tracks', 'track_count', 'tracks_count');
+  const totalRaw = readField('total_bytes', 'totalBytes', 'data_bytes', 'bytes', 'size_bytes');
+  const totalBytes =
+    totalRaw !== undefined
+      ? asNumber(totalRaw)
+      : musicBytes !== null && coverBytes !== null && dbBytes !== null
+        ? musicBytes + coverBytes + dbBytes
+        : null;
+  const pendingTracksValue = readField(
+    'pending_delete_tracks',
+    'pendingDeleteTracks',
+    'pending_tracks',
+  );
+  const pendingBytesValue = readField(
+    'pending_delete_bytes',
+    'pendingDeleteBytes',
+    'pending_bytes',
+  );
   const linksRaw = Array.isArray(data.download_links)
     ? data.download_links
     : Array.isArray(data.downloads)
@@ -2579,11 +2612,13 @@ export function normalizeStationDeletePreview(
     name: asString(pickField(source, 'name'), fallbackName),
     slug: asString(pickField(source, 'slug'), fallbackSlug),
     activeAir,
-    tracks: asNumber(pickField(sizes, 'tracks', 'track_count', 'tracks_count')),
-    bytes,
+    tracks: asNumber(activeTracksValue),
+    bytes: totalBytes,
     musicBytes,
     coverBytes,
     dbBytes,
+    pendingDeleteTracks: asNumber(pendingTracksValue),
+    pendingDeleteBytes: asNumber(pendingBytesValue),
     backupsAvailable: typeof backupRaw === 'boolean' ? backupRaw : null,
     downloadAvailable: typeof downloadRaw === 'boolean' ? downloadRaw : (downloadLinks.length > 0 ? true : null),
     downloadLinks,
@@ -3334,11 +3369,83 @@ async function stationDeletePreview(slug: string): Promise<StationDeletePreview>
   return normalizeStationDeletePreview(raw, '', slug);
 }
 
+export interface StationDeleteOutcome {
+  complete: boolean;
+  message: string | null;
+  code: string | null;
+  detail: Record<string, unknown> | null;
+  errorId: string | null;
+  correlationId: string | null;
+}
+
+/** Проверяет ответ DELETE станции: HTTP 200 с tombstone/частичным результатом не успех. */
+export function stationDeleteOutcome(raw: unknown): StationDeleteOutcome {
+  if (!isObject(raw)) {
+    return { complete: true, message: null, code: null, detail: null, errorId: null, correlationId: null };
+  }
+  const detailRaw = isObject(raw.detail) ? raw.detail : isObject(raw.error) ? raw.error : null;
+  const source = detailRaw ?? raw;
+  const status = asString(source.status ?? raw.status).toLowerCase();
+  const incomplete =
+    raw.ok === false ||
+    raw.deleted === false ||
+    raw.incomplete === true ||
+    source.incomplete === true ||
+    raw.complete === false ||
+    source.complete === false ||
+    raw.partial === true ||
+    source.partial === true ||
+    raw.tombstone === true ||
+    source.tombstone === true ||
+    ['incomplete', 'tombstone', 'partial', 'failed', 'error', 'pending'].includes(status);
+  if (!incomplete) {
+    return { complete: true, message: null, code: null, detail: null, errorId: null, correlationId: null };
+  }
+  const message =
+    asStringOrNull(raw.message) ??
+    asStringOrNull(source.message) ??
+    (typeof raw.error === 'string' ? raw.error : null) ??
+    'Станция удалена не полностью. Повторите попытку.';
+  const code =
+    asStringOrNull(source.code) ??
+    asStringOrNull(raw.code) ??
+    (['incomplete', 'tombstone', 'partial', 'failed', 'error', 'pending'].includes(status)
+      ? `delete_${status}`
+      : 'delete_incomplete');
+  return {
+    complete: false,
+    message,
+    code,
+    detail:
+      detailRaw ??
+      (isObject(raw.result) ? raw.result : raw),
+    errorId:
+      asStringOrNull(source.error_id ?? raw.error_id ?? source.errorId ?? raw.errorId),
+    correlationId:
+      asStringOrNull(
+        source.correlation_id ?? raw.correlation_id ?? source.correlationId ?? raw.correlationId,
+      ),
+  };
+}
+
 async function stationDelete(slug: string, confirmName: string): Promise<void> {
-  await request<unknown>(stationAdminPath('', slug), {
+  const raw = await request<unknown>(stationAdminPath('', slug), {
     method: 'DELETE',
     body: { confirm_name: confirmName },
   });
+  const outcome = stationDeleteOutcome(raw);
+  if (!outcome.complete) {
+    throw new ApiError(
+      409,
+      outcome.message ?? 'Станция удалена не полностью. Повторите попытку.',
+      outcome.code ?? 'delete_incomplete',
+      {
+        detail: outcome.detail,
+        errorId: outcome.errorId,
+        correlationId: outcome.correlationId,
+      },
+    );
+  }
 }
 
 async function stationTracksCount(slug: string): Promise<number> {
@@ -3346,7 +3453,9 @@ async function stationTracksCount(slug: string): Promise<number> {
     query: { limit: 1 },
   });
   const data = requireObject(raw, 'список треков станции');
-  return requireNumber(data.total, 'total треков станции');
+  const total = requireNumber(data.total, 'total треков станции');
+  if (!Number.isFinite(total) || total < 0) throw contractError('total треков станции');
+  return total;
 }
 
 async function stationConfigGet(slug: string): Promise<StationConfig> {
@@ -3908,10 +4017,20 @@ async function trackDelete(id: string, mode: DeleteMode = 'after'): Promise<Dele
     body: { mode },
   });
   const data = isObject(raw) ? raw : {};
+  const deleted = asBoolean(data.deleted, false);
+  const pending = asBoolean(data.pending, false);
+  const fileRemovedRaw = firstPresentField(data, 'file_removed', 'fileRemoved');
+  const fileRemoved =
+    typeof fileRemovedRaw === 'boolean'
+      ? fileRemovedRaw
+      : deleted && !pending;
+  const pendingReasonRaw = firstPresentField(data, 'pending_reason', 'pendingReason');
   return {
-    deleted: asBoolean(data.deleted, true),
-    playlistsCount: asNumber(data.playlists_count),
-    pending: asBoolean(data.pending),
+    deleted,
+    playlistsCount: asNumber(data.playlists_count ?? data.playlistsCount),
+    pending,
+    pendingReason: asStringOrNull(pendingReasonRaw),
+    fileRemoved,
     mode: data.mode === 'now' ? 'now' : data.mode === 'after' ? 'after' : null,
     current: asBoolean(data.current),
     skipped: asBoolean(data.skipped),
@@ -3919,7 +4038,15 @@ async function trackDelete(id: string, mode: DeleteMode = 'after'): Promise<Dele
 }
 
 function stringList(value: unknown, what: string): string[] {
-  return asArray(value).map((item) => requireString(item, what));
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of asArray(value)) {
+    const text = requireString(item, what);
+    if (seen.has(text)) continue;
+    seen.add(text);
+    result.push(text);
+  }
+  return result;
 }
 
 async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Promise<BulkDeleteResult> {
@@ -3928,13 +4055,17 @@ async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Prom
     body: { ids, mode },
   });
   const data = requireObject(raw, 'результат массового удаления');
+  const fileRemovedRaw = firstPresentField(data, 'file_removed', 'fileRemoved');
+  const pendingReasonRaw = firstPresentField(data, 'pending_reason', 'pendingReason');
   return {
     marked: stringList(data.marked, 'marked'),
     deleted: stringList(data.deleted, 'deleted'),
     purged: stringList(data.purged, 'purged'),
     pending: stringList(data.pending, 'pending'),
-    notFound: stringList(data.not_found, 'not_found'),
+    notFound: stringList(data.not_found ?? data.notFound, 'not_found'),
     current: stringList(data.current, 'current'),
+    pendingReason: asStringOrNull(pendingReasonRaw),
+    fileRemoved: typeof fileRemovedRaw === 'boolean' ? fileRemovedRaw : null,
     mode: data.mode === 'now' ? 'now' : 'after',
     skipped: asBoolean(data.skipped),
   };

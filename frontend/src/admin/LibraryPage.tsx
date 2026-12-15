@@ -37,11 +37,13 @@ import { useToast } from '../components/Toasts';
 import { useDebounced, useResource } from '../lib/hooks';
 import { useAudio } from '../lib/audio';
 import { useLive } from '../lib/live';
-import { api, errorMessage, stationAdminPath } from '../lib/api';
+import { ApiError, api, errorMessage, stationAdminPath } from '../lib/api';
 import { formatBytes, formatCount, formatDuration, tracksLabel } from '../lib/format';
 import { isAcceptedAudioFile } from '../lib/upload';
 import { useUploads } from '../lib/uploads';
 import { notifyDataChanged, useDataChanged } from '../lib/refresh';
+import { summarizeBulkDelete } from '../lib/delete-feedback';
+import type { BulkDeleteSummary } from '../lib/delete-feedback';
 import { UploadDialog } from './UploadDialog';
 import { DecisionsDialog } from './DecisionsDialog';
 import { TrackEditorDialog } from './TrackEditorDialog';
@@ -115,6 +117,13 @@ export function LibraryPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkMode, setBulkMode] = useState<'after' | 'now'>('after');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkResult, setBulkResult] = useState<BulkDeleteSummary | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkErrorHint, setBulkErrorHint] = useState<string | null>(null);
+  const bulkBusyRef = useRef(false);
+  const bulkSeq = useRef(0);
+  const bulkResultRef = useRef<HTMLDivElement | null>(null);
+  const mounted = useRef(true);
   const [addToPlaylistOpen, setAddToPlaylistOpen] = useState(false);
   const [addTargetPlaylist, setAddTargetPlaylist] = useState('');
 
@@ -141,7 +150,37 @@ export function LibraryPage() {
 
   const maxUploadMb = settings.data?.maxUploadMb ?? 300;
 
-  useDataChanged(() => void reloadTracks.current(true));
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      bulkSeq.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bulkDeleteOpen) {
+      setBulkResult(null);
+      setBulkError(null);
+      setBulkErrorHint(null);
+      return;
+    }
+    bulkSeq.current += 1;
+    bulkBusyRef.current = false;
+    setBulkBusy(false);
+    setBulkResult(null);
+    setBulkError(null);
+    setBulkErrorHint(null);
+  }, [bulkDeleteOpen]);
+
+  useEffect(() => {
+    if (bulkResultRef.current) bulkResultRef.current.focus();
+  }, [bulkResult]);
+
+  useDataChanged(() => {
+    void reloadTracks.current(true);
+    void playlists.reload(true);
+  });
 
   /* ------------------------------ загрузка ------------------------------ */
 
@@ -245,24 +284,49 @@ export function LibraryPage() {
   };
 
   const confirmBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || bulkBusyRef.current || bulkBusy) return;
+    const ids = Array.from(new Set(selectedIds));
+    const seq = ++bulkSeq.current;
+    bulkBusyRef.current = true;
     setBulkBusy(true);
+    setBulkError(null);
+    setBulkErrorHint(null);
+    setBulkResult(null);
     try {
-      const result = await api.admin.tracks.bulkDelete(selectedIds, bulkMode);
-      toast.notify(
-        'success',
-        result.skipped
-          ? `Помечено на удаление: ${result.marked.length}. Эфир переключён на следующий трек`
-          : `Помечено на удаление: ${result.marked.length}. Файлы удалятся после освобождения движком`,
-      );
-      setBulkDeleteOpen(false);
+      const response = await api.admin.tracks.bulkDelete(ids, bulkMode);
+      if (!mounted.current || seq !== bulkSeq.current) return;
+      const summary = summarizeBulkDelete(response, ids);
+      setBulkResult(summary);
+      clearPreviewIfDeleted(ids);
       setSelected(new Set());
-      void tracks.reload(true);
       notifyDataChanged();
+      toast.notify(summary.toastKind, summary.toastMessage);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (!mounted.current || seq !== bulkSeq.current) return;
+      const message = errorMessage(caught);
+      setBulkError(message);
+      if (caught instanceof ApiError) {
+        const code = caught.code.toLowerCase();
+        if (code.includes('unlink') || code.includes('cleanup') || code.includes('purge')) {
+          setBulkErrorHint(
+            'Часть файлов не удалось удалить с диска. Намерение удаления сохранено — повторите попытку.',
+          );
+        } else if (caught.status === 403) {
+          setBulkErrorHint('Действие отклонено сервером; файлы не удалены.');
+        } else if (caught.status === 409) {
+          setBulkErrorHint('Состояние изменилось. Обновите список и повторите попытку.');
+        } else if (caught.status >= 500) {
+          setBulkErrorHint(
+            'Массовое удаление не завершено. Проверьте диагностику и повторите попытку; часть файлов могла остаться на диске.',
+          );
+        }
+      }
+      toast.notify('error', message);
     } finally {
-      setBulkBusy(false);
+      if (mounted.current && seq === bulkSeq.current) {
+        bulkBusyRef.current = false;
+        setBulkBusy(false);
+      }
     }
   };
 
@@ -320,6 +384,13 @@ export function LibraryPage() {
     setPreviewTrack(null);
     setPreviewPlaying(false);
   };
+
+  function clearPreviewIfDeleted(ids: string[]) {
+    const deleted = new Set(ids);
+    if (previewTrack && deleted.has(previewTrack.id)) {
+      stopPreview();
+    }
+  }
 
   const sortHeader = (field: TrackSortField, label: string) => {
     const active = sort === field;
@@ -723,9 +794,16 @@ export function LibraryPage() {
         open={deleteTarget !== null}
         track={deleteTarget}
         onClose={() => setDeleteTarget(null)}
-        onDeleted={() => {
-          void tracks.reload(true);
-          void playlists.reload(true);
+        onDeleted={(trackId) => {
+          if (trackId) {
+            clearPreviewIfDeleted([trackId]);
+            setSelected((current) => {
+              if (!current.has(trackId)) return current;
+              const next = new Set(current);
+              next.delete(trackId);
+              return next;
+            });
+          }
         }}
       />
 
@@ -735,42 +813,133 @@ export function LibraryPage() {
         title="Удалить выбранные треки?"
         size="sm"
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setBulkDeleteOpen(false)} disabled={bulkBusy}>
-              Отмена
+          bulkResult ? (
+            <Button variant="primary" onClick={() => setBulkDeleteOpen(false)}>
+              Закрыть
             </Button>
-            <Button variant="danger" onClick={() => void confirmBulkDelete()} loading={bulkBusy}>
-              Удалить ({selectedIds.length})
-            </Button>
-          </>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={() => setBulkDeleteOpen(false)} disabled={bulkBusy}>
+                Отмена
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => void confirmBulkDelete()}
+                loading={bulkBusy}
+                disabled={bulkBusy || selectedIds.length === 0}
+              >
+                {bulkError ? 'Повторить' : `Удалить (${selectedIds.length})`}
+              </Button>
+            </>
+          )
         }
       >
-        <p className="confirm-text">
-          Треки исчезнут из медиатеки, «Всей медиатеки» и плейлистов. Действие необратимо.
-        </p>
-        {currentSelected && (
-          <div className="delete-mode" role="radiogroup" aria-label="Когда удалить выбранные треки">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bulkMode === 'after'}
-              className={`delete-mode__option ${bulkMode === 'after' ? 'is-active' : ''}`.trim()}
-              onClick={() => setBulkMode('after')}
-            >
-              <strong>После завершения трека</strong>
-              <span>Эфир не прервётся; файлы удалятся после освобождения движком.</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bulkMode === 'now'}
-              className={`delete-mode__option ${bulkMode === 'now' ? 'is-active' : ''}`.trim()}
-              onClick={() => setBulkMode('now')}
-            >
-              <strong>Сразу</strong>
-              <span>Текущий трек будет заменён следующим доступным, затем файлы удалятся.</span>
-            </button>
+        {bulkResult ? (
+          <div
+            ref={bulkResultRef}
+            className="delete-result delete-result--bulk"
+            role="status"
+            tabIndex={-1}
+          >
+            <div className="delete-result__text">
+              <strong className="delete-result__title">
+                {bulkResult.allRemoved
+                  ? 'Треки удалены с диска'
+                  : bulkResult.pending > 0 && bulkResult.purged > 0
+                    ? 'Часть файлов ожидает удаления'
+                    : bulkResult.pending > 0
+                      ? 'Файлы ожидают удаления'
+                      : bulkResult.purged > 0
+                        ? 'Треки обработаны'
+                        : 'Треки не удалены'}
+              </strong>
+              <dl className="delete-summary">
+                <div>
+                  <dt>Исключено из медиатеки</dt>
+                  <dd>{formatCount(bulkResult.marked)}</dd>
+                </div>
+                <div>
+                  <dt>Удалено с диска</dt>
+                  <dd>{formatCount(bulkResult.purged)}</dd>
+                </div>
+                <div>
+                  <dt>Ожидает удаления</dt>
+                  <dd>{formatCount(bulkResult.pending)}</dd>
+                </div>
+                <div>
+                  <dt>Не найдено</dt>
+                  <dd>{formatCount(bulkResult.notFound)}</dd>
+                </div>
+                {bulkResult.current > 0 && (
+                  <div>
+                    <dt>Из них текущий трек в эфире</dt>
+                    <dd>{formatCount(bulkResult.current)}</dd>
+                  </div>
+                )}
+              </dl>
+              {bulkResult.pending > 0 && (
+                <p className="delete-result__detail">
+                  Файлы, ожидающие удаления, ещё занимают место на диске и удалятся после освобождения
+                  движком.
+                </p>
+              )}
+              {bulkResult.pendingReason && (
+                <p className="delete-result__reason">Причина: {bulkResult.pendingReason}</p>
+              )}
+              {bulkResult.skipped && (
+                <p className="delete-result__detail">
+                  Эфир переключён на следующий доступный трек.
+                </p>
+              )}
+            </div>
           </div>
+        ) : (
+          <>
+            <p className="confirm-text">
+              Треки исчезнут из медиатеки, «Всей медиатеки» и плейлистов. Действие необратимо. Файлы
+              на диске удаляются только после подтверждения движком.
+            </p>
+            {currentSelected && (
+              <p className="delete-track__note">Среди выбранных есть текущий трек в эфире.</p>
+            )}
+            <div className="delete-mode" role="radiogroup" aria-label="Когда удалить выбранные треки">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={bulkMode === 'after'}
+                className={`delete-mode__option ${bulkMode === 'after' ? 'is-active' : ''}`.trim()}
+                onClick={() => setBulkMode('after')}
+                disabled={bulkBusy}
+              >
+                <strong>После эфира</strong>
+                <span>
+                  После завершения трека эфир не прервётся; текущий трек доиграет, файлы удалятся
+                  после освобождения движком.
+                </span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={bulkMode === 'now'}
+                className={`delete-mode__option ${bulkMode === 'now' ? 'is-active' : ''}`.trim()}
+                onClick={() => setBulkMode('now')}
+                disabled={bulkBusy}
+              >
+                <strong>Сейчас</strong>
+                <span>
+                  Сразу после подтверждения текущий трек будет заменён следующим доступным, затем
+                  файлы удалятся, если движок их не использует.
+                </span>
+              </button>
+            </div>
+            {bulkError && (
+              <div className="delete-error" role="alert">
+                <strong>Не удалось удалить выбранные треки</strong>
+                <p className="delete-error__message">{bulkError}</p>
+                {bulkErrorHint && <p className="delete-error__hint">{bulkErrorHint}</p>}
+              </div>
+            )}
+          </>
         )}
       </Modal>
 
