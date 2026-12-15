@@ -65,6 +65,10 @@ import type {
   OriginRoles,
   OriginBroadcastState,
   OriginCertificateStatus,
+  OriginCheckStatus,
+  OriginConnectionStatus,
+  OriginDnsStatus,
+  OriginHttpsError,
   PassRemainder,
   PassRemainderItem,
   PendingMatch,
@@ -767,6 +771,7 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       };
     });
     const https = isObject(detail.https) ? detail.https : {};
+    const httpsChecked = isObject(detail.https);
     const expiry = asStringOrNull(https.certificate_expires_at);
     const certificateStatus = ORIGIN_CERTIFICATE_STATES.find(
       (value) => value === https.certificate_status,
@@ -774,15 +779,45 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     const status = data.status;
     const originStatus: PublicOrigin['status'] =
       status === 'online' || status === 'dns_error' || status === 'https_error' ||
-      status === 'degraded' || status === 'offline' || status === 'stale'
+      status === 'page_error' || status === 'api_error' || status === 'degraded' ||
+      status === 'offline' || status === 'stale'
         ? status
         : 'unknown';
+    const rawPage = isObject(detail.page) ? detail.page : null;
+    const rawApi = isObject(detail.api) ? detail.api : null;
+    const httpsStatusCode = asNumber(rawApi?.http_status) ?? asNumber(https.http_status);
+    const pageStatusCode = asNumber(rawPage?.http_status) ?? asNumber(https.page_status);
+    const pageState: OriginCheckStatus = rawPage
+      ? ORIGIN_CHECK_STATES.find((value) => value === rawPage.status) ?? 'unknown'
+      : pageStatusCode === null ? 'unknown' : pageStatusCode === 200 ? 'ok' : 'http_error';
+    const apiState: OriginCheckStatus = rawApi
+      ? ORIGIN_CHECK_STATES.find((value) => value === rawApi.status) ?? 'unknown'
+      : httpsStatusCode === null ? 'unknown' : httpsStatusCode === 200 ? 'ok' : 'http_error';
+    const rawDns = isObject(detail.dns) ? detail.dns : null;
+    const localA = records.find((record) => record.name === 'A');
+    const dnsStatus: OriginDnsStatus = rawDns
+      ? ORIGIN_DNS_STATES.find((value) => value === rawDns.status) ?? 'unknown'
+      : localA?.status === 'online' && localA.addresses.length > 0
+        ? 'ok'
+        : localA?.status === 'offline' ? 'mismatch'
+          : 'unknown';
+    const dnsExpectedIpv4 = rawDns ? asStringOrNull(rawDns.expected_ipv4) : null;
+    const connectionStatus: OriginConnectionStatus | null =
+      ORIGIN_CONNECTION_STATES.find((value) => value === https.connection_status) ??
+      (httpsChecked ? (originStatus === 'https_error' ? 'error' : 'ok') : null);
+    const httpsError = ORIGIN_HTTPS_ERRORS.find((value) => value === https.error) ?? null;
     entries.set(origin, {
       id: asString(data.id) || parsed.hostname, label: parsed.hostname,
       origin, primary: primaryFlag, status: originStatus,
       checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
-      httpsChecked: isObject(detail.https), httpsStatusCode: asNumber(https.http_status),
-      pageStatusCode: asNumber(https.page_status),
+      httpsChecked, httpsStatusCode,
+      pageStatusCode,
+      connectionStatus,
+      httpsError,
+      dnsStatus,
+      dnsExpectedIpv4,
+      pageState,
+      apiState,
       certificateExpiresAt: expiry && Number.isFinite(Date.parse(expiry)) ? expiry : null,
       certificateStatus,
       broadcast: normalizeOriginBroadcast(detail.broadcast),
@@ -877,22 +912,47 @@ function normalizeOriginsPayload(
 }
 
 const ORIGIN_BROADCAST_STATES: readonly OriginBroadcastState[] = [
-  'on_air', 'stopped', 'unavailable', 'degraded', 'unknown',
+  'no_stations', 'on_air', 'stopped', 'unavailable', 'degraded', 'unknown',
 ];
 const ORIGIN_CERTIFICATE_STATES: readonly OriginCertificateStatus[] = [
   'valid', 'expiring', 'expired', 'invalid', 'unknown',
 ];
+const ORIGIN_CONNECTION_STATES: readonly OriginConnectionStatus[] = [
+  'ok', 'error', 'timeout', 'unknown',
+];
+const ORIGIN_CHECK_STATES: readonly OriginCheckStatus[] = [
+  'ok', 'http_error', 'invalid', 'unavailable', 'unknown',
+];
+const ORIGIN_DNS_STATES: readonly OriginDnsStatus[] = [
+  'ok', 'mismatch', 'unconfigured', 'unknown',
+];
+const ORIGIN_HTTPS_ERRORS: readonly OriginHttpsError[] = [
+  'certificate_expired', 'certificate_invalid', 'connection_failed', 'connection_timeout',
+];
+
+function normalizeBroadcastCount(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.trunc(value);
+}
 
 function normalizeOriginBroadcast(raw: unknown): OriginBroadcast | null {
   if (!isObject(raw)) return null;
   const state = ORIGIN_BROADCAST_STATES.find((value) => value === raw.state) ?? 'unknown';
   const desired = raw.desired === 'playing' || raw.desired === 'stopped' ? raw.desired : null;
-  return {
+  const result: OriginBroadcast = {
     state,
     desired,
     status: asStringOrNull(raw.status),
     streamOk: typeof raw.stream_ok === 'boolean' ? raw.stream_ok : null,
   };
+  if (['stations_total', 'on_air', 'stopped', 'unavailable', 'unknown'].some((key) => key in raw)) {
+    result.stationsTotal = normalizeBroadcastCount(raw.stations_total);
+    result.onAir = normalizeBroadcastCount(raw.on_air);
+    result.stopped = normalizeBroadcastCount(raw.stopped);
+    result.unavailable = normalizeBroadcastCount(raw.unavailable);
+    result.unknown = normalizeBroadcastCount(raw.unknown);
+  }
+  return result;
 }
 
 /** The backend names the resolver; older stored observations have no server. */

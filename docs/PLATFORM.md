@@ -366,8 +366,10 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
 - Platform owner (`owner` only; 403 for admins):
   defaults; global ANU; `GET /api/platform/domains`,
   `POST /api/platform/domains/check` (platform-safe probe of `/` SPA and
-  `/api/public/stations` plus DNS/topology, `requires_station:false`, works
-  with zero stations and without legacy routes); `GET /api/platform/resources`;
+  `/api/public/stations` plus DNS/topology, shared with the periodic
+  `app.platform.dns_monitor` service, `requires_station:false`, works with zero
+  stations and without legacy routes; reports DNS, HTTPS/certificate, page,
+  API and broadcast states separately); `GET /api/platform/resources`;
   `GET /api/platform/services` (gateway, shared Icecast and per-station
   backend/engine; zero stations normal); backup policy/estimate/list/create/
   cancel/download/delete/restore; admin accounts/invitations/reset endpoints.
@@ -478,7 +480,9 @@ not double-counted; disk errors return 503 `disk_check_failed`, not zeros.
 `GET /api/platform/services` reports gateway/shared Icecast unit state and each
 station's backend/engine unit state via a read-only inspector; zero stations is
 normal. `GET /api/platform/domains` returns sanitized DNS/topology DTO plus
-configured origins; `POST .../domains/check` runs the platform-safe probe.
+configured origins; `POST .../domains/check` runs the platform-safe probe
+shared with `python -m app.platform.dns_monitor` (separate DNS, HTTPS/
+certificate, page, API and broadcast observations).
 
 ### Infrastructure database backup
 

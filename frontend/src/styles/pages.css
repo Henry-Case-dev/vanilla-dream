@@ -1526,6 +1526,18 @@
   color: var(--text-secondary);
 }
 
+.domain-row__statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.domain-row__statuses > span {
+  overflow-wrap: anywhere;
+}
+
 .domain-row__broadcast {
   font-size: 12px;
   color: var(--text-secondary);

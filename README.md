@@ -141,9 +141,10 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   to independent secondaries le_dns and 1984 Hosting; DuckDNS is a separate
   reserve origin. Domain/DNS, HTTPS/certificate, providers, Hidden Primary and
   per-stream availability are shown separately. Both domains point to the same
-  VPS; DNS/origin resilience is not a second physical server. Platform and
-  station DNS monitoring works with zero stations and checks each stream by its
-  canonical route and exact mount.
+  VPS; DNS/origin resilience is not a second physical server. Platform domain
+  monitoring runs automatically and on demand through one collector with zero
+  stations, checking the public page, API and station broadcast state separately
+  from DNS and HTTPS/certificate health.
 
 ## Canonical URL layout
 

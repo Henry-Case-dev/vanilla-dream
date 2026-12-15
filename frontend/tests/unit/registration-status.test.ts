@@ -161,6 +161,12 @@ function origin(patch: Partial<PublicOrigin> = {}): PublicOrigin {
     httpsChecked: true,
     httpsStatusCode: 200,
     pageStatusCode: 200,
+    connectionStatus: 'ok',
+    httpsError: null,
+    dnsStatus: 'ok',
+    dnsExpectedIpv4: '192.0.2.10',
+    pageState: 'ok',
+    apiState: 'ok',
     certificateExpiresAt: '2030-12-14T00:00:00.000Z',
     certificateStatus: 'valid',
     broadcast: null,
@@ -182,6 +188,13 @@ describe('origin status helpers', () => {
     expect(primaryEligible(origin({ certificateStatus: null }), false)).toBe(false);
     expect(primaryEligible(origin({ certificateStatus: 'unknown' }), false)).toBe(false);
     expect(primaryEligible(origin({ checkedAt: '2020-01-01T00:00:00.000Z' }), false)).toBe(false);
+    expect(primaryEligible(origin({ status: 'api_error', apiState: 'http_error' }), false)).toBe(false);
+    expect(primaryEligible(origin({ apiState: 'http_error' }), false)).toBe(false);
+    expect(primaryEligible(origin({ status: 'page_error', pageState: 'http_error' }), false)).toBe(false);
+    expect(primaryEligible(origin({ pageState: 'unavailable' }), false)).toBe(false);
+    expect(primaryEligible(origin({ dnsStatus: 'mismatch' }), false)).toBe(false);
+    expect(primaryEligible(origin({ connectionStatus: 'error' }), false)).toBe(false);
+    expect(primaryEligible(origin({ httpsError: 'certificate_invalid' }), false)).toBe(false);
   });
 
   it('names every provider failure reason instead of a generic line', () => {
@@ -194,5 +207,12 @@ describe('origin status helpers', () => {
 
   it('shows an unknown result as not checked, not as a finished result', () => {
     expect(domainStatus(origin({ status: 'unknown' }), false)).toBe('Не проверено');
+  });
+
+  it('names page and API failures separately from HTTPS/certificate failures', () => {
+    expect(domainStatus(origin({ status: 'page_error' }), false)).toBe('Ошибка страницы');
+    expect(domainStatus(origin({ status: 'api_error' }), false)).toBe('Ошибка API');
+    expect(domainStatus(origin({ status: 'https_error' }), false)).toBe('Ошибка HTTPS');
+    expect(domainStatus(origin({ status: 'api_error' }), true)).toBe('Нет свежих данных');
   });
 });

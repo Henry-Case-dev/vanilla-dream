@@ -87,6 +87,7 @@ export interface NowSource {
 }
 
 export type OriginBroadcastState =
+  | 'no_stations'
   | 'on_air'
   | 'stopped'
   | 'unavailable'
@@ -99,6 +100,11 @@ export interface OriginBroadcast {
   desired: 'playing' | 'stopped' | null;
   status: string | null;
   streamOk: boolean | null;
+  stationsTotal?: number | null;
+  onAir?: number | null;
+  stopped?: number | null;
+  unavailable?: number | null;
+  unknown?: number | null;
 }
 
 export interface OriginDnsRecord {
@@ -119,6 +125,15 @@ export type OriginCertificateStatus =
   | 'invalid'
   | 'unknown';
 
+export type OriginConnectionStatus = 'ok' | 'error' | 'timeout' | 'unknown';
+export type OriginCheckStatus = 'ok' | 'http_error' | 'invalid' | 'unavailable' | 'unknown';
+export type OriginDnsStatus = 'ok' | 'mismatch' | 'unconfigured' | 'unknown';
+export type OriginHttpsError =
+  | 'certificate_expired'
+  | 'certificate_invalid'
+  | 'connection_failed'
+  | 'connection_timeout';
+
 /** Роли публичных адресов из единого серверного resolver. */
 export interface OriginRoles {
   primary: string | null;
@@ -131,15 +146,31 @@ export interface PublicOrigin {
   label: string;
   origin: string;
   primary: boolean;
-  status: 'online' | 'dns_error' | 'https_error' | 'degraded' | 'offline' | 'stale' | 'unknown';
+  status:
+    | 'online'
+    | 'dns_error'
+    | 'https_error'
+    | 'page_error'
+    | 'api_error'
+    | 'degraded'
+    | 'offline'
+    | 'stale'
+    | 'unknown';
   checkedAt: string | null;
   records: OriginDnsRecord[];
   observers: OriginObserver[];
   httpsChecked: boolean;
-  /** Response from /api/public/now-playing. */
+  /** Response from /api/public/stations (legacy field name kept for DTO compat). */
   httpsStatusCode: number | null;
   /** Response from the public page, which is checked separately. */
   pageStatusCode: number | null;
+  /** TLS/HTTPS connection state, separate from the certificate. */
+  connectionStatus: OriginConnectionStatus | null;
+  httpsError: OriginHttpsError | null;
+  dnsStatus: OriginDnsStatus;
+  dnsExpectedIpv4: string | null;
+  pageState: OriginCheckStatus;
+  apiState: OriginCheckStatus;
   certificateExpiresAt: string | null;
   certificateStatus: OriginCertificateStatus | null;
   broadcast: OriginBroadcast | null;

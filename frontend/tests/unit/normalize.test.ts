@@ -514,6 +514,73 @@ describe('configured public origins', () => {
     expect(origins[1]?.broadcast).toBeNull();
   });
 
+  it('normalizes separate DNS, HTTPS, page, API and broadcast states', () => {
+    const origins = normalizeOrigins([{
+      ...primary,
+      status: 'api_error',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: 500,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-01-05T00:00:00.000Z',
+          error: null,
+        },
+        page: { status: 'ok', http_status: 200 },
+        api: { status: 'http_error', http_status: 500 },
+        broadcast: {
+          state: 'degraded', desired: null, status: null, stream_ok: null,
+          stations_total: 2, on_air: 1, stopped: 0, unavailable: 1, unknown: 0,
+        },
+      },
+    }, reserve]);
+    expect(origins[0]?.status).toBe('api_error');
+    expect(origins[0]?.dnsStatus).toBe('ok');
+    expect(origins[0]?.dnsExpectedIpv4).toBe('192.0.2.8');
+    expect(origins[0]?.connectionStatus).toBe('ok');
+    expect(origins[0]?.httpsError).toBeNull();
+    expect(origins[0]?.pageState).toBe('ok');
+    expect(origins[0]?.apiState).toBe('http_error');
+    expect(origins[0]?.httpsStatusCode).toBe(500);
+    expect(origins[0]?.pageStatusCode).toBe(200);
+    expect(origins[0]?.broadcast).toEqual({
+      state: 'degraded', desired: null, status: null, streamOk: null,
+      stationsTotal: 2, onAir: 1, stopped: 0, unavailable: 1, unknown: 0,
+    });
+
+    const certFailure = normalizeOrigins([{
+      ...primary,
+      status: 'https_error',
+      detail: {
+        ...primary.detail,
+        dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.8' },
+        https: {
+          http_status: null,
+          page_status: null,
+          connection_status: 'error',
+          certificate_status: 'invalid',
+          certificate_expires_at: null,
+          error: 'certificate_invalid',
+        },
+        page: { status: 'unavailable', http_status: null },
+        api: { status: 'unavailable', http_status: null },
+        broadcast: {
+          state: 'unknown', desired: null, status: null, stream_ok: null,
+          stations_total: 0, on_air: 0, stopped: 0, unavailable: 0, unknown: 0,
+        },
+      },
+    }, reserve]);
+    expect(certFailure[0]?.status).toBe('https_error');
+    expect(certFailure[0]?.httpsError).toBe('certificate_invalid');
+    expect(certFailure[0]?.certificateStatus).toBe('invalid');
+    expect(certFailure[0]?.connectionStatus).toBe('error');
+    expect(certFailure[0]?.pageState).toBe('unavailable');
+    expect(certFailure[0]?.apiState).toBe('unavailable');
+  });
+
   it('accepts the optional DNSHE registration state and error code safely', () => {
     const status = normalizeAdminOriginsStatus({
       config_only: true,
