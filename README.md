@@ -65,11 +65,13 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   atomically inside the allowlist via `/api/platform/domains/primary`.
   Public origin roles come only from server payloads, never list order, Host or
   the current connection. Metadata origin, confirmed audio origin and the
-  preferred last working origin are tracked separately: Links and About show
-  the actual metadata/audio addresses and roles, the top reserve banner is not
-  rendered, and while metadata runs from reserve the player lightly rechecks
-  primary (5–30 s backoff and `online`) and returns metadata/queue/history to
-  primary without interrupting active audio. Metadata, history, queue, covers
+  preferred last working origin are tracked separately: neither the top
+  reserve banner nor the «Подключено через резервный адрес» line in Links is
+  rendered; About shows the actual metadata/audio addresses and roles, Links
+  keeps origin/role groups with current-connection markers, and while metadata
+  runs from reserve the player lightly rechecks primary (5–30 s backoff and
+  `online`) and returns metadata/queue/history to primary without interrupting
+  active audio. Metadata, history, queue, covers
   and playlist links still fall back between origins while keeping the selected
   station and without reloading the page; the fallback never switches to
   another station's music.

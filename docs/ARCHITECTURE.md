@@ -456,7 +456,9 @@ inside the allowlist, `GET /origins.json` bootstrap, owner-only validated
 change). Both map to the same VPS and serve identical station-scoped paths.
 The public player takes roles only from server payloads, tracks metadata and
 confirmed audio origins separately from the preferred last working origin,
-shows the factual metadata/audio origins in Links and About, rechecks primary
+shows the factual metadata/audio origins in About and keeps origin/role groups
+with current-connection markers in Links (the top reserve banner and the Links
+«Подключено через резервный адрес» phrase are not rendered), rechecks primary
 without restarting active reserve audio, and preserves multi-origin fallback
 across both domains.
 

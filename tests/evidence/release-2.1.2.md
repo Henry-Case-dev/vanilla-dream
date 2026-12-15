@@ -1,11 +1,14 @@
 # Release 2.1.2 — управление эфиром, достоверное удаление и согласованные контракты
 
-- **Кандидат (code candidate):** `f6a475a` (ветка
+- **Кандидат (code candidate):** `86ff42a` (ветка
   `feat/usability14-integration`; база 2.1.1 `034f01d`/production `95c53a6`).
-  `f6a475a` = `0c743c7` (версия/docs/evidence) + merged fixes:
+  `86ff42a` = `f28781c` + merged fixes: `400b191` FIX-CRUD (F2 playlist CRUD),
+  `68976d0` FIX-RECOVERY2 (F6 heartbeat/timeout), `47c9999` PUBLIC-FALLBACK-2
+  (удаление фразы из Links) и merge-коммиты `413527b`/`86ff42a`. История
+  предыдущих кандидатов: `f28781c` = `0c743c7` (версия/docs/evidence) +
   `4806c18` FIX-A (F1/F6), `d6505a7` FIX-C-BACKEND (F2/F3/F5), `e2f434e`
   FIX-C-UI (F2/F3/F5), `18a51f7` (+ `f64fce1`) FIX-B (F4), `a013d48`
-  PUBLIC-FALLBACK, интеграционные merge-коммиты и тест-фикс `f6a475a`.
+  PUBLIC-FALLBACK и merge-коммиты; `f6a475a` — тест-фикс поверх `0c743c7`.
   Финальный docs/evidence commit будет поверх; независимое повторное ревью,
   независимая rendered-проверка и hosted CI на нём ещё предстоят.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-USABILITY-14.md`](../../plans/VD-RADIO-USABILITY-14.md)
@@ -138,6 +141,37 @@
   origins.ts}`, `frontend/src/public/{PublicPlayerPage,DetailsSheet,
   player-utils}.tsx`, тесты `origins.spec.ts` и unit origins/player.
 
+## Повторное ревью f28781c и исправления
+
+- **F2-регрессия playlist CRUD (`400b191`).** UI передаёт обязательный
+  `state_revision` во все операции плейлистов: Update/Rename, Delete, AddTracks,
+  RemoveTrack, Reorder и ToRotation (`PlaylistDetailPage.tsx`,
+  `AddTracksDialog.tsx`, `LibraryPage.tsx`, `TrackMenu.tsx`, `lib/api.ts`);
+  mock строго проверяет missing/null/type/409 до side effects. Stale/reconcile
+  сохраняет введённые данные и выбор, rollback ревизии принимается в
+  `station-lifecycle`, `playlist-settings` и `live` (нет вечного 409);
+  `normalizeRemoveTrackResult` сохраняет ревизию и sync-исход. Покрыто
+  UI-тестами playlist CRUD/stale/rollback и unit normalize.
+- **F6 residual — heartbeat и bounded timeout (`68976d0`).** Root executor
+  пишет атомарный status с `updated_at`/`heartbeat_at` на каждом шаге и во
+  время ожиданий; gateway переводит queued/running status с устаревшим
+  heartbeat/mtime (>300 с, env `VD_PLATFORM_OPERATION_STALE_TIMEOUT`) в `failed`
+  с `error_id`/`platform_recovery_status_timeout`, не переставляя его вслепую и
+  не трогая свежие/терминальные операции. Systemd unit ограничен
+  `TimeoutStartSec=240`/`TimeoutStopSec=30`, чтобы зависший oneshot был
+  завершён до gateway-таймаута; новые backend-регрессии покрывают stale/fresh/
+  terminal status, heartbeat на шагах/ожиданиях, killed executor и границы
+  unit-таймаута. Контракт: `docs/PLATFORM.md`, `docs/RUNBOOK.md`.
+- **PUBLIC-FALLBACK-2 (`47c9999`).** Фраза «Подключено через резервный адрес»
+  удалена из шапки и вкладки «Ссылки» (в Links остаются группы origin/роли и
+  маркеры текущего соединения); фактические metadata/audio origin и роли
+  сохраняются в «О станции»; fallback обоих доменов и возврат primary без
+  разрыва активного аудио сохранены. Обновлены `origins.spec.ts` и
+  `public-fallback-shots/recovered-links-desktop.png`.
+- Первичное/повторное ревью и rendered verification на предыдущих SHA —
+  история; независимое re-review `86ff42a`, rendered-проверка финального SHA,
+  hosted CI на новом push и production live ещё предстоят.
+
 ## Первопричины и диагностика
 
 - **B-DIAG:** [`usability-14/b-production-diagnosis.md`](usability-14/b-production-diagnosis.md)
@@ -159,34 +193,39 @@
 
 ## Результаты проверок (локально)
 
-Финальный интеграционный прогон на code candidate `f6a475a` (после исправлений
-F1–F6 и public fallback; логи созданы после этого коммита):
+Финальный интеграционный прогон на code candidate `86ff42a` (после повторных
+исправлений F2 playlist CRUD, F6 heartbeat/timeout и PUBLIC-FALLBACK-2; логи
+созданы после этого коммита):
 
 | Проверка | Результат | Лог |
 | --- | --- | --- |
-| Backend full | **1088 passed, 20 skipped** | [`final-backend-tests.log`](usability-14/final-backend-tests.log) |
-| Frontend typecheck / unit | clean; **250 passed / 22 files** | [`final-frontend-tests.log`](usability-14/final-frontend-tests.log) |
+| Backend full | **1094 passed, 20 skipped** | [`final2-backend-tests.log`](usability-14/final2-backend-tests.log) |
+| Frontend typecheck / unit | clean; **251 passed / 22 files** | [`final2-frontend-tests.log`](usability-14/final2-frontend-tests.log) |
 | Frontend build | clean (только существующее Vite chunk-size предупреждение) | тот же лог |
-| Full Playwright | **222 passed** | тот же лог |
+| Full Playwright | **226 passed** | тот же лог |
 
-Более ранние прогоны сохранены как история: на `d8efea9` backend **1070/20**,
-frontend **236/22** и Playwright **211** (`integration-backend-tests.log`,
-`integration-frontend-tests.log`); ветка public fallback до остальных
-review-фиксов — Playwright **213 passed** (`public-fallback-playwright.log`).
+История ранних прогонов (не итог): на `f6a475a` backend **1088/20**, frontend
+**250/22** и Playwright **222** (`final-backend-tests.log`,
+`final-frontend-tests.log`); на `d8efea9` backend **1070/20**, frontend
+**236/22** и Playwright **211** (`integration-backend-tests.log`,
+`integration-frontend-tests.log`); обновлённый полный прогон public fallback
+(full-run2) — Playwright **213 passed** (`public-fallback-playwright.log`).
 Отдельные проверки веток (до интеграции): A — backend **1038/20**, UI unit
 **216**, full Playwright **184**; B — backend **1042/20**, UI unit **222**,
 full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
 **189**; C-CI — backend **1026/20**. Финальный интеграционный прогон является
-итоговым для локального дерева `f6a475a`.
+итоговым для локального дерева `86ff42a`.
 
 ## Evidence artifacts
 
 Каталог [`tests/evidence/usability-14/`](usability-14/):
 
-- Финальные логи: `final-backend-tests.log` (1088/20),
-  `final-frontend-tests.log` (typecheck/unit 250/22, build, Playwright 222);
-  исторические `integration-backend-tests.log`, `integration-frontend-tests.log`,
-  `public-fallback-playwright.log`.
+- Финальные логи: `final2-backend-tests.log` (1094/20),
+  `final2-frontend-tests.log` (typecheck/unit 251/22, build, Playwright 226);
+  исторические `final-backend-tests.log` (1088/20),
+  `final-frontend-tests.log` (250/22, Playwright 222),
+  `integration-backend-tests.log`, `integration-frontend-tests.log` и
+  обновлённый `public-fallback-playwright.log` (full-run2, 213 passed).
 - Отчёты и воспроизведение: `b-production-diagnosis.md`, `c-action-audit.md`,
   `c-r13-02-repro.py`, `a-ui-full-playwright.log`.
 - A UI screenshots (`a-ui-shots/`): `overview-owner-on-air-{1920,1366,390,320}.png`,
@@ -199,9 +238,10 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
   `healthy-primary-{1366,390}.png` (здоровый primary без верхней надписи о
   резерве), `healthy-primary-about-{1366,390}.png` (About показывает
   фактические metadata primary/audio отсутствует, без ложного reserve),
-  `recovered-about-desktop.png` и `recovered-links-desktop.png` (метаданные
-  вернулись на primary, About/Links показывают фактические metadata primary и
-  audio reserve).
+  `recovered-about-desktop.png` и обновлённый `recovered-links-desktop.png`
+  (метаданные вернулись на primary; About показывает фактические metadata
+  primary и audio reserve, Links — группы origin/роли и маркеры текущего
+  соединения без фразы «Подключено через резервный адрес»).
 
 Покрытые ключевые сценарии (Playwright против mock-сервера/реального UI
 рендера; не live-аудио):
@@ -231,28 +271,39 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
   conflicts, `application=error` показывается как ошибка; узкие экраны без
   overflow и console errors.
 - **Public fallback:** здоровый primary без верхней reserve-надписи и без
-  ложного reserve в About; потеря primary → metadata по reserve и About/Links
-  с фактическими ролями; восстановление primary возвращает metadata/queue/
-  history на primary без перезапуска активного reserve-аудио; fallback обоих
-  доменов и переключение станций сохранены.
+  фразы «Подключено через резервный адрес» в Links/шапке, без ложного reserve
+  в About; потеря primary → metadata по reserve и About/Links с фактическими
+  ролями; восстановление primary возвращает metadata/queue/history на primary
+  без перезапуска активного reserve-аудио; fallback обоих доменов и
+  переключение станций сохранены.
+- **Follow-up ревью:** F2 playlist CRUD UI отправляет `state_revision` во все
+  Update/Delete/AddTracks/RemoveTrack/Reorder/ToRotation, mock строго проверяет
+  missing/type/409 до side effects, stale/reconcile сохраняет ввод, rollback
+  ревизии принимается без вечного 409; F6 heartbeat/fresh/terminal/stale>300 с/
+  `platform_recovery_status_timeout` и systemd `TimeoutStartSec=240`/
+  `TimeoutStopSec=30` покрыты backend-тестами; public fallback Links/шапка без
+  фразы о резерве, About сохраняет фактические origin/роли.
 
 ## Ограничения и что ещё предстоит
 
-- **Не выполнено (не PASS):** независимое повторное ревью `f6a475a`;
-  независимая rendered-проверка нового кандидата (Playwright + Browser Use:
-  desktop 1920/1366, mobile 390/320 и zoom; browser на обоих публичных
-  доменах для public fallback — здоровый primary, потеря primary/переход на
-  reserve, возврат primary без разрыва активного аудио, About/Links с
-  фактическими origin, отсутствие верхней technical-надписи; отсутствие
-  owner-блока в DOM обычного admin); hosted CI на финальном push; production
-  deploy и live-приёмка. Production сейчас остаётся на 2.1.1.
+- **Не выполнено (не PASS):** независимое повторное ревью финального
+  `86ff42a`; независимая rendered-проверка финального SHA (Playwright +
+  Browser Use: desktop 1920/1366, mobile 390/320 и zoom; browser на обоих
+  публичных доменах для public fallback — здоровый primary, потеря
+  primary/переход на reserve, возврат primary без разрыва активного аудио,
+  About с фактическими origin, отсутствие фразы «Подключено через резервный
+  адрес» в шапке/Links и верхней technical-надписи; отсутствие owner-блока в
+  DOM обычного admin); hosted CI на новом push; production deploy и
+  live-приёмка. Production сейчас остаётся на 2.1.1. Ревью и rendered
+  verification на предыдущих SHA (`0c743c7`, `f6a475a`, `f28781c`) — история.
 - **Systemd:** контейнер без systemd (PID1 `docker-init`), поэтому полный live
   global restart через root oneshot в нём не исполнялся; требуется
   production-подобная/изолированная systemd-проверка либо явное отражение как
   ограничения. В production/isolated необходимо проверить реальные systemd/
-  Liquidsoap/Icecast, owner services, wiring global recovery, dispatch/
-  reconciliation, ограничения и возвращение durable результата. В production
-  также проверить public fallback на обоих доменах (primary/reserve) с
-  реальным аудио и возвратом primary.
+  Liquidsoap/Icecast, owner services/maintenance, wiring global recovery,
+  heartbeat/атомарный status, `TimeoutStartSec=240`/`TimeoutStopSec=30`,
+  dispatch/reconciliation, ограничения и возвращение durable результата. В
+  production также проверить public fallback на обоих доменах
+  (primary/reserve) с реальным аудио и возвратом primary.
 - **Production live:** секция production-приёмки намеренно не заполнена до
   deploy/verify; никакие секреты в evidence не включались.

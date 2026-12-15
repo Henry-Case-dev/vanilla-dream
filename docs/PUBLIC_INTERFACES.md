@@ -414,9 +414,11 @@ receive 421 `untrusted_host`.
   `serverTime`. Domain roles come only from server `origins.json`/station
   `publicOrigins`/`originRoles` payloads, never list order, request Host or the
   current connection. Metadata origin, confirmed audio origin and preferred
-  last working origin are separate state: the top reserve banner is not
-  rendered, and Links/About show the factual metadata and audio origins with
-  their server roles. While metadata is served from reserve, the player lightly
+  last working origin are separate state: neither the top reserve banner nor
+  the «Подключено через резервный адрес» phrase in Links is rendered; Links
+  keeps primary/reserve groups with current-connection markers, and About
+  shows the factual metadata and audio origins with their server roles. While
+  metadata is served from reserve, the player lightly
   rechecks primary (5/10/20/30 s backoff and `online`) and returns metadata,
   queue and history to primary without interrupting an active audio stream. If
   all origins are unavailable the player shows an honest error with

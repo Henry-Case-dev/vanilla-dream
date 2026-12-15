@@ -114,15 +114,15 @@ FOCUS_TRANSCRIPT [{"field":"playlist-name","key":"initial","activeTag":"INPUT","
 [102/213] tests/origins.spec.ts:455:1 › API and certificate failures stay distinct and broadcast is independent
 [103/213] tests/origins.spec.ts:570:1 › expanded link groups remain open when live metadata advances in public player and admin overview
 [104/213] tests/origins.spec.ts:596:1 › open primary follows a primary change; reloaded previous primary is selected as reserve
-[105/213] tests/origins.spec.ts:660:3 › real media playback on reserve from https://radio.example
-[106/213] tests/origins.spec.ts:660:3 › real media playback on reserve from https://reserve.example
-[107/213] tests/origins.spec.ts:766:1 › bootstrap origins: /origins.json cache carries the pool to a direct link when primary API fails
-[108/213] tests/origins.spec.ts:873:1 › primary loss: station A via reserve and swipe A→B load B metadata/history/cover/audio via reserve
-[109/213] tests/origins.spec.ts:997:1 › stale response from previous station is ignored after switching to the last selected station
-[110/213] tests/origins.spec.ts:1050:1 › healthy primary shows actual primary metadata without reserve banner or false About reserve
-[111/213] tests/origins.spec.ts:1106:1 › primary recovery returns metadata to primary without restarting reserve audio
-[112/213] tests/origins.spec.ts:1248:1 › M3U and PLS follow the requested allowed origin
-[113/213] tests/origins.spec.ts:1268:1 › clipboard feedback is shown only after a successful copy
+[105/213] tests/origins.spec.ts:663:3 › real media playback on reserve from https://radio.example
+[106/213] tests/origins.spec.ts:663:3 › real media playback on reserve from https://reserve.example
+[107/213] tests/origins.spec.ts:767:1 › bootstrap origins: /origins.json cache carries the pool to a direct link when primary API fails
+[108/213] tests/origins.spec.ts:874:1 › primary loss: station A via reserve and swipe A→B load B metadata/history/cover/audio via reserve
+[109/213] tests/origins.spec.ts:998:1 › stale response from previous station is ignored after switching to the last selected station
+[110/213] tests/origins.spec.ts:1051:1 › healthy primary shows actual primary metadata without reserve banner or false About reserve
+[111/213] tests/origins.spec.ts:1112:1 › primary recovery returns metadata to primary without restarting reserve audio
+[112/213] tests/origins.spec.ts:1262:1 › M3U and PLS follow the requested allowed origin
+[113/213] tests/origins.spec.ts:1282:1 › clipboard feedback is shown only after a successful copy
 [114/213] tests/pass-remainder.spec.ts:37:1 › collapsed remainder line expands into a paginated read-only list without shuffle
 [115/213] tests/pass-remainder.spec.ts:77:1 › pagination walks increasing offsets and loads all 240 rows without truncation
 [116/213] tests/pass-remainder.spec.ts:114:1 › a failed page keeps loaded rows and offers retry without silent truncation
@@ -223,4 +223,4 @@ FOCUS_TRANSCRIPT [{"field":"playlist-name","key":"initial","activeTag":"INPUT","
 [211/213] tests/usability14-c-ui.spec.ts:456:1 › C-5 restore reports runtime failure and settings push failure without success
 [212/213] tests/usability14-c-ui.spec.ts:484:1 › C-4 source mode, temporary override and schedule show engine pending and stale conflicts
 [213/213] tests/usability14-c-ui.spec.ts:533:1 › C UI notices fit desktop and narrow viewports without horizontal overflow or console errors
-  213 passed (9.6m)
+  213 passed (9.5m)
