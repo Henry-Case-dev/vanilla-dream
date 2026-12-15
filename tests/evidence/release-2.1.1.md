@@ -1,11 +1,12 @@
 # Release 2.1.1 — lifecycle движка, дисковый резерв, мониторинг и навигация админки
 
-- Код-кандидат: `61d153b8fe5a95d07399711f28bb301a646c2065` (`main`; базовый
-  2.1.1 `c955e65`, доработки по замечаниям независимого ревью `72b10c1`,
-  `d4fa702` и визуальное исправление мобильного 507 `61d153b`; включает
-  `c58dacf` с runtime lifecycle, storage, monitoring и admin navigation).
-  Production-деплой/тег выполняются после независимого одобрения; live-раздел
-  ниже заполняется по факту.
+- Код-кандидат и deployed-релиз: `95c53a6559f54b5ebeacdfff77611a54d9a8a25e`
+  (`main`; базовый 2.1.1 `c955e65`, доработки по замечаниям независимого ревью
+  `72b10c1`, `d4fa702`, визуальное исправление мобильного 507 `61d153b`,
+  финальный backend-фикс chunked 507 `95c53a6`; включает `c58dacf` с runtime
+  lifecycle, storage, monitoring и admin navigation).
+  `/opt/vanilla-dream-radio/current` → `releases/95c53a6559f54b5ebeacdfff77611a54d9a8a25e`,
+  `VERSION=2.1.1`; тег `v2.1.1` установлен на deployed commit `95c53a6`.
 - Документация релиза: [README](../../README.md),
   [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),
   [PLATFORM](../../docs/PLATFORM.md), [RUNBOOK](../../docs/RUNBOOK.md),
@@ -105,8 +106,10 @@
 
 ## Verification (local, reported results)
 
-- Backend full suite after final backend review fixes: **1022 passed, 20 skipped**
-  (`cd backend && ../.venv/bin/python -m pytest -q`, ~5m). Earlier full runs:
+- Backend full suite after final backend review fixes: **1022 passed, 20 skipped**;
+  after final chunked-507 fix `95c53a6`: **1024 passed, 20 skipped**
+  (`cd backend && ../.venv/bin/python -m pytest -q`, ~5m). Targeted
+  `tests/test_runtime13_storage.py` after fix: **25 passed**. Earlier full runs:
   runtime 977/20, storage 979/20, monitoring 981/20, integrated pre-fix 993/20,
   review-fix candidate 1021/20.
 - Backend targeted after final delta fixes: **121 passed** (lifecycle, domains
@@ -125,15 +128,23 @@
   507 error metadata clipped at 390/320 (`ca4768e` evidence); fix `61d153b`
   wraps error metadata, scrolls the error row into view, adds regression test
   and was independently re-verified (storage13 **16 passed** on 390×844 and
-  320×568, screenshots/reports updated).
+  320×568, screenshots/reports updated). Production acceptance on `dab8da1`
+  then found `PROD-211-507-MIDDLEWARE-400` (chunked upload via gateway got
+  HTTP 400 instead of 507 when reserve exhausted); fix `95c53a6` preserves the
+  structured 507 past Starlette/FastAPI body parsers, releases the claim and
+  was independently delta-approved and re-verified in production.
 
 ## Independent rendered UI verification (non-authoring executor)
 
-- Candidate: `3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d` (code `d4fa702`), local
-  Chromium + mock stand, PASS. Artifacts:
+- Base rendered candidate `3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d` (code
+  `d4fa702`), local Chromium + mock stand, PASS; after mobile 507 clipping
+  finding, fix `61d153b` re-verified independently on `dab8da1`/`ca4768e`.
+  `95c53a6` changes backend only and leaves frontend tree/assets identical
+  (production serves the same `assets/index-B-mBuU_m.js` +
+  `assets/index-94kCzdiw.css`). Artifacts:
   [`verification-summary.md`](release-2.1.1/verification-summary.md),
   [`browser-use-independent.md`](release-2.1.1/browser-use-independent.md),
-  [`rendered-evidence.json`](release-2.1.1/rendered-evidence.json), 69 PNG
+  [`rendered-evidence.json`](release-2.1.1/rendered-evidence.json), 73 PNG
   screenshots (`bu-*` Browser Use, `pw-*` Playwright). Playwright traces and
   videos retained locally in `/tmp/opencode/vd-runtime13/` (paths in summary).
 - Verified: UploadDialog segmented disk indicator over progress bar with
@@ -162,27 +173,88 @@
 These are local/mock-stand checks; they do not replace deployment/live
 acceptance below.
 
-## Deployment and live acceptance (to be filled after deployment)
+## Deployment and live acceptance
 
-> Not performed during release documentation preparation. No production/VPS/
-> Adminbot changes were made; do not claim these checks until executed on the
-> deployed release.
+Independent non-authoring production acceptance was executed on the deployed
+VPS with real browsers, real systemd/Liquidsoap/Icecast, real station/users and
+a temporary invited admin; full report and structured results:
+[`release-2.1.1/production-live.md`](release-2.1.1/production-live.md),
+[`prod-live-results.json`](release-2.1.1/prod-live-results.json),
+[`prod-dns-monitor.json`](release-2.1.1/prod-dns-monitor.json), and 56
+`prod-*.png` screenshots in `tests/evidence/release-2.1.1/`.
 
-- [ ] Release commit/tag and `/opt/vanilla-dream-radio/current` identity:
-- [ ] `VERSION=2.1.1` served by gateway/station health and frontend build:
-- [ ] Gateway, provision worker, shared Icecast, Adminbot health after deploy:
-- [ ] Real station lifecycle: start/stop/restart/settings/bitrate/scheduler,
-      desired_state sync, readiness/ACK/mount/audio, playlists from browser:
-- [ ] Existing `Тестовое радио` retains track/account/settings and goes on air
-      without recreation; second station broadcasts simultaneously on both
-      origins:
-- [ ] Storage: shared ledger across stations, owner reserve change applies
-      immediately, reserve reached (507 with reason/available), cancel/error/
-      restart release, upload dialog desktop/mobile:
-- [ ] Monitoring: two periodic monitor runs (`vanilla-dream-radio-dns-monitor`)
-      and manual check; separated DNS/TLS/page/API/broadcast statuses with zero/
-      stopped/faulty station:
-- [ ] Admin UI (owner and invited admin): navigation, settings tabs/ACL/
-      unsaved guard/direct links/history, station switcher/search/mobile,
-      `Все станции`/`Создать радио` permissions:
-- [ ] Rollback/recovery check (if applicable) and evidence paths:
+- [x] Release commit/tag and `/opt/vanilla-dream-radio/current` identity:
+      `95c53a6559f54b5ebeacdfff77611a54d9a8a25e` on `main`, tag `v2.1.1`;
+      first live acceptance ran on `dab8da1`, then `95c53a6` (chunked 507 fix)
+      was deployed and re-verified. `/opt/vanilla-dream-radio/current` →
+      `releases/95c53a6...`.
+- [x] `VERSION=2.1.1` served by gateway/station health and frontend build
+      (`assets/index-B-mBuU_m.js`, `assets/index-94kCzdiw.css`).
+- [x] Gateway, provision worker, shared Icecast, DNS monitor timer, station
+      services and Adminbot health 200 after deploy; legacy `/radio.mp3`,
+      `/api/public/now-playing` and internal health paths return 404 on both
+      domains; primary origin `https://vanilla-dream.cc.cd`.
+- [x] Real station lifecycle (temporary station): system/user playlists,
+      start/stop/restart/skip, switch now/after-current, repeat single,
+      shuffle, manual queue, bitrate 128→192 + restart clears flag, schedule
+      activation, Liquidsoap `kill -9` recovery (23.6 s), station backend /
+      gateway / provision worker restarts all recover (`playing/running/on_air`,
+      real audio primary+reserve, no stuck «Запуск» or false on-air).
+- [x] Existing `Тестовое радио` (`st_791dca511669`): retained track `Cvlt`
+      (8954735 B), playlist `library`, account `test` and settings; went on air
+      via real UI click without recreation, real audio on both origins; stop/
+      start/restart verified. Vanilla Dream 140 tracks / 2 playlists replayed
+      unchanged; two/three stations broadcast simultaneously on both domains;
+      stopping one did not affect others.
+- [x] Security: per-station token with foreign/mismatched `station_id`,
+      global/legacy tokens and no-token rejected 403; station Unix user cannot
+      access provision socket or `systemctl start` (interactive auth required);
+      invited admins without access get 403, admin without `can_create` cannot
+      create stations/UI hides creation; owner-only platform/admin APIs blocked.
+- [x] Storage: owner reserve 3→3.5→3 GiB visible immediately to all stations
+      and UploadDialog; shared ledger parallel uploads peak visible; cover PUT,
+      duplicate/save-copy, replace, cancel/error/station-restart release claims;
+      reserve exhausted (`available_bytes=0`) still allows delete/play/stop;
+      server-recorded, middleware chunked and multi-file 507 return structured
+      reason + `Доступно для загрузки` with ledger clean on desktop 1366 and
+      mobile 390/320 (full text visible, no clipping/overflow); restore to
+      3 GiB makes uploads succeed again. Fix `95c53a6` tested for single 507,
+      existing batch, `[201, 507]` multi-file, known `Content-Length` and
+      multipart `PUT` cover; gateway/station logs contain only expected 507
+      responses, no traceback/500.
+- [x] Monitoring: service `ExecStart` uses
+      `python -B -m app.platform.dns_monitor`; at least two real periodic
+      Timer runs (10+ observed 09:50–10:35 UTC and 11:05 UTC snapshot update)
+      plus manual UI “Проверить”; snapshot/DomainsCard separate DNS, TLS
+      certificate, page, API and broadcast states; API/page errors not shown as
+      certificate errors; stopped/temp/extra stations and zero/on_air states do
+      not mark domain broken; registration stays `not_due`; DNS/cert configs
+      untouched.
+- [x] Admin UI real browser owner + invited admins: sidebar exactly
+      Overview/Library/Playlists/Schedule/Settings + playlist list + account
+      (no «Управление»/«Все станции»); unified Settings tabs Station/Admins/
+      Platform with owner=3, ordinary admin=only Station (no owner content or
+      API), owner with no stations still works; unsaved guard, direct links,
+      refresh, legacy redirects, back/forward preserve selected station and
+      PlayerBar/audio; station selector logos/statuses/search/scroll/long
+      names/empty/mobile/all/create permissions; 1920/1366/390/320 without
+      overflow or page errors.
+- [x] Cleanup and final baseline: temporary station, accounts, invitations,
+      sessions, tracks, playlists, claims removed; no orphan dirs/users/units/
+      mounts; reserve restored 3 221 225 472 B; stations 2 (`vanilla-dream`,
+      `testovoe-radio` on air), accounts 2 (owner, test), station_admins 2,
+      baseline sessions/invitations only; Vanilla 140 tracks/2 playlists/history
+      intact, test station track/playlist/settings intact; Adminbot health 200;
+      DNS registration `not_due`; both streams decode primary+reserve.
+- [x] Rollback/recovery: `deploy/update.sh` backed up 3 databases, staged
+      previous frontend/release before switch (no destructive schema migration;
+      data preserved); restarts of Liquidsoap, station backend, gateway and
+      provision worker recovered without losing/duplicating obligations or
+      audio; no rollback was needed. First live defect
+      (`PROD-211-507-MIDDLEWARE-400`) was fixed in `95c53a6` rather than hidden
+      and the affected production path re-verified PASS.
+
+> Local/mock rendered evidence and production live evidence are kept distinct.
+> Production acceptance did not modify Adminbot, DNS/BIND/DNSHE, certificates
+> or existing Vanilla Dream/Тестовое радио data; no full media backups were
+> created and only small test files were uploaded.

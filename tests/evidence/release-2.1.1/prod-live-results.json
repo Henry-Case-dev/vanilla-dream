@@ -1,0 +1,1982 @@
+{
+  "release": "2.1.1",
+  "candidate": "95c53a6559f54b5ebeacdfff77611a54d9a8a25e",
+  "code": "61d153b8fe5a95d07399711f28bb301a646c2065 + fix 95c53a6559f54b5ebeacdfff77611a54d9a8a25e (upload_space.py chunked 507)",
+  "base": "dab8da17f7f1416a3a92321297aede4c008146e9 (prior production acceptance; code 61d153b)",
+  "version": "2.1.1",
+  "deployed_path": "/opt/vanilla-dream-radio/releases/95c53a6559f54b5ebeacdfff77611a54d9a8a25e",
+  "checked_at_utc": "2026-12-15T09:51Z..10:36Z (primary dab8da1) + 2026-12-15T10:49Z..11:04Z (recheck 95c53a6)",
+  "verdict": "PASS",
+  "material_defects": [],
+  "observations": [
+    "Baseline before starting Тестовое радио: platform desired_state=stopped, but station app.db had stale desired_state=playing; public API reported status error/desired playing and DomainsCard broadcast showed \"Часть станций недоступна\" while domain status remained Доступен. Starting \"Вся медиатека\" via real UI reconciled both to playing/on_air.",
+    "Schedule applies to the playing station only when source mode is \"Автоматически\" (SourceControl UI), per existing contract; verified schedule rule created through UI and applied at next minute boundary (effective source switched to scheduled playlist, UI active rule chip, audio continuous).",
+    "One transient 409 stale_state response occurred during rapid repeat-mode toggling on short 5-9s tracks in test playlist; UI recovered and final repeat mode/audio verified.",
+    "systemctl kill -s KILL <unit> on VPS returned rc=1 (\"Failed to send signal SIGKILL to auxiliary processes: Invalid argument\") while still sending SIGKILL to main liquidsoap PID; clean crash-recovery verification used kill -9 <MainPID> and observed systemd Restart=on-failure recovery.",
+    "Transient 502 responses appeared only during controlled gateway/station/temp-station stops/restarts while operators disrupted services; final states healthy."
+  ],
+  "sections": {
+    "1_deploy_baseline": {
+      "verdict": "PASS",
+      "sha": "/opt/vanilla-dream-radio/releases/dab8da17f7f1416a3a92321297aede4c008146e9",
+      "version": "2.1.1",
+      "frontend_assets": [
+        "assets/index-B-mBuU_m.js",
+        "assets/index-94kCzdiw.css"
+      ],
+      "legacy_404": true,
+      "internal_404": true,
+      "origins_primary": "https://vanilla-dream.cc.cd",
+      "origins_reserve": "https://vanilladream.duckdns.org",
+      "gateway_public_200": true,
+      "adminbot_health_200": true,
+      "services_active": {
+        "api": "active",
+        "icecast": "active",
+        "provision": "active",
+        "dns_primary": "active",
+        "adminbot": "active"
+      },
+      "station_health": {
+        "vanilla-dream": "on_air/playing/running",
+        "testovoe-radio": "on_air/playing/running (after section 2 start)"
+      },
+      "baseline_data": {
+        "vanilla_tracks": 140,
+        "vanilla_playlists": 2,
+        "vanilla_history_before": 8411,
+        "test_tracks": 1,
+        "test_playlists": 1,
+        "accounts": 2
+      }
+    },
+    "2_testovoe_existing": {
+      "verdict": "PASS",
+      "station_id": "st_791dca511669",
+      "started_via_ui": "invited admin A real click \"В эфир\" on playlist \"Вся медиатека\"",
+      "audio": {
+        "primary": {
+          "status": 0,
+          "audio": "mp3 44100 stereo 128 kb/s",
+          "pcm_2s_bytes": 352800
+        },
+        "reserve": {
+          "status": 0,
+          "audio": "mp3 44100 stereo 128 kb/s",
+          "pcm_2s_bytes": 352800
+        }
+      },
+      "stop_start_restart_ui": "PASS audio failed after stop; restored audio on start and restart; no stuck \"Запуск\"",
+      "preserved": {
+        "track": {
+          "id": "abbfbdbd459c4e7e98a385278ff11424",
+          "title": "Cvlt",
+          "artist": ":Waijdan:",
+          "size": 8954735
+        },
+        "playlist": {
+          "id": "library",
+          "name": "Вся медиатека",
+          "system": true
+        },
+        "settings": {
+          "bitrate": "128",
+          "station_name": "Тестовое радио",
+          "timezone": "Asia/Magadan",
+          "schedule_enabled": "1",
+          "default_transition": "after_track",
+          "desired_state": "playing"
+        }
+      }
+    },
+    "3_temp_lifecycle": {
+      "verdict": "PASS",
+      "station_id": "st_9beec8260820",
+      "slug": "exp211-k7m2",
+      "name": "Эфир Проверка 211",
+      "created_by": "invited admin exp211admina (can_create=true) via real CreateStationDialog UI",
+      "tracks_uploaded": {
+        "files": 3,
+        "title_names": [
+          "toneA",
+          "toneB",
+          "toneC"
+        ],
+        "reservations_after": 0,
+        "disk_legend": "Системный резерв 3,00 ГБ"
+      },
+      "playlists": {
+        "system": "Вся медиатека",
+        "user": "Пользовательский 211 (3 tracks)"
+      },
+      "switch_after_current_track": {
+        "pending_seen": true,
+        "switched_after_ms": 4830,
+        "audio_ok": true
+      },
+      "switch_immediate": {
+        "switched_after_ms": 1199,
+        "audio_ok": true
+      },
+      "repeat_single_all": {
+        "modes_observed": [
+          "none",
+          "all",
+          "one",
+          "none",
+          "all"
+        ],
+        "repeat_single_repeated": true,
+        "repeat_wait_ms": 5133
+      },
+      "shuffle": "toggled on/off via PlayerBar UI; API confirmed both",
+      "manual_queue": "added via TrackMenu, visible as \"Ручная вставка\", moved next, removed via Overview UI",
+      "playerbar_controls": "skip/stop/start/restart verified with audio/status",
+      "bitrate": {
+        "from": 128,
+        "to": 192,
+        "confirm_dialog": true,
+        "runtime_apply_restart_required": true,
+        "flag_before_restart": "1",
+        "icecast_after_restart": "channels=2;samplerate=44100;bitrate=192",
+        "ffmpeg_after": "Audio: mp3, 44100 Hz, stereo, fltp, 192 kb/s",
+        "flag_after_restart": "",
+        "ui_chip_after": "Фактический битрейт: 192 кбит/с"
+      },
+      "schedule": {
+        "mode": "auto via SourceControl UI",
+        "rule": "Проверка расписания 211",
+        "start": "21:12 Asia/Magadan",
+        "end": "21:17",
+        "target_playlist": "Пользовательский 211",
+        "transition": "immediate",
+        "applied": true,
+        "waited_ms": 41566,
+        "ui": "Активно: Проверка расписания 211; Сейчас: Пользовательский 211 · По расписанию",
+        "deleted_via_ui": true
+      },
+      "engine_crash": {
+        "method": "kill -9 MainPID",
+        "old_pid": "42471",
+        "new_pid": "43339",
+        "recovered_ms": 23560,
+        "audio_primary_reserve": true,
+        "mount": true,
+        "history_progressed": [
+          140,
+          142
+        ],
+        "vanilla_audio_ok": true,
+        "platform": {
+          "desired": "playing",
+          "observed": "running",
+          "status": "on_air"
+        }
+      },
+      "service_restarts": {
+        "station_backend": {
+          "recovered_ms": 6678,
+          "desired": "playing",
+          "observed": "running",
+          "status": "on_air",
+          "audio_primary_reserve": true,
+          "vanilla_audio_ok": true
+        },
+        "gateway": {
+          "recovered_ms": 1661,
+          "desired": "playing",
+          "observed": "running",
+          "status": "on_air",
+          "audio_temp_vanilla": true,
+          "worker_socket": "660 root:vdradio"
+        },
+        "provision_worker": {
+          "recovered_ms": 3360,
+          "socket": "660 root:vdradio",
+          "audio_before_temp_vanilla": true,
+          "worker_ui_restart_ok": true,
+          "audio_after": true,
+          "desired": "playing",
+          "observed": "running",
+          "status": "on_air"
+        }
+      }
+    },
+    "4_two_stations_simultaneous": {
+      "verdict": "PASS",
+      "decoded_primary_reserve_pcm_2s_bytes": {
+        "vanilla": [
+          352800,
+          352800
+        ],
+        "testovoe": [
+          352800,
+          352800
+        ],
+        "temp": [
+          352800,
+          352800
+        ]
+      },
+      "icecast_mounts": [
+        "/s-st_105239ab2e39.mp3",
+        "/s-st_791dca511669.mp3",
+        "/s-st_9beec8260820.mp3"
+      ],
+      "temp_bitrate": "192",
+      "independence_stop_temp": {
+        "temp_status": "off",
+        "temp_audio_unavailable": true,
+        "vanilla_audio_ok": true,
+        "testovoe_audio_ok": true,
+        "icecast_mounts_after": [
+          "/s-st_105239ab2e39.mp3",
+          "/s-st_791dca511669.mp3"
+        ],
+        "public_statuses": {
+          "vanilla-dream": "on_air",
+          "testovoe-radio": "on_air",
+          "exp211-k7m2": "off"
+        }
+      }
+    },
+    "5_security": {
+      "verdict": "PASS",
+      "engine_lifecycle_token_cases": [
+        {
+          "case": "temp_token_foreign_st791",
+          "status": 403
+        },
+        {
+          "case": "temp_token_foreign_st105",
+          "status": 403
+        },
+        {
+          "case": "temp_token_foreign_no_header",
+          "status": 403
+        },
+        {
+          "case": "temp_token_mismatch_header_body",
+          "status": 403
+        },
+        {
+          "case": "global_token_temp",
+          "status": 403
+        },
+        {
+          "case": "global_token_foreign",
+          "status": 403
+        },
+        {
+          "case": "legacy_global_token_temp",
+          "status": 403
+        },
+        {
+          "case": "no_token_temp",
+          "status": 403
+        },
+        {
+          "case": "no_token_foreign",
+          "status": 403
+        },
+        {
+          "case": "temp_token_valid_other_action_rejected",
+          "status": 422
+        }
+      ],
+      "foreign_pids_unchanged": true,
+      "station_user": {
+        "user": "vdradio-st_9beec8260820",
+        "groups": [
+          "vdradio-st_9beec8260820"
+        ],
+        "socket_attempt": "PermissionError 13 [Errno 13] Permission denied",
+        "systemctl_start": "rc=1 Failed to start ... Interactive authentication required.",
+        "unit_after": "inactive, MainPID unchanged"
+      },
+      "invited_admin_b": {
+        "access": [
+          "testovoe-radio"
+        ],
+        "can_create": false,
+        "create_api": 403,
+        "vanilla_config_api": 403,
+        "vanilla_start_api": 403,
+        "platform_disk_api": 403,
+        "platform_admins_api": 403,
+        "ui_selector_no_create": true,
+        "direct_owner_routes": "Раздел доступен только владельцу платформы."
+      },
+      "invited_admin_a": {
+        "access": [
+          "testovoe-radio",
+          "exp211-k7m2"
+        ],
+        "can_create": true,
+        "platform_disk_api": 403,
+        "owner_route_denied": true,
+        "ui_selector_create_visible": true
+      }
+    },
+    "6_storage_live": {
+      "verdict": "PASS (после фикса 95c53a6; pre-fix проверки сохранены ниже как история)",
+      "defect": "PROD-211-507-MIDDLEWARE-400 (resolved in 95c53a6)",
+      "pre_fix_verdict": "FAIL",
+      "recheck_ref": "recheck_95c53a6",
+      "pre_fix_checks": {
+        "reserve_card_3gib": {
+          "ok": true,
+          "value": "3",
+          "hint": "Сейчас на сервере: 3,00 ГБ (3221225472 Б)"
+        },
+        "reserve_3_5_ui_immediate": {
+          "ok": true,
+          "put_status": 200,
+          "reserve_bytes": 3758096384,
+          "vanilla_reserve": 3758096384,
+          "testovoe_reserve": 3758096384,
+          "temp_reserve": 3758096384,
+          "upload_dialog_legend": "Системный резерв 3,50 ГБ"
+        },
+        "reserve_restore_3_ui": {
+          "ok": true,
+          "reserve_bytes": 3221225472,
+          "reservations": []
+        },
+        "parallel_uploads_two_admins": {
+          "ok": true,
+          "admins": [
+            "owner",
+            "exp211admina"
+          ],
+          "files": [
+            "par1.mp3",
+            "par2.mp3"
+          ],
+          "max_ledger_reserved_bytes": 2097152,
+          "ui_showed_reserved": true,
+          "after_reserved_bytes": 0,
+          "files_added": true
+        },
+        "track_edit_put_with_cover_ui": {
+          "ok": true,
+          "method": "PUT",
+          "status": 200,
+          "track_id": "0137097d77224dcc803842c04d3a2cc6",
+          "title": "ToneA Edited 211",
+          "artist": "Prod QA",
+          "cover_http": 200
+        },
+        "duplicate_save_copy_ui": {
+          "ok": true,
+          "decision": "save",
+          "added": 1,
+          "total_before": 5,
+          "total_after": 6,
+          "toneB_ids": [
+            "f5a5293e9cf944999c221abdc41a1a45",
+            "9ff5379a814746139afad464afb5f0e2"
+          ]
+        },
+        "replace_track_ui_decision": {
+          "ok": true,
+          "decision": "replace",
+          "reason": "Совпадают теги",
+          "replaced": 1,
+          "track_id_preserved": "add3a21325a04f2ba4bbdbb64a8e6ba1",
+          "before": {
+            "duration": 5.042,
+            "size": 81171
+          },
+          "after": {
+            "duration": 7.027,
+            "size": 112936
+          }
+        },
+        "cancel_releases_claim": {
+          "ok": true,
+          "reserved_bytes_peak": 1048576,
+          "rows_after": []
+        },
+        "error_upload_releases_claim": {
+          "ok": true,
+          "http_status": 422,
+          "message": "Файл не является читаемым аудио или повреждён.",
+          "rows_after": []
+        },
+        "station_backend_restart_releases_claim": {
+          "ok": true,
+          "restart_status": 0,
+          "rows_after": [],
+          "desired": "playing",
+          "observed": "running",
+          "status": "on_air",
+          "audio_ok": true
+        },
+        "preflight_warning_mobile_390_320": {
+          "ok": true,
+          "no_upload_before_confirm": true,
+          "button": "Всё равно загрузить",
+          "legend_zero": "Доступно для загрузки 0 Б"
+        },
+        "single_507_available_zero": {
+          "ok": false,
+          "actual_http_status": 400,
+          "actual_ui_text": "10,2 КБ · Некорректный запрос.",
+          "expected": "507 + причина + Доступно для загрузки: 0 Б."
+        },
+        "server_recorded_507": {
+          "ok": true,
+          "http_status": 507,
+          "batch_error_item": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 301 КБ.",
+          "mobile_390_full_text": true,
+          "mobile_320_full_text": true,
+          "mobile_320_client_scroll": {
+            "clientWidth": 220,
+            "scrollWidth": 220,
+            "clientHeight": 44,
+            "scrollHeight": 44,
+            "inViewport": true
+          }
+        },
+        "multi_file_preflight_and_second_507": {
+          "ok": false,
+          "preflight_warning": true,
+          "no_upload_before_confirm": true,
+          "observed_response_statuses": [
+            507,
+            400
+          ],
+          "note": "middleware path surfaces 400 http_error; first file in tuned 145904-byte test hit server-recorded 507 due chunked double spool, second hit 400; server-recorded 507 separately proven above"
+        },
+        "deletion_and_stream_control_zero_reserve": {
+          "ok": true,
+          "track_deleted": true,
+          "playlist_deleted_via_ui": true,
+          "stream_stop_start_ui": true,
+          "reserve_available_bytes_at_time": 0
+        },
+        "reserve_restore_and_upload_works": {
+          "ok": true,
+          "reserve_bytes": 3221225472,
+          "available_bytes": 31074750464,
+          "afterRestore_track_added": true,
+          "reservations": []
+        }
+      },
+      "checks": {
+        "single_chunked_507_available_zero": "PASS in recheck",
+        "existing_batch_second_507": "PASS in recheck",
+        "multi_file_first_201_second_507": "PASS in recheck",
+        "ledger_release_and_restore": "PASS in recheck",
+        "known_content_length_507_direct_station": "PASS in recheck",
+        "put_track_with_cover_multipart_200": "PASS in recheck"
+      }
+    },
+    "7_monitoring_live": {
+      "verdict": "PASS",
+      "timer_runs_after_deploy_utc": [
+        "09:50:20-09:50:21",
+        "09:55:28-09:55:29",
+        "10:00:08-10:00:10",
+        "10:05:24-10:05:25",
+        "10:10:05-10:10:06",
+        "10:15:13-10:15:15",
+        "10:20:10-10:20:12",
+        "10:25:10-10:25:12",
+        "10:30:11-10:30:12",
+        "10:35:27-10:35:28"
+      ],
+      "snapshot_checked_at_progression": [
+        "2026-12-15T09:50:20.320Z",
+        "2026-12-15T09:55:29.055Z",
+        "2026-12-15T10:33:31.504Z (manual)",
+        "2026-12-15T10:35:27.379Z"
+      ],
+      "manual_check_ui": "Проверить clicked; checked_at 10:30:11.629Z -> 10:33:31.504Z; both origins Доступен; DNS OK / HTTPS OK / Сертификат Действителен / Страница 200 / API 200 / Эфир В эфире",
+      "stopped_station_not_unhealthy": {
+        "ui_origin_status": "Доступен",
+        "broadcast": {
+          "state": "on_air",
+          "stations_total": 6,
+          "on_air": 2,
+          "stopped": 4,
+          "unavailable": 0
+        },
+        "domains_online": true
+      },
+      "snapshot_final_after_cleanup": {
+        "checked_at": "2026-12-15T10:35:27.379Z",
+        "origins": [
+          {
+            "origin": "https://vanilla-dream.cc.cd",
+            "status": "online",
+            "dns": "ok",
+            "certificate": "valid",
+            "page": "ok",
+            "api": "ok",
+            "broadcast": "on_air",
+            "stations_total": 2,
+            "on_air": 2,
+            "stopped": 0,
+            "unavailable": 0
+          },
+          {
+            "origin": "https://vanilladream.duckdns.org",
+            "status": "online",
+            "dns": "ok",
+            "certificate": "valid",
+            "page": "ok",
+            "api": "ok",
+            "broadcast": "on_air",
+            "stations_total": 2,
+            "on_air": 2,
+            "stopped": 0,
+            "unavailable": 0
+          }
+        ]
+      },
+      "registration": {
+        "state": "automatic",
+        "action": "not_due",
+        "error": null,
+        "checked_at": "2026-12-15T04:27:29.455Z"
+      }
+    },
+    "8_admin_nav_settings_switcher": {
+      "verdict": "PASS",
+      "owner_sidebar": {
+        "desktop": "Обзор, Медиатека, Плейлисты, Расписание, Настройки",
+        "mobile_390_320": "same 5 items; no Управление / Все станции",
+        "overflow": "0"
+      },
+      "owner_settings": {
+        "tabs": [
+          "Станция",
+          "Администраторы",
+          "Платформа"
+        ],
+        "cards": [
+          "О станции",
+          "Вещание",
+          "Расписание",
+          "Квантовое перемешивание",
+          "Хранилище",
+          "Службы станции",
+          "Опасные действия"
+        ],
+        "platform_cards": [
+          "Настройки по умолчанию",
+          "Квантовое перемешивание",
+          "Домены и доступность",
+          "Ресурсы сервера",
+          "Системный резерв диска",
+          "Резервные копии",
+          "Общие службы"
+        ],
+        "unsaved_guard": "modal Остаться / Не сохранять и перейти; stay kept URL+draft, discard navigated",
+        "legacy_redirects": {
+          "/admin/admins": "/admin/settings/admins",
+          "/admin/platform": "/admin/settings/platform",
+          "/admin/settings/station": "/admin/stations/vanilla-dream/settings"
+        },
+        "history_back_forward": true,
+        "selected_station_audio_preserved": {
+          "sessionStation": "vanilla-dream",
+          "audio_count": 1,
+          "src_unchanged": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+          "playerbar_visible": true
+        }
+      },
+      "invited_admin_a": {
+        "tabs": [
+          "Станция"
+        ],
+        "station_only": true,
+        "no_owner_content": true,
+        "platform_api_403": true,
+        "selector": {
+          "can_create": true,
+          "options": 2,
+          "text": "Тестовое радио, Эфир Проверка 211, Все станции, Создать радио"
+        },
+        "mobile_390": {
+          "nav": [
+            "Обзор",
+            "Медиатека",
+            "Плейлисты",
+            "Расписание",
+            "Настройки"
+          ],
+          "overflow": 0,
+          "errors": 0
+        }
+      },
+      "invited_admin_b": {
+        "tabs": [
+          "Станция"
+        ],
+        "station_only": true,
+        "no_owner_content": true,
+        "can_create": false,
+        "selector": {
+          "options": 1,
+          "no_create": true
+        },
+        "platform_api_403": true,
+        "owner_routes_text": "Раздел доступен только владельцу платформы.",
+        "owner_api_requests_during_visit": 0,
+        "mobile_320": {
+          "nav": [
+            "Обзор",
+            "Медиатека",
+            "Плейлисты",
+            "Расписание",
+            "Настройки"
+          ],
+          "overflow": 0,
+          "errors": 0
+        }
+      },
+      "selector_7_stations": {
+        "desktop": {
+          "options": 7,
+          "search": true,
+          "long_name_title": true,
+          "long_name_clipped_ellipsis": true,
+          "unique": true,
+          "owner_buttons": [
+            "Все станции",
+            "Создать радио"
+          ]
+        },
+        "mobile_390": {
+          "options": 6,
+          "search": true,
+          "inViewport": true,
+          "overflow": 0
+        },
+        "mobile_320": {
+          "options": 7,
+          "search": true,
+          "scrollHeight": 377,
+          "clientHeight": 356,
+          "overflowY": "auto",
+          "inViewport": true,
+          "docScrollWidth": 320,
+          "docInnerWidth": 320
+        }
+      },
+      "screenshots": [
+        "prod-owner-nav-1366.png",
+        "prod-owner-nav-390.png",
+        "prod-owner-nav-320.png",
+        "prod-owner-platform-1366.png",
+        "prod-owner-domains-1366.png",
+        "prod-owner-admins-1366.png",
+        "prod-owner-unsaved-guard-1366.png",
+        "prod-owner-selector-7-1366.png",
+        "prod-owner-selector-7-320.png",
+        "prod-owner-selector-6-390.png",
+        "prod-invited-settings-a-390.png",
+        "prod-invited-settings-b-320.png"
+      ]
+    },
+    "9_cleanup_final_baseline": {
+      "verdict": "PASS",
+      "deleted_temp_stations": [
+        "exp211-k7m2 (owner UI dialog)",
+        "exp211-extra1",
+        "exp211-extra2",
+        "exp211-extra3",
+        "exp211-extra4 (owner API)"
+      ],
+      "accounts_baseline": [
+        [
+          "acc_fb546a717cf5",
+          "Henry-Case-dev",
+          "owner",
+          1,
+          null
+        ],
+        [
+          "acc_838bf78695ca",
+          "test",
+          "admin",
+          1,
+          null
+        ]
+      ],
+      "station_admins_baseline": [
+        [
+          "acc_fb546a717cf5",
+          "st_105239ab2e39"
+        ],
+        [
+          "acc_838bf78695ca",
+          "st_791dca511669"
+        ]
+      ],
+      "invitations_baseline": [
+        [
+          "inv_972f7dd20a32",
+          "2026-12-15T03:51:25.128Z",
+          "acc_838bf78695ca",
+          null
+        ]
+      ],
+      "sessions_baseline": [
+        [
+          "ses_0be0c40aef828ee0aa6ba087",
+          "acc_fb546a717cf5"
+        ],
+        [
+          "ses_5cd9c0a8e76b4390ee62d234",
+          "acc_fb546a717cf5"
+        ]
+      ],
+      "reservations": [],
+      "reserve": "3221225472",
+      "stations_final": [
+        {
+          "id": "st_105239ab2e39",
+          "slug": "vanilla-dream",
+          "name": "Vanilla Dream Radio",
+          "desired": "playing",
+          "status": "on_air",
+          "desired_state": "playing",
+          "observed_state": "running"
+        },
+        {
+          "id": "st_791dca511669",
+          "slug": "testovoe-radio",
+          "name": "Тестовое радио",
+          "desired": "playing",
+          "status": "on_air",
+          "desired_state": "playing",
+          "observed_state": "running"
+        }
+      ],
+      "dirs": {
+        "srv": [
+          "st_105239ab2e39",
+          "st_791dca511669"
+        ],
+        "etc": [
+          "st_105239ab2e39",
+          "st_791dca511669"
+        ]
+      },
+      "users": [
+        "vdradio",
+        "vdradio-st_105239ab2e39",
+        "vdradio-st_791dca511669"
+      ],
+      "groups": [
+        "vdradio",
+        "vdradio-st_105239ab2e39",
+        "vdradio-st_791dca511669"
+      ],
+      "units": [
+        "vanilla-dream-radio-liquidsoap@st_105239ab2e39.service",
+        "vanilla-dream-radio-liquidsoap@st_791dca511669.service",
+        "vanilla-dream-radio-station@st_105239ab2e39.service",
+        "vanilla-dream-radio-station@st_791dca511669.service"
+      ],
+      "icecast": [
+        {
+          "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+          "audio_info": "channels=2;samplerate=44100;bitrate=128",
+          "title": "Vacant - Blind Faith"
+        },
+        {
+          "listenurl": "http://localhost:8101/s-st_791dca511669.mp3",
+          "audio_info": "channels=2;samplerate=44100;bitrate=128",
+          "title": ":Waijdan: - Cvlt"
+        }
+      ],
+      "services": {
+        "svc_vanilla-dream-radio-api": "active",
+        "svc_vanilla-dream-radio-icecast": "active",
+        "svc_vanilla-dream-radio-provision": "active",
+        "svc_admin_bot.service": "active",
+        "svc_vanilla-dream-radio-station@st_105239ab2e39": "active",
+        "svc_vanilla-dream-radio-liquidsoap@st_105239ab2e39": "active",
+        "svc_vanilla-dream-radio-station@st_791dca511669": "active",
+        "svc_vanilla-dream-radio-liquidsoap@st_791dca511669": "active"
+      },
+      "vanilla_preserved": {
+        "tracks": 140,
+        "playlists": [
+          [
+            "fc51728a48404aa191446b13ad73da11",
+            "Приснись нам, Земля",
+            0,
+            1,
+            "all"
+          ],
+          [
+            "library",
+            "Вся медиатека",
+            1,
+            1,
+            "all"
+          ]
+        ],
+        "history": 8420,
+        "settings": {
+          "bitrate": "128",
+          "default_transition": "after_track",
+          "desired_state": "playing",
+          "playback_mode": "playlist",
+          "public_base_url": "https://vanilla-dream.cc.cd",
+          "schedule_enabled": "0",
+          "station_name": "Vanilla Dream Radio",
+          "timezone": "Asia/Magadan"
+        }
+      },
+      "testovoe_preserved": {
+        "track": [
+          [
+            "abbfbdbd459c4e7e98a385278ff11424",
+            "Cvlt",
+            ":Waijdan:",
+            8954735,
+            218.096
+          ]
+        ],
+        "playlists": [
+          [
+            "library",
+            "Вся медиатека",
+            1,
+            1,
+            "all"
+          ]
+        ],
+        "settings": {
+          "bitrate": "128",
+          "default_transition": "after_track",
+          "desired_state": "playing",
+          "playback_mode": "playlist",
+          "public_base_url": "https://vanilla-dream.cc.cd",
+          "schedule_enabled": "1",
+          "station_name": "Тестовое радио",
+          "timezone": "Asia/Magadan"
+        }
+      },
+      "final_public_stations": "vanilla-dream on_air/playing; testovoe-radio on_air/playing",
+      "final_audio_decode": {
+        "vanilla_primary_2s_bytes": 352800,
+        "vanilla_reserve_2s_bytes": 352800,
+        "testovoe_primary_2s_bytes": 352800,
+        "testovoe_reserve_2s_bytes": 352800
+      },
+      "legacy_404": true,
+      "internal_404": true,
+      "adminbot_health": 200,
+      "gateway_public": 200,
+      "domains": {
+        "primary": "https://vanilla-dream.cc.cd",
+        "reserve": "https://vanilladream.duckdns.org",
+        "registration_action": "not_due",
+        "snapshot_checked_at": "2026-12-15T10:35:27.379Z"
+      },
+      "recheck_cleanup_ref": "recheck_95c53a6.cleanup_and_final_baseline"
+    }
+  },
+  "evidence": {
+    "screenshots_glob": "tests/evidence/release-2.1.1/prod-*.png",
+    "screenshots_count": 56,
+    "screenshots_total_bytes": 6059440,
+    "before_fix_507_screenshots": [
+      "prod-507-before-fix-error-320.png",
+      "prod-507-before-fix-error-390.png",
+      "prod-507-before-fix-multifile-390.png",
+      "prod-507-before-fix-multifile-warning-390.png",
+      "prod-507-before-fix-preflight-warning-320.png",
+      "prod-507-before-fix-preflight-warning-390.png",
+      "prod-507-before-fix-server-recorded-320.png",
+      "prod-507-before-fix-server-recorded-390.png"
+    ],
+    "after_fix_507_screenshots": [
+      "prod-507-after-fix-1366.png",
+      "prod-507-after-fix-320.png",
+      "prod-507-after-fix-390.png",
+      "prod-507-after-fix-batch-existing-320.png",
+      "prod-507-after-fix-batch-existing-390.png",
+      "prod-507-after-fix-multifile-390.png",
+      "prod-507-after-fix-restored-upload-1366.png",
+      "prod-507-after-fix-warning-390.png"
+    ],
+    "json": [
+      "prod-live-results.json",
+      "prod-dns-monitor.json"
+    ],
+    "notes": "No tokens/passwords/secrets in evidence"
+  },
+  "resolved_defects": [
+    {
+      "id": "PROD-211-507-MIDDLEWARE-400",
+      "status": "resolved and verified fixed in 95c53a6559f54b5ebeacdfff77611a54d9a8a25e",
+      "summary": "Previously upload at available_bytes=0 returned HTTP 400 Некорректный запрос. instead of 507; recheck shows HTTP 507 with detail.code=not_enough_space, message with Доступно для загрузки: 0 Б., available_bytes=0 across desktop/mobile, existing batch, multi-file, direct Content-Length; ledger clean; logs clean."
+    }
+  ],
+  "recheck_95c53a6": {
+    "release": "2.1.1",
+    "candidate": "95c53a6559f54b5ebeacdfff77611a54d9a8a25e",
+    "frontend_code": "61d153b8fe5a95d07399711f28bb301a646c2065",
+    "previous_candidate": "dab8da17f7f1416a3a92321297aede4c008146e9",
+    "deployed_path": "/opt/vanilla-dream-radio/releases/95c53a6559f54b5ebeacdfff77611a54d9a8a25e",
+    "checked_at_utc": "2026-12-15T10:49Z..11:04Z",
+    "verdict": "PASS",
+    "identity": {
+      "version": "2.1.1",
+      "services": "api/icecast/provision/dns-timer/adminbot active",
+      "gateway_public_200": true,
+      "adminbot_health_200": true,
+      "frontend_assets": [
+        "assets/index-B-mBuU_m.js",
+        "assets/index-94kCzdiw.css"
+      ],
+      "legacy_404": {
+        "primary": {
+          "mp3": 404,
+          "now_playing": 404,
+          "internal": 404
+        },
+        "reserve": {
+          "mp3": 404,
+          "now_playing": 404,
+          "internal": 404
+        }
+      },
+      "origins_primary": "https://vanilla-dream.cc.cd",
+      "origins_allowlist": [
+        "https://vanilla-dream.cc.cd",
+        "https://vanilladream.duckdns.org"
+      ],
+      "baseline_before": {
+        "vanilla_tracks": 140,
+        "vanilla_playlists": 2,
+        "vanilla_history": 8421,
+        "testovoe_track": "Cvlt 8954735",
+        "accounts": 2,
+        "stations": 2
+      }
+    },
+    "single_chunked_507": {
+      "temp_station": {
+        "id": "st_ae4900d6121e",
+        "slug": "exp211-recheck1",
+        "name": "Ричек 211"
+      },
+      "reserve_zero": {
+        "ok": true,
+        "attempts": 1,
+        "disk": {
+          "reserve": 34377981952,
+          "available": 0,
+          "reserved": 0,
+          "free": 34377981952
+        }
+      },
+      "desktop_1366": {
+        "http_status": 507,
+        "detail": {
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "available_bytes": 0,
+          "requested_bytes": 4591,
+          "floor_bytes": 34377981952
+        },
+        "metrics": {
+          "errorCount": 1,
+          "rows": [
+            {
+              "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "title": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "whiteSpace": "normal",
+              "overflow": "visible",
+              "textOverflow": "clip",
+              "overflowWrap": "anywhere",
+              "clientW": 528,
+              "scrollW": 528,
+              "clientH": 15,
+              "scrollH": 15,
+              "metaRect": {
+                "top": 624,
+                "bottom": 639,
+                "left": 348,
+                "right": 876
+              },
+              "rowRect": {
+                "top": 599,
+                "bottom": 646
+              },
+              "vw": 1366,
+              "vh": 900,
+              "docSW": 1366,
+              "docIW": 1366,
+              "inViewport": true,
+              "dialogScrollTop": 0,
+              "addedRows": 0
+            }
+          ],
+          "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 0 Б Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 1 из 1 0% Добавлено: 0 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки single.mp3 4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б. Ошибка Повторить Скрыть"
+        },
+        "screenshot": "prod-507-after-fix-1366.png"
+      },
+      "mobile_390": {
+        "http_status": 507,
+        "detail": {
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "available_bytes": 0,
+          "requested_bytes": 4591,
+          "floor_bytes": 34377981952
+        },
+        "metrics": {
+          "errorCount": 1,
+          "rows": [
+            {
+              "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "title": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "whiteSpace": "normal",
+              "overflow": "visible",
+              "textOverflow": "clip",
+              "overflowWrap": "anywhere",
+              "clientW": 290,
+              "scrollW": 290,
+              "clientH": 29,
+              "scrollH": 29,
+              "metaRect": {
+                "top": 581,
+                "bottom": 610,
+                "left": 63,
+                "right": 353
+              },
+              "rowRect": {
+                "top": 556,
+                "bottom": 684
+              },
+              "vw": 390,
+              "vh": 844,
+              "docSW": 390,
+              "docIW": 390,
+              "inViewport": true,
+              "dialogScrollTop": 0,
+              "addedRows": 0
+            }
+          ],
+          "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 0 Б Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 1 из 1 0% Добавлено: 0 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки single.mp3 4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б. Ошибка Повторить Скрыть"
+        },
+        "screenshot": "prod-507-after-fix-390.png"
+      },
+      "mobile_320": {
+        "http_status": 507,
+        "detail": {
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "available_bytes": 0,
+          "requested_bytes": 4591,
+          "floor_bytes": 34377981952
+        },
+        "metrics": {
+          "errorCount": 1,
+          "rows": [
+            {
+              "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "title": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "whiteSpace": "normal",
+              "overflow": "visible",
+              "textOverflow": "clip",
+              "overflowWrap": "anywhere",
+              "clientW": 220,
+              "scrollW": 220,
+              "clientH": 44,
+              "scrollH": 44,
+              "metaRect": {
+                "top": 372,
+                "bottom": 416,
+                "left": 63,
+                "right": 283
+              },
+              "rowRect": {
+                "top": 347,
+                "bottom": 490
+              },
+              "vw": 320,
+              "vh": 568,
+              "docSW": 320,
+              "docIW": 320,
+              "inViewport": true,
+              "dialogScrollTop": 267,
+              "addedRows": 0
+            }
+          ],
+          "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 0 Б Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 1 из 1 0% Добавлено: 0 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки single.mp3 4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б. Ошибка Повторить Скрыть"
+        },
+        "screenshot": "prod-507-after-fix-320.png"
+      },
+      "retries": {
+        "retryResults": [
+          {
+            "attempt": 2,
+            "status": 507,
+            "code": "not_enough_space",
+            "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+            "errorCount": 1,
+            "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+            "ledgerOk": true,
+            "ledger": {
+              "ok": true,
+              "platform_reserved": 0,
+              "station_reserved": 0,
+              "db_rows": [],
+              "station": {
+                "reserve": 34377981952,
+                "available": 0,
+                "reserved": 0,
+                "free": 34377932800
+              }
+            }
+          },
+          {
+            "attempt": 3,
+            "status": 507,
+            "code": "not_enough_space",
+            "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+            "errorCount": 1,
+            "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+            "ledgerOk": true,
+            "ledger": {
+              "ok": true,
+              "platform_reserved": 0,
+              "station_reserved": 0,
+              "db_rows": [],
+              "station": {
+                "reserve": 34377981952,
+                "available": 0,
+                "reserved": 0,
+                "free": 34377928704
+              }
+            }
+          }
+        ],
+        "reservations": []
+      },
+      "warning_screenshot": "prod-507-after-fix-warning-390.png"
+    },
+    "existing_batch": {
+      "mobile_390": {
+        "http_sequence": [
+          201,
+          507
+        ],
+        "first_added": true,
+        "first_batch_preserved": "2f5d6a7529444e0cabc259e1a0cccb67 first item bf390.mp3 added",
+        "second_507": {
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "available_bytes": 0
+        },
+        "ui": "Добавлено:1 Ошибки:1; error row 0 Б · ... Доступно 0 Б.; one error row, no duplicates; batch counts added1 errors1 (server recorded error size 0)",
+        "metrics": {
+          "errorCount": 1,
+          "rows": [
+            {
+              "text": "0 Б · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "title": "0 Б · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "whiteSpace": "normal",
+              "overflow": "visible",
+              "textOverflow": "clip",
+              "overflowWrap": "anywhere",
+              "clientW": 290,
+              "scrollW": 290,
+              "clientH": 29,
+              "scrollH": 29,
+              "metaRect": {
+                "top": 639,
+                "bottom": 668,
+                "left": 63,
+                "right": 353
+              },
+              "rowRect": {
+                "top": 614,
+                "bottom": 712
+              },
+              "vw": 390,
+              "vh": 844,
+              "docSW": 390,
+              "docIW": 390,
+              "inViewport": true,
+              "dialogScrollTop": 0,
+              "addedRows": 1
+            }
+          ],
+          "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 0 Б Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 2 из 2 100% Добавлено: 1 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки bf390.mp3 3,90 КБ Добавлен bs390.mp3 0 Б · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б. Ошибка Скрыть"
+        },
+        "ledger_clean": true,
+        "screenshot": "prod-507-after-fix-batch-existing-390.png"
+      },
+      "mobile_320": {
+        "http_sequence": [
+          201,
+          507
+        ],
+        "first_added": true,
+        "second_507": {
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "available_bytes": 0
+        },
+        "ui": "Добавлено:1 Ошибки:1; error row 4,71 КБ · ... Доступно 0 Б.; one error row, no duplicates; batch remained only first added",
+        "metrics": {
+          "errorCount": 1,
+          "rows": [
+            {
+              "text": "4,71 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "title": "4,71 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+              "whiteSpace": "normal",
+              "overflow": "visible",
+              "textOverflow": "clip",
+              "overflowWrap": "anywhere",
+              "clientW": 220,
+              "scrollW": 220,
+              "clientH": 44,
+              "scrollH": 44,
+              "metaRect": {
+                "top": 372,
+                "bottom": 416,
+                "left": 63,
+                "right": 283
+              },
+              "rowRect": {
+                "top": 347,
+                "bottom": 490
+              },
+              "vw": 320,
+              "vh": 568,
+              "docSW": 320,
+              "docIW": 320,
+              "inViewport": true,
+              "dialogScrollTop": 267,
+              "addedRows": 1
+            }
+          ],
+          "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 0 Б Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 2 из 2 45% Добавлено: 1 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки bs320.mp3 4,71 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б. Ошибка Повторить bf320.mp3 3,90 КБ Добавлен Скрыть"
+        },
+        "ledger_clean": true,
+        "screenshot": "prod-507-after-fix-batch-existing-320.png"
+      }
+    },
+    "multi_file_one_selection": {
+      "http_sequence": [
+        201,
+        507
+      ],
+      "first": {
+        "file": "mfbig1.mp3",
+        "size": 401284,
+        "state": "added",
+        "status": 201
+      },
+      "second": {
+        "file": "mfbig2.mp3",
+        "size": 705141,
+        "status": 507,
+        "code": "not_enough_space",
+        "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 316 КБ.",
+        "available_bytes": 323132
+      },
+      "reserve_tuned": {
+        "ok": true,
+        "attempts": 1,
+        "disk": {
+          "reserve": 34375341424,
+          "available": 1817232,
+          "reserved": 0,
+          "free": 34377158656
+        }
+      },
+      "ui": {
+        "errorCount": 1,
+        "rows": [
+          {
+            "text": "689 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 316 КБ.",
+            "title": "689 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 316 КБ.",
+            "clientW": 290,
+            "scrollW": 290,
+            "clientH": 29,
+            "scrollH": 29,
+            "inViewport": true,
+            "docSW": 390,
+            "docIW": 390,
+            "whiteSpace": "normal",
+            "textOverflow": "clip"
+          }
+        ],
+        "addedRows": 1,
+        "dialogText": "Загрузка музыки MP3, FLAC, OGG, M4A · до 300 МБ на файл Место на диске Занято 66,3 ГБ Доступно для загрузки 1,25 МБ Системный резерв 32,0 ГБ Всего 98,3 ГБ Обработано 2 из 2 100% Добавлено: 1 Требуют решения: 0 Ошибки: 1 Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы. Все Совпадения Добавленные Ошибки mfbig1.mp3 392 КБ Добавлен mfbig2.mp3 689 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 316 КБ. Ошибка Скрыть"
+      },
+      "batch": {
+        "id": "fecae45ab1ae4223a998faf09e8012d6",
+        "status": "done",
+        "items": [
+          {
+            "filename": "mfbig1.mp3",
+            "state": "added",
+            "size": 401284,
+            "error": null
+          },
+          {
+            "filename": "mfbig2.mp3",
+            "state": "error",
+            "size": 705141,
+            "error": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 316 КБ."
+          }
+        ]
+      },
+      "ledger_clean": true,
+      "screenshot": "prod-507-after-fix-multifile-390.png"
+    },
+    "ledger_and_recovery": {
+      "after_507_retries_ledger": [
+        {
+          "attempt": 2,
+          "status": 507,
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "errorCount": 1,
+          "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "ledgerOk": true,
+          "ledger": {
+            "ok": true,
+            "platform_reserved": 0,
+            "station_reserved": 0,
+            "db_rows": [],
+            "station": {
+              "reserve": 34377981952,
+              "available": 0,
+              "reserved": 0,
+              "free": 34377932800
+            }
+          }
+        },
+        {
+          "attempt": 3,
+          "status": 507,
+          "code": "not_enough_space",
+          "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "errorCount": 1,
+          "text": "4,30 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+          "ledgerOk": true,
+          "ledger": {
+            "ok": true,
+            "platform_reserved": 0,
+            "station_reserved": 0,
+            "db_rows": [],
+            "station": {
+              "reserve": 34377981952,
+              "available": 0,
+              "reserved": 0,
+              "free": 34377928704
+            }
+          }
+        }
+      ],
+      "reserve_restored_3": {
+        "putStatus": 200,
+        "disk": {
+          "reserve": 3221225472,
+          "available": 31156424704,
+          "reserved": 0,
+          "free": 34377650176
+        },
+        "legendRest": "Место на диске Занято 66,3 ГБ Доступно для загрузки 29,0 ГБ Системный резерв 3,00 ГБ Всего 98,3 ГБ",
+        "legendAfter": "Место на диске Занято 66,3 ГБ Доступно для загрузки 29,0 ГБ Системный резерв 3,00 ГБ Всего 98,3 ГБ",
+        "responses": [
+          {
+            "status": 201,
+            "batchId": "8d209167ecfb4d33b05bd85f0addac98",
+            "trackId": "4a4936b5e9e949bc8f3f757d9ce941a2",
+            "title": "okafter"
+          }
+        ],
+        "okAdded": true,
+        "ledger": {
+          "ok": true,
+          "platform_reserved": 0,
+          "station_reserved": 0,
+          "db_rows": [],
+          "station": {
+            "reserve": 3221225472,
+            "available": 31156338688,
+            "reserved": 0,
+            "free": 34377564160
+          }
+        },
+        "errsOK": []
+      },
+      "reserve_restored_3_after_multifile": {
+        "putStatus": 200,
+        "disk": {
+          "reserve": 3221225472,
+          "available": 31155527680,
+          "reserved": 0,
+          "free": 34376753152
+        },
+        "ledger": {
+          "ok": true,
+          "platform_reserved": 0,
+          "station_reserved": 0,
+          "db_rows": [],
+          "station": {
+            "reserve": 3221225472,
+            "available": 31155519488,
+            "reserved": 0,
+            "free": 34376744960
+          }
+        }
+      },
+      "final_reserve_bytes": 3221225472,
+      "ordinary_upload_ok": true,
+      "screenshot": "prod-507-after-fix-restored-upload-1366.png"
+    },
+    "adjacent_paths": {
+      "single_chunked_507_without_existing_batch": {
+        "http_status": 507,
+        "detail_code": "not_enough_space",
+        "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+        "available_bytes": 0,
+        "localStorage_batch": null,
+        "error_rows": 1
+      },
+      "known_content_length_507_direct_station": {
+        "code": "not_enough_space",
+        "message": "Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 0 Б.",
+        "available_bytes": 0,
+        "requested_bytes": 4707
+      },
+      "put_track_with_cover_multipart": {
+        "http_status": 200,
+        "method": "PUT",
+        "trackId": "4a4936b5e9e949bc8f3f757d9ce941a2",
+        "title": "Recheck Edited 211",
+        "artist": "Recheck QA",
+        "cover_url": "https://vanilla-dream.cc.cd/api/public/stations/exp211-recheck1/cover/4a4936b5e9e949bc8f3f757d9ce941a2?v=2026-12-15T10%3A57%3A05.494Z-bac64b21",
+        "coverStatus": 200,
+        "responseTrack": {
+          "id": "4a4936b5e9e949bc8f3f757d9ce941a2",
+          "title": "Recheck Edited 211",
+          "artist": "Recheck QA"
+        }
+      },
+      "gateway_no_400_502_for_507": true
+    },
+    "logs": {
+      "gateway_upload_lines": [
+        "2026-12-15T10:52:30+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:36+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:42+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:56+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:53:06+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:53:36+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:53:39+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:54:22+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:54:26+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:10+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:56:24+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:58:18+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:20+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:59:31+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T11:00:48+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T11:00:49+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage"
+      ],
+      "station_upload_lines": [
+        "2026-12-15T10:52:30+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:33202 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:36+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:33252 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:42+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:35774 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:52:56+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:39690 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:53:06+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38098 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:53:20+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38264 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:53:36+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:34178 - \"POST /api/admin/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:53:39+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:54632 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:54:22+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:50828 - \"POST /api/admin/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:54:26+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:50990 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:10+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38382 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38400 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:56:24+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:41946 - \"POST /api/admin/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T10:58:18+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:59818 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:20+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:59854 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:59:31+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:37796 - \"POST /api/admin/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T11:00:48+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:47714 - \"POST /api/admin/tracks/upload HTTP/1.1\" 201 Created",
+        "2026-12-15T11:00:49+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:44400 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage"
+      ],
+      "lines_507_count": 47,
+      "lines_507_sample": [
+        "2026-12-15T10:55:10+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:34378 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:10+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38382 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:10+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:34390 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:34418 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:38400 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:55:11+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:18+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:47400 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:18+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:59818 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:18+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:20+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:47528 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:20+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:59854 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T10:58:20+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T11:00:49+00:00 vps159032-gqg uvicorn[60031]: INFO:     127.0.0.1:47932 - \"POST /internal/platform/disk/reserve HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T11:00:49+00:00 vps159032-gqg uvicorn[61922]: INFO:     127.0.0.1:44400 - \"POST /api/admin/tracks/upload HTTP/1.1\" 507 Insufficient Storage",
+        "2026-12-15T11:00:49+00:00 vps159032-gqg uvicorn[60031]: INFO:     45.85.105.28:0 - \"POST /api/admin/stations/exp211-recheck1/tracks/upload HTTP/1.1\" 507 Insufficient Storage"
+      ],
+      "lines_413_count": 0,
+      "lines_413": [],
+      "bad_count": 0,
+      "bad_sample": []
+    },
+    "cleanup_and_final_baseline": {
+      "temp_station_deleted": {
+        "id": "st_ae4900d6121e",
+        "slug": "exp211-recheck1",
+        "owner_api_status": 200,
+        "response": {
+          "ok": true,
+          "deleted_station_id": "st_ae4900d6121e",
+          "slug": "exp211-recheck1",
+          "correlation_id": "req_220ae855412fdad3"
+        }
+      },
+      "platform": {
+        "domains": {
+          "status": 200,
+          "origins": [
+            {
+              "origin": "https://vanilla-dream.cc.cd",
+              "primary": true,
+              "status": "online",
+              "checked_at": "2026-12-15T11:00:05.090Z",
+              "dns": "ok",
+              "https": "ok",
+              "cert": "valid",
+              "page": "ok",
+              "api": "ok",
+              "broadcast": "on_air",
+              "stations_total": 3,
+              "on_air": 2,
+              "stopped": 1,
+              "unavailable": 0
+            },
+            {
+              "origin": "https://vanilladream.duckdns.org",
+              "primary": false,
+              "status": "online",
+              "checked_at": "2026-12-15T11:00:05.090Z",
+              "dns": "ok",
+              "https": "ok",
+              "cert": "valid",
+              "page": "ok",
+              "api": "ok",
+              "broadcast": "on_air",
+              "stations_total": 3,
+              "on_air": 2,
+              "stopped": 1,
+              "unavailable": 0
+            }
+          ],
+          "registration": {
+            "action": "not_due",
+            "state": "automatic",
+            "error": null,
+            "checked_at": "2026-12-15T04:27:29.455Z"
+          }
+        },
+        "disk": {
+          "status": 200,
+          "reserve": 3221225472,
+          "disk": {
+            "available": true,
+            "total_bytes": 105557643264,
+            "used_bytes": 71180152832,
+            "free_bytes": 34377490432,
+            "min_free_bytes": 3221225472,
+            "system_reserve_bytes": 3221225472,
+            "floor_bytes": 3221225472,
+            "reserved_bytes": 0,
+            "available_bytes": 31156264960,
+            "reserve_ok": true,
+            "backups_bytes": 0
+          }
+        },
+        "stations": {
+          "status": 200,
+          "stations": [
+            {
+              "id": "st_105239ab2e39",
+              "slug": "vanilla-dream",
+              "name": "Vanilla Dream Radio",
+              "desired": "playing",
+              "status": "on_air",
+              "desired_state": "playing",
+              "observed_state": "running"
+            },
+            {
+              "id": "st_791dca511669",
+              "slug": "testovoe-radio",
+              "name": "Тестовое радио",
+              "desired": "playing",
+              "status": "on_air",
+              "desired_state": "playing",
+              "observed_state": "running"
+            }
+          ],
+          "count": 2
+        },
+        "admins": {
+          "status": 200,
+          "accounts": [
+            {
+              "id": "acc_fb546a717cf5",
+              "username": "Henry-Case-dev",
+              "role": "owner",
+              "can_create": true,
+              "active": true,
+              "stations": [
+                "vanilla-dream",
+                "testovoe-radio"
+              ]
+            },
+            {
+              "id": "acc_838bf78695ca",
+              "username": "test",
+              "role": "admin",
+              "can_create": true,
+              "active": true,
+              "stations": [
+                "testovoe-radio"
+              ]
+            }
+          ],
+          "invitations": [
+            {
+              "id": "inv_972f7dd20a32",
+              "state": "accepted"
+            }
+          ],
+          "owner_count": 1
+        }
+      },
+      "remote": {
+        "stations": [
+          {
+            "id": "st_105239ab2e39",
+            "slug": "vanilla-dream",
+            "name": "Vanilla Dream Radio",
+            "desired_state": "playing",
+            "observed_state": "running",
+            "last_lifecycle_error": null
+          },
+          {
+            "id": "st_791dca511669",
+            "slug": "testovoe-radio",
+            "name": "Тестовое радио",
+            "desired_state": "playing",
+            "observed_state": "running",
+            "last_lifecycle_error": null
+          }
+        ],
+        "accounts": [
+          [
+            "acc_fb546a717cf5",
+            "Henry-Case-dev",
+            "owner",
+            1,
+            null
+          ],
+          [
+            "acc_838bf78695ca",
+            "test",
+            "admin",
+            1,
+            null
+          ]
+        ],
+        "station_admins": [
+          [
+            "acc_fb546a717cf5",
+            "st_105239ab2e39"
+          ],
+          [
+            "acc_838bf78695ca",
+            "st_791dca511669"
+          ]
+        ],
+        "invitations": [
+          [
+            "inv_972f7dd20a32",
+            "2026-12-15T03:51:25.128Z"
+          ]
+        ],
+        "sessions": [
+          [
+            "ses_0be0c40aef828ee0aa6ba087",
+            "acc_fb546a717cf5"
+          ],
+          [
+            "ses_5cd9c0a8e76b4390ee62d234",
+            "acc_fb546a717cf5"
+          ]
+        ],
+        "reservations": [],
+        "reserve": "3221225472",
+        "slug_history": [
+          [
+            "vanilla-dream",
+            "st_105239ab2e39"
+          ],
+          [
+            "testovoe-radio",
+            "st_791dca511669"
+          ]
+        ],
+        "station_anu_state": [
+          [
+            "st_791dca511669"
+          ]
+        ],
+        "srv_dirs": [
+          "st_105239ab2e39",
+          "st_791dca511669"
+        ],
+        "etc_dirs": [
+          "st_105239ab2e39",
+          "st_791dca511669"
+        ],
+        "users": [
+          "vdradio",
+          "vdradio-st_105239ab2e39",
+          "vdradio-st_791dca511669"
+        ],
+        "groups": [
+          "vdradio",
+          "vdradio-st_105239ab2e39",
+          "vdradio-st_791dca511669"
+        ],
+        "units": [
+          "vanilla-dream-radio-liquidsoap@st_105239ab2e39.service",
+          "vanilla-dream-radio-liquidsoap@st_791dca511669.service",
+          "vanilla-dream-radio-station@st_105239ab2e39.service",
+          "vanilla-dream-radio-station@st_791dca511669.service"
+        ],
+        "icecast": [
+          {
+            "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+            "audio_info": "channels=2;samplerate=44100;bitrate=128",
+            "title": "nxlove/forgøtten - last memory (Sped Up)"
+          },
+          {
+            "listenurl": "http://localhost:8101/s-st_791dca511669.mp3",
+            "audio_info": "channels=2;samplerate=44100;bitrate=128",
+            "title": ":Waijdan: - Cvlt"
+          }
+        ],
+        "st_105239ab2e39": {
+          "tracks": 140,
+          "playlists": [
+            [
+              "fc51728a48404aa191446b13ad73da11",
+              "Приснись нам, Земля",
+              0
+            ],
+            [
+              "library",
+              "Вся медиатека",
+              1
+            ]
+          ],
+          "history": 8425,
+          "settings": {
+            "bitrate": "128",
+            "default_transition": "after_track",
+            "desired_state": "playing",
+            "public_base_url": "https://vanilla-dream.cc.cd",
+            "schedule_enabled": "0",
+            "station_name": "Vanilla Dream Radio",
+            "timezone": "Asia/Magadan"
+          }
+        },
+        "st_791dca511669": {
+          "tracks": 1,
+          "playlists": [
+            [
+              "library",
+              "Вся медиатека",
+              1
+            ]
+          ],
+          "history": 20,
+          "settings": {
+            "bitrate": "128",
+            "default_transition": "after_track",
+            "desired_state": "playing",
+            "public_base_url": "https://vanilla-dream.cc.cd",
+            "schedule_enabled": "1",
+            "station_name": "Тестовое радио",
+            "timezone": "Asia/Magadan"
+          }
+        },
+        "test_tracks": [
+          [
+            "abbfbdbd459c4e7e98a385278ff11424",
+            "Cvlt",
+            ":Waijdan:",
+            8954735,
+            218.096
+          ]
+        ],
+        "vps_tmp_left": false
+      },
+      "http": {
+        "public": [
+          {
+            "slug": "vanilla-dream",
+            "status": "on_air",
+            "desired": "playing"
+          },
+          {
+            "slug": "testovoe-radio",
+            "status": "on_air",
+            "desired": "playing"
+          }
+        ],
+        "origins": {
+          "primary": "https://vanilla-dream.cc.cd",
+          "reserve": "https://vanilladream.duckdns.org",
+          "allowlist": [
+            "https://vanilla-dream.cc.cd",
+            "https://vanilladream.duckdns.org"
+          ]
+        },
+        "legacy": {
+          "primary": {
+            "mp3": 404,
+            "now": 404,
+            "internal": 404
+          },
+          "reserve": {
+            "mp3": 404,
+            "now": 404,
+            "internal": 404
+          }
+        }
+      },
+      "audio": {
+        "vanilla_primary": {
+          "ok": true,
+          "bytes": 176400
+        },
+        "vanilla_reserve": {
+          "ok": true,
+          "bytes": 176400
+        },
+        "testovoe_primary": {
+          "ok": true,
+          "bytes": 176400
+        },
+        "testovoe_reserve": {
+          "ok": true,
+          "bytes": 176400
+        }
+      },
+      "logs_summary": {
+        "bad_count": 0,
+        "bad": [],
+        "upload_507_lines": 25,
+        "upload_201_lines": 10,
+        "upload_413_lines": 0
+      },
+      "all_ok": true,
+      "note": "remote snapshot was fetched immediately before deleting the final temporary owner session; post-delete session count re-queried and restored to 2 baseline owner sessions",
+      "domains_snapshot_after_cleanup": {
+        "checked_at": "2026-12-15T11:05:18.036Z",
+        "timer_run_utc": "11:05:17-11:05:18",
+        "origins": [
+          {
+            "origin": "https://vanilla-dream.cc.cd",
+            "status": "online",
+            "dns": "ok",
+            "https": "ok",
+            "certificate": "valid",
+            "page": "ok",
+            "api": "ok",
+            "broadcast": "on_air",
+            "stations_total": 2,
+            "on_air": 2,
+            "stopped": 0,
+            "unavailable": 0
+          },
+          {
+            "origin": "https://vanilladream.duckdns.org",
+            "status": "online",
+            "dns": "ok",
+            "https": "ok",
+            "certificate": "valid",
+            "page": "ok",
+            "api": "ok",
+            "broadcast": "on_air",
+            "stations_total": 2,
+            "on_air": 2,
+            "stopped": 0,
+            "unavailable": 0
+          }
+        ],
+        "registration": {
+          "action": "not_due",
+          "state": "automatic",
+          "error": null
+        }
+      }
+    },
+    "screenshots": {
+      "before_fix_507": [
+        "prod-507-before-fix-error-320.png",
+        "prod-507-before-fix-error-390.png",
+        "prod-507-before-fix-multifile-390.png",
+        "prod-507-before-fix-multifile-warning-390.png",
+        "prod-507-before-fix-preflight-warning-320.png",
+        "prod-507-before-fix-preflight-warning-390.png",
+        "prod-507-before-fix-server-recorded-320.png",
+        "prod-507-before-fix-server-recorded-390.png"
+      ],
+      "after_fix_507": [
+        "prod-507-after-fix-1366.png",
+        "prod-507-after-fix-320.png",
+        "prod-507-after-fix-390.png",
+        "prod-507-after-fix-batch-existing-320.png",
+        "prod-507-after-fix-batch-existing-390.png",
+        "prod-507-after-fix-multifile-390.png",
+        "prod-507-after-fix-restored-upload-1366.png",
+        "prod-507-after-fix-warning-390.png"
+      ]
+    },
+    "checks_summary": {
+      "single_chunked_507_1366": true,
+      "single_chunked_507_390": true,
+      "single_chunked_507_320": true,
+      "single_chunked_507_retries_ledger": true,
+      "known_content_length_507_direct_station": true,
+      "existing_batch_390": true,
+      "existing_batch_320": true,
+      "multi_file_one_selection_201_507": true,
+      "reserve_restored_3_and_upload_works": true,
+      "reserve_restored_3_after_multifile": true,
+      "put_track_with_cover_multipart_200": true,
+      "logs_no_traceback_500_uploadspace": true,
+      "cleanup_baseline": true
+    }
+  }
+}

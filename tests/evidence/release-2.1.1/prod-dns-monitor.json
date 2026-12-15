@@ -1,0 +1,79 @@
+{
+  "release": "2.1.1",
+  "candidate": "dab8da17f7f1416a3a92321297aede4c008146e9",
+  "unit": "vanilla-dream-radio-dns-monitor.service",
+  "execstart": "/opt/vanilla-dream-radio/venv/bin/python -B -m app.platform.dns_monitor",
+  "timer": "vanilla-dream-radio-dns-monitor.timer OnCalendar=*-*-* *:00/5:00 Persistent=true RandomizedDelaySec=30s",
+  "runs_after_deploy_utc": [
+    "09:50:20-09:50:21",
+    "09:55:28-09:55:29",
+    "10:00:08-10:00:10",
+    "10:05:24-10:05:25",
+    "10:10:05-10:10:06",
+    "10:15:13-10:15:15",
+    "10:20:10-10:20:12",
+    "10:25:10-10:25:12",
+    "10:30:11-10:30:12",
+    "10:35:27-10:35:28"
+  ],
+  "snapshot_checked_at_progression": [
+    "2026-12-15T09:50:20.320Z",
+    "2026-12-15T09:55:29.055Z",
+    "2026-12-15T10:33:31.504Z (manual UI check)",
+    "2026-12-15T10:35:27.379Z"
+  ],
+  "final_snapshot": {
+    "checked_at": "2026-12-15T10:35:27.379Z",
+    "origins": {
+      "https://vanilla-dream.cc.cd": {
+        "status": "online",
+        "dns": "ok",
+        "https_connection": "ok",
+        "certificate": "valid",
+        "page": "ok",
+        "api": "ok",
+        "broadcast": "on_air",
+        "stations_total": 2,
+        "on_air": 2,
+        "stopped": 0,
+        "unavailable": 0
+      },
+      "https://vanilladream.duckdns.org": {
+        "status": "online",
+        "dns": "ok",
+        "https_connection": "ok",
+        "certificate": "valid",
+        "page": "ok",
+        "api": "ok",
+        "broadcast": "on_air",
+        "stations_total": 2,
+        "on_air": 2,
+        "stopped": 0,
+        "unavailable": 0
+      }
+    }
+  },
+  "manual_ui_check": {
+    "before_checked_at": "2026-12-15T10:30:11.629Z",
+    "after_checked_at": "2026-12-15T10:33:31.504Z",
+    "segments": "DNS: OK / HTTPS: OK / Сертификат: Действителен / Страница: 200 / API: 200 / Эфир: В эфире",
+    "stopped_stations_do_not_mark_domain_unhealthy": {
+      "state_when_4_stopped": {
+        "stations_total": 6,
+        "on_air": 2,
+        "stopped": 4,
+        "unavailable": 0,
+        "domain_status": "Доступен"
+      }
+    }
+  },
+  "registration": {
+    "domain": "vanilla-dream.cc.cd",
+    "auto_renew": true,
+    "state": "automatic",
+    "action": "not_due",
+    "error": null,
+    "checked_at": "2026-12-15T04:27:29.455Z"
+  },
+  "note": "No DNS/certificate/provider changes were made."
+}
