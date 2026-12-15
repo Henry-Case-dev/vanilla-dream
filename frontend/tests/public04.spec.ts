@@ -2,7 +2,15 @@ import { test, expect } from '@playwright/test';
 
 const BASE = 'http://127.0.0.1:4199';
 
-const LINKS_HEADING = 'Прямые ссылки для интернет-радиоплееров и совместимых приложений';
+async function openTab(page: import('@playwright/test').Page, tab: string, full = false) {
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  if (full) {
+    await page.getByRole('button', { name: 'Развернуть подробности' }).click();
+    await page.waitForTimeout(380);
+  }
+  await page.getByRole('tab', { name: tab }).click();
+}
 
 const HISTORY_FIXTURE = [
   {
@@ -61,6 +69,7 @@ for (const timeZone of ['UTC', 'Europe/Moscow', 'Europe/Amsterdam', 'Asia/Almaty
       }),
     );
     await page.goto(`${BASE}/`);
+    await openTab(page, 'История');
     await expect(page.locator('.public-history__row')).toHaveCount(HISTORY_FIXTURE.length);
     const rendered = await page.locator('.public-history__time').allTextContents();
     expect(rendered).toEqual(HISTORY_FIXTURE.map((entry) => localTime(entry.started_at, timeZone)));
@@ -82,6 +91,7 @@ test('history updates on a real track start without reloading the page', async (
   const context = await browser.newContext({ timezoneId: 'UTC' });
   const page = await context.newPage();
   await page.goto(`${BASE}/`);
+  await openTab(page, 'История');
   await expect(page.locator('.public-history__row').first()).toContainText('Ночной трамвай');
   await page.evaluate(() => {
     (window as unknown as { __vdPublicNoReload?: boolean }).__vdPublicNoReload = true;
@@ -158,13 +168,15 @@ test('public page drops local-playback wording and the top admin link', async ({
   await expect(page.getByText('Публичный адрес станции')).toHaveCount(0);
   await expect(page.getByText('Последние треки и время выхода')).toHaveCount(0);
 
-  const heading = page.locator('#links-title');
-  await expect(heading).toHaveCount(1);
-  await expect(heading).toHaveText(LINKS_HEADING);
-  await expect(page.locator('.link-row')).toHaveCount(3);
+  await openTab(page, 'Ссылки', true);
+  await expect(page.getByRole('tab', { name: 'Ссылки' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.link-groups')).toContainText('Адрес станции');
+  await expect(page.locator('.link-row')).toHaveCount(4);
   await expect(page.locator('.link-row--primary .link-row__hint')).toHaveCount(0);
-  await expect(page.locator('.link-row__hint')).toHaveCount(2);
+  await expect(page.locator('.link-row__hint')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'История' }).click();
   await expect(page.getByRole('heading', { name: 'Недавно в эфире' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Ссылки' }).click();
 
   const footer = page.locator('.public__footer');
   await expect(footer.locator('span').first()).toHaveText('Vanilla Dream Radio');
@@ -180,6 +192,7 @@ test('footer admin entry leads to the existing login', async ({ page, context, r
   await request.get(`${BASE}/api/mock/reset`);
   await context.clearCookies();
   await page.goto(`${BASE}/`);
+  await openTab(page, 'Ссылки', true);
   await page.getByRole('link', { name: 'Панель управления' }).click();
   await page.waitForURL('**/admin');
   await expect(page.getByRole('heading', { name: /панель/i })).toBeVisible();
@@ -216,15 +229,15 @@ test('public player shows the listening label and a stop tooltip while playing',
     HTMLMediaElement.prototype.pause = () => undefined;
   });
   await page.goto(`${BASE}/`);
-  const fab = page.locator('.play-fab');
+  const fab = page.locator('.public-hero__controls .play-fab');
   await fab.click();
   await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир');
-  await expect(fab).toHaveAttribute('aria-label', 'Остановить прослушивание');
-  await expect(fab).toHaveAttribute('title', 'Остановить прослушивание');
-  await expect(page.locator('.public__footer-icon')).toHaveAttribute('title', 'Остановить прослушивание');
+  await expect(fab).toHaveAttribute('aria-label', 'Прекратить прослушивание');
+  await expect(fab).toHaveAttribute('title', 'Прекратить прослушивание');
   await fab.click();
   await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушать эфир');
   await expect(fab).toHaveAttribute('title', 'Слушать эфир');
+  await expect(fab).toHaveAttribute('aria-label', 'Слушать эфир');
 });
 
 test('admin factual timestamps are local while the schedule keeps the station timezone', async ({

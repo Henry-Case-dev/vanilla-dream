@@ -8,8 +8,13 @@ import json
 import sqlite3
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 
 from . import db, media, queue_engine, scheduler
 from .auth import get_conn
@@ -393,6 +398,65 @@ def build_now_playing(
     }
 
 
+def build_public_queue(
+    conn: sqlite3.Connection,
+    request: Request,
+    now: datetime | None = None,
+) -> dict:
+    """Read-only public projection of the planned future queue positions.
+
+    The engine's ``future_positions()`` list is the single source of order.
+    Nothing here refills, rebuilds, shuffles, advances history, consumes QRNG
+    entropy/quota or commits a transaction.
+    """
+
+    settings = request.app.state.settings
+    now = now or request.app.state.clock.now()
+    stopped = (db.get_setting(conn, "desired_state", "stopped") or "stopped") != "playing"
+    items: list[dict] = []
+    if not stopped:
+        base = request_public_base(request, conn, settings)
+        for row in queue_engine.future_positions(conn):
+            track = conn.execute(
+                "SELECT * FROM tracks WHERE id = ?", (row["track_id"],)
+            ).fetchone()
+            if track is None:
+                continue
+            effective_cover = track["custom_cover_path"] or track["cover_path"]
+            cover_url = (
+                public_cover_url(settings, track["id"], track, base=base)
+                if effective_cover
+                else None
+            )
+            items.append(
+                {
+                    "position": len(items),
+                    "title": track["title"],
+                    "artist": track["artist"],
+                    "duration": track["duration"],
+                    "cover_url": cover_url,
+                }
+            )
+    return {
+        "queue_revision": queue_engine.queue_revision(conn),
+        "server_time": now.isoformat(),
+        "stopped": stopped,
+        "items": items,
+    }
+
+
+@router.api_route("/api/public/queue", methods=["GET", "HEAD"])
+def queue(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    payload = build_public_queue(conn, request)
+    if request.method == "HEAD":
+        return Response(
+            status_code=200,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/public/now-playing")
 def now_playing(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     generation = scheduler.ensure_data_generation(conn)
@@ -644,6 +708,18 @@ def station_now_playing(
 ):
     _require_station_slug(request, slug)
     return now_playing(request, conn)
+
+
+@router.api_route(
+    "/api/public/stations/{slug}/queue", methods=["GET", "HEAD"]
+)
+def station_queue(
+    slug: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_slug(request, slug)
+    return queue(request, conn)
 
 
 @router.get("/api/public/stations/{slug}/history")

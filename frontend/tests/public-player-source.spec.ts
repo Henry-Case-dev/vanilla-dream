@@ -77,10 +77,15 @@ test('public now-playing shows the actual track source during a pending switch',
 
   await page.goto('/');
 
-  const meta = page.locator('.public-hero__meta');
   await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
-  await expect(meta).toContainText('Источник: Ночной сиреневый');
-  await expect(meta).not.toContainText('Утренний свет');
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('button', { name: 'Развернуть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('tab', { name: 'О станции' }).click();
+  const about = page.locator('.station-about');
+  await expect(about).toContainText('Ночной сиреневый');
+  await expect(about).not.toContainText('Утренний свет');
 
   // U04: на публичной странице нет QRNG-элементов.
   await expect(page.locator('.public')).not.toContainText('LfDR');

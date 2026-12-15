@@ -75,6 +75,10 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         effective_status=200,
         effective_restart_required=False,
         public_payload=None,
+        public_queue_payload=None,
+        public_queue_by_slug={},
+        public_queue_calls=[],
+        public_queue_fail_origins=set(),
         cover_bytes=b"\xff\xd8\xff\xe0fake-jpeg",
         health_state="off",
         health_desired="stopped",
@@ -168,6 +172,50 @@ def make_fake_station_app(expected_secret: bytes | None = None):
             ],
             "server_time": "2026-12-14T10:00:00Z",
         }
+
+    @app.api_route("/api/public/queue", methods=["GET", "HEAD"])
+    def public_queue(request: Request):
+        slug = request.headers.get("X-VD-Station-Slug") or ""
+        origin = request.headers.get("X-VD-Public-Origin") or ""
+        state.public_queue_calls.append(
+            {
+                "method": request.method,
+                "slug": slug,
+                "origin": origin,
+                "path": request.url.path,
+                "query": request.url.query,
+                "headers": dict(request.headers),
+            }
+        )
+        if origin in state.public_queue_fail_origins:
+            return JSONResponse(
+                {"detail": {"code": "unavailable", "message": "primary down"}},
+                status_code=503,
+            )
+        payload = state.public_queue_by_slug.get(slug) or state.public_queue_payload
+        if payload is None:
+            payload = {
+                "queue_revision": 4,
+                "server_time": "2026-12-14T10:00:00Z",
+                "stopped": False,
+                "items": [
+                    {
+                        "position": 0,
+                        "title": "Queue One",
+                        "artist": "Artist",
+                        "duration": 120.0,
+                        "cover_url": "https://old.example/api/public/cover/trk2?v=3",
+                    },
+                    {
+                        "position": 1,
+                        "title": "Queue Two",
+                        "artist": None,
+                        "duration": 180.0,
+                        "cover_url": "/api/public/cover/trk3",
+                    },
+                ],
+            }
+        return JSONResponse(payload)
 
     @app.get("/api/public/events")
     async def public_events():

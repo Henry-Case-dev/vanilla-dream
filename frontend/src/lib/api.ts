@@ -70,6 +70,8 @@ import type {
   PlaylistDetail,
   PlaylistPlayResult,
   PublicOrigin,
+  PublicQueue,
+  PublicQueueItem,
   RegistrationState,
   QueueItem,
   QueueSnapshot,
@@ -1754,10 +1756,42 @@ function normalizeHistoryEntry(raw: unknown): HistoryEntry | null {
     title,
     artist: asStringOrNull(raw.artist),
     album: asStringOrNull(raw.album),
+    coverUrl: asStringOrNull(pickField(raw, 'cover_url', 'coverUrl')),
     startedAt: asStringOrNull(raw.started_at),
     endedAt: asStringOrNull(raw.ended_at),
     sourceKind: asStringOrNull(raw.source_kind),
     sourceRef: asStringOrNull(raw.source_ref),
+  };
+}
+
+function withPublicOrigin(value: string | null, origin: string): string | null {
+  if (!value) return null;
+  if (!origin || !value.startsWith('/')) return value;
+  return `${origin}${value}`;
+}
+
+export function normalizePublicQueue(raw: unknown): PublicQueue {
+  const data = requireObject(raw, 'публичная очередь');
+  const items: PublicQueueItem[] = pickArray(data, 'items').flatMap((entry, index) => {
+    if (!isObject(entry)) return [];
+    const title = asString(entry.title);
+    if (!title) return [];
+    const position = asNumber(entry.position);
+    return [
+      {
+        position: Number.isFinite(position) && (position as number) >= 0 ? Math.trunc(position as number) : index,
+        title,
+        artist: asStringOrNull(entry.artist),
+        duration: asNumber(entry.duration),
+        coverUrl: asStringOrNull(pickField(entry, 'cover_url', 'coverUrl')),
+      },
+    ];
+  });
+  return {
+    queueRevision: asNumber(pickField(data, 'queue_revision', 'queueRevision')),
+    serverTime: asStringOrNull(pickField(data, 'server_time', 'serverTime')),
+    stopped: asBoolean(pickField(data, 'stopped'), false),
+    items,
   };
 }
 
@@ -2640,7 +2674,26 @@ async function publicHistory(
   });
   return pickArray(raw, 'items')
     .map(normalizeHistoryEntry)
-    .filter((entry): entry is HistoryEntry => entry !== null);
+    .filter((entry): entry is HistoryEntry => entry !== null)
+    .map((entry) => ({ ...entry, coverUrl: withPublicOrigin(entry.coverUrl, publicOrigin) }));
+}
+
+async function publicQueue(
+  slug: string,
+  publicOrigin = '',
+  signal?: AbortSignal,
+): Promise<PublicQueue> {
+  const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}/queue`, {
+    publicOrigin, anonymous: true, signal,
+  });
+  const queue = normalizePublicQueue(raw);
+  return {
+    ...queue,
+    items: queue.items.map((item) => ({
+      ...item,
+      coverUrl: withPublicOrigin(item.coverUrl, publicOrigin),
+    })),
+  };
 }
 
 function publicEventsUrl(slug: string, origin = ''): string {
@@ -3843,6 +3896,7 @@ export const api = {
     station: publicStation,
     nowPlaying: publicNowPlaying,
     history: publicHistory,
+    queue: publicQueue,
     eventsUrl: publicEventsUrl,
   },
   stations: {

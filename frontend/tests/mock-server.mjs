@@ -858,6 +858,7 @@ function historyPayload() {
         title: current.title,
         artist: current.artist,
         album: current.album,
+        cover_url: versionedCover(current),
         started_at: state.startedAt,
         ended_at: null,
         source_kind: 'library',
@@ -869,12 +870,41 @@ function historyPayload() {
         title: previous.title,
         artist: previous.artist,
         album: previous.album,
+        cover_url: versionedCover(previous),
         started_at: '2026-11-26T03:00:00Z',
         ended_at: '2026-11-26T03:03:00Z',
         source_kind: 'library',
         source_ref: 'library',
       },
     ],
+  };
+}
+
+function publicQueuePayload(slug) {
+  const station = findStation(slug);
+  if (!station) return null;
+  const primary = isPrimaryStation(station);
+  const desired = primary ? state.desired : (station.desired || 'stopped');
+  const stopped = desired !== 'playing';
+  const items = [];
+  if (!stopped && primary) {
+    for (const item of state.queue || []) {
+      const track = byId.get(item.trackId);
+      if (!track) continue;
+      items.push({
+        position: items.length,
+        title: track.title,
+        artist: track.artist ?? null,
+        duration: track.duration ?? null,
+        cover_url: versionedCover(track),
+      });
+    }
+  }
+  return {
+    queue_revision: primary ? state.queueRevision : 1,
+    server_time: nowIso(),
+    stopped,
+    items,
   };
 }
 
@@ -1733,8 +1763,10 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, state: stationStatePayload() });
   }
   if (route === '/api/mock/queue') {
-    state.queue = (url.searchParams.get('ids') || 't2,t3,t4,t5')
+    const idsRaw = url.searchParams.has('ids') ? url.searchParams.get('ids') : 't2,t3,t4,t5';
+    state.queue = (idsRaw || '')
       .split(',')
+      .filter(Boolean)
       .map((trackId, index) => ({
         id: `pos-${index + 2}`,
         trackId,
@@ -1947,7 +1979,18 @@ const server = http.createServer(async (req, res) => {
     const station = findStation(decodeURIComponent(publicHistoryMatch[1]));
     if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
     if (!isPrimaryStation(station)) return json(res, 200, { items: [] });
-    return json(res, 200, { items: historyPayload().items.slice(0, 6) });
+    const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 6));
+    return json(res, 200, { items: historyPayload().items.slice(0, limit) });
+  }
+  const publicQueueMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/queue$/);
+  if (publicQueueMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+    const payload = publicQueuePayload(decodeURIComponent(publicQueueMatch[1]));
+    if (!payload) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    return json(res, 200, payload);
   }
   const publicCoverMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/cover\/(.+)$/);
   if (publicCoverMatch) {

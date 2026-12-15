@@ -56,7 +56,7 @@ test('an already listening visitor can stop after an external station shutdown',
       (window as unknown as { __vdPublicNoReload?: boolean }).__vdPublicNoReload = true;
     });
 
-    const fab = page.locator('.play-fab');
+    const fab = page.locator('.public-hero__controls .play-fab');
     const title = page.locator('.public-hero__controls-title');
     await expect(title).toHaveText('Слушать эфир');
     await fab.click();
@@ -65,12 +65,9 @@ test('an already listening visitor can stop after an external station shutdown',
     // Остановка приходит извне страницы слушателя, как от оператора станции.
     await request.get(`${BASE}/api/mock/station?desired=stopped`);
 
-    await expect(title).toHaveText('Остановить прослушивание', { timeout: 5000 });
-    await expect(fab).toHaveAttribute('aria-label', 'Остановить прослушивание');
-    await expect(fab).toHaveAttribute('title', 'Остановить прослушивание');
-    const footer = page.locator('.public__footer-icon');
-    await expect(footer).toHaveAttribute('aria-label', 'Остановить прослушивание');
-    await expect(footer).toHaveAttribute('title', 'Остановить прослушивание');
+    await expect(title).toHaveText('Ожидание эфира', { timeout: 5000 });
+    await expect(fab).toHaveAttribute('aria-label', 'Прекратить прослушивание');
+    await expect(fab).toHaveAttribute('title', 'Прекратить прослушивание');
     await expect(page.locator('.public-hero__artist')).toHaveText(STOPPED_LISTENER_DETAIL);
     await expect(page.locator('.status-pill')).toHaveAttribute(
       'title',
@@ -97,7 +94,6 @@ test('an already listening visitor can stop after an external station shutdown',
     await fab.click();
     await expect(title).toHaveText('Не в эфире');
     await expect(fab).toBeDisabled();
-    await expect(footer).toBeDisabled();
     expect(
       await page.evaluate(() => {
         const audio = document.querySelector('audio');

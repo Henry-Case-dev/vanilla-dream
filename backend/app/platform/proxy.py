@@ -339,7 +339,8 @@ async def proxy_station_request(
 
 
 _Cover_pattern = re.compile(
-    r"^(?:https?://[^/]+)?/api/public/(cover|playlist-cover)/"
+    r"^(?:https?://[^/]+)?/api/public/"
+    r"(?:stations/[^/]+/)?(cover|playlist-cover)/"
 )
 
 
@@ -364,6 +365,16 @@ def _rewrite_cover_fields(value, base: str, slug: str):
     if isinstance(value, list):
         return [_rewrite_cover_fields(item, base, slug) for item in value]
     return value
+
+
+def rewrite_public_queue_payload(
+    settings, station_row, payload: dict, base: str
+) -> dict:
+    """Rewrite only public cover URLs for the station-scoped queue contract."""
+
+    if not isinstance(payload, dict):
+        return payload
+    return _rewrite_cover_fields(payload, base, station_row["slug"])
 
 
 def rewrite_public_payload(settings, station_row, payload: dict, base: str) -> dict:

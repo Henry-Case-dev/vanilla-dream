@@ -122,7 +122,13 @@ test('public player switches two stations with canonical identity, links, histor
   await expect(page.locator('a[href="/radio.mp3"]')).toHaveCount(0);
   const m3u = await request.get(`${BASE}/vanilla-dream/radio.m3u`);
   expect(await m3u.text()).toContain('/vanilla-dream/radio.mp3');
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('tab', { name: 'История' }).click();
   await expect(page.locator('.public-history__row').first()).toContainText('Ночной трамвай');
+  await page.getByRole('tab', { name: 'Ссылки' }).click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(380);
 
   // Переключение стрелкой на вторую станцию меняет identity, links и history.
   await page.getByRole('button', { name: 'Следующая станция' }).click();
@@ -135,10 +141,16 @@ test('public player switches two stations with canonical identity, links, histor
   await expect(links.locator('a[href$="/second-radio/radio.m3u"]')).toHaveCount(1);
   await expect(links.locator('a[href$="/second-radio/radio.pls"]')).toHaveCount(1);
   await expect(links.locator('a[href$="/vanilla-dream/radio.mp3"]')).toHaveCount(0);
-  await expect(page.getByText('История пока пуста — эфир только начинается.')).toBeVisible();
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('tab', { name: 'История' }).click();
+  await expect(page.getByText('История пока пуста')).toBeVisible();
+  await page.getByRole('tab', { name: 'Ссылки' }).click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(380);
 
   // Локальное прослушивание и громкость.
-  await page.locator('.play-fab').click();
+  await page.locator('.public-hero__controls .play-fab').click();
   await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', {
     timeout: 18_000,
   });
@@ -146,13 +158,15 @@ test('public player switches two stations with canonical identity, links, histor
   await expect
     .poll(async () => audio.evaluate((el: HTMLAudioElement) => el.currentSrc || el.src))
     .toContain('/second-radio/radio.mp3');
-  const range = page.locator('.volume__range');
+  await page.locator('.public-hero__controls .player-volume__toggle').click();
+  const range = page.locator('.player-volume__popover .volume__range');
   await range.evaluate((element) => {
     const input = element as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     setter?.call(input, '0.42');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  await page.locator('.public-hero__controls .player-volume__toggle').click();
   await expect.poll(async () => audio.evaluate((el: HTMLAudioElement) => el.volume)).toBeGreaterThan(0.41);
 
   // Переключение через список станций на первую сохраняет громкость и звук.

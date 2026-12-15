@@ -282,6 +282,61 @@ export async function loadPublicHistory(
   throw lastError ?? new PublicFeedTimeoutError();
 }
 
+export interface PublicLoadOptions {
+  timeoutMs?: number;
+  setTimeout?: (handler: () => void, delay: number) => number;
+  clearTimeout?: (id: number) => void;
+}
+
+/**
+ * Публичный GET с последовательным fallback по разрешённому пулу origins.
+ * Каждая попытка ограничена таймаутом, внешняя отмена обрывает текущую попытку,
+ * устаревшие ответы не принимаются вызывающей стороной по station key.
+ */
+export async function loadWithOriginFallback<T>(
+  candidates: string[],
+  signal: AbortSignal,
+  load: (origin: string, attemptSignal: AbortSignal) => Promise<T>,
+  options: PublicLoadOptions = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
+  const schedule = options.setTimeout ?? ((handler: () => void, delay: number) => window.setTimeout(handler, delay));
+  const cancel = options.clearTimeout ?? ((id: number) => window.clearTimeout(id));
+  let lastError: unknown;
+  for (const origin of candidates) {
+    if (signal.aborted) throw feedAbortError();
+    const controller = new AbortController();
+    const abortAttempt = () => controller.abort();
+    signal.addEventListener('abort', abortAttempt, { once: true });
+    if (signal.aborted) controller.abort();
+    let timedOut = false;
+    const timer = schedule(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const result = await load(origin, controller.signal);
+      if (signal.aborted) throw feedAbortError();
+      if (controller.signal.aborted) {
+        if (timedOut) {
+          lastError = new PublicFeedTimeoutError();
+          continue;
+        }
+        throw feedAbortError();
+      }
+      return result;
+    } catch (caught) {
+      if (signal.aborted) throw feedAbortError();
+      if (!timedOut && controller.signal.aborted) throw feedAbortError();
+      lastError = timedOut ? new PublicFeedTimeoutError() : caught;
+    } finally {
+      signal.removeEventListener('abort', abortAttempt);
+      cancel(timer);
+    }
+  }
+  throw lastError ?? new PublicFeedTimeoutError();
+}
+
 export type LiveMode = 'public' | 'admin-station' | 'admin-global' | 'none';
 
 interface KeyedStatus {
@@ -493,6 +548,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const modeRef = useRef<LiveMode>(mode);
   modeRef.current = mode;
   const allowedOrigins = useRef<string[]>([]);
+  const preferredOriginRef = useRef('');
   const revisionRef = useRef(0);
   const serverTimeRef = useRef<string | null>(null);
   const generationRef = useRef(0);
@@ -561,6 +617,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const setPlaybackOrigin = useCallback((origin: string) => {
     setPlayback(origin);
     if (origin && origin !== window.location.origin && allowedOrigins.current.includes(origin)) {
+      preferredOriginRef.current = origin;
       setDataOrigin(origin);
     }
   }, []);
@@ -570,7 +627,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     generationRef.current += 1;
     revisionRef.current = 0;
     serverTimeRef.current = null;
-    allowedOrigins.current = [];
+    // Разрешённый пул origins — общеплатформенный: при смене станции
+    // теряются только station-specific snapshots, не известные origins/health.
     controlRef.current = null;
     mountedControlRequest.current += 1;
     setDataOrigin('');
@@ -615,7 +673,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     }
     revisionRef.current = parsed.station.revision;
     serverTimeRef.current = parsed.serverTime;
-    allowedOrigins.current = parsed.station.publicOrigins.map((item) => item.origin);
+    for (const origin of parsed.station.publicOrigins.map((item) => item.origin)) {
+      if (!allowedOrigins.current.includes(origin)) allowedOrigins.current.push(origin);
+    }
     if (parsed.station.publicOrigins.length) {
       const entry = parsed.station.publicOrigins.find((item) => item.origin === window.location.origin);
       setReserveEntry((previous) => previous ?? (entry && !entry.primary ? entry.origin : ''));
@@ -642,7 +702,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const generation = generationRef.current;
     const feed = new PublicFeed({
       candidates: () => feedCandidates(
-        publicOriginRef.current,
+        preferredOriginRef.current || publicOriginRef.current,
         allowedOrigins.current,
         window.location.origin,
       ),
@@ -653,7 +713,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         return applySnapshotRef.current(parsed, origin, forSlug);
       },
       onOrigin: (origin) => {
-        if (activeSlugRef.current === forSlug) setDataOrigin(origin);
+        if (activeSlugRef.current === forSlug) {
+          preferredOriginRef.current = origin;
+          setDataOrigin(origin);
+        }
       },
       onError: (caught) => {
         if (disposed.current || activeSlugRef.current !== forSlug) return;
@@ -776,8 +839,16 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     if (!slug || !needsPublicDetail) return;
     const forSlug = slug;
     const controller = new AbortController();
-    api.public
-      .station(forSlug, '', controller.signal)
+    const candidates = feedCandidates(
+      preferredOriginRef.current || publicOriginRef.current,
+      allowedOrigins.current,
+      window.location.origin,
+    );
+    loadWithOriginFallback(
+      candidates,
+      controller.signal,
+      (origin, signal) => api.public.station(forSlug, origin, signal),
+    )
       .then((detail) => {
         if (controller.signal.aborted || activeSlugRef.current !== forSlug) return;
         patchStatus(forSlug, { detail, detailResolved: true });

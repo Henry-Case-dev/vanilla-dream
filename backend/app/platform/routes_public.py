@@ -18,10 +18,17 @@ from .urls import request_base
 
 router = APIRouter(tags=["public"])
 
-PUBLIC_PROXY_PREFIXES = ("now-playing", "history", "events", "cover/", "playlist-cover/")
+PUBLIC_PROXY_PREFIXES = (
+    "now-playing",
+    "history",
+    "events",
+    "queue",
+    "cover/",
+    "playlist-cover/",
+)
 _SAFE_PUBLIC_ID = r"[A-Za-z0-9_-]+"
 _PUBLIC_PROXY_RE = re.compile(
-    rf"^(?:now-playing|history|events|(?:cover|playlist-cover)/{_SAFE_PUBLIC_ID})$"
+    rf"^(?:now-playing|history|events|queue|(?:cover|playlist-cover)/{_SAFE_PUBLIC_ID})$"
 )
 
 
@@ -122,16 +129,23 @@ async def public_station_proxy(
     base = request_base(request, settings)
     station_id = row["id"]
     is_json = upstream_rest in ("now-playing", "history")
+    is_queue = upstream_rest == "queue"
     is_events = upstream_rest == "events"
-    return await proxy.proxy_station_request(
+    if is_json:
+        rewriter = lambda payload: proxy.rewrite_public_payload(  # noqa: E731
+            settings, row, payload, base
+        )
+    elif is_queue:
+        rewriter = lambda payload: proxy.rewrite_public_queue_payload(  # noqa: E731
+            settings, row, payload, base
+        )
+    else:
+        rewriter = None
+    response = await proxy.proxy_station_request(
         request,
         row,
         f"/api/public/{upstream_rest}",
-        allow_json_rewrite=(
-            (lambda payload: proxy.rewrite_public_payload(settings, row, payload, base))
-            if is_json
-            else None
-        ),
+        allow_json_rewrite=rewriter,
         sse_transform=(
             (lambda line: proxy.rewrite_sse_line(settings, row, line, base))
             if is_events
@@ -139,6 +153,9 @@ async def public_station_proxy(
         ),
         check_allowed=lambda: _station_still_public(settings, station_id),
     )
+    if is_queue:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.api_route("/{slug}/radio.mp3", methods=["GET", "HEAD"])

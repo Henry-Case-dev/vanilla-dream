@@ -83,10 +83,14 @@ function stationStreamUrls(
 }
 
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now, setPlaybackOrigin, stationSlug, stationKey } = useLive();
+  const { now, setPlaybackOrigin, stationSlug, stationKey, publicOrigin } = useLive();
   const slug = stationSlug ?? now?.station.slug ?? '';
   const origins = now?.station.publicOrigins ?? [];
-  const preferred = origins.find((item) => item.origin === window.location.origin) ?? origins[0];
+  const preferredOrigin = publicOrigin || window.location.origin;
+  const preferred =
+    origins.find((item) => item.origin === preferredOrigin) ??
+    origins.find((item) => item.origin === window.location.origin) ??
+    origins[0];
   const resolved = stationStreamUrls(
     slug,
     now?.station.streamUrl ?? '',

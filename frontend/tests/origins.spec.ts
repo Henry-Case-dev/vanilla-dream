@@ -35,6 +35,19 @@ async function checkWidth(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
+async function openPublicLinks(page: Page) {
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('button', { name: 'Развернуть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('tab', { name: 'Ссылки' }).click();
+}
+
+async function closePublicSheet(page: Page) {
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(380);
+}
+
 for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
   test(`links, manual DNS check, empty/error states and draft at ${width}`, async ({ page }) => {
     const errors: string[] = [];
@@ -52,14 +65,15 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
         // Публичный hero без декоративного eyebrow; статус эфира остаётся в шапке.
         await expect(page.locator('.public .eyebrow')).toHaveCount(0);
         await expect(page.locator('.public__top .status-pill')).toBeVisible();
+        await openPublicLinks(page);
       }
       const block = page.locator('.link-groups');
-      await expect(block.locator('.link-group__role')).toHaveText('Основной адрес');
+      await expect(block.locator('.link-group__role').first()).toHaveText('Основной адрес');
       const details = block.locator('details');
       await expect(details.locator('.link-group').first()).toBeHidden();
       await details.locator('summary').press('Enter');
       await expect(details.locator('.link-group')).toHaveCount(2);
-      const urls = path === ADMIN_PATH ? ADMIN_SUFFIXES : PUBLIC_SUFFIXES;
+      const urls = path === ADMIN_PATH ? ADMIN_SUFFIXES : [...PUBLIC_SUFFIXES, '/vanilla-dream/'];
       for (const [index, base] of [primary, reserve, extra].entries()) {
         const group = block.locator('.link-group').nth(index);
         await expect(group.locator('.link-row')).toHaveCount(urls.length);
@@ -346,6 +360,7 @@ test('expanded link groups remain open when live metadata advances in public pla
   for (const path of ['/', ADMIN_PATH]) {
     await page.request.get(`${local}/api/mock/primary?host=radio.example`);
     await page.goto(path);
+    if (path === '/') await openPublicLinks(page);
     const title = page.locator(path === '/' ? '.public-hero__title' : '.np-hero__title');
     await expect(title).toHaveText(path === '/' ? 'Ночной трамвай' : 'Тихий сигнал');
     const details = page.locator('.link-groups details').filter({
@@ -355,7 +370,7 @@ test('expanded link groups remain open when live metadata advances in public pla
     await expect(details).toHaveAttribute('open', '');
     await expect(details.locator('.link-group')).toHaveCount(1);
     await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
-    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
+    await expect(page.locator('.link-group__origin').first()).toHaveText('reserve.example');
     await expect(page.locator('.link-groups section a').first()).toHaveAttribute('href', `${reserve}/vanilla-dream/radio.mp3`);
     await expect(details).toHaveAttribute('open', '');
     await page.request.get(`${local}/api/mock/advance`);
@@ -379,23 +394,40 @@ test('open primary follows a primary change; reloaded previous primary is select
     await route.fulfill({ response });
   });
   for (const path of ['/', ADMIN_PATH]) {
+    const isPublic = path === '/';
     await page.request.get(`${local}/api/mock/primary?host=radio.example`);
     await page.goto(`https://radio.example${path}`);
-    await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
-    await expect(page.locator('.link-group__role')).toHaveText('Основной адрес');
+    if (isPublic) await openPublicLinks(page);
+    await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
+    await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
     const details = page.locator('.link-groups details');
     await details.locator('summary').press('Enter');
     await expect(details).toHaveAttribute('open', '');
     await page.request.get(`${local}/api/mock/primary?host=reserve.example`);
-    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example', { timeout: 8000 });
-    await expect(page.locator('.link-group__role')).toHaveText('Основной адрес');
+    await expect(page.locator('.link-group__origin').first()).toHaveText('reserve.example', { timeout: 8000 });
+    await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
     await expect(page.locator('.link-groups section a').first())
       .toHaveAttribute('href', 'https://reserve.example/vanilla-dream/radio.mp3');
     await expect(details).toHaveAttribute('open', '');
-    await expect(details.locator('.link-group__title')).toHaveText('radio.example');
+    if (isPublic) {
+      await expect(details.locator('.link-group__origin')).toHaveText('radio.example');
+      await expect(page.locator('.player-links__connected')).toContainText('Подключено через резервный адрес');
+    } else {
+      await expect(details.locator('.link-group__title')).toHaveText('radio.example');
+    }
     await page.reload();
-    await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
-    await expect(page.locator('.link-group__role')).toHaveText('Резервный адрес');
+    if (isPublic) await openPublicLinks(page);
+    if (isPublic) {
+      await expect(page.locator('.link-group__origin').first()).toHaveText('reserve.example');
+      await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
+      const reloadedDetails = page.locator('.link-groups details');
+      await reloadedDetails.locator('summary').click();
+      await expect(reloadedDetails.locator('.link-group__origin')).toHaveText('radio.example');
+      await expect(reloadedDetails.locator('.link-group__role')).toHaveText('Резервный адрес');
+    } else {
+      await expect(page.locator('.link-group__origin')).toHaveText('radio.example');
+      await expect(page.locator('.link-group__role')).toHaveText('Резервный адрес');
+    }
   }
   if (shots) await page.screenshot({ path: `${shots}/primary-migration-reload.png`, fullPage: true });
 });
@@ -431,29 +463,57 @@ for (const entry of [primary, reserve]) {
       return route.fulfill({ response });
     });
     await page.goto(entry);
-    await expect(page.locator('.link-group__origin')).toHaveText(new URL(entry).hostname);
-    await page.locator('.volume__range').press('ArrowLeft');
-    await page.locator('.play-fab').click();
+    await expect(page.locator('.public-hero__title')).toBeVisible();
+    await openPublicLinks(page);
+    await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
+    await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
+    const details = page.locator('.link-groups details');
+    await details.locator('summary').click();
+    await expect(details.locator('.link-group__origin').first()).toHaveText('reserve.example');
+    await expect(details.locator('.link-group__role').first()).toHaveText('Резервный адрес');
+    await expect(details.locator('.link-row__url').first()).toHaveText(`${reserve}/vanilla-dream/radio.mp3`);
+    if (entry === reserve) await expect(page.locator('.player-links__connected')).toBeVisible();
+    await closePublicSheet(page);
+
+    await page.locator('.player-volume__toggle').click();
+    await page.locator('.player-volume__popover .volume__range').press('ArrowLeft');
+    await page.locator('.player-volume__toggle').click();
+    await page.locator('.public-hero__controls .play-fab').click();
     await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', { timeout: 18000 });
-    await expect(page.locator('.link-group__role')).toHaveText('Резервный адрес');
-    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
-    await expect(page.locator('.public-hero__title')).toHaveText('reserve.example');
-    await expect(page.locator('.public-history__title')).toHaveText('reserve.example');
-    await page.getByText('Основной адрес', { exact: true }).press('Enter');
-    await expect(page.locator('details .link-group__title').first()).toHaveText('radio.example');
-    snapshot.station.public_origins = origins.map(item => ({ ...item, primary: item.origin === extra }));
+    await expect(page.locator('.public-hero__title')).toHaveText('reserve.example', { timeout: 12000 });
+
+    await openPublicLinks(page);
+    await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
+    await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
+    await expect(page.locator('.player-links__connected')).toContainText('резервный адрес');
+    const connectedDetails = page.locator('.link-groups details');
+    await connectedDetails.locator('summary').click();
+    await expect(connectedDetails.locator('.link-row__url').first())
+      .toHaveText(`${reserve}/vanilla-dream/radio.mp3`);
+    await expect(connectedDetails.locator('.link-group__role').first()).toHaveText('Резервный адрес');
+    await page.getByRole('tab', { name: 'История' }).click();
+    await expect(page.locator('.public-history__title').first()).toHaveText('reserve.example', { timeout: 10000 });
+    await page.getByRole('tab', { name: 'Ссылки' }).click();
+    const backDetails = page.locator('.link-groups details');
+    if ((await backDetails.getAttribute('open')) === null) {
+      await backDetails.locator('summary').click();
+    }
+    await expect(page.locator('.link-groups details')).toHaveAttribute('open', '');
+
+    snapshot.station.public_origins = origins.map((item) => ({ ...item, primary: item.origin === extra }));
     snapshot.station.base_url = extra;
     // The page may already have applied a newer revision while the reserve
     // stream was starting; jump forward so this fixture is unambiguously newer.
     snapshot.station.state_revision = (snapshot.station.state_revision ?? 0) + 1000;
-    await expect(page.locator('details .link-group__title').first()).toHaveText(new URL(extra).hostname);
-    await expect(page.locator('details .link-group__title').first()).toBeVisible();
-    await expect(page.locator('.link-group__origin')).toHaveText('reserve.example');
+    await expect(page.locator('.link-group__origin').first()).toHaveText(new URL(extra).hostname, {
+      timeout: 12000,
+    });
+    await expect(page.locator('.link-groups details')).toHaveAttribute('open', '');
     await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир');
     expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.volume)).toBeCloseTo(0.79);
     expect(streams).toEqual(entry === primary ? [primary, reserve] : [reserve]);
     expect(unexpected).toEqual([]);
-    await page.locator('.play-fab').click();
+    await page.locator('.player-sheet__header .play-fab').click();
     await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушать эфир');
     expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.hasAttribute('src'))).toBe(false);
   });

@@ -638,10 +638,27 @@ export interface HistoryEntry {
   title: string;
   artist: string | null;
   album: string | null;
+  coverUrl: string | null;
   startedAt: string | null;
   endedAt: string | null;
   sourceKind: string | null;
   sourceRef: string | null;
+}
+
+/** Публичная read-only проекция реально подготовленной очереди станции. */
+export interface PublicQueueItem {
+  position: number;
+  title: string;
+  artist: string | null;
+  duration: number | null;
+  coverUrl: string | null;
+}
+
+export interface PublicQueue {
+  queueRevision: number | null;
+  serverTime: string | null;
+  stopped: boolean;
+  items: PublicQueueItem[];
 }
 
 export interface LoginResult {
