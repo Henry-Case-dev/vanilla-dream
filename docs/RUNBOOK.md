@@ -274,6 +274,30 @@ pushed to the station backend; a bitrate change rewrites only that station's
 action), briefly reconnecting that station's stream. Active playlist, shuffle
 and repeat are not reset.
 
+If a station was temporarily unavailable during a push, retry applying the
+already-saved settings after it recovers without editing values again:
+
+- Assigned station admin/owner: `POST /api/admin/stations/<slug>/config/apply`
+  (session + CSRF). It re-pushes that station only; a playing station whose
+  bitrate needs a restart is restarted only for that station
+  (`restarted:true`), while a stopped station is never started. Failures return
+  `ok:false` with `runtime_apply.error`/`error_id`; maintenance returns 409
+  `maintenance_active` if an engine action would be required.
+- Owner only: `POST /api/platform/effective-settings/apply` (owner + CSRF)
+  re-pushes current effective defaults/overrides/ANU to all ready stations
+  without changing stored values or restarting broadcasts, returning
+  `apply_results`/`applied_stations`/`failed`/`restart_stations` for the UI
+  retry. `restart_stations` still need a per-station start/restart or the
+  admin `config/apply` path.
+
+Programming mutations (`mode`, `override`, `schedule`, `rotation`, playlist
+play/restart and playlist edits) require the current `state_revision` from
+`GET .../station/state`, `GET .../schedule` or `GET .../rotation`; missing
+revision returns 422 `state_revision_required`, stale/other revision returns
+409 `stale_state` with the current state — refresh the form and retry. A
+recorded engine sync failure is reported as `application:"error"` with
+`error:"engine_sync_failed"`, not as pending.
+
 ### Админ-панель: навигация и настройки
 
 Боковое меню содержит разделы Обзор, Медиатека, Плейлисты, Расписание,

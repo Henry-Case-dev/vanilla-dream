@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,7 +33,7 @@ def _upload(env, name: str, title: str | None = None) -> dict:
 def _use_playlist(env, playlist_id: str, depth: int | None = None, start: bool = False) -> None:
     response = env.client.put(
         "/api/admin/station/mode",
-        json={"mode": "playlist", "playlist_id": playlist_id},
+        json={"mode": "playlist", "playlist_id": playlist_id, "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     if depth is not None:
@@ -308,7 +310,7 @@ def test_source_change_keeps_manual_items(env, admin):
     _use_playlist(env, playlist_a["id"], depth=2)
     env.client.post(f"/api/admin/tracks/{manual['id']}/play-next")
 
-    env.client.post(f"/api/admin/playlists/{playlist_b['id']}/play")
+    env.client.post(f"/api/admin/playlists/{playlist_b['id']}/play", json={"state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
     items = env.client.get("/api/admin/queue").json()["items"]
     assert any(item["track"]["id"] == manual["id"] and item["manual"] for item in items)

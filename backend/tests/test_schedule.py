@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -194,20 +196,20 @@ def test_schedule_api_validation(env, admin):
         "start": "10:00",
         "end": "12:00",
     }
-    assert env.client.post("/api/admin/schedule", json={**base, "days": []}).status_code == 422
-    assert env.client.post("/api/admin/schedule", json={**base, "days": [7]}).status_code == 422
-    assert env.client.post("/api/admin/schedule", json={**base, "start": "25:00"}).status_code == 422
-    assert env.client.post("/api/admin/schedule", json={**base, "start": "10:00", "end": "10:00"}).status_code == 422
+    assert env.client.post("/api/admin/schedule", json={**base, "days": [], "state_revision": live_revision(env.client)}).status_code == 422
+    assert env.client.post("/api/admin/schedule", json={**base, "days": [7], "state_revision": live_revision(env.client)}).status_code == 422
+    assert env.client.post("/api/admin/schedule", json={**base, "start": "25:00", "state_revision": live_revision(env.client)}).status_code == 422
+    assert env.client.post("/api/admin/schedule", json={**base, "start": "10:00", "end": "10:00", "state_revision": live_revision(env.client)}).status_code == 422
     assert (
-        env.client.post("/api/admin/schedule", json={**base, "transition": "teleport"}).status_code
+        env.client.post("/api/admin/schedule", json={**base, "transition": "teleport", "state_revision": live_revision(env.client)}).status_code
         == 422
     )
-    created = env.client.post("/api/admin/schedule", json=base)
+    created = env.client.post("/api/admin/schedule", json={"state_revision": live_revision(env.client), **(base)})
     assert created.status_code == 201
     rule = created.json()["rule"]
     assert rule["days"] == [0, 1]
     patched = env.client.patch(
-        f"/api/admin/schedule/{rule['id']}", json={"enabled": False, "priority": 7}
+        f"/api/admin/schedule/{rule['id']}", json={"enabled": False, "priority": 7, "state_revision": live_revision(env.client)}
     )
     assert patched.status_code == 200
     assert patched.json()["rule"]["enabled"] is False
@@ -219,7 +221,7 @@ def test_schedule_api_validation(env, admin):
     assert disabled.status_code == 200
     assert env.client.get("/api/admin/schedule").json()["schedule_enabled"] is False
     env.client.put("/api/admin/settings", json={"schedule_enabled": True})
-    assert env.client.delete(f"/api/admin/schedule/{rule['id']}").status_code == 200
+    assert env.client.request("DELETE", f"/api/admin/schedule/{rule['id']}", json={"state_revision": live_revision(env.client)}).status_code == 200
     assert env.client.get("/api/admin/schedule").json()["rules"] == []
 
 
@@ -233,7 +235,7 @@ def test_override_one_track_returns_to_default(env, admin):
 
     response = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "one_track", "playlist_id": playlist_b["id"]},
+        json={"kind": "playlist", "scope": "one_track", "playlist_id": playlist_b["id"], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200
     override = response.json()["override"]
@@ -278,8 +280,7 @@ def test_override_until_time_and_schedule_change(env, admin):
             "kind": "playlist",
             "scope": "until_time",
             "playlist_id": override_playlist["id"],
-            "until": until,
-        },
+            "until": until, "state_revision": live_revision(env.client)},
     )
     assert timed.status_code == 200, timed.text
     assert timed.json()["override"]["expires_at"]
@@ -306,8 +307,7 @@ def test_override_until_time_and_schedule_change(env, admin):
         json={
             "kind": "playlist",
             "scope": "until_schedule_change",
-            "playlist_id": override_playlist["id"],
-        },
+            "playlist_id": override_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert boundary.status_code == 200, boundary.text
     expires = boundary.json()["override"]["expires_at"]
@@ -329,14 +329,14 @@ def test_override_indefinite_and_clear(env, admin):
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist_a["id"]})
     created = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "indefinite", "playlist_id": playlist_b["id"]},
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": playlist_b["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200
     assert created.json()["override"]["expires_at"] is None
     for _ in range(3):
         assert play_next(env)["track"]["id"] == b_track["id"]
 
-    cleared = env.client.delete("/api/admin/station/override")
+    cleared = env.client.request("DELETE", "/api/admin/station/override", json={"state_revision": live_revision(env.client)})
     assert cleared.status_code == 200
     env.app.state.scheduler.tick()
     assert env.client.get("/api/admin/queue").json()["items"][0]["track"]["id"] == a_track["id"]
@@ -369,21 +369,21 @@ def test_override_validation(env, admin):
     track = _upload(env, "val")
     playlist = make_playlist(env.client, "Val", [track["id"]])
     bad_kind = env.client.post(
-        "/api/admin/station/override", json={"kind": "chaos", "scope": "indefinite"}
+        "/api/admin/station/override", json={"kind": "chaos", "scope": "indefinite", "state_revision": live_revision(env.client)}
     )
     assert bad_kind.status_code == 422
     bad_scope = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "forever", "playlist_id": playlist["id"]},
+        json={"kind": "playlist", "scope": "forever", "playlist_id": playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert bad_scope.status_code == 422
     no_playlist = env.client.post(
-        "/api/admin/station/override", json={"kind": "playlist", "scope": "indefinite"}
+        "/api/admin/station/override", json={"kind": "playlist", "scope": "indefinite", "state_revision": live_revision(env.client)}
     )
     assert no_playlist.status_code == 422
     missing_playlist = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "indefinite", "playlist_id": "missing"},
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": "missing", "state_revision": live_revision(env.client)},
     )
     assert missing_playlist.status_code == 404
     past = env.client.post(
@@ -392,8 +392,7 @@ def test_override_validation(env, admin):
             "kind": "playlist",
             "scope": "until_time",
             "playlist_id": playlist["id"],
-            "until": "2020-01-01T00:00:00Z",
-        },
+            "until": "2020-01-01T00:00:00Z", "state_revision": live_revision(env.client)},
     )
     assert past.status_code == 422
 
@@ -431,8 +430,7 @@ def test_immediate_transition_skips_current_track(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     env.app.state.scheduler.tick()
     assert env.engine.skip_calls == 1
@@ -450,8 +448,7 @@ def test_immediate_transition_skips_current_track(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 20,
-            "transition": "after_track",
-        },
+            "transition": "after_track", "state_revision": live_revision(env.client)},
     )
     env.app.state.scheduler.tick()
     assert env.engine.skip_calls == 1
@@ -476,8 +473,7 @@ def test_immediate_transition_waits_for_confirmed_replacement(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     # An unconfirmed sync must never skip the healthy current track.
     env.engine.sync_ok = False
@@ -523,8 +519,7 @@ def test_immediate_transition_requires_confirmed_head_not_any_ack(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     # The engine accepted the sync but failed the new head: a true boolean is
     # not enough, so the healthy current track must not be skipped.
@@ -556,7 +551,7 @@ def test_immediate_transition_does_nothing_during_override(env, admin):
 
     created = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "indefinite", "playlist_id": override_playlist["id"]},
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": override_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200, created.text
     env.app.state.scheduler.tick()
@@ -572,8 +567,7 @@ def test_immediate_transition_does_nothing_during_override(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 201, response.text
     env.app.state.scheduler.tick()
@@ -610,22 +604,21 @@ def test_stale_immediate_pending_is_cancelled_by_mode_and_override(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     env.engine.sync_ok = False
     env.app.state.scheduler.tick()
     assert _pending_immediate(env) is not None
 
     # Leaving auto mode invalidates the armed transition.
-    env.client.put("/api/admin/station/mode", json={"mode": "playlist"})
+    env.client.put("/api/admin/station/mode", json={"mode": "playlist", "state_revision": live_revision(env.client)})
     env.engine.sync_ok = True
     env.app.state.scheduler.tick()
     assert _pending_immediate(env) is None
     assert env.engine.skip_calls == 0
 
     # Re-arm and supersede it with a higher-priority override.
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.client.put(
         "/api/admin/schedule",
         json={
@@ -643,7 +636,7 @@ def test_stale_immediate_pending_is_cancelled_by_mode_and_override(env, admin):
     assert _pending_immediate(env) is not None
     created = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "indefinite", "playlist_id": other_playlist["id"]},
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": other_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200, created.text
     env.engine.sync_ok = True
@@ -666,7 +659,7 @@ def test_one_track_override_owns_current_instance_until_it_ends(env, admin):
 
     created = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "one_track", "playlist_id": temp_playlist["id"]},
+        json={"kind": "playlist", "scope": "one_track", "playlist_id": temp_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200, created.text
     started = play_next(env)
@@ -681,8 +674,7 @@ def test_one_track_override_owns_current_instance_until_it_ends(env, admin):
             "start": "00:00",
             "end": "23:59",
             "priority": 10,
-            "transition": "immediate",
-        },
+            "transition": "immediate", "state_revision": live_revision(env.client)},
     )
     env.app.state.scheduler.tick()
     # The row is inactive because the override already started, but its
@@ -718,8 +710,7 @@ def test_rule_without_source_is_rejected(env, admin):
             "end": "23:59",
             "enabled": True,
             "priority": 5,
-            "transition": "after_track",
-        },
+            "transition": "after_track", "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 422
     detail = response.json()["detail"]
@@ -743,13 +734,12 @@ def test_empty_scheduled_playlist_falls_back_to_library(env, admin):
             "end": "23:59",
             "enabled": True,
             "priority": 10,
-            "transition": "after_track",
-        },
+            "transition": "after_track", "state_revision": live_revision(env.client)},
     )
     assert rule.status_code == 201, rule.text
-    removed = env.client.delete(
+    removed = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist['id']}/tracks/{track['id']}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert removed.status_code == 200
 
     env.client.post("/api/admin/station/start")
@@ -794,8 +784,7 @@ def test_rule_without_rotation_sources_falls_back(env, admin):
             "start": "00:00",
             "end": "23:59",
             "enabled": True,
-            "priority": 9,
-        },
+            "priority": 9, "state_revision": live_revision(env.client)},
     )
     assert rule.status_code == 201, rule.text
     env.app.state.scheduler.tick()
@@ -823,8 +812,7 @@ def test_stopped_station_is_not_started_by_schedule(env, admin):
             "days": [0, 1, 2, 3, 4, 5, 6],
             "start": "00:00",
             "end": "23:59",
-            "priority": 10,
-        },
+            "priority": 10, "state_revision": live_revision(env.client)},
     )
     env.client.post("/api/admin/station/stop")
     starts_before = [call for call in env.runner.calls if call[-2] == "start"]

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from dataclasses import replace
 
 from app import db, queue_engine, randomness
@@ -28,7 +30,7 @@ def _state(env) -> dict:
 
 def _play(env, playlist_id: str, mode: str = "now") -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()

@@ -11,6 +11,8 @@ Regression coverage on real temporary filesystems:
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import json
 import os
 import shutil
@@ -79,7 +81,7 @@ def _track_path(env, track_id: str) -> Path:
 
 def _play(env, playlist_id: str, mode: str = "now") -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -212,9 +214,9 @@ def test_playlist_removal_only_removes_relation(env, admin):
     track = _upload(env, "relation-only", title="Связь")
     path = _track_path(env, track["id"])
     playlist = make_playlist(env.client, "Связи", [track["id"]])
-    removed = env.client.delete(
+    removed = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist['id']}/tracks/{track['id']}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert removed.status_code == 200, removed.text
     assert path.exists()
     assert _conn_row(env, "SELECT 1 FROM tracks WHERE id = ?", (track["id"],)) is not None
@@ -1137,7 +1139,7 @@ def test_platform_stop_reconciles_station_backend_and_purges_pending(tmp_path, m
         mp3 = write_mp3(root / "pending.mp3", title="Удалить", artist="Автор")
         track = upload_and_get(client, mp3)
         playlist = make_playlist(client, "Один", [track["id"]])
-        played = client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"})
+        played = client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(client)})
         assert played.status_code == 200, played.text
         play_next(
             SimpleNamespace(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import pytest
 
 from app import db, queue_engine
@@ -30,7 +32,7 @@ def _upload(env, name: str) -> dict:
 
 
 def _put_rotation(env, mode: str, items: list[dict]) -> dict:
-    response = env.client.put("/api/admin/rotation", json={"mode": mode, "items": items})
+    response = env.client.put("/api/admin/rotation", json={"mode": mode, "items": items, "state_revision": live_revision(env.client)})
     assert response.status_code == 200, response.text
     return response.json()["rotation"]
 
@@ -177,7 +179,7 @@ def test_rotation_editor_validation_and_preview(env, admin):
     assert preview["mode"] == "by_count"
     assert preview["current"]["playlist_id"] == playlist["id"]
 
-    bad_mode = env.client.put("/api/admin/rotation", json={"mode": "chaos", "items": []})
+    bad_mode = env.client.put("/api/admin/rotation", json={"mode": "chaos", "items": [], "state_revision": live_revision(env.client)})
     assert bad_mode.status_code == 422
     duplicate = env.client.put(
         "/api/admin/rotation",
@@ -186,13 +188,12 @@ def test_rotation_editor_validation_and_preview(env, admin):
             "items": [
                 {"playlist_id": playlist["id"], "position": 0},
                 {"playlist_id": playlist["id"], "position": 1},
-            ],
-        },
+            ], "state_revision": live_revision(env.client)},
     )
     assert duplicate.status_code == 422
     missing = env.client.put(
         "/api/admin/rotation",
-        json={"mode": "sequential", "items": [{"playlist_id": "missing", "position": 0}]},
+        json={"mode": "sequential", "items": [{"playlist_id": "missing", "position": 0}], "state_revision": live_revision(env.client)},
     )
     assert missing.status_code == 404
 
@@ -268,8 +269,7 @@ def test_schedule_takes_priority_over_rotation(env, admin):
             "end": "23:00",
             "enabled": True,
             "priority": 5,
-            "transition": "after_track",
-        },
+            "transition": "after_track", "state_revision": live_revision(env.client)},
     )
     assert rule.status_code == 201, rule.text
     env.app.state.scheduler.tick()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from urllib.parse import urlsplit
 
 from app import db
@@ -55,7 +57,7 @@ def _get_image(env, url: str):
 
 def _use_playlist(env, playlist_id: str) -> None:
     response = env.client.put(
-        "/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_id}
+        "/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_id, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     env.app.state.scheduler.tick()

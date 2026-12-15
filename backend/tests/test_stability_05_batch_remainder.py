@@ -9,6 +9,8 @@ entropy consumption.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from app import db, queue_engine
 from app.config import SYSTEM_PLAYLIST_ID
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
@@ -45,7 +47,7 @@ def _mode(env, mode: str, playlist_id: str | None = None) -> dict:
     body = {"mode": mode}
     if playlist_id:
         body["playlist_id"] = playlist_id
-    response = env.client.put("/api/admin/station/mode", json=body)
+    response = env.client.put("/api/admin/station/mode", json={"state_revision": live_revision(env.client), **(body)})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -91,7 +93,7 @@ def _library_playing(env, depth: int, base_count: int, *, shuffle: bool) -> list
     env.icecast.payload["mount_present"] = True
     env.client.patch(
         "/api/admin/playlists/library",
-        json={"shuffle": shuffle, "repeat_mode": "all"},
+        json={"shuffle": shuffle, "repeat_mode": "all", "state_revision": live_revision(env.client)},
     )
     _settings_update(env, queue_depth=depth)
     tracks = [_upload(env, f"batch-base-{index}") for index in range(base_count)]
@@ -313,7 +315,7 @@ def test_deferral_rejects_reordered_pending_target(env, admin, monkeypatch):
     uploaded = _batch_upload(env, "target-live", "batch-target-reorder")
     assert uploaded.json()["application"] == "pending"
     switching = env.client.post(
-        f"/api/admin/playlists/{target['id']}/play", json={"mode": "next"}
+        f"/api/admin/playlists/{target['id']}/play", json={"mode": "next", "state_revision": live_revision(env.client)}
     )
     assert switching.status_code == 200, switching.text
     assert switching.json()["status"] == "switching"
@@ -495,7 +497,7 @@ def test_remainder_endpoint_is_ordered_read_only_and_paginated(env, admin, monke
     )
     _settings_update(env, queue_depth=2)
     response = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
 
@@ -541,7 +543,7 @@ def test_remainder_endpoint_is_ordered_read_only_and_paginated(env, admin, monke
     small = make_playlist(
         env.client, "Remainder small", [track["id"] for track in small_tracks], repeat_mode="all"
     )
-    response = env.client.post(f"/api/admin/playlists/{small['id']}/play", json={"mode": "now"})
+    response = env.client.post(f"/api/admin/playlists/{small['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)})
     assert response.status_code == 200, response.text
     empty = _remainder(env)
     assert empty["source_key"] == f"playlist:{small['id']}"

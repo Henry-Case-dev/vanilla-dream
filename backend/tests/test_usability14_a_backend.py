@@ -7,6 +7,8 @@ synchronization and migration/allow-list safety.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import dataclasses
 import importlib.util
 import json
@@ -1025,7 +1027,7 @@ def test_pending_switch_cancel_contract_and_gateway_proxy(tmp_path, env, admin):
     playlist_a = make_playlist(env.client, "Cancel A", [a["id"]], repeat_mode="all")
     playlist_b = make_playlist(env.client, "Cancel B", [b["id"]], repeat_mode="all")
     played = env.client.post(
-        f"/api/admin/playlists/{playlist_a['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist_a['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert played.status_code == 200, played.text
     current_position = play_next(env)
@@ -1035,7 +1037,7 @@ def test_pending_switch_cancel_contract_and_gateway_proxy(tmp_path, env, admin):
     assert playing["state"] in ("on_air", "starting", "no_music", "reconnecting", "error")
 
     switched = env.client.post(
-        f"/api/admin/playlists/{playlist_b['id']}/play", json={"mode": "next"}
+        f"/api/admin/playlists/{playlist_b['id']}/play", json={"mode": "next", "state_revision": live_revision(env.client)}
     )
     assert switched.status_code == 200, switched.text
     state_before = env.client.get("/api/admin/station/state").json()
@@ -1154,7 +1156,7 @@ def test_station_platform_stop_finalizes_desired_queue_and_pending_purge(tmp_pat
     )
     playlist = make_playlist(env.client, "Purge List", [track["id"]], repeat_mode="one")
     assert env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     ).status_code == 200
     position = play_next(env)
     assert position is not None

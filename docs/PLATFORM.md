@@ -251,6 +251,19 @@ nullable columns; inheritance is computed by the gateway.
   and `apply_results`; `restart_stations` lists only stations whose push was
   applied and reported `restart_required`; failed pushes stay visible in
   `apply_results` with `applied:false`/`error`; works with zero stations.
+- `POST /api/platform/effective-settings/apply` (owner + CSRF; body optional)
+  re-pushes the current effective defaults/overrides/ANU payload to every ready
+  non-deleting station without changing stored values or keys. It returns
+  `{ok, apply_results, applied_stations, failed, failed_count,
+  restart_required, restart_stations}` where `apply_results` uses the same
+  `{station_id, slug, name, applied, ...}` shape as defaults/ANU,
+  `applied_stations`/`failed` contain station ids, `ok` is false when any push
+  failed, and `restart_stations` contains slugs whose push applied and reported
+  `restart_required`. It never restarts or stops engines; a bitrate restart
+  remains marked for the station admin retry endpoint or owner lifecycle. With
+  zero stations it returns `ok:true` and empty lists. This is the retry path
+  after a partial `apply_results` failure (for example an unavailable station)
+  without re-entering the ANU key.
 - `GET /api/admin/stations/{slug}/config` returns `station`, `metadata`,
   `settings` with per-field `override/default/effective/inherited`,
   `effective`, `defaults`, `revision`, `supported` allowlists, `urls`, `origins`
@@ -262,6 +275,21 @@ nullable columns; inheritance is computed by the gateway.
   anu_key`. `null` for bitrate/timezone/transition clears an override; unknown
   fields are rejected. Save returns `runtime_apply`, increments `revision`;
   saving with only the current revision returns `no_changes`.
+- `POST /api/admin/stations/{slug}/config/apply` (session + CSRF + fresh
+  station ACL; body optional) re-pushes the saved effective settings to that
+  station for an owner or assigned ordinary admin without changing config
+  values and without touching any other station. It returns
+  `{ok, runtime_apply, restarted, station, error_id?, correlation_id?}`.
+  If `runtime_apply.restart_required` is true and platform
+  `desired_state=playing`, it performs a bounded product restart of only that
+  station through the shared per-station lifecycle lock and allow-listed worker
+  (`restart`), then returns `restarted:true` with `runtime_apply.applied:true`
+  and `restart_required:false`. A stopped station only receives settings and is
+  never started. Maintenance blocks an engine action with 409
+  `maintenance_active`. An unreachable/rejected push returns HTTP 200 with
+  `ok:false`, `runtime_apply.applied:false`, `restarted:false` and the error
+  code plus `error_id`; a failed restart returns `restart_failed` with
+  `error_id`/`correlation_id` while preserving desired intent and queue.
 - After commit the gateway posts the effective payload to the station backend
   at `POST /api/internal/station/effective-settings` (alias
   `/api/internal/platform/effective-settings`) with the per-station derived
@@ -274,8 +302,20 @@ nullable columns; inheritance is computed by the gateway.
   change writes only that station's encoder config and reports
   `restart_required` without touching active playlist/shuffle/repeat. The
   gateway pushes settings on config update, on default change for affected
-  inheriting stations, and on station start/restart with retry while the
-  backend becomes ready.
+  inheriting stations, on station `config/apply` retry, and on station
+  start/restart with retry while the backend becomes ready.
+- Station programming mutations require `state_revision`: `GET
+  /api/admin/schedule` and `GET /api/admin/rotation` return top-level
+  `state_revision`/`applied_revision`, protected mutations (`station/mode`,
+  `station/override`, `schedule`, `rotation`, playlist `play|restart` and
+  playlist mutations/delete) reject a missing/null revision with 422
+  `state_revision_required`, an invalid type with 422 `invalid_revision`, and
+  any mismatch with 409 `stale_state` (with `detail.state`,
+  `detail.state_revision`; schedule/rotation also `detail.current`) before side
+  effects. `application` reports `error` with sanitized
+  `error:"engine_sync_failed"` and `engine_synced:false` when a recorded engine
+  sync failure exists, `pending` only when no error was recorded, `applied`
+  after a confirmed ACK, and `saved` for stopped/intent-only changes.
 - Config `GET/PUT` includes the flat aliases the station panel reads; legacy
   station settings endpoints may exist in the station runtime for tests, but
   the gateway config API is authoritative.

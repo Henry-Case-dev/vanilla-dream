@@ -7,6 +7,8 @@ protocol/script) without mocking the behaviour under test.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import threading
 from datetime import datetime, timedelta
 
@@ -30,7 +32,7 @@ def _start(env, tracks: list[dict] | None = None):
         tracks = [_upload(env, f"sync-{index}") for index in range(3)]
     playlist = make_playlist(env.client, "Sync lane", [track["id"] for track in tracks])
     played = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert played.status_code == 200, played.text
     env.app.state.scheduler.tick()

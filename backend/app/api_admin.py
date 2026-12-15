@@ -122,34 +122,53 @@ def _queue_sync(request: Request, conn) -> bool:
     return True
 
 
+def _applied_revision_db(conn) -> int | None:
+    try:
+        raw = db.get_setting(conn, "applied_revision", "0")
+        return int(raw or 0)
+    except (TypeError, ValueError, sqlite3.Error):
+        return None
+
+
 def _applied_revision(request: Request) -> int | None:
     value = getattr(request.app.state, "sync_state", {}).get("applied_revision")
     if value is None:
         conn = db.open_db(request.app.state.settings)
         try:
-            raw = db.get_setting(conn, "applied_revision", "0")
-            value = int(raw or 0)
-        except (TypeError, ValueError, sqlite3.Error):
-            value = None
+            value = _applied_revision_db(conn)
         finally:
             conn.close()
     return int(value) if value is not None else None
 
 
-def _request_state_revision(body) -> int | None:
-    """Parse an optional optimistic ``state_revision`` from a JSON body."""
+def _request_state_revision(body, *, required: bool = False) -> int | None:
+    """Parse an optimistic ``state_revision`` from a JSON body.
 
-    if not isinstance(body, dict) or "state_revision" not in body:
+    Protected programming mutations pass ``required=True``: a missing or null
+    value is rejected with ``state_revision_required`` before any side effect.
+    """
+
+    if not isinstance(body, dict) or "state_revision" not in body or body.get("state_revision") is None:
+        if required:
+            raise ApiError(
+                422,
+                "state_revision_required",
+                "Передайте актуальную ревизию состояния.",
+                {"state_revision": "Обязательное поле."},
+            )
         return None
     raw = body.get("state_revision")
-    if raw is None:
-        return None
     if isinstance(raw, bool):
         raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.") from None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text or not text.lstrip("+").isdigit():
+            raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
+        value = int(text)
+    else:
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
     if value < 0:
         raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
     return value
@@ -185,16 +204,21 @@ def _check_state_revision(
     *,
     now: datetime | None = None,
     current_factory=None,
+    required: bool = True,
 ) -> None:
-    """Reject a stale optimistic mutation before any side effect."""
+    """Require the current optimistic revision before any side effect."""
 
-    provided = _request_state_revision(body)
+    provided = _request_state_revision(body, required=required)
     if provided is None:
         return
     current = queue_engine.state_revision(conn)
-    if provided < current:
+    if provided != current:
         state = _state_payload(request, conn, now)
-        extra: dict = {"state_revision": current, "state": state}
+        extra: dict = {
+            "state_revision": current,
+            "state": state,
+            "applied_revision": state.get("applied_revision"),
+        }
         if current_factory is not None:
             try:
                 extra["current"] = current_factory()
@@ -208,16 +232,30 @@ def _check_state_revision(
         )
 
 
+def _sync_outcome(conn, synced: bool) -> tuple[str, str | None]:
+    """Distinguish an applied sync, an honest error, and a pending sync."""
+
+    if synced:
+        return "applied", None
+    if db.get_setting(conn, "_engine_sync_error"):
+        return "error", "engine_sync_failed"
+    return "pending", None
+
+
 def _application_fields(
     request: Request, conn: sqlite3.Connection, synced: bool
 ) -> dict:
     playing = request.app.state.station.desired(conn) == "playing"
     if not playing:
         return {"engine_synced": False, "application": "saved"}
-    return {
+    application, error = _sync_outcome(conn, synced)
+    payload: dict = {
         "engine_synced": bool(synced),
-        "application": "applied" if synced else "pending",
+        "application": application,
     }
+    if error:
+        payload["error"] = error
+    return payload
 
 
 def _prefetch_shuffle_source(
@@ -346,7 +384,8 @@ def _flush_upload_membership(request: Request, conn, now) -> str:
     _clear_upload_membership(request)
     synced = _sync(request, conn)
     request.app.state.scheduler.wake()
-    return "applied" if synced else "pending"
+    application, _error = _sync_outcome(conn, synced)
+    return application
 
 
 def _cycle_state_includes(conn, key: str, track_id: str) -> bool:
@@ -453,16 +492,20 @@ def _replace_application(request: Request, conn, changed: bool) -> dict:
             sync_state=getattr(request.app.state, "sync_state", None),
         )
     request.app.state.scheduler.wake()
+    error = None
     if not changed or request.app.state.station.desired(conn) != "playing":
         application = "saved"
     else:
-        application = "applied" if synced else "pending"
-    return {
+        application, error = _sync_outcome(conn, synced)
+    payload = {
         "application": application,
         "engine_synced": bool(synced),
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
     }
+    if error:
+        payload["error"] = error
+    return payload
 
 
 ENGINE_SETTING_KEYS = ("station_name", "station_description", "station_genre", "bitrate")
@@ -623,6 +666,8 @@ def upload_track(
             "state_revision": queue_engine.state_revision(conn),
             "applied_revision": _applied_revision(request),
         }
+        if application == "error":
+            payload["error"] = "engine_sync_failed"
         return JSONResponse(payload, status_code=201)
     return JSONResponse(
         {
@@ -702,6 +747,8 @@ def decide_upload_batch(
         application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
+        if application == "error":
+            result["error"] = "engine_sync_failed"
         cycle_ids = _batch_saved_track_ids(result.get("batch"))
         in_cycle, cycle_items = _in_current_cycle(
             conn, SYSTEM_PLAYLIST_ID, cycle_ids, _now(request)
@@ -767,6 +814,8 @@ def decide_upload(
         application = _flush_upload_membership(request, conn, _now(request))
         result["application"] = application
         result["engine_synced"] = application == "applied"
+        if application == "error":
+            result["error"] = "engine_sync_failed"
         saved = result.get("track") if isinstance(result.get("track"), dict) else None
         pending_payload = (
             result.get("pending") if isinstance(result.get("pending"), dict) else {}
@@ -1300,6 +1349,7 @@ def patch_playlist(
         queue_engine.bump_state_revision(conn)
         conn.commit()
     application = "saved"
+    sync_error = None
     synced = False
     if (shuffle_changed or repeat_changed) and request.app.state.station.desired(conn) == "playing":
         diagnostic = queue_engine.source_diagnostic(conn, now)
@@ -1319,13 +1369,13 @@ def patch_playlist(
             queue_engine.rebuild_active_future(conn, settings, now, source.key)
             conn.commit()
             synced = _sync(request, conn)
-            application = "applied" if synced else "pending"
+            application, sync_error = _sync_outcome(conn, synced)
             request.app.state.scheduler.wake()
     elif shuffle_changed or repeat_changed:
         application = "saved"
     if payload.get("shuffle"):
         _prefetch_shuffle_source(request, conn, playlist_id)
-    return {
+    response = {
         "playlist": playlist_payload(
             conn, playlists.require_playlist(conn, playlist_id), settings, _now(request)
         ),
@@ -1334,6 +1384,9 @@ def patch_playlist(
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
     }
+    if sync_error:
+        response["error"] = sync_error
+    return response
 
 
 @router.delete("/playlists/{playlist_id}")
@@ -1410,6 +1463,7 @@ def add_playlist_tracks(
                 if track_id not in added_ids:
                     added_ids.append(track_id)
     application = "saved"
+    sync_error = None
     synced = False
     if result.get("added"):
         queue_engine.bump_state_revision(conn)
@@ -1427,14 +1481,14 @@ def add_playlist_tracks(
                     now=now,
                     sync_state=getattr(request.app.state, "sync_state", None),
                 )
-                application = "applied" if synced else "pending"
+                application, sync_error = _sync_outcome(conn, synced)
                 request.app.state.scheduler.wake()
             else:
                 application = "saved"
     if result.get("added"):
         _prefetch_shuffle_source(request, conn, playlist_id)
     in_cycle, cycle_items = _in_current_cycle(conn, playlist_id, added_ids, now)
-    return {
+    response = {
         **result,
         "application": application,
         "in_current_cycle": in_cycle,
@@ -1443,6 +1497,9 @@ def add_playlist_tracks(
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
     }
+    if sync_error:
+        response["error"] = sync_error
+    return response
 
 
 @router.delete("/playlists/{playlist_id}/tracks/{track_id}")
@@ -1475,7 +1532,13 @@ def remove_playlist_track(
         synced = _sync(request, conn)
         request.app.state.scheduler.wake()
         result["engine_synced"] = synced
-        result["application"] = "applied" if synced or request.app.state.station.desired(conn) != "playing" else "pending"
+        if request.app.state.station.desired(conn) == "playing":
+            application, error = _sync_outcome(conn, synced)
+            result["application"] = application
+            if error:
+                result["error"] = error
+        else:
+            result["application"] = "applied"
     else:
         result["engine_synced"] = False
         result["application"] = "saved"
@@ -1518,7 +1581,13 @@ def reorder_playlist(
         synced = _sync(request, conn)
         request.app.state.scheduler.wake()
         result["engine_synced"] = synced
-        result["application"] = "applied" if synced or request.app.state.station.desired(conn) != "playing" else "pending"
+        if request.app.state.station.desired(conn) == "playing":
+            application, error = _sync_outcome(conn, synced)
+            result["application"] = application
+            if error:
+                result["error"] = error
+        else:
+            result["application"] = "applied"
     else:
         result["engine_synced"] = False
         result["application"] = "saved"
@@ -1585,7 +1654,7 @@ def play_playlist(
 ):
     settings = _settings(request)
     now = _now(request)
-    data = body or {}
+    data = body if isinstance(body, dict) else {}
     _check_state_revision(
         request,
         conn,
@@ -1601,6 +1670,7 @@ def play_playlist(
     started = False
     synced = False
     sync_application = "pending"
+    sync_error: str | None = None
     start_sync: dict | None = None
     # Additive outcome of an explicit recovery attempt (AIR-01). Older clients
     # keep using the fields below; the playlist panel can tell a real recovery
@@ -1628,12 +1698,7 @@ def play_playlist(
             # Bounded socket wait + one sync retry for the remote lifecycle
             # path; never report a confirmed application without a full ACK.
             synced = _sync(request, conn)
-            if synced:
-                sync_application = "applied"
-            elif db.get_setting(conn, "_engine_sync_error"):
-                sync_application = "error"
-            else:
-                sync_application = "pending"
+            sync_application, sync_error = _sync_outcome(conn, synced)
             start_sync = {
                 "acknowledged": synced,
                 "application": sync_application,
@@ -1644,7 +1709,7 @@ def play_playlist(
                 queue_engine.ensure_queue(conn, settings, now)
                 conn.commit()
             synced = _sync(request, conn)
-            sync_application = "applied" if synced else "pending"
+            sync_application, sync_error = _sync_outcome(conn, synced)
             if not synced:
                 if station.engine_socket_pending(conn, now):
                     # A starting unit has already accepted/kept the applied
@@ -1676,12 +1741,7 @@ def play_playlist(
         action = recovery.get("action")
         if action in ("reconciled", "restarted"):
             synced = bool(recovery.get("engine_synced"))
-            if synced:
-                sync_application = "applied"
-            elif db.get_setting(conn, "_engine_sync_error"):
-                sync_application = "error"
-            else:
-                sync_application = "pending"
+            sync_application, sync_error = _sync_outcome(conn, synced)
         elif action == "failed":
             extra = {}
             error_id = db.get_setting(conn, "_engine_last_error_id")
@@ -1731,7 +1791,7 @@ def play_playlist(
         "failed",
     ):
         _prefetch_shuffle_source(request, conn, playlist_id)
-    return {
+    response = {
         "status": response_status,
         "started": started,
         "engine_synced": synced,
@@ -1745,19 +1805,27 @@ def play_playlist(
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
     }
+    if sync_application == "error":
+        response["error"] = sync_error or "engine_sync_failed"
+    return response
 
 
 @router.post("/playlists/{playlist_id}/restart")
 def restart_playlist(
     playlist_id: str,
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
+    data = body if isinstance(body, dict) else {}
+    forwarded = {"mode": "now", "restart": True}
+    if "state_revision" in data:
+        forwarded["state_revision"] = data.get("state_revision")
     return play_playlist(
         playlist_id,
         request,
-        body={"mode": "now", "restart": True},
+        body=forwarded,
         conn=conn,
         session=session,
     )
@@ -1777,7 +1845,7 @@ def add_playlist_to_rotation(
         conn,
         body,
         now=now,
-        current_factory=lambda: _rotation_payload(conn),
+        current_factory=lambda: _rotation_payload(conn, request),
     )
     playlists.require_playlist(conn, playlist_id)
     rotation = queue_engine.get_rotation(conn)
@@ -1807,7 +1875,7 @@ def add_playlist_to_rotation(
     synced = _sync(request, conn)
     if queue_engine.playback_mode(conn) == "auto":
         request.app.state.scheduler.wake()
-    payload = _rotation_payload(conn)
+    payload = _rotation_payload(conn, request)
     return {
         "rotation": payload,
         "state_revision": queue_engine.state_revision(conn),
@@ -1821,22 +1889,29 @@ def add_playlist_to_rotation(
 # ---------------------------------------------------------------------------
 
 
-def _rotation_payload(conn) -> dict:
+def _rotation_payload(conn, request: Request | None = None) -> dict:
     rotation = queue_engine.get_rotation(conn)
     preview = queue_engine.rotation_preview(conn)
-    return {
+    payload = {
         "id": rotation["id"],
         "name": rotation["name"],
         "mode": rotation["mode"],
         "items": preview["items"],
         "current": preview["current"],
         "modes": list(ROTATION_MODES),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": (
+            _applied_revision(request)
+            if request is not None
+            else _applied_revision_db(conn)
+        ),
     }
+    return payload
 
 
 @router.get("/rotation")
 def get_rotation(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    payload = _rotation_payload(conn)
+    payload = _rotation_payload(conn, request)
     return {**payload, "rotation": payload}
 
 
@@ -1853,7 +1928,7 @@ def put_rotation(
         conn,
         body,
         now=now,
-        current_factory=lambda: _rotation_payload(conn),
+        current_factory=lambda: _rotation_payload(conn, request),
     )
     mode = str(body.get("mode") or "sequential")
     if mode not in ROTATION_MODES:
@@ -1912,7 +1987,7 @@ def put_rotation(
     queue_engine.ensure_queue(conn, _settings(request), now)
     synced = _sync(request, conn)
     request.app.state.scheduler.wake()
-    payload = _rotation_payload(conn)
+    payload = _rotation_payload(conn, request)
     return {
         **payload,
         "rotation": payload,
@@ -2022,7 +2097,9 @@ def _rule_payload_from_body(conn, body: dict, existing: sqlite3.Row | None, now:
     }
 
 
-def _schedule_payload(conn: sqlite3.Connection, now: datetime) -> dict:
+def _schedule_payload(
+    conn: sqlite3.Connection, now: datetime, request: Request | None = None
+) -> dict:
     rows = conn.execute("SELECT * FROM schedule_rules ORDER BY priority DESC, start_min ASC").fetchall()
     active = scheduler.active_rule(conn, now)
     change_at, rule_name = scheduler.next_schedule_change(conn, now)
@@ -2035,13 +2112,19 @@ def _schedule_payload(conn: sqlite3.Connection, now: datetime) -> dict:
         "next_change": (
             {"at": change_at.isoformat(), "rule_name": rule_name} if change_at else None
         ),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": (
+            _applied_revision(request)
+            if request is not None
+            else _applied_revision_db(conn)
+        ),
     }
 
 
 @router.get("/schedule")
 def get_schedule(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     now = _now(request)
-    return _schedule_payload(conn, now)
+    return _schedule_payload(conn, now, request)
 
 
 @router.post("/schedule", status_code=201)
@@ -2057,7 +2140,7 @@ def post_schedule(
         conn,
         body,
         now=now,
-        current_factory=lambda: _schedule_payload(conn, now),
+        current_factory=lambda: _schedule_payload(conn, now, request),
     )
     values = _rule_payload_from_body(conn, body, None, now)
     rule_id = uuid.uuid4().hex
@@ -2112,7 +2195,7 @@ def patch_schedule(
         conn,
         body,
         now=now,
-        current_factory=lambda: _schedule_payload(conn, now),
+        current_factory=lambda: _schedule_payload(conn, now, request),
     )
     values = _rule_payload_from_body(conn, body, existing, now)
     conn.execute(
@@ -2165,7 +2248,7 @@ def delete_schedule(
         conn,
         body,
         now=now,
-        current_factory=lambda: _schedule_payload(conn, now),
+        current_factory=lambda: _schedule_payload(conn, now, request),
     )
     conn.execute("DELETE FROM schedule_rules WHERE id = ?", (rule_id,))
     db.set_setting(conn, "last_schedule_change", to_iso(now) or "")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import dataclasses
 import json
 import logging
@@ -172,7 +174,7 @@ def _use_provider(env, monkeypatch, *, key: str = "", lfdr_url: str = LFDR_URL):
 
 def _play_playlist(env, playlist_id: str, mode: str = "now") -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -757,7 +759,7 @@ def test_rev06r_post_startup_playlist_prefetch_triggers(env, admin, monkeypatch)
 
     before = len(calls)
     played = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert played.status_code == 200, played.text
     assert len(calls) > before  # playlist selected/started
@@ -916,7 +918,7 @@ def test_rev06r_post_startup_17k_shuffle_uses_quantum(env, admin, monkeypatch):
         conn.close()
 
     patched = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True}
+        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True, "state_revision": live_revision(env.client)}
     )
     assert patched.status_code == 200, patched.text
     with randomness._LOCK:
@@ -941,7 +943,7 @@ def test_rev06r_post_startup_17k_shuffle_uses_quantum(env, admin, monkeypatch):
 
     monkeypatch.setattr(queue_engine.random, "SystemRandom", Forbidden)
     played = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
 
     assert played.status_code == 200, played.text
@@ -1204,7 +1206,7 @@ def test_rng09_toggling_shuffle_uses_the_provider(env, admin, monkeypatch):
     _prime(env.app.state.settings, randomness.SOURCE_LFDR, bytes(256))
     _forbid_queue_local(monkeypatch)
     response = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True}
+        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True, "state_revision": live_revision(env.client)}
     )
 
     assert response.status_code == 200, response.text
@@ -1244,7 +1246,7 @@ def test_rng09_initial_repeat_one_with_shuffle_uses_the_provider(env, admin, mon
     _forbid_queue_local(monkeypatch)
 
     response = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "one"}
+        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "one", "state_revision": live_revision(env.client)}
     )
 
     assert response.status_code == 200, response.text
@@ -1271,8 +1273,7 @@ def test_rng09_rotation_selected_playlist_shuffle_uses_the_provider(env, admin, 
         "/api/admin/rotation",
         json={
             "mode": "sequential",
-            "items": [{"playlist_id": playlist["id"], "position": 0}],
-        },
+            "items": [{"playlist_id": playlist["id"], "position": 0}], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     conn = db.open_db(env.settings)

@@ -7,6 +7,8 @@ Uses only isolated temporary paths and controlled in-process providers.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import dataclasses
 import json
 import stat
@@ -466,7 +468,7 @@ def test_effective_settings_applies_values_without_touching_queue_or_shuffle(
             repeat_mode="all",
         )
         played = env.client.post(
-            f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+            f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
         )
         assert played.status_code == 200, played.text
         before = _db_state(env)

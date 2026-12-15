@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import db, media, upload_space
 from app.platform import db as platform_db
@@ -22,6 +25,8 @@ from tests.helpers import (
     write_mp3,
 )
 from tests.test_platform_support import (
+    OWNER_PASSWORD,
+    OWNER_USERNAME,
     adjust_settings,
     create_admin,
     create_station,
@@ -438,7 +443,7 @@ def _state(env) -> dict:
 
 
 def _mode(env, body: dict):
-    return env.client.put("/api/admin/station/mode", json=body)
+    return env.client.put("/api/admin/station/mode", json={"state_revision": live_revision(env.client), **(body)})
 
 
 def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin):
@@ -457,7 +462,8 @@ def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin
     assert mode_pending.status_code == 200, mode_pending.text
     body = mode_pending.json()
     assert body["engine_synced"] is False
-    assert body["application"] == "pending"
+    assert body["application"] == "error"
+    assert body["error"] == "engine_sync_failed"
     assert isinstance(body["state_revision"], int)
     assert "applied_revision" in body
     assert body["mode"] == "playlist"
@@ -467,22 +473,23 @@ def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin
         json={
             "kind": "playlist",
             "scope": "indefinite",
-            "playlist_id": playlist_b["id"],
-        },
+            "playlist_id": playlist_b["id"], "state_revision": live_revision(env.client)},
     )
     assert override_pending.status_code == 200, override_pending.text
     override_body = override_pending.json()
     assert override_body["engine_synced"] is False
-    assert override_body["application"] == "pending"
+    assert override_body["application"] == "error"
+    assert override_body["error"] == "engine_sync_failed"
     assert isinstance(override_body["state_revision"], int)
     assert "applied_revision" in override_body
     assert override_body["override"]["active"] is True
 
-    cleared_pending = env.client.delete("/api/admin/station/override")
+    cleared_pending = env.client.request("DELETE", "/api/admin/station/override", json={"state_revision": live_revision(env.client)})
     assert cleared_pending.status_code == 200, cleared_pending.text
     cleared_body = cleared_pending.json()
     assert cleared_body["engine_synced"] is False
-    assert cleared_body["application"] == "pending"
+    assert cleared_body["application"] == "error"
+    assert cleared_body["error"] == "engine_sync_failed"
     assert cleared_body["cleared"] is True
 
     rule_payload = {
@@ -493,11 +500,12 @@ def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin
         "end": "12:00",
         "transition": "after_track",
     }
-    schedule_pending = env.client.post("/api/admin/schedule", json=rule_payload)
+    schedule_pending = env.client.post("/api/admin/schedule", json={"state_revision": live_revision(env.client), **(rule_payload)})
     assert schedule_pending.status_code == 201, schedule_pending.text
     schedule_body = schedule_pending.json()
     assert schedule_body["engine_synced"] is False
-    assert schedule_body["application"] == "pending"
+    assert schedule_body["application"] == "error"
+    assert schedule_body["error"] == "engine_sync_failed"
     assert isinstance(schedule_body["state_revision"], int)
     assert "applied_revision" in schedule_body
     rule_id = schedule_body["rule"]["id"]
@@ -507,7 +515,8 @@ def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin
         json={"enabled": False, "state_revision": _state(env)["state_revision"]},
     )
     assert patched.status_code == 200, patched.text
-    assert patched.json()["application"] == "pending"
+    assert patched.json()["application"] == "error"
+    assert patched.json()["error"] == "engine_sync_failed"
     assert patched.json()["engine_synced"] is False
     assert patched.json()["rule"]["enabled"] is False
 
@@ -518,20 +527,21 @@ def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin
     )
     assert deleted_rule.status_code == 200, deleted_rule.text
     assert deleted_rule.json()["deleted"] is True
-    assert deleted_rule.json()["application"] == "pending"
+    assert deleted_rule.json()["application"] == "error"
+    assert deleted_rule.json()["error"] == "engine_sync_failed"
     assert deleted_rule.json()["engine_synced"] is False
 
     rotation = env.client.put(
         "/api/admin/rotation",
         json={
             "mode": "sequential",
-            "items": [{"playlist_id": playlist_a["id"], "position": 0}],
-        },
+            "items": [{"playlist_id": playlist_a["id"], "position": 0}], "state_revision": live_revision(env.client)},
     )
     assert rotation.status_code == 200, rotation.text
     rotation_body = rotation.json()
     assert rotation_body["engine_synced"] is False
-    assert rotation_body["application"] == "pending"
+    assert rotation_body["application"] == "error"
+    assert rotation_body["error"] == "engine_sync_failed"
     assert isinstance(rotation_body["state_revision"], int)
     assert "applied_revision" in rotation_body
     assert rotation_body["rotation"]["mode"] == "sequential"
@@ -561,7 +571,7 @@ def test_c4_stale_revision_conflict_returns_state_and_has_no_side_effects(env, a
     assert started.status_code == 200, started.text
     play_next(env)
     pending = env.client.post(
-        f"/api/admin/playlists/{playlist_b['id']}/play", json={"mode": "next"}
+        f"/api/admin/playlists/{playlist_b['id']}/play", json={"mode": "next", "state_revision": live_revision(env.client)}
     )
     assert pending.status_code == 200, pending.text
     assert _state(env)["pending_source"]["playlist_id"] == playlist_b["id"]
@@ -586,7 +596,7 @@ def test_c4_stale_revision_conflict_returns_state_and_has_no_side_effects(env, a
 
     active_override = env.client.post(
         "/api/admin/station/override",
-        json={"kind": "playlist", "scope": "indefinite", "playlist_id": playlist_b["id"]},
+        json={"kind": "playlist", "scope": "indefinite", "playlist_id": playlist_b["id"], "state_revision": live_revision(env.client)},
     )
     assert active_override.status_code == 200, active_override.text
     override_id = active_override.json()["override"]["id"]
@@ -631,7 +641,7 @@ def test_c4_stale_revision_conflict_returns_state_and_has_no_side_effects(env, a
         "start": "10:00",
         "end": "12:00",
     }
-    created = env.client.post("/api/admin/schedule", json=rule_payload)
+    created = env.client.post("/api/admin/schedule", json={"state_revision": live_revision(env.client), **(rule_payload)})
     assert created.status_code == 201, created.text
     rule_id = created.json()["rule"]["id"]
     schedule_revision = _state(env)["state_revision"]
@@ -822,7 +832,7 @@ def test_c4_playlist_play_stale_revision_does_not_switch_source(env, admin):
     started = env.client.post("/api/admin/station/start")
     assert started.status_code == 200, started.text
     play = env.client.post(
-        f"/api/admin/playlists/{playlist_a['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist_a['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert play.status_code == 200, play.text
     assert "application" in play.json()
@@ -837,3 +847,699 @@ def test_c4_playlist_play_stale_revision_does_not_switch_source(env, admin):
     state = _state(env)
     assert state["selected_playlist_id"] == playlist_a["id"]
     assert state["program_playlist_id"] == playlist_a["id"]
+
+
+# ---------------------------------------------------------------------------
+# F2/F3: required optimistic state_revision, schedule/rotation payloads
+# ---------------------------------------------------------------------------
+
+
+def test_state_revision_payloads_and_required_mutations(env, admin):
+    first = _upload(env, "rev-a")
+    second = _upload(env, "rev-b")
+    playlist_a = make_playlist(env.client, "Rev A", [first["id"]])
+    playlist_b = make_playlist(env.client, "Rev B", [second["id"]])
+    disposable = make_playlist(env.client, "Rev disposable", [first["id"]])
+    assert _mode(
+        env, {"mode": "playlist", "playlist_id": playlist_a["id"]}
+    ).status_code == 200
+
+    state = _state(env)
+    schedule = env.client.get("/api/admin/schedule").json()
+    assert schedule["state_revision"] == state["state_revision"]
+    assert schedule["applied_revision"] == state["applied_revision"]
+    rotation = env.client.get("/api/admin/rotation").json()
+    assert rotation["state_revision"] == state["state_revision"]
+    assert rotation["applied_revision"] == state["applied_revision"]
+    assert rotation["rotation"]["state_revision"] == state["state_revision"]
+
+    created_rule = env.client.post(
+        "/api/admin/schedule",
+        json={
+            "name": "Rev rule",
+            "playlist_id": playlist_a["id"],
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "start": "10:00",
+            "end": "12:00",
+            "state_revision": live_revision(env.client),
+        },
+    )
+    assert created_rule.status_code == 201, created_rule.text
+    rule_id = created_rule.json()["rule"]["id"]
+    created_override = env.client.post(
+        "/api/admin/station/override",
+        json={
+            "kind": "playlist",
+            "scope": "indefinite",
+            "playlist_id": playlist_b["id"],
+            "state_revision": live_revision(env.client),
+        },
+    )
+    assert created_override.status_code == 200, created_override.text
+    override_id = created_override.json()["override"]["id"]
+    initial_rotation = env.client.put(
+        "/api/admin/rotation",
+        json={
+            "mode": "sequential",
+            "items": [{"playlist_id": playlist_a["id"], "position": 0}],
+            "state_revision": live_revision(env.client),
+        },
+    )
+    assert initial_rotation.status_code == 200, initial_rotation.text
+
+    revision_before = _state(env)["state_revision"]
+
+    def assert_required(response):
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "state_revision_required"
+
+    assert_required(
+        env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    )
+    assert_required(
+        env.client.post(
+            "/api/admin/station/override",
+            json={
+                "kind": "playlist",
+                "scope": "indefinite",
+                "playlist_id": playlist_a["id"],
+            },
+        )
+    )
+    assert_required(
+        env.client.request("DELETE", "/api/admin/station/override")
+    )
+    assert_required(
+        env.client.post(
+            "/api/admin/schedule",
+            json={
+                "name": "Missing revision",
+                "playlist_id": playlist_b["id"],
+                "days": [0],
+                "start": "10:00",
+                "end": "11:00",
+            },
+        )
+    )
+    assert_required(
+        env.client.patch(
+            f"/api/admin/schedule/{rule_id}",
+            json={"name": "Should not apply"},
+        )
+    )
+    assert_required(
+        env.client.request("DELETE", f"/api/admin/schedule/{rule_id}")
+    )
+    assert_required(
+        env.client.put(
+            "/api/admin/rotation",
+            json={
+                "mode": "random",
+                "items": [{"playlist_id": playlist_b["id"], "position": 0}],
+            },
+        )
+    )
+    assert_required(
+        env.client.post(
+            f"/api/admin/playlists/{playlist_b['id']}/play",
+            json={"mode": "next"},
+        )
+    )
+    assert_required(
+        env.client.post(f"/api/admin/playlists/{playlist_b['id']}/restart")
+    )
+    # Same contract for playlist mutations/deletion.
+    assert_required(
+        env.client.patch(
+            f"/api/admin/playlists/{playlist_a['id']}",
+            json={"repeat_mode": "one"},
+        )
+    )
+    assert_required(
+        env.client.post(
+            f"/api/admin/playlists/{playlist_a['id']}/tracks",
+            json={"track_ids": [second["id"]]},
+        )
+    )
+    assert_required(
+        env.client.request(
+            "DELETE",
+            f"/api/admin/playlists/{playlist_a['id']}/tracks/{first['id']}",
+        )
+    )
+    assert_required(
+        env.client.put(
+            f"/api/admin/playlists/{playlist_a['id']}/order",
+            json={"track_ids": [first["id"]]},
+        )
+    )
+    assert_required(
+        env.client.post(
+            f"/api/admin/playlists/{playlist_b['id']}/rotation"
+        )
+    )
+    assert_required(
+        env.client.request(
+            "DELETE", f"/api/admin/playlists/{disposable['id']}"
+        )
+    )
+
+    state_after = _state(env)
+    assert state_after["state_revision"] == revision_before
+    assert state_after["selected_playlist_id"] == playlist_a["id"]
+    assert state_after["pending_source"] is None
+    assert state_after["override"]["id"] == override_id
+    assert [rule["id"] for rule in env.client.get("/api/admin/schedule").json()["rules"]] == [rule_id]
+    current_rotation = env.client.get("/api/admin/rotation").json()
+    assert current_rotation["mode"] == "sequential"
+    assert [item["playlist_id"] for item in current_rotation["items"]] == [playlist_a["id"]]
+    assert env.client.get(f"/api/admin/playlists/{disposable['id']}").status_code == 200
+    detail = env.client.get(f"/api/admin/playlists/{playlist_a['id']}").json()["playlist"]
+    assert [track["id"] for track in detail["tracks"]] == [first["id"]]
+    assert env.client.get(f"/api/admin/playlists/{playlist_b['id']}").json()["playlist"]["track_count"] == 1
+
+    for invalid in ("not-a-revision", True, 1.5):
+        response = env.client.put(
+            "/api/admin/station/mode",
+            json={"mode": "auto", "state_revision": invalid},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "invalid_revision"
+    null_revision = env.client.put(
+        "/api/admin/station/mode",
+        json={"mode": "auto", "state_revision": None},
+    )
+    assert null_revision.status_code == 422
+    assert null_revision.json()["detail"]["code"] == "state_revision_required"
+
+    future = _mode(
+        env, {"mode": "auto", "state_revision": revision_before + 5}
+    )
+    assert future.status_code == 409
+    assert future.json()["detail"]["code"] == "stale_state"
+    assert _state(env)["selected_playlist_id"] == playlist_a["id"]
+
+
+def test_two_clients_stale_revision_conflict_has_no_side_effects(env, admin):
+    first = _upload(env, "two-c1")
+    second = _upload(env, "two-c2")
+    playlist_a = make_playlist(env.client, "Two A", [first["id"]])
+    playlist_b = make_playlist(env.client, "Two B", [second["id"]])
+    old_revision = _state(env)["state_revision"]
+
+    second_client = TestClient(env.app)
+    try:
+        login_response = second_client.post(
+            "/api/auth/login", json={"password": env.admin_password}
+        )
+        assert login_response.status_code == 200, login_response.text
+        second_client.headers.update(
+            {"X-CSRF-Token": login_response.json()["csrf_token"]}
+        )
+
+        first_change = env.client.post(
+            f"/api/admin/playlists/{playlist_a['id']}/play",
+            json={"mode": "now", "state_revision": old_revision},
+        )
+        assert first_change.status_code == 200, first_change.text
+        current_revision = _state(env)["state_revision"]
+        assert current_revision > old_revision
+
+        stale_play = second_client.post(
+            f"/api/admin/playlists/{playlist_b['id']}/play",
+            json={"mode": "next", "state_revision": old_revision},
+        )
+        assert stale_play.status_code == 409
+        detail = stale_play.json()["detail"]
+        assert detail["code"] == "stale_state"
+        assert detail["state_revision"] == current_revision
+        assert detail["state"]["state_revision"] == current_revision
+        assert _state(env)["pending_source"] is None
+        assert _state(env)["selected_playlist_id"] == playlist_a["id"]
+
+        active_override = env.client.post(
+            "/api/admin/station/override",
+            json={
+                "kind": "playlist",
+                "scope": "indefinite",
+                "playlist_id": playlist_b["id"],
+                "state_revision": current_revision,
+            },
+        )
+        assert active_override.status_code == 200, active_override.text
+        override_id = active_override.json()["override"]["id"]
+        stale_clear = second_client.request(
+            "DELETE",
+            "/api/admin/station/override",
+            json={"state_revision": old_revision},
+        )
+        assert stale_clear.status_code == 409
+        assert stale_clear.json()["detail"]["code"] == "stale_state"
+        conn = db.open_db(env.settings)
+        try:
+            active_ids = [
+                row["id"]
+                for row in conn.execute(
+                    "SELECT id FROM overrides WHERE active = 1"
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        assert active_ids == [override_id]
+
+        missing = second_client.put(
+            "/api/admin/station/mode", json={"mode": "auto"}
+        )
+        assert missing.status_code == 422
+        assert missing.json()["detail"]["code"] == "state_revision_required"
+        assert _state(env)["selected_playlist_id"] == playlist_a["id"]
+    finally:
+        second_client.close()
+
+
+def test_application_fields_pending_error_applied(env, admin, monkeypatch):
+    track = _upload(env, "app-fields")
+    playlist = make_playlist(env.client, "App fields", [track["id"]])
+    assert env.client.post("/api/admin/station/start").status_code == 200
+
+    applied = _mode(env, {"mode": "playlist", "playlist_id": playlist["id"]})
+    assert applied.status_code == 200, applied.text
+    applied_body = applied.json()
+    assert applied_body["engine_synced"] is True
+    assert applied_body["application"] == "applied"
+    assert "error" not in applied_body
+    assert applied_body["state_revision"] == _state(env)["state_revision"]
+    assert "applied_revision" in applied_body
+
+    # A real failed sync records the error and must be reported as error.
+    env.engine.sync_ok = False
+    env.runner.units[env.settings.engine_unit] = "inactive"
+    env.station.invalidate_unit_cache(env.settings.engine_unit)
+    failed = _mode(env, {"mode": "auto"})
+    assert failed.status_code == 200, failed.text
+    failed_body = failed.json()
+    assert failed_body["engine_synced"] is False
+    assert failed_body["application"] == "error"
+    assert failed_body["error"] == "engine_sync_failed"
+    assert failed_body["state_revision"] == _state(env)["state_revision"]
+    assert failed_body["applied_revision"] < failed_body["state_revision"]
+
+    # No sync error recorded (an OSError while writing the queue file) is a
+    # real pending outcome, distinct from an error.
+    conn = db.open_db(env.settings)
+    try:
+        db.delete_setting(conn, "_engine_sync_error")
+        conn.commit()
+    finally:
+        conn.close()
+    env.engine.sync_ok = True
+
+    def boom(*args, **kwargs):
+        raise OSError("queue file write failed")
+
+    monkeypatch.setattr("app.util.atomic_write_text", boom)
+    pending = _mode(env, {"mode": "playlist", "playlist_id": playlist["id"]})
+    assert pending.status_code == 200, pending.text
+    pending_body = pending.json()
+    assert pending_body["engine_synced"] is False
+    assert pending_body["application"] == "pending"
+    assert "error" not in pending_body
+    assert pending_body["state_revision"] == _state(env)["state_revision"]
+    assert "applied_revision" in pending_body
+
+    monkeypatch.undo()
+    env.runner.units[env.settings.engine_unit] = "active"
+    env.station.invalidate_unit_cache(env.settings.engine_unit)
+    env.engine.sync_ok = True
+    recovered = _mode(env, {"mode": "auto"})
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["application"] == "applied"
+    assert recovered.json()["engine_synced"] is True
+    assert "error" not in recovered.json()
+
+
+# ---------------------------------------------------------------------------
+# F5: retry apply for one station and for platform effective settings
+# ---------------------------------------------------------------------------
+
+
+def test_station_config_apply_admin_acl_recovery_restart_and_isolation(tmp_path):
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env,
+            name="Apply One",
+            slug="apply-one",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        neighbor = create_station(
+            env,
+            name="Apply Neighbor",
+            slug="apply-neighbor",
+            icon="Star",
+            color="#93D18D",
+        )["station"]
+        create_admin(
+            env,
+            "applyadmin",
+            "apply-pass-1",
+            station_ids=[first["id"]],
+        )
+        admin_headers = {
+            "X-CSRF-Token": login(env, "applyadmin", "apply-pass-1")
+        }
+
+        # Station unavailable: honest 200 with ok:false and no false success.
+        env.station.effective_status_by_station[first["id"]] = 500
+        calls_before = len(env.station.effective_calls)
+        unavailable = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert unavailable.status_code == 200, unavailable.text
+        body = unavailable.json()
+        assert body["ok"] is False
+        assert body["restarted"] is False
+        assert body["runtime_apply"]["applied"] is False
+        assert body["runtime_apply"]["error"] == "rejected"
+        assert body["error_id"]
+        assert body["station"]["id"] == first["id"]
+        pushed_ids = [
+            call["station_id"]
+            for call in env.station.effective_calls[calls_before:]
+        ]
+        assert pushed_ids == [first["id"]]
+
+        # Retry after recovery works for the assigned ordinary admin (no owner)
+        # and never touches the neighbour station.
+        env.station.effective_status_by_station[first["id"]] = 200
+        calls_before = len(env.station.effective_calls)
+        retried = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert retried.status_code == 200, retried.text
+        body = retried.json()
+        assert body["ok"] is True
+        assert body["restarted"] is False
+        assert body["runtime_apply"]["applied"] is True
+        assert not body["runtime_apply"].get("error")
+        assert body["station"]["id"] == first["id"]
+        pushed_ids = [
+            call["station_id"]
+            for call in env.station.effective_calls[calls_before:]
+        ]
+        assert pushed_ids == [first["id"]]
+
+        # Foreign station / missing CSRF / anonymous access denied.
+        foreign = env.client.post(
+            f"/api/admin/stations/{neighbor['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert foreign.status_code == 403
+        no_csrf = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply"
+        )
+        assert no_csrf.status_code == 403
+        anonymous = TestClient(env.app)
+        try:
+            anon_response = anonymous.post(
+                f"/api/admin/stations/{first['slug']}/config/apply"
+            )
+            assert anon_response.status_code in (401, 403)
+        finally:
+            anonymous.close()
+
+        # Playing station with a pending bitrate restart: product-scoped
+        # restart of that station only, preserving desired intent.
+        owner_headers = {
+            "X-CSRF-Token": login(env, OWNER_USERNAME, OWNER_PASSWORD)
+        }
+        started = env.client.post(
+            f"/api/admin/stations/{first['slug']}/start",
+            headers=owner_headers,
+        )
+        assert started.status_code == 200, started.text
+        env.runner.calls.clear()
+        env.station.effective_restart_required_by_station[first["id"]] = True
+        admin_headers = {
+            "X-CSRF-Token": login(env, "applyadmin", "apply-pass-1")
+        }
+        restarted = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert restarted.status_code == 200, restarted.text
+        body = restarted.json()
+        assert body["ok"] is True
+        assert body["restarted"] is True
+        assert body["runtime_apply"]["applied"] is True
+        assert body["runtime_apply"]["restart_required"] is False
+        assert body["station"]["desired_state"] == "playing"
+        assert env.runner.calls == [("restart", first["id"])]
+
+        # Restart failure is honest and includes error_id; desired stays.
+        env.runner.calls.clear()
+        env.runner.fail_actions.add("restart")
+        failed_restart = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert failed_restart.status_code == 200, failed_restart.text
+        body = failed_restart.json()
+        assert body["ok"] is False
+        assert body["restarted"] is False
+        assert body["runtime_apply"]["applied"] is False
+        assert body["runtime_apply"]["error"] == "restart_failed"
+        assert body["error_id"]
+        assert env.runner.calls == [("restart", first["id"])]
+        env.runner.fail_actions.discard("restart")
+
+        # Maintenance blocks the engine action with 409 and no restart call.
+        conn = platform_db.open_db(env.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET maintenance = 1, maintenance_since = ?, "
+                "maintenance_reason = 'test' WHERE id = ?",
+                ("2026-12-15T10:00:00Z", first["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        env.runner.calls.clear()
+        blocked = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["detail"]["code"] == "maintenance_active"
+        assert env.runner.calls == []
+
+        # Restore maintenance; desired=stopped applies settings without any
+        # engine restart/start even if the backend flags restart_required.
+        conn = platform_db.open_db(env.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET maintenance = 0, maintenance_since = NULL, "
+                "maintenance_reason = NULL WHERE id = ?",
+                (first["id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        env.runner.calls.clear()
+        env.station.effective_restart_required_by_station[neighbor["id"]] = True
+        owner_headers = {
+            "X-CSRF-Token": login(env, OWNER_USERNAME, OWNER_PASSWORD)
+        }
+        stopped_apply = env.client.post(
+            f"/api/admin/stations/{neighbor['slug']}/config/apply",
+            headers=owner_headers,
+        )
+        assert stopped_apply.status_code == 200, stopped_apply.text
+        body = stopped_apply.json()
+        assert body["ok"] is True
+        assert body["restarted"] is False
+        assert body["station"]["desired_state"] == "stopped"
+        assert env.runner.calls == []
+
+        # Maintenance with a stopped station still applies saved settings
+        # without requiring an engine action or starting broadcast.
+        conn = platform_db.open_db(env.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET maintenance = 1, maintenance_since = ?, "
+                "maintenance_reason = 'test' WHERE id = ?",
+                ("2026-12-15T10:00:00Z", neighbor["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        env.station.effective_restart_required_by_station[neighbor["id"]] = False
+        stopped_maintenance = env.client.post(
+            f"/api/admin/stations/{neighbor['slug']}/config/apply",
+            headers=owner_headers,
+        )
+        assert stopped_maintenance.status_code == 200, stopped_maintenance.text
+        assert stopped_maintenance.json()["ok"] is True
+        assert stopped_maintenance.json()["restarted"] is False
+        assert stopped_maintenance.json()["station"]["desired_state"] == "stopped"
+        assert env.runner.calls == []
+        conn = platform_db.open_db(env.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET maintenance = 0, maintenance_since = NULL, "
+                "maintenance_reason = NULL WHERE id = ?",
+                (neighbor["id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Revoked station scope is re-checked immediately before the push.
+        conn = platform_db.open_db(env.settings)
+        try:
+            conn.execute(
+                "DELETE FROM station_admins WHERE account_id = "
+                "(SELECT id FROM accounts WHERE username = 'applyadmin') "
+                "AND station_id = ?",
+                (first["id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        env.station.effective_restart_required_by_station[first["id"]] = False
+        admin_headers = {
+            "X-CSRF-Token": login(env, "applyadmin", "apply-pass-1")
+        }
+        revoked = env.client.post(
+            f"/api/admin/stations/{first['slug']}/config/apply",
+            headers=admin_headers,
+        )
+        assert revoked.status_code == 403
+
+
+def test_platform_effective_settings_apply_retry_restart_and_permissions(tmp_path):
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env,
+            name="Retry One",
+            slug="retry-one",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        second = create_station(
+            env,
+            name="Retry Two",
+            slug="retry-two",
+            icon="Star",
+            color="#93D18D",
+        )["station"]
+        conn = platform_db.open_db(env.settings)
+        try:
+            env.app.state.qrng.set_global_key("global-retry-secret", conn)
+        finally:
+            conn.close()
+
+        # Save defaults while the first station is unavailable: the value is
+        # saved and apply_results honestly reports the failed push.
+        env.station.effective_status_by_station[first["id"]] = 500
+        saved = env.client.put(
+            "/api/platform/defaults",
+            headers=env.owner_headers,
+            json={"bitrate": 192},
+        )
+        assert saved.status_code == 200, saved.text
+        default_results = {
+            item["station_id"]: item for item in saved.json()["apply_results"]
+        }
+        assert default_results[first["id"]]["applied"] is False
+        assert default_results[second["id"]]["applied"] is True
+        defaults_before = env.client.get("/api/platform/defaults").json()
+        anu_before = env.client.get("/api/platform/anu").json()
+
+        # Recovered station: platform retry re-pushes current effective values
+        # without changing defaults/ANU and without restarting a broadcast.
+        env.station.effective_status_by_station[first["id"]] = 200
+        env.station.effective_restart_required_by_station[second["id"]] = True
+        env.station.effective_calls.clear()
+        env.runner.calls.clear()
+        applied = env.client.post(
+            "/api/platform/effective-settings/apply",
+            headers=env.owner_headers,
+        )
+        assert applied.status_code == 200, applied.text
+        body = applied.json()
+        assert body["ok"] is True
+        results = {item["station_id"]: item for item in body["apply_results"]}
+        assert results[first["id"]]["applied"] is True
+        assert results[first["id"]]["restart_required"] is False
+        assert results[second["id"]]["applied"] is True
+        assert results[second["id"]]["restart_required"] is True
+        assert body["applied_stations"] == [first["id"], second["id"]]
+        assert body["failed"] == []
+        assert body["restart_required"] is True
+        assert body["restart_stations"] == [second["slug"]]
+        assert env.runner.calls == []
+        pushed = {call["station_id"]: call for call in env.station.effective_calls}
+        assert pushed[first["id"]]["bitrate"] == 192
+        assert pushed[first["id"]]["anu"]["configured"] is True
+        assert "global-retry-secret" not in str(env.station.effective_calls)
+        defaults_after = env.client.get("/api/platform/defaults").json()
+        assert defaults_after["bitrate"] == defaults_before["bitrate"] == 192
+        assert defaults_after["revision"] == defaults_before["revision"]
+        anu_after = env.client.get("/api/platform/anu").json()
+        assert anu_after["configured"] is True
+        assert anu_after["configured"] == anu_before["configured"]
+
+        # Partial failure remains honest; failed station is listed.
+        env.station.effective_status_by_station[first["id"]] = 500
+        partial = env.client.post(
+            "/api/platform/effective-settings/apply",
+            headers=env.owner_headers,
+        )
+        assert partial.status_code == 200, partial.text
+        partial_body = partial.json()
+        assert partial_body["ok"] is False
+        partial_results = {
+            item["station_id"]: item for item in partial_body["apply_results"]
+        }
+        assert partial_results[first["id"]]["applied"] is False
+        assert partial_results[first["id"]]["error"] == "rejected"
+        assert partial_results[second["id"]]["applied"] is True
+        assert partial_body["failed"] == [first["id"]]
+        assert partial_body["applied_stations"] == [second["id"]]
+
+        # Platform retry is owner + CSRF only.
+        create_admin(env, "plainadmin", "plain-pass-1")
+        admin_headers = {
+            "X-CSRF-Token": login(env, "plainadmin", "plain-pass-1")
+        }
+        forbidden = env.client.post(
+            "/api/platform/effective-settings/apply",
+            headers=admin_headers,
+        )
+        assert forbidden.status_code == 403
+        no_csrf = env.client.post(
+            "/api/platform/effective-settings/apply"
+        )
+        assert no_csrf.status_code == 403
+
+
+def test_platform_effective_settings_apply_works_with_zero_stations(tmp_path):
+    with platform_env(tmp_path) as env:
+        response = env.client.post(
+            "/api/platform/effective-settings/apply",
+            headers=env.owner_headers,
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body == {
+            "ok": True,
+            "apply_results": [],
+            "applied_stations": [],
+            "failed": [],
+            "failed_count": 0,
+            "restart_required": False,
+            "restart_stations": [],
+        }

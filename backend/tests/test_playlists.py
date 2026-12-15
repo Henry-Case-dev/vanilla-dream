@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from app import db
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 
@@ -28,14 +30,14 @@ def test_playlist_crud(env, admin):
 
     renamed = env.client.patch(
         f"/api/admin/playlists/{playlist['id']}",
-        json={"name": "Night drive", "shuffle": True, "repeat_mode": "all"},
+        json={"name": "Night drive", "shuffle": True, "repeat_mode": "all", "state_revision": live_revision(env.client)},
     ).json()["playlist"]
     assert renamed["name"] == "Night drive"
     assert renamed["shuffle"] is True
     assert renamed["repeat_mode"] == "all"
 
     invalid = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "sometimes"}
+        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "sometimes", "state_revision": live_revision(env.client)}
     )
     assert invalid.status_code == 422
     assert "режим повторения" in invalid.json()["detail"]["message"].lower()
@@ -44,7 +46,7 @@ def test_playlist_crud(env, admin):
     assert listing[0]["id"] == "library" and listing[0]["system"] is True
     assert [item["id"] for item in listing[1:]] == [playlist["id"]]
 
-    deleted = env.client.delete(f"/api/admin/playlists/{playlist['id']}")
+    deleted = env.client.request("DELETE", f"/api/admin/playlists/{playlist['id']}", json={"state_revision": live_revision(env.client)})
     assert deleted.status_code == 200
     assert env.client.get(f"/api/admin/playlists/{playlist['id']}").status_code == 404
 
@@ -61,7 +63,7 @@ def test_tracks_add_order_and_totals(env, admin):
 
     reordered = env.client.put(
         f"/api/admin/playlists/{playlist['id']}/order",
-        json={"track_ids": [third["id"], first["id"], second["id"]]},
+        json={"track_ids": [third["id"], first["id"], second["id"]], "state_revision": live_revision(env.client)},
     )
     assert reordered.status_code == 200
     tracks = env.client.get(
@@ -71,20 +73,20 @@ def test_tracks_add_order_and_totals(env, admin):
     assert [track["position"] for track in tracks] == [0, 1, 2]
 
     bad_order = env.client.put(
-        f"/api/admin/playlists/{playlist['id']}/order", json={"track_ids": [first["id"]]}
+        f"/api/admin/playlists/{playlist['id']}/order", json={"track_ids": [first["id"]], "state_revision": live_revision(env.client)}
     )
     assert bad_order.status_code == 422
     assert bad_order.json()["detail"]["code"] == "invalid_order"
 
-    removed = env.client.delete(
+    removed = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist['id']}/tracks/{second['id']}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert removed.status_code == 200
     assert removed.json()["playlist"]["track_count"] == 2
 
     duplicate_add = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [first["id"], "missing"]},
+        json={"track_ids": [first["id"], "missing"], "state_revision": live_revision(env.client)},
     ).json()
     assert duplicate_add["added"] == 0
     assert duplicate_add["skipped"] == 1
@@ -124,9 +126,9 @@ def test_delete_playlist_keeps_audio_and_cleans_references(env, admin):
     env.client.put(
         "/api/admin/settings", json={"default_playlist_id": playlist["id"]}
     )
-    env.client.post(f"/api/admin/playlists/{playlist['id']}/rotation")
+    env.client.post(f"/api/admin/playlists/{playlist['id']}/rotation", json={"state_revision": live_revision(env.client)})
 
-    assert env.client.delete(f"/api/admin/playlists/{playlist['id']}").status_code == 200
+    assert env.client.request("DELETE", f"/api/admin/playlists/{playlist['id']}", json={"state_revision": live_revision(env.client)}).status_code == 200
     assert audio.exists()
     assert env.client.get(f"/api/admin/tracks").json()["total"] == 1
 
@@ -157,7 +159,7 @@ def test_add_tracks_counts_existing_relation_before_file_check(env, admin):
 
     offline_result = env.client.post(
         f"/api/admin/playlists/{offline_playlist['id']}/tracks",
-        json={"track_ids": [offline["id"], offline["id"]]},
+        json={"track_ids": [offline["id"], offline["id"]], "state_revision": live_revision(env.client)},
     ).json()
     assert offline_result["added"] == 0
     assert offline_result["skipped"] == 1
@@ -165,7 +167,7 @@ def test_add_tracks_counts_existing_relation_before_file_check(env, admin):
 
     readable_result = env.client.post(
         f"/api/admin/playlists/{readable_playlist['id']}/tracks",
-        json={"track_ids": [readable["id"], readable["id"]]},
+        json={"track_ids": [readable["id"], readable["id"]], "state_revision": live_revision(env.client)},
     ).json()
     assert readable_result["added"] == 0
     assert readable_result["skipped"] == 1
@@ -175,7 +177,7 @@ def test_add_tracks_counts_existing_relation_before_file_check(env, admin):
 def test_playlist_play_sets_permanent_mode_without_override(env, admin):
     track = _upload(env, "play", "Запуск")
     playlist = make_playlist(env.client, "Эфир", [track["id"]])
-    response = env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"})
+    response = env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)})
     assert response.status_code == 200
     body = response.json()
     assert body["started"] is True
@@ -197,7 +199,7 @@ def test_playlist_play_sets_permanent_mode_without_override(env, admin):
     finally:
         conn.close()
 
-    cleared = env.client.delete("/api/admin/station/override")
+    cleared = env.client.request("DELETE", "/api/admin/station/override", json={"state_revision": live_revision(env.client)})
     assert cleared.status_code == 200
     assert cleared.json()["mode"] == "playlist"
 

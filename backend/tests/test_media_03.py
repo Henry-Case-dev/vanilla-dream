@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import hashlib
 import json
 import sqlite3
@@ -124,7 +126,7 @@ def _sha(data: bytes) -> str:
 
 def _use_playlist(env, playlist_id: str) -> None:
     response = env.client.put(
-        "/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_id}
+        "/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_id, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     env.app.state.scheduler.tick()
@@ -519,7 +521,7 @@ def test_repeat_one_target_and_cycle_survive_replace(env, admin):
     playlist = response.json()["playlist"]
     added = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [first["id"], second["id"]]},
+        json={"track_ids": [first["id"], second["id"]], "state_revision": live_revision(env.client)},
     )
     assert added.status_code == 200, added.text
     _use_playlist(env, playlist["id"])
@@ -715,7 +717,8 @@ def test_failed_engine_sync_keeps_old_file_until_confirmed(env, admin):
     body = _decide(env, pending["id"]).json()
     assert body["status"] == "replaced"
     assert body["engine_synced"] is False
-    assert body["application"] == "pending"
+    assert body["application"] == "error"
+    assert body["error"] == "engine_sync_failed"
     assert _setting(env, "_engine_sync_error")
     assert old_path.exists()
     assert _retained(env, second["id"])

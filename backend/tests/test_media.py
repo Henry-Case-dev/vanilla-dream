@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import hashlib
 
 from app import db
@@ -205,7 +207,7 @@ def test_delete_current_track_is_deferred(env, admin):
         env.client, write_mp3(env.settings.music_dir.parent / "d.mp3", title="D")
     )
     playlist = make_playlist(env.client, "Очередь", [first["id"], second["id"]])
-    env.client.post(f"/api/admin/playlists/{playlist['id']}/play")
+    env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"state_revision": live_revision(env.client)})
     started = play_next(env)
     assert started["track"]["id"] == first["id"]
     conn = db.open_db(env.settings)

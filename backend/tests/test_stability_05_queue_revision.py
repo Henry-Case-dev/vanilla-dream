@@ -9,6 +9,8 @@ assert the two halves of the contract:
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from pathlib import Path
 
 from app import db, queue_engine
@@ -254,7 +256,7 @@ def test_deleting_playlist_bumps_revision_when_queued_rows_are_removed(env, admi
         env.client, "Revision playlist", [track["id"] for track in tracks]
     )
     played = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"}
+        f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)}
     )
     assert played.status_code == 200, played.text
     env.app.state.scheduler.tick()
@@ -270,7 +272,7 @@ def test_deleting_playlist_bumps_revision_when_queued_rows_are_removed(env, admi
     finally:
         conn.close()
 
-    response = env.client.delete(f"/api/admin/playlists/{playlist['id']}")
+    response = env.client.request("DELETE", f"/api/admin/playlists/{playlist['id']}", json={"state_revision": live_revision(env.client)})
     assert response.status_code == 200, response.text
 
     conn = _open(env)

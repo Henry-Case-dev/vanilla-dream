@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import io
 import json
 import threading
@@ -34,7 +36,7 @@ def _mode(env, mode: str, playlist_id: str | None = None) -> dict:
     body = {"mode": mode}
     if playlist_id:
         body["playlist_id"] = playlist_id
-    response = env.client.put("/api/admin/station/mode", json=body)
+    response = env.client.put("/api/admin/station/mode", json={"state_revision": live_revision(env.client), **(body)})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -42,7 +44,7 @@ def _mode(env, mode: str, playlist_id: str | None = None) -> dict:
 def _play(env, playlist_id: str, mode: str = "now", restart: bool = False) -> dict:
     response = env.client.post(
         f"/api/admin/playlists/{playlist_id}/play",
-        json={"mode": mode, "restart": restart},
+        json={"mode": mode, "restart": restart, "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -874,13 +876,13 @@ def test_shuffle_toggle_mid_pass_keeps_progress(env, admin, monkeypatch):
 
     _reverse_random(monkeypatch)
     changed = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True}
+        f"/api/admin/playlists/{playlist['id']}", json={"shuffle": True, "state_revision": live_revision(env.client)}
     )
     assert changed.status_code == 200
     assert changed.json()["application"] == "applied"
     assert sorted(_queue_track_ids(env)) == sorted(remaining)
 
-    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"shuffle": False})
+    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"shuffle": False, "state_revision": live_revision(env.client)})
     assert _queue_track_ids(env) == remaining
 
 
@@ -892,7 +894,7 @@ def test_repeat_one_target_skip_delete_and_exit_progress(env, admin):
     _play(env, playlist["id"], "now")
     first = play_next(env)["track"]["id"]
     changed = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "one"}
+        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "one", "state_revision": live_revision(env.client)}
     )
     assert changed.status_code == 200
     conn = db.open_db(env.settings)
@@ -917,7 +919,7 @@ def test_repeat_one_target_skip_delete_and_exit_progress(env, admin):
     assert target_after != target_before
 
     exited = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "all"}
+        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "all", "state_revision": live_revision(env.client)}
     )
     assert exited.status_code == 200
     assert _queue_track_ids(env)
@@ -934,7 +936,7 @@ def test_repeat_one_target_skip_delete_and_exit_progress(env, admin):
 def test_repeat_one_works_for_system_playlist(env, admin):
     tracks = [_upload(env, f"sys-one-{i}", f"System one {i}") for i in range(2)]
     env.client.patch(
-        "/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "one"}
+        "/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "one", "state_revision": live_revision(env.client)}
     )
     _mode(env, "playlist", SYSTEM_PLAYLIST_ID)
     env.client.post("/api/admin/station/start")
@@ -962,7 +964,7 @@ def test_inactive_playlist_settings_do_not_touch_engine(env, admin):
 
     changed = env.client.patch(
         f"/api/admin/playlists/{playlist_b['id']}",
-        json={"shuffle": True, "repeat_mode": "all"},
+        json={"shuffle": True, "repeat_mode": "all", "state_revision": live_revision(env.client)},
     )
     assert changed.status_code == 200
     assert changed.json()["application"] == "saved"
@@ -984,7 +986,7 @@ def test_active_settings_change_never_skips_or_restarts(env, admin):
     restarts = len([c for c in env.runner.calls if c and c[-2] == "restart"])
     changed = env.client.patch(
         f"/api/admin/playlists/{playlist['id']}",
-        json={"shuffle": True, "repeat_mode": "none"},
+        json={"shuffle": True, "repeat_mode": "none", "state_revision": live_revision(env.client)},
     )
     assert changed.status_code == 200
     assert changed.json()["application"] == "applied"
@@ -997,7 +999,7 @@ def test_rotation_governs_repeat_in_payload(env, admin):
     playlist = make_playlist(env.client, "Rotation", [a["id"]], repeat_mode="all")
     env.client.put(
         "/api/admin/rotation",
-        json={"mode": "sequential", "items": [{"playlist_id": playlist["id"], "position": 0}]},
+        json={"mode": "sequential", "items": [{"playlist_id": playlist["id"], "position": 0}], "state_revision": live_revision(env.client)},
     )
     _mode(env, "auto")
     env.app.state.scheduler.tick()
@@ -1021,7 +1023,7 @@ def test_active_user_playlist_replenish_keeps_current_pass(env, admin):
     calls = env.engine.sync_calls
     added = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [t["id"] for t in new_tracks]},
+        json={"track_ids": [t["id"] for t in new_tracks], "state_revision": live_revision(env.client)},
     )
     assert added.status_code == 200, added.text
     assert added.json()["added"] == 2
@@ -1052,7 +1054,7 @@ def test_inactive_or_duplicate_add_does_not_sync(env, admin):
 
     inactive = env.client.post(
         f"/api/admin/playlists/{playlist_b['id']}/tracks",
-        json={"track_ids": [b["id"]]},
+        json={"track_ids": [b["id"]], "state_revision": live_revision(env.client)},
     )
     assert inactive.status_code == 200
     assert inactive.json()["added"] == 0
@@ -1060,7 +1062,7 @@ def test_inactive_or_duplicate_add_does_not_sync(env, admin):
 
     duplicate = env.client.post(
         f"/api/admin/playlists/{playlist_a['id']}/tracks",
-        json={"track_ids": [a["id"]]},
+        json={"track_ids": [a["id"]], "state_revision": live_revision(env.client)},
     )
     assert duplicate.status_code == 200
     assert duplicate.json()["added"] == 0
@@ -1076,7 +1078,7 @@ def test_empty_active_source_resumes_without_restart(env, admin):
     starts = len([c for c in env.runner.calls if c and c[-2] == "start"])
     track = _upload(env, "resume-track", "Resume")
     added = env.client.post(
-        f"/api/admin/playlists/{empty['id']}/tracks", json={"track_ids": [track["id"]]}
+        f"/api/admin/playlists/{empty['id']}/tracks", json={"track_ids": [track["id"]], "state_revision": live_revision(env.client)}
     )
     assert added.status_code == 200
     assert added.json()["added"] == 1
@@ -1096,7 +1098,7 @@ def test_exhausted_repeat_none_plays_only_new_tracks(env, admin):
 
     new_tracks = [_upload(env, f"exhausted-new-{i}", f"New {i}") for i in range(2)]
     added = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [t["id"] for t in new_tracks]}
+        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [t["id"] for t in new_tracks], "state_revision": live_revision(env.client)}
     )
     assert added.status_code == 200
     queued = _queue_track_ids(env)
@@ -1122,7 +1124,7 @@ def test_repeat_one_add_keeps_target(env, admin):
         conn.close()
     third = _upload(env, "one-add-c", "One add C")
     added = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [third["id"]]}
+        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [third["id"]], "state_revision": live_revision(env.client)}
     )
     assert added.status_code == 200
     conn = db.open_db(env.settings)
@@ -1144,7 +1146,7 @@ def test_bulk_add_while_playing_uses_one_sync(env, admin):
     calls = env.engine.sync_calls
     added = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [t["id"] for t in new_tracks]},
+        json={"track_ids": [t["id"] for t in new_tracks], "state_revision": live_revision(env.client)},
     )
     assert added.status_code == 200
     assert added.json()["added"] == 4
@@ -1162,10 +1164,11 @@ def test_replenish_sync_failure_keeps_tracks_and_recovers(env, admin):
     new_track = _upload(env, "repl-fail-new", "Recovered")
     env.engine.sync_ok = False
     added = env.client.post(
-        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [new_track["id"]]}
+        f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": [new_track["id"]], "state_revision": live_revision(env.client)}
     )
     assert added.status_code == 200
-    assert added.json()["application"] == "pending"
+    assert added.json()["application"] == "error"
+    assert added.json()["error"] == "engine_sync_failed"
     assert _conn_row(
         env,
         "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
@@ -1610,9 +1613,9 @@ def test_delete_non_target_preserves_repeat_one_target(env, admin):
     _play(env, playlist["id"], "now")
     play_next(env)
 
-    removed = env.client.delete(
+    removed = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist['id']}/tracks/{tracks[2]['id']}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert removed.status_code == 200, removed.text
     conn = db.open_db(env.settings)
     try:
@@ -1715,7 +1718,7 @@ def test_delete_last_track_completes_on_silence(env, admin):
 def test_confirmed_duplicate_joins_active_system_playlist(env, admin):
     env.client.patch(
         "/api/admin/playlists/library",
-        json={"repeat_mode": "none"},
+        json={"repeat_mode": "none", "state_revision": live_revision(env.client)},
     )
     _mode(env, "playlist", SYSTEM_PLAYLIST_ID)
     _settings_update(env, queue_depth=4)
@@ -1765,7 +1768,7 @@ def test_inactive_new_add_and_user_reorder_preserved(env, admin):
     new_track = _upload(env, "inactive-new", "Inactive new")
     added = env.client.post(
         f"/api/admin/playlists/{playlist_b['id']}/tracks",
-        json={"track_ids": [new_track["id"]]},
+        json={"track_ids": [new_track["id"]], "state_revision": live_revision(env.client)},
     )
     assert added.status_code == 200
     assert added.json()["added"] == 1
@@ -1775,7 +1778,7 @@ def test_inactive_new_add_and_user_reorder_preserved(env, admin):
     # Adding to the active playlist keeps the manual item ahead of new autos.
     active_add = env.client.post(
         f"/api/admin/playlists/{playlist_a['id']}/tracks",
-        json={"track_ids": [new_track["id"]]},
+        json={"track_ids": [new_track["id"]], "state_revision": live_revision(env.client)},
     )
     assert active_add.status_code == 200
     items = env.client.get("/api/admin/queue").json()["items"]
@@ -1799,7 +1802,7 @@ def test_shuffle_replenish_keeps_played_and_queued(env, admin, monkeypatch):
     _reverse_random(monkeypatch)
     added = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [t["id"] for t in new_tracks]},
+        json={"track_ids": [t["id"] for t in new_tracks], "state_revision": live_revision(env.client)},
     )
     assert added.status_code == 200
     queued = _queue_track_ids(env)
@@ -2018,7 +2021,7 @@ def test_delete_pending_head_track_rearms_same_target(env, admin):
 
 def test_delete_pending_target_playlist_cancels_switch(env, admin):
     playlist_a, playlist_b, head = _arm_pending_switch(env)
-    response = env.client.delete(f"/api/admin/playlists/{playlist_b['id']}")
+    response = env.client.request("DELETE", f"/api/admin/playlists/{playlist_b['id']}", json={"state_revision": live_revision(env.client)})
     assert response.status_code == 200, response.text
     state = _state(env)
     assert state["pending_source"] is None
@@ -2065,7 +2068,7 @@ def test_station_mode_cancels_pending_and_restores_target_cycle(env, admin):
 
     response = env.client.put(
         "/api/admin/station/mode",
-        json={"mode": "playlist", "playlist_id": playlist_a["id"]},
+        json={"mode": "playlist", "playlist_id": playlist_a["id"], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     state = _state(env)
@@ -2186,15 +2189,15 @@ def test_track_payload_playlists_count(env, admin):
     detail = env.client.get(f"/api/admin/playlists/{playlist_one['id']}").json()
     assert detail["playlist"]["tracks"][0]["playlists_count"] == 2
 
-    removed = env.client.delete(
+    removed = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist_one['id']}/tracks/{first['id']}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert removed.status_code == 200
     listing = env.client.get(
         "/api/admin/tracks", params={"q": "Member first"}
     ).json()["items"]
     assert listing[0]["playlists_count"] == 1
-    env.client.delete(f"/api/admin/playlists/{playlist_two['id']}/tracks/{first['id']}")
+    env.client.request("DELETE", f"/api/admin/playlists/{playlist_two['id']}/tracks/{first['id']}", json={"state_revision": live_revision(env.client)})
     listing = env.client.get(
         "/api/admin/tracks", params={"q": "Member first"}
     ).json()["items"]
@@ -2212,7 +2215,7 @@ def test_settings_survive_restart(env, admin):
     playlist = make_playlist(env.client, "Persist", [track["id"]], shuffle=False, repeat_mode="all")
     env.client.patch(
         f"/api/admin/playlists/{playlist['id']}",
-        json={"shuffle": True, "repeat_mode": "one"},
+        json={"shuffle": True, "repeat_mode": "one", "state_revision": live_revision(env.client)},
     )
     from fastapi.testclient import TestClient
     from app.main import create_app

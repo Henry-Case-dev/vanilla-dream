@@ -9,6 +9,8 @@ target behaviour is mocked. Randomness is patched only where the contract is
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from dataclasses import replace
 
 import pytest
@@ -38,7 +40,7 @@ def _settings_update(env, **values) -> dict:
 
 def _play(env, playlist_id: str, mode: str = "now") -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -47,7 +49,7 @@ def _play(env, playlist_id: str, mode: str = "now") -> dict:
 def _add(env, playlist_id: str, tracks: list[dict]) -> dict:
     response = env.client.post(
         f"/api/admin/playlists/{playlist_id}/tracks",
-        json={"track_ids": [track["id"] for track in tracks]},
+        json={"track_ids": [track["id"] for track in tracks], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -227,7 +229,7 @@ def test_repeat_off_cancels_planned_pass_without_losing_actual_remainder(env, ad
     assert _rows(env)[0]["track_id"] == added["id"]
 
     toggled = env.client.patch(
-        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "none"}
+        f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "none", "state_revision": live_revision(env.client)}
     )
     assert toggled.status_code == 200, toggled.text
     rows = _rows(env)
@@ -282,7 +284,7 @@ def test_pending_switch_keeps_memberships_and_rearms_next_target(env, admin):
     assert new_head_track != head_track
 
     # Cancelling the transition restores the actual A pass, not a stale snapshot.
-    env.client.put("/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_a["id"]})
+    env.client.put("/api/admin/station/mode", json={"mode": "playlist", "playlist_id": playlist_a["id"], "state_revision": live_revision(env.client)})
     state = env.client.get("/api/admin/station/state").json()
     assert state["pending_source"] is None
     assert state["program_playlist_id"] == playlist_a["id"]
@@ -405,7 +407,7 @@ def test_repeat_one_target_survives_add_and_empty_exit_does_not_replay(env, admi
 
     # Leaving Repeat One restores the ordinary unplayed remainder; it must not
     # replay the already started target just because the saved list is empty.
-    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "all"})
+    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "all", "state_revision": live_revision(env.client)})
     queued = _queue_ids(env)
     assert first not in queued
     assert added["id"] in queued
@@ -420,7 +422,7 @@ def test_repeat_one_exit_to_none_with_empty_remainder_stays_silent(env, admin):
     _play(env, playlist["id"])
     assert play_next(env)["track"]["id"] == track["id"]
 
-    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "none"})
+    env.client.patch(f"/api/admin/playlists/{playlist['id']}", json={"repeat_mode": "none", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
     assert _queue_ids(env) == []
 
@@ -443,11 +445,10 @@ def test_rotation_quota_is_not_exceeded_by_prefetch(env, admin, quota):
             "items": [
                 {"playlist_id": playlist_a["id"], "position": 0, "track_count": quota},
                 {"playlist_id": playlist_b["id"], "position": 1, "track_count": 1},
-            ],
-        },
+            ], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
 
     rows = _rows(env)
@@ -518,12 +519,11 @@ def test_by_count_internal_passes_are_complete(env, admin, quota, depth, size, e
                     "position": 1,
                     "track_count": 1,
                 },
-            ],
-        },
+            ], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     _settings_update(env, queue_depth=depth)
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
 
     played = [play_next(env)["track"]["id"] for _ in range(quota)]
@@ -548,11 +548,10 @@ def test_rotation_playlist_smaller_than_quota_repeats_within_block(env, admin):
             "items": [
                 {"playlist_id": playlist["id"], "position": 0, "track_count": 3},
                 {"playlist_id": playlist_next["id"], "position": 1, "track_count": 1},
-            ],
-        },
+            ], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
 
     rows = _rows(env)
@@ -611,7 +610,7 @@ def test_cancelling_pending_switch_keeps_target_membership_additions(env, admin)
 
     env.client.put(
         "/api/admin/station/mode",
-        json={"mode": "playlist", "playlist_id": playlist_a["id"]},
+        json={"mode": "playlist", "playlist_id": playlist_a["id"], "state_revision": live_revision(env.client)},
     )
     state = env.client.get("/api/admin/station/state").json()
     assert state["pending_source"] is None
@@ -649,8 +648,7 @@ def test_one_track_override_does_not_reset_default_pass(env, admin):
         json={
             "kind": "playlist",
             "scope": "one_track",
-            "playlist_id": override_playlist["id"],
-        },
+            "playlist_id": override_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200, created.text
     assert play_next(env)["track"]["id"] == override_track["id"]
@@ -684,8 +682,7 @@ def test_one_track_override_active_until_fact_end(env, admin):
         json={
             "kind": "playlist",
             "scope": "one_track",
-            "playlist_id": override_playlist["id"],
-        },
+            "playlist_id": override_playlist["id"], "state_revision": live_revision(env.client)},
     )
     assert created.status_code == 200, created.text
     override_id = created.json()["override"]["id"]

@@ -74,6 +74,8 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         health_calls=0,
         effective_status=200,
         effective_restart_required=False,
+        effective_status_by_station={},
+        effective_restart_required_by_station={},
         public_payload=None,
         public_queue_payload=None,
         public_queue_by_slug={},
@@ -111,15 +113,20 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         state.effective_calls.append(body)
         state.effective_paths.append(request.url.path)
         state.effective_headers.append(dict(request.headers))
-        if state.effective_status != 200:
+        station_id = body.get("station_id") if isinstance(body, dict) else None
+        status = state.effective_status_by_station.get(station_id, state.effective_status)
+        if status != 200:
             return JSONResponse(
                 {"detail": {"code": "rejected", "message": "bad"}},
-                status_code=state.effective_status,
+                status_code=status,
             )
+        restart_required = state.effective_restart_required_by_station.get(
+            station_id, state.effective_restart_required
+        )
         return {
             "ok": True,
             "applied": True,
-            "restart_required": bool(state.effective_restart_required),
+            "restart_required": bool(restart_required),
         }
 
     @app.post("/api/internal/station/effective-settings")

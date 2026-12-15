@@ -7,6 +7,8 @@ the applied/persisted revisions and the on-air projection.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import threading
 
 from app import db, queue_engine
@@ -35,7 +37,7 @@ def _mode(env, mode: str, playlist_id: str | None = None) -> dict:
     body = {"mode": mode}
     if playlist_id:
         body["playlist_id"] = playlist_id
-    response = env.client.put("/api/admin/station/mode", json=body)
+    response = env.client.put("/api/admin/station/mode", json={"state_revision": live_revision(env.client), **(body)})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -324,7 +326,7 @@ def test_changed_window_never_confirms_without_ack(env, admin):
 
 def _add_tracks(env, playlist_id: str, track_ids: list[str]) -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/tracks", json={"track_ids": track_ids}
+        f"/api/admin/playlists/{playlist_id}/tracks", json={"track_ids": track_ids, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -364,7 +366,8 @@ def test_added_track_membership_comes_from_the_pass_composition(env, admin):
     second = _upload(env, "c06-late-2")
     pending = _add_tracks(env, playlist["id"], [second["id"]])
     assert pending["added"] == 1
-    assert pending["application"] == "pending"
+    assert pending["application"] == "error"
+    assert pending["error"] == "engine_sync_failed"
     assert pending["engine_synced"] is False
     assert pending["in_current_cycle"] is True
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import sqlite3
 
 from app import db, queue_engine
@@ -85,33 +87,33 @@ def test_system_playlist_virtual_growth_shrink_and_immutability(env, admin):
     env.client.delete(f"/api/admin/tracks/{third['id']}")
     assert _library(env)["track_count"] == 2
 
-    assert env.client.delete("/api/admin/playlists/library").status_code == 409
+    assert env.client.request("DELETE", "/api/admin/playlists/library", json={"state_revision": live_revision(env.client)}).status_code == 409
     assert (
         env.client.post(
-            "/api/admin/playlists/library/tracks", json={"track_ids": [first["id"]]}
+            "/api/admin/playlists/library/tracks", json={"track_ids": [first["id"]], "state_revision": live_revision(env.client)}
         ).status_code
         == 409
     )
     assert (
-        env.client.delete(
+        env.client.request("DELETE",
             f"/api/admin/playlists/library/tracks/{first['id']}"
-        ).status_code
+        , json={"state_revision": live_revision(env.client)}).status_code
         == 409
     )
     assert (
         env.client.put(
-            "/api/admin/playlists/library/order", json={"track_ids": [first["id"]]}
+            "/api/admin/playlists/library/order", json={"track_ids": [first["id"]], "state_revision": live_revision(env.client)}
         ).status_code
         == 409
     )
     assert (
         env.client.patch(
-            "/api/admin/playlists/library", json={"name": "Другое имя"}
+            "/api/admin/playlists/library", json={"name": "Другое имя", "state_revision": live_revision(env.client)}
         ).status_code
         == 409
     )
     changed = env.client.patch(
-        "/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "all"}
+        "/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "all", "state_revision": live_revision(env.client)}
     )
     assert changed.status_code == 200
     assert changed.json()["playlist"]["shuffle"] is False
@@ -132,7 +134,7 @@ def test_add_tracks_result_counters(env, admin):
 
     response = env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [existing["id"], existing["id"], "unknown", missing_file_track["id"]]},
+        json={"track_ids": [existing["id"], existing["id"], "unknown", missing_file_track["id"]], "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200
     body = response.json()
@@ -189,7 +191,7 @@ def test_playlist_custom_cover_priority_reset_and_delete(env, admin):
     second = _upload(env, "cover-track-2")
     env.client.post(
         f"/api/admin/playlists/{playlist['id']}/tracks",
-        json={"track_ids": [second["id"]]},
+        json={"track_ids": [second["id"]], "state_revision": live_revision(env.client)},
     )
     assert _detail(env, playlist["id"])["cover_kind"] == "custom"
 
@@ -207,14 +209,14 @@ def test_playlist_custom_cover_priority_reset_and_delete(env, admin):
     assert cover_file is not None
     track_cover = env.settings.cover_dir / f"{track['id']}.jpg"
     assert track_cover.exists()
-    env.client.delete(f"/api/admin/playlists/{playlist['id']}")
+    env.client.request("DELETE", f"/api/admin/playlists/{playlist['id']}", json={"state_revision": live_revision(env.client)})
     assert not cover_file.exists()
     assert track_cover.exists()
 
 
 def test_system_cycle_repeat_all_and_new_tracks(env, admin):
     tracks = [_upload(env, "lib-a"), _upload(env, "lib-b")]
-    env.client.patch("/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "all"})
+    env.client.patch("/api/admin/playlists/library", json={"shuffle": False, "repeat_mode": "all", "state_revision": live_revision(env.client)})
     _start(env)
     first = play_next(env)
     second = play_next(env)
@@ -295,7 +297,7 @@ def test_engine_restart_resets_prepared_and_resyncs(env, admin):
     tracks = [_upload(env, f"restart-{i}") for i in range(3)]
     playlist = make_playlist(env.client, "Restart", [track["id"] for track in tracks])
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     env.app.state.scheduler.tick()
     syncs = env.engine.sync_calls
@@ -313,7 +315,7 @@ def test_short_and_single_track_playlists_repeat(env, admin):
         env.client, "Single", [track["id"]], repeat_mode="all"
     )
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     started = [play_next(env) for _ in range(3)]
     assert all(item and item["track"]["id"] == track["id"] for item in started)
@@ -321,7 +323,7 @@ def test_short_and_single_track_playlists_repeat(env, admin):
 
 def test_system_playlist_play_and_cover(env, admin):
     track = _upload(env, "system-play", cover=True)
-    response = env.client.post("/api/admin/playlists/library/play", json={"mode": "now"})
+    response = env.client.post("/api/admin/playlists/library/play", json={"mode": "now", "state_revision": live_revision(env.client)})
     assert response.status_code == 200
     body = response.json()
     assert body["started"] is True
@@ -342,16 +344,16 @@ def test_membership_removal_drops_prepared_position(env, admin):
     tracks = [_upload(env, f"member-{i}") for i in range(4)]
     playlist = make_playlist(env.client, "Members", [track["id"] for track in tracks])
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     env.app.state.scheduler.tick()
     items = env.client.get("/api/admin/queue").json()["items"]
     prepared = [item for item in items if item["prepared"]]
     assert prepared
     victim = prepared[0]["track"]["id"]
-    response = env.client.delete(
+    response = env.client.request("DELETE",
         f"/api/admin/playlists/{playlist['id']}/tracks/{victim}"
-    )
+    , json={"state_revision": live_revision(env.client)})
     assert response.status_code == 200
     after = env.client.get("/api/admin/queue").json()["items"]
     assert victim not in [item["track"]["id"] for item in after]
@@ -362,10 +364,10 @@ def test_system_playlist_allowed_in_rotation_and_schedule(env, admin):
     _upload(env, "system-rotation-b")
     rotation = env.client.put(
         "/api/admin/rotation",
-        json={"mode": "sequential", "items": [{"playlist_id": "library", "position": 0}]},
+        json={"mode": "sequential", "items": [{"playlist_id": "library", "position": 0}], "state_revision": live_revision(env.client)},
     )
     assert rotation.status_code == 200
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
     items = env.client.get("/api/admin/queue").json()["items"]
     assert items and items[0]["source"]["kind"] == "rotation"
@@ -380,8 +382,7 @@ def test_system_playlist_allowed_in_rotation_and_schedule(env, admin):
             "start": "00:00",
             "end": "23:59",
             "enabled": True,
-            "priority": 50,
-        },
+            "priority": 50, "state_revision": live_revision(env.client)},
     )
     assert rule.status_code == 201, rule.text
     env.app.state.scheduler.tick()
@@ -451,7 +452,7 @@ def test_user_source_exhaustion_is_not_replaced_by_library(env, admin):
     _upload(env, "library-extra")
     playlist = make_playlist(env.client, "Once", [track["id"]], repeat_mode="none")
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     env.icecast.payload = {
         "available": True,
@@ -482,12 +483,12 @@ def test_explicit_play_resets_exhausted_source(env, admin):
     track = _upload(env, "reset-play")
     playlist = make_playlist(env.client, "Reset", [track["id"]], repeat_mode="none")
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     assert play_next(env)
     env.app.state.scheduler.tick()
     assert env.client.get("/api/admin/queue").json()["items"] == []
-    played = env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now"})
+    played = env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"mode": "now", "state_revision": live_revision(env.client)})
     assert played.status_code == 200
     assert played.json()["status"] in ("applied", "switching")
     assert env.client.get("/api/admin/queue").json()["items"]
@@ -496,7 +497,7 @@ def test_explicit_play_resets_exhausted_source(env, admin):
 def test_playlist_play_starts_stopped_station(env, admin):
     track = _upload(env, "play-stopped")
     playlist = make_playlist(env.client, "Stopped play", [track["id"]])
-    response = env.client.post(f"/api/admin/playlists/{playlist['id']}/play")
+    response = env.client.post(f"/api/admin/playlists/{playlist['id']}/play", json={"state_revision": live_revision(env.client)})
     assert response.status_code == 200
     body = response.json()
     assert body["started"] is True
@@ -606,14 +607,14 @@ def test_schedule_skips_empty_rule_to_next_rule(env, admin):
     }
     first = env.client.post(
         "/api/admin/schedule",
-        json={**base, "name": "Empty first", "playlist_id": empty["id"], "priority": 20},
+        json={**base, "name": "Empty first", "playlist_id": empty["id"], "priority": 20, "state_revision": live_revision(env.client)},
     )
     second = env.client.post(
         "/api/admin/schedule",
-        json={**base, "name": "Valid second", "playlist_id": valid["id"], "priority": 10},
+        json={**base, "name": "Valid second", "playlist_id": valid["id"], "priority": 10, "state_revision": live_revision(env.client)},
     )
     assert first.status_code == 201 and second.status_code == 201
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     env.app.state.scheduler.tick()
     items = env.client.get("/api/admin/queue").json()["items"]
     assert items
@@ -625,7 +626,7 @@ def test_empty_default_user_playlist_reports_reason_without_library_fallback(env
     _upload(env, "empty-default-extra")
     empty = env.client.post("/api/admin/playlists", json={"name": "Empty default"}).json()["playlist"]
     env.client.put("/api/admin/settings", json={"default_playlist_id": empty["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     env.icecast.payload = {
         "available": True,
@@ -717,7 +718,7 @@ def test_failed_sync_is_retried_and_clears_last_error(env, admin):
     tracks = [_upload(env, f"retry-{i}") for i in range(3)]
     playlist = make_playlist(env.client, "Retry", [track["id"] for track in tracks])
     env.client.put("/api/admin/settings", json={"default_playlist_id": playlist["id"]})
-    env.client.put("/api/admin/station/mode", json={"mode": "auto"})
+    env.client.put("/api/admin/station/mode", json={"mode": "auto", "state_revision": live_revision(env.client)})
     _start(env)
     conn = db.open_db(env.settings)
     try:

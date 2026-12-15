@@ -97,6 +97,15 @@ def upload_and_get(client, path: Path, filename: str | None = None) -> dict:
     return response.json()["track"]
 
 
+def live_revision(target) -> int:
+    """Fetch the live station state revision for optimistic test mutations."""
+
+    client = getattr(target, "client", target)
+    response = client.get("/api/admin/station/state")
+    assert response.status_code == 200, response.text
+    return int(response.json()["state_revision"])
+
+
 def play_next(env) -> dict | None:
     """Start the first future position through the real internal endpoint."""
 
@@ -130,7 +139,8 @@ def make_playlist(client, name: str, track_ids: list[str], **kwargs) -> dict:
     playlist = response.json()["playlist"]
     if track_ids:
         added = client.post(
-            f"/api/admin/playlists/{playlist['id']}/tracks", json={"track_ids": track_ids}
+            f"/api/admin/playlists/{playlist['id']}/tracks",
+            json={"track_ids": track_ids, "state_revision": live_revision(client)},
         )
         assert added.status_code == 200, added.text
         playlist = added.json()["playlist"]

@@ -4,6 +4,7 @@ accounts, invitations and password resets."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import shutil
@@ -569,6 +570,64 @@ async def delete_global_anu(
         ],
         "affected_count": len(affected_rows),
         "apply_results": apply_results,
+    }
+
+
+async def _json_body_optional(request: Request) -> dict:
+    raw = await request.body()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        raise ApiError(400, "invalid_body", "Некорректный запрос.") from None
+    if not isinstance(parsed, dict):
+        raise ApiError(400, "invalid_body", "Некорректный запрос.")
+    return parsed
+
+
+@router.post("/api/platform/effective-settings/apply")
+async def apply_effective_settings(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    """Re-push current effective defaults/overrides/ANU to all ready stations."""
+
+    await _json_body_optional(request)
+    settings = request.app.state.settings
+    qrng = request.app.state.qrng
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
+        "ORDER BY order_index ASC, created_at ASC, id ASC"
+    ).fetchall()
+    apply_results = []
+    for row in rows:
+        payload = runtime_effective_payload(conn, settings, row, qrng)
+        result = await proxy.push_effective_settings(request.app, row, payload)
+        apply_results.append(
+            {
+                "station_id": row["id"],
+                "slug": row["slug"],
+                "name": row["name"],
+                **result,
+            }
+        )
+    applied_results = [item for item in apply_results if item.get("applied")]
+    failed_results = [item for item in apply_results if not item.get("applied")]
+    restart_stations = [
+        item["slug"]
+        for item in applied_results
+        if item.get("restart_required")
+    ]
+    return {
+        "ok": not failed_results,
+        "apply_results": apply_results,
+        "applied_stations": [item["station_id"] for item in applied_results],
+        "failed": [item["station_id"] for item in failed_results],
+        "failed_count": len(failed_results),
+        "restart_required": bool(restart_stations),
+        "restart_stations": restart_stations,
     }
 
 

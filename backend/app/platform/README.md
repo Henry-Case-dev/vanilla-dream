@@ -229,10 +229,24 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   Save returns `runtime_apply` and increments revision (saving with only the
   current revision returns current config with `no_changes`).
   After commit the gateway pushes effective settings to the station backend.
+- `POST /api/admin/stations/{slug}/config/apply` (session + CSRF + fresh
+  station ACL, body optional) re-pushes already-saved effective settings to that
+  station only and returns `{ok, runtime_apply, restarted, station, error_id?}`.
+  A playing station whose bitrate requires restart receives a bounded product
+  restart of only that station through the lifecycle lock/worker (`restarted:
+  true`); a stopped station is never started. Maintenance blocks engine action
+  with 409 `maintenance_active`; unreachable/failed pushes return 200
+  `ok:false`/`runtime_apply.applied:false`, restart failures return
+  `restart_failed` with `error_id`/`correlation_id`.
 - Defaults: `GET/PUT /api/platform/defaults` (owner). PUT updates only stations
   whose effective value changed via inheritance, returns `affected_stations`,
   `restart_required`/`restart_stations` (when bitrate changed and station
   backend reports restart), and `apply_results`. Works with zero stations.
+- Retry apply: `POST /api/platform/effective-settings/apply` (owner + CSRF,
+  body optional) re-pushes current effective defaults/overrides/ANU to all
+  ready non-deleting stations without changing values/keys or restarting
+  broadcasts; returns `{ok, apply_results, applied_stations, failed,
+  failed_count, restart_required, restart_stations}`.
 - Logos: `POST /api/admin/logo/random` (owner or `can_create`) and
   `POST /api/admin/stations/{slug}/logo/random` (station ACL) choose from the
   54-icon × 10-color allowlist (`constants.py`), excluding existing station
@@ -259,6 +273,14 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `effective_settings.anu` reports `last_used_source`/`last_source`/
   `last_used_at` from the per-station `station_anu_state` table
   (music-shuffle bytes only; station/draft logo generation never updates it).
+- Station programming mutations require the current `state_revision`; `GET
+  /api/admin/schedule` and `GET /api/admin/rotation` return top-level
+  `state_revision`/`applied_revision`, missing/null returns 422
+  `state_revision_required`, invalid types 422 `invalid_revision`, any mismatch
+  409 `stale_state` before side effects. `application` reports `error` with
+  sanitized `error:"engine_sync_failed"` when a sync failure is recorded,
+  `pending` only without a recorded error, `applied` after ACK, `saved` for
+  stopped/intent-only changes.
 - Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
   `.../station/start|stop`) call the root provisioning worker and synchronize
   platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (start

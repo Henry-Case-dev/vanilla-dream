@@ -524,6 +524,118 @@ async def put_station_config(
     return result
 
 
+@router.post("/api/admin/stations/{slug}/config/apply")
+async def apply_station_config(
+    slug: str,
+    request: Request,
+    session: dict = Depends(require_csrf_account),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    """Re-push saved effective settings to one station and finish a needed restart."""
+
+    await _json_body_optional(request)
+    row = require_station_by_slug(conn, slug)
+    check_acl(conn, session["account"], row)
+    account_id = str(session.get("account_id") or "")
+    _require_fresh_station_access(conn, account_id, row["id"])
+    settings = request.app.state.settings
+    qrng = request.app.state.qrng
+    runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
+    request.state.platform_account = session
+    fresh = get_station_by_id(conn, row["id"])
+    if fresh is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+
+    def maintenance_error() -> ApiError:
+        return ApiError(
+            409,
+            "maintenance_active",
+            "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+            extra={
+                "station_id": row["id"],
+                "maintenance": True,
+                "maintenance_state": "maintenance",
+            },
+        )
+
+    maintenance = operations.station_maintenance_fields(fresh)
+    effective_payload = runtime_effective_payload(conn, settings, fresh, qrng)
+    runtime_apply = await proxy.push_effective_settings(
+        request.app, fresh, effective_payload
+    )
+    error_id: str | None = None
+    correlation_id: str | None = None
+    restarted = False
+    if (
+        maintenance["maintenance"]
+        and fresh["desired_state"] == "playing"
+        and (not runtime_apply.get("applied") or runtime_apply.get("restart_required"))
+    ):
+        raise maintenance_error()
+    if not runtime_apply.get("applied"):
+        error_id = new_error_id()
+    elif runtime_apply.get("restart_required") and fresh["desired_state"] == "playing":
+        lock = station_lifecycle_lock(request.app, row["id"])
+        async with lock:
+            _require_fresh_station_access(conn, account_id, row["id"])
+            current = get_station_by_id(conn, row["id"])
+            if current is None:
+                raise ApiError(404, "station_not_found", "Станция не найдена.")
+            if operations.station_maintenance_fields(current)["maintenance"]:
+                raise maintenance_error()
+            if current["desired_state"] == "playing":
+                try:
+                    await asyncio.to_thread(
+                        run_lifecycle, runner, row["id"], "restart"
+                    )
+                except ApiError as exc:
+                    await asyncio.to_thread(
+                        update_lifecycle_state,
+                        conn,
+                        clock,
+                        row["id"],
+                        "restart",
+                        ok=False,
+                        error=exc.code,
+                    )
+                    error_id = str((exc.extra or {}).get("error_id") or new_error_id())
+                    correlation_id = (exc.extra or {}).get("correlation_id")
+                    runtime_apply = {
+                        **runtime_apply,
+                        "applied": False,
+                        "restart_required": True,
+                        "error": "restart_failed",
+                    }
+                else:
+                    await asyncio.to_thread(
+                        update_lifecycle_state, conn, clock, row["id"], "restart", ok=True
+                    )
+                    restarted = True
+                    runtime_apply = {
+                        **runtime_apply,
+                        "applied": True,
+                        "restart_required": False,
+                        "restarted": True,
+                    }
+            else:
+                # Desired intent became stopped while waiting for the lock:
+                # apply settings only and never start broadcast.
+                runtime_apply = {**runtime_apply, "restart_required": False}
+    latest = get_station_by_id(conn, row["id"]) or fresh
+    response = {
+        "ok": bool(runtime_apply.get("applied")),
+        "runtime_apply": runtime_apply,
+        "restarted": restarted,
+        "station": station_payload(settings, latest, conn=conn),
+    }
+    if error_id:
+        response["error_id"] = error_id
+    if correlation_id:
+        response["correlation_id"] = correlation_id
+    return response
+
+
 @router.post("/api/admin/stations/{slug}/logo/random")
 async def station_logo_random(
     slug: str,

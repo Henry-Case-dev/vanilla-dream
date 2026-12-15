@@ -7,6 +7,8 @@ current instance yet, so it must report ``switching`` rather than ``applied``.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from tests.helpers import make_playlist, upload_and_get, write_mp3
 
 
@@ -26,7 +28,7 @@ def _playlist(env, name: str, track: dict) -> dict:
 
 def _play(env, playlist_id: str, mode: str = "now"):
     return env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
 
 

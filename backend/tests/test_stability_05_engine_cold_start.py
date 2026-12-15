@@ -7,6 +7,8 @@ endpoints with a fake engine whose success depends on that socket.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from app import station as station_module
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 
@@ -24,7 +26,7 @@ def _playlist(env, name: str, track: dict) -> dict:
 
 def _play(env, playlist_id: str, mode: str = "now"):
     return env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
 
 

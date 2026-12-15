@@ -8,6 +8,8 @@ admin track-delete endpoint and the real station state read model.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from app import db
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 
@@ -27,7 +29,7 @@ def _settings_update(env, **values) -> dict:
 
 def _play(env, playlist_id: str, mode: str = "now") -> dict:
     response = env.client.post(
-        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode}
+        f"/api/admin/playlists/{playlist_id}/play", json={"mode": mode, "state_revision": live_revision(env.client)}
     )
     assert response.status_code == 200, response.text
     return response.json()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 from dataclasses import replace
 from datetime import datetime
 import sqlite3
@@ -30,7 +32,7 @@ def _use_playlist(
 ) -> None:
     response = env.client.put(
         "/api/admin/station/mode",
-        json={"mode": "playlist", "playlist_id": playlist_id},
+        json={"mode": "playlist", "playlist_id": playlist_id, "state_revision": live_revision(env.client)},
     )
     assert response.status_code == 200, response.text
     if depth is not None:
@@ -269,7 +271,7 @@ def test_skip_playlist_switch_repeat_manual_insert_and_stop_are_reflected(env, a
     other = make_playlist(
         env.client, "Other Playlist", [track["id"] for track in other_tracks]
     )
-    switched = env.client.post(f"/api/admin/playlists/{other['id']}/play", json={"mode": "next"})
+    switched = env.client.post(f"/api/admin/playlists/{other['id']}/play", json={"mode": "next", "state_revision": live_revision(env.client)})
     assert switched.status_code == 200, switched.text
     env.app.state.scheduler.tick()
     after_switch = _public_queue(env)
@@ -288,7 +290,7 @@ def test_skip_playlist_switch_repeat_manual_insert_and_stop_are_reflected(env, a
     # Repeat mode change rebuilds the already-planned active future.
     patched = env.client.patch(
         f"/api/admin/playlists/{other['id']}",
-        json={"repeat_mode": "one"},
+        json={"repeat_mode": "one", "state_revision": live_revision(env.client)},
     )
     assert patched.status_code == 200, patched.text
     env.app.state.scheduler.tick()

@@ -252,7 +252,22 @@ of different stations are never shared.
   `DELETE ...` (`confirm_name`, optional `station_id`/`revision`).
   Config/subscription pushes report `runtime_apply` (`applied:false` with
   `error`/`restart_required`) instead of implying that an unreachable station
-  applied the change. Full request/response contracts are in
+  applied the change. `POST .../config/apply` (session + CSRF + station ACL;
+  body optional) re-pushes the already-saved effective settings to that station
+  without editing config values. It returns
+  `{ok, runtime_apply, restarted, station, error_id?}` and is available to an
+  assigned ordinary admin; a playing station whose effective bitrate requires
+  an engine restart gets a bounded product restart of only that station
+  (`restarted:true`), while a stopped station only receives settings and never
+  starts broadcast. Unreachable/failed pushes return HTTP 200 with `ok:false`,
+  `runtime_apply.applied:false` and the error code so the UI can retry; failed
+  restarts report `restart_failed` with `error_id`. Maintenance returns 409
+  `maintenance_active` when engine action is required. Owner
+  `POST /api/platform/effective-settings/apply` (owner + CSRF; body optional)
+  re-pushes current effective defaults/overrides/ANU to all ready non-deleting
+  stations without changing values or keys and without restarting broadcasts,
+  returning `{ok, apply_results, applied_stations, failed, failed_count,
+  restart_required, restart_stations}`. Full request/response contracts are in
   [`PLATFORM.md`](PLATFORM.md).
 - Deletion response fields (station admin):
   `DELETE .../tracks/{id}` keeps `deleted/pending/playlists_count/mode/current/
@@ -310,16 +325,22 @@ of different stations are never shared.
   returned by admin/public responses.
 - Station programming mutations (`PUT .../station/mode`, `POST/DELETE
   .../station/override`, `POST/PATCH/DELETE .../schedule`, `PUT .../rotation`,
-  `POST .../playlists/{id}/play` and playlist mutations/delete) accept optional
-  `state_revision` and return the factual sync outcome `engine_synced`,
-  `application` (`saved` for stopped/intent-only, `applied` for a confirmed
-  engine ACK, `pending` when saved but not confirmed), `state_revision` and
-  `applied_revision`; `PUT .../settings` also returns those sync/revision
-  fields. A stale revision is rejected with 409 `stale_state` and
-  `detail.state`/`detail.state_revision` (schedule and rotation also include
-  `detail.current`) before any side effect. Invalid revision types return 422
-  `invalid_revision`. HTTP 200/201 for a pending application does not claim
-  the engine confirmed it.
+  `POST .../playlists/{id}/play|restart` and playlist mutations/delete) require
+  the current `state_revision` in the JSON body (for `DELETE` endpoints too)
+  and return the factual sync outcome `engine_synced`, `application` (`saved`
+  for stopped/intent-only, `applied` for a confirmed engine ACK, `pending`
+  when saved without a recorded sync error, `error` with sanitized
+  `error:"engine_sync_failed"` and `engine_synced:false` when the engine sync
+  failed), `state_revision` and `applied_revision`; `PUT .../settings` also
+  returns those sync/revision fields. `GET .../schedule` and `GET .../rotation`
+  expose top-level `state_revision`/`applied_revision` (rotation also nests
+  them in `rotation`) so the UI can send the real revision. Missing/null
+  `state_revision` returns 422 `state_revision_required`; invalid types return
+  422 `invalid_revision`; any mismatch with the current revision is rejected
+  with 409 `stale_state` and `detail.state`/`detail.state_revision` (schedule
+  and rotation also include `detail.current`) before any side effect. HTTP
+  200/201 for a pending or error application does not claim the engine
+  confirmed it.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
   `/api/internal/platform/health`, `/api/internal/station/stopped` (and

@@ -8,6 +8,8 @@ provisioning worker.
 
 from __future__ import annotations
 
+from tests.helpers import live_revision
+
 import asyncio
 import io
 import json
@@ -917,7 +919,7 @@ def test_station_play_playlist_uses_gateway_ipc_not_local_systemctl(tmp_path):
         playlist = make_playlist(client, "Library", [track["id"]])
         response = client.post(
             f"/api/admin/playlists/{playlist['id']}/play",
-            json={"mode": "now"},
+            json={"mode": "now", "state_revision": live_revision(client)},
         )
         assert response.status_code == 200, response.text
         body = response.json()
@@ -1358,7 +1360,7 @@ def test_station_to_gateway_to_worker_seam_updates_both_dbs(tmp_path):
             playlist = make_playlist(station_client, "Seam", [track["id"]])
             played = station_client.post(
                 f"/api/admin/playlists/{playlist['id']}/play",
-                json={"mode": "now"},
+                json={"mode": "now", "state_revision": live_revision(station_client)},
             )
             assert played.status_code == 200, played.text
             body = played.json()
