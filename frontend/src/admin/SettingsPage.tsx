@@ -43,19 +43,22 @@ import {
   transitionLabel,
 } from '../lib/format';
 import { validateSlug } from '../lib/slugs';
-import type { StationConfig } from '../lib/types';
+import type { RuntimeApplyResult, StationConfig } from '../lib/types';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
+import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
 const DEFAULT_SENTINEL = '__default__';
 
 interface CardState {
-  state: 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
+  state: 'idle' | 'saving' | 'saved' | 'warning' | 'error' | 'conflict';
   error: string | null;
+  runtimeApply?: RuntimeApplyResult | null;
+  bitrateChanged?: boolean;
 }
 
 const IDLE_CARD: CardState = { state: 'idle', error: null };
@@ -158,6 +161,13 @@ function SaveState({
       </span>
     );
   }
+  if (card.state === 'warning') {
+    return (
+      <span className="save-state save-state--warning" role="status">
+        <AlertTriangle size={14} aria-hidden="true" /> {card.error ?? 'Сохранено, но есть замечания'}
+      </span>
+    );
+  }
   if (card.state === 'error') {
     return (
       <span className="save-state save-state--error" role="alert">
@@ -224,6 +234,12 @@ export function SettingsPage() {
   const loadSeq = useRef(0);
 
   const storage = useResource(() => api.admin.storage(), [slug, refreshTick], { pollMs: 60000 });
+  const storageDisk = useResource(() => api.admin.storageDisk(), [slug, refreshTick], { pollMs: 60000 });
+  const platformDisk = useResource(
+    () => (auth.isOwner ? api.platform.disk.get() : Promise.resolve(null)),
+    [slug, refreshTick, auth.isOwner],
+    { pollMs: 60000 },
+  );
   const services = useResource(() => api.admin.services(), [slug, refreshTick], { pollMs: 30000 });
   const playlists = useResource(() => api.admin.playlists.list(), [slug, refreshTick]);
   const oldSettings = useResource(() => api.admin.settings.get(), [slug, refreshTick]);
@@ -315,6 +331,8 @@ export function SettingsPage() {
   useDataChanged(() => {
     void loadConfig(true);
     void storage.reload(true);
+    void storageDisk.reload(true);
+    void platformDisk.reload(true);
     void services.reload(true);
     void playlists.reload(true);
     void oldSettings.reload(true);
@@ -354,24 +372,55 @@ export function SettingsPage() {
     card: 'about' | 'broadcast' | 'schedule',
     patch: Record<string, unknown>,
     onSaved: (next: StationConfig) => void,
-  ) => {
+  ): Promise<boolean> => {
     const setter =
       card === 'about' ? setAboutState : card === 'broadcast' ? setBroadcastState : setScheduleState;
-    if (!configRef.current) return;
+    if (!configRef.current) return false;
     const revision = configRef.current.revision;
     setter({ state: 'saving', error: null });
     try {
       const next = await api.stations.updateConfig(slug, { ...patch, revision });
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       loadSeq.current += 1;
       applyServerConfig(next);
       onSaved(next);
-      setter({ state: 'saved', error: null });
+      const runtimeApply = next.runtimeApply;
+      const bitrateChanged = 'bitrate' in patch;
       notifyDataChanged();
       reloadLive();
+      if (runtimeApply && !runtimeApply.applied) {
+        setter({
+          state: 'warning',
+          error: 'Сохранено в платформе, но не применено на станции',
+          runtimeApply,
+          bitrateChanged,
+        });
+        toast.notify(
+          'error',
+          'Настройки сохранены в платформе, но станция их не получила. Повторите сохранение.',
+        );
+        return true;
+      }
+      if (runtimeApply?.applied && runtimeApply.restartRequired === true) {
+        setter({
+          state: 'warning',
+          error: 'Сохранено, требуется перезапуск движка',
+          runtimeApply,
+          bitrateChanged,
+        });
+        toast.notify(
+          'info',
+          bitrateChanged
+            ? 'Битрейт сохранён; для применения перезапустите движок станции'
+            : 'Настройки сохранены; для применения перезапустите движок станции',
+        );
+        return true;
+      }
+      setter({ state: 'saved', error: null, runtimeApply, bitrateChanged });
       toast.notify('success', 'Изменения сохранены');
+      return true;
     } catch (caught) {
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       if (caught instanceof ApiError && caught.status === 409) {
         await handleConflict(card, errorMessage(caught));
       } else if (caught instanceof ApiError && caught.status === 403) {
@@ -379,6 +428,7 @@ export function SettingsPage() {
       } else {
         setter({ state: 'error', error: errorMessage(caught) });
       }
+      return false;
     }
   };
 
@@ -570,16 +620,19 @@ export function SettingsPage() {
   };
 
   // ANU сохраняется отдельным действием, не смешиваясь с черновиком «О станции».
-  const saveAnuConfig = async (patch: { anu_mode: 'own' | 'inherit'; anu_key?: string }) => {
-    if (!configRef.current) return;
+  const saveAnuConfig = async (
+    patch: { anu_mode: 'own' | 'inherit'; anu_key?: string },
+  ): Promise<RuntimeApplyResult | null> => {
+    if (!configRef.current) return null;
     const revision = configRef.current.revision;
     try {
       const next = await api.stations.updateConfig(slug, { ...patch, revision });
-      if (!mounted.current) return;
+      if (!mounted.current) return null;
       loadSeq.current += 1;
       applyServerConfig(next);
       notifyDataChanged();
       reloadLive();
+      return next.runtimeApply;
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         await loadConfig(true);
@@ -590,16 +643,18 @@ export function SettingsPage() {
   };
 
   const saveOwnAnuReal = async (apiKey: string) => {
-    await saveAnuConfig({ anu_mode: 'own', anu_key: apiKey });
+    return saveAnuConfig({ anu_mode: 'own', anu_key: apiKey });
   };
 
   const useSharedAnu = async () => {
-    await saveAnuConfig({ anu_mode: 'inherit' });
+    return saveAnuConfig({ anu_mode: 'inherit' });
   };
 
   const refreshAll = () => {
     void loadConfig(true);
     void storage.reload();
+    void storageDisk.reload();
+    void platformDisk.reload();
     void services.reload();
     void playlists.reload();
     void oldSettings.reload();
@@ -826,6 +881,13 @@ export function SettingsPage() {
                 onLoadActual={() => void loadActual('about')}
               />
             </div>
+            {aboutState.runtimeApply && (
+              <ApplyOutcomeNotice
+                runtimeApply={aboutState.runtimeApply}
+                isOwner={auth.isOwner}
+                bitrateChanged={aboutState.bitrateChanged}
+              />
+            )}
           </div>
         </Panel>
 
@@ -855,7 +917,11 @@ export function SettingsPage() {
                 })
               }
               disabled={broadcastState.state === 'saving'}
-              hint="Изменение битрейта потребует перезапуска движка этой станции"
+              hint={
+                auth.isOwner
+                  ? 'Изменение битрейта применится после перезапуска движка этой станции (кнопка в блоке «Движок»)'
+                  : 'Изменение битрейта применится после перезапуска движка станции владельцем платформы'
+              }
             >
               <option value={DEFAULT_SENTINEL}>
                 {effectiveDefaultBitrate !== null
@@ -963,6 +1029,13 @@ export function SettingsPage() {
                 onLoadActual={() => void loadActual('broadcast')}
               />
             </div>
+            {broadcastState.runtimeApply && (
+              <ApplyOutcomeNotice
+                runtimeApply={broadcastState.runtimeApply}
+                isOwner={auth.isOwner}
+                bitrateChanged={broadcastState.bitrateChanged}
+              />
+            )}
           </div>
         </Panel>
 
@@ -1020,6 +1093,13 @@ export function SettingsPage() {
                 onLoadActual={() => void loadActual('schedule')}
               />
             </div>
+            {scheduleState.runtimeApply && (
+              <ApplyOutcomeNotice
+                runtimeApply={scheduleState.runtimeApply}
+                isOwner={auth.isOwner}
+                bitrateChanged={scheduleState.bitrateChanged}
+              />
+            )}
           </div>
         </Panel>
 
@@ -1073,15 +1153,27 @@ export function SettingsPage() {
                   <span className="storage__value">{formatBytes(storage.data.dbBytes)}</span>
                 </div>
               </div>
-              {storage.data.freeBytes < 3 * 1024 * 1024 * 1024 && (
-                <div className="banner banner--warning" role="status">
-                  <AlertTriangle size={16} aria-hidden="true" />
-                  <div>
-                    <strong>Мало свободного места</strong>
-                    <p>Загрузка новых файлов может быть отклонена сервером.</p>
+              {(() => {
+                const reserve =
+                  storageDisk.data?.systemReserveBytes ??
+                  platformDisk.data?.minReserveBytes ??
+                  platformDisk.data?.systemReserveBytes ??
+                  null;
+                if (reserve === null || reserve <= 0) return null;
+                if (storage.data.freeBytes >= reserve) return null;
+                return (
+                  <div className="banner banner--warning" role="status">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <div>
+                      <strong>Мало свободного места</strong>
+                      <p>
+                        Свободно {formatBytes(storage.data.freeBytes)} — меньше системного резерва{' '}
+                        {formatBytes(reserve)}. Загрузка новых файлов может быть отклонена сервером.
+                      </p>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
               {storage.data.limitGb > 0 && (
                 <p className="panel-note">
                   Лимит медиатеки станции: {storage.data.limitGb} ГБ
@@ -1210,9 +1302,11 @@ export function SettingsPage() {
           broadcastDraft && config ? (
             <>
               Битрейт этой станции изменится с {config.effective.bitrate} на {nextEffectiveBitrate}{' '}
-              кбит/с. Для применения потребуется перезапуск движка этой станции кнопкой в нижней
-              панели: эфир прервётся на несколько секунд, слушатели переподключатся. Другие станции
-              не затронуты.
+              кбит/с. Для применения потребуется перезапуск движка этой станции: эфир прервётся на
+              несколько секунд, слушатели переподключатся. Другие станции не затронуты.{' '}
+              {auth.isOwner
+                ? 'Перезапустить движок можно в блоке «Движок» нижней панели.'
+                : 'Обычный администратор не может перезапускать службы — попросите владельца платформы перезапустить движок этой станции.'}
             </>
           ) : null
         }

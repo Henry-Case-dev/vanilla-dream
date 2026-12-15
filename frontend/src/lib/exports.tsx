@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 import { ApiError, api, errorMessage } from './api';
 import type { ExportJob } from './types';
 import { useAuth } from './auth';
+import { useLive } from './live';
 
 interface ExportsContextValue {
   job: ExportJob | null;
@@ -58,6 +59,8 @@ export function ExportProvider({
   stationSlug?: string | null;
 }) {
   const { state: authState } = useAuth();
+  const live = useLive();
+  const terminal = live.notFound || live.stationForbidden;
   const [job, setJob] = useState<ExportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -100,10 +103,10 @@ export function ExportProvider({
   const active = job !== null && ACTIVE_STATES.includes(job.state);
 
   useEffect(() => {
-    if (authState !== 'authenticated' || !active) return;
+    if (terminal || authState !== 'authenticated' || !active) return;
     const timer = window.setInterval(() => void refresh(), 1200);
     return () => window.clearInterval(timer);
-  }, [authState, active, refresh]);
+  }, [authState, active, refresh, terminal]);
 
   const startJob = useCallback(
     (id: string) => {

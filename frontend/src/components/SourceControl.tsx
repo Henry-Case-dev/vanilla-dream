@@ -6,6 +6,7 @@ import { useToast } from './Toasts';
 import { useLive, effectiveControl } from '../lib/live';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { api, errorMessage } from '../lib/api';
+import { isFailedSync, isPendingSync, isStaleStateError } from '../lib/apply-result';
 import { effectiveSourceName, effectiveSourceWhy } from '../lib/format';
 import { notifyDataChanged } from '../lib/refresh';
 import type { PlaybackMode } from '../lib/types';
@@ -38,14 +39,29 @@ export function TemporarySwitchDialog({
     if (!playlistId) return;
     setBusy(true);
     try {
-      await api.admin.station.setOverride({ playlistId, scope });
-      toast.notify('success', 'Временное переключение включено');
+      const result = await api.admin.station.setOverride({ playlistId, scope });
       reload();
       reloadControl();
       notifyDataChanged();
       onClose();
+      if (isFailedSync(result)) {
+        toast.notify('error', 'Временное переключение сохранено, но движок не подтвердил применение');
+      } else if (isPendingSync(result)) {
+        toast.notify('info', 'Временное переключение сохранено, применяется движком…');
+      } else {
+        toast.notify('success', 'Временное переключение включено');
+      }
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (isStaleStateError(caught)) {
+        reload();
+        reloadControl();
+        toast.notify(
+          'error',
+          `${errorMessage(caught)} Состояние источника обновлено — повторите переключение.`,
+        );
+      } else {
+        toast.notify('error', errorMessage(caught));
+      }
     } finally {
       setBusy(false);
     }
@@ -113,6 +129,7 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
   const state = effectiveControl(control, now);
   const [busy, setBusy] = useState<PlaybackMode | null>(null);
   const [tempOpen, setTempOpen] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const targetId =
     state?.mode === 'auto'
@@ -128,13 +145,31 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
 
   const setMode = async (mode: PlaybackMode, playlistId?: string) => {
     setBusy(mode);
+    setSyncNotice(null);
     try {
-      await api.admin.station.setMode(mode, playlistId);
+      const result = await api.admin.station.setMode(mode, playlistId);
       reload();
       reloadControl();
       notifyDataChanged();
+      if (isFailedSync(result)) {
+        const message = 'Источник сохранён, но движок не подтвердил применение';
+        setSyncNotice(message);
+        toast.notify('error', message);
+      } else if (isPendingSync(result)) {
+        const message = 'Источник сохранён, применяется движком…';
+        setSyncNotice(message);
+        toast.notify('info', message);
+      }
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (isStaleStateError(caught)) {
+        reload();
+        reloadControl();
+        const message = `${errorMessage(caught)} Состояние источника обновлено — повторите выбор.`;
+        setSyncNotice(message);
+        toast.notify('error', message);
+      } else {
+        toast.notify('error', errorMessage(caught));
+      }
     } finally {
       setBusy(null);
     }
@@ -219,6 +254,7 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
         </p>
       )}
       {state?.notice && <p className="source-control__notice">{state.notice}</p>}
+      {syncNotice && <p className="source-control__notice" role="status">{syncNotice}</p>}
       {controlError && <p className="source-control__error">{controlError}</p>}
 
       <TemporarySwitchDialog

@@ -3,16 +3,19 @@ import type {
   AdminAccount,
   AnuCheckResult,
   AuthUser,
+  BackupDeleteResult,
   BackupEstimate,
   BackupItem,
   BackupKind,
   BackupPolicy,
+  BackupRestoreResult,
   BackupsPayload,
   InvitationCreated,
   InvitationState,
   InviteDetails,
   LogoChoice,
   MeResult,
+  PlatformAnuMutationResult,
   PlatformAnuStatus,
   PlatformDefaults,
   DiskSpaceStatus,
@@ -99,6 +102,7 @@ import type {
   Rotation,
   RotationItem,
   RotationMode,
+  RotationSaveResult,
   ScheduleData,
   ScheduleRule,
   ScheduleRuleInput,
@@ -108,6 +112,7 @@ import type {
   StationState,
   StationStatus,
   StorageInfo,
+  SyncMutationResult,
   Track,
   TrackComparison,
   TrackCoverKind,
@@ -121,6 +126,13 @@ import type {
   UploadItemState,
   UploadResponse,
 } from './types';
+import {
+  normalizeApplyResults,
+  normalizeBackupDeleteResult,
+  normalizeBackupRestoreResult,
+  normalizeRuntimeApply,
+  normalizeSyncMutation,
+} from './apply-result';
 import {
   normalizePublicOrigin,
   originFromServerUrl,
@@ -257,13 +269,30 @@ export function handleUnauthorized(): void {
 }
 
 export const STATION_FORBIDDEN_EVENT = 'vd:station-forbidden';
+export const STATION_REMOVED_EVENT = 'vd:station-removed';
+
+function stationSlugFromPath(path: string): string | null {
+  const match = /^\/api\/(?:admin|public)\/stations\/([^/]+)(?:\/|$)/.exec(path);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1] ?? '') || null;
+  } catch {
+    return null;
+  }
+}
 
 function notifyStationForbidden(path: string): void {
-  const match = /^\/api\/admin\/stations\/([^/]+)\//.exec(path);
-  if (!match) return;
-  const slug = decodeURIComponent(match[1] ?? '');
+  if (!/^\/api\/admin\/stations\/([^/]+)(?:\/|$)/.test(path)) return;
+  const slug = stationSlugFromPath(path);
   if (typeof window !== 'undefined' && slug) {
     window.dispatchEvent(new CustomEvent(STATION_FORBIDDEN_EVENT, { detail: { slug } }));
+  }
+}
+
+function notifyStationRemoved(path: string): void {
+  const slug = stationSlugFromPath(path);
+  if (typeof window !== 'undefined' && slug) {
+    window.dispatchEvent(new CustomEvent(STATION_REMOVED_EVENT, { detail: { slug } }));
   }
 }
 
@@ -508,9 +537,15 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (!options.publicOrigin && !options.anonymous && response.status === 401 && !path.startsWith('/api/auth/login')) {
     unauthorizedHandler?.();
   }
-  if (response.status === 403) notifyStationForbidden(path);
 
-  if (!response.ok) throw await toApiError(response);
+  if (!response.ok) {
+    const error = await toApiError(response);
+    if (response.status === 403) notifyStationForbidden(path);
+    if ((response.status === 404 || response.status === 410) && error.code === 'station_not_found') {
+      notifyStationRemoved(path);
+    }
+    throw error;
+  }
   if (response.status === 204) return undefined as T;
 
   const contentType = response.headers.get('content-type') ?? '';
@@ -2528,6 +2563,10 @@ export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): Station
     defaults,
     originRoles: rolesFromSource(merged),
     anu: normalizeStationAnu(root, merged, effectiveRaw),
+    runtimeApply: normalizeRuntimeApply(
+      pickField(root, 'runtime_apply', 'runtimeApply') ?? pickField(data, 'runtime_apply', 'runtimeApply'),
+    ),
+    applyResults: normalizeApplyResults(root) ?? normalizeApplyResults(data),
     raw: merged,
   };
 }
@@ -2812,11 +2851,19 @@ export function normalizePlatformDefaults(raw: unknown): PlatformDefaults {
   const bitrate = asNumber(pickField(source, 'bitrate')) ?? 128;
   const timezone = asString(pickField(source, 'timezone', 'schedule_timezone')) || 'UTC';
   const transition = asString(pickField(source, 'transition', 'default_transition')) || 'after_track';
+  const applyResults = normalizeApplyResults(data);
+  const restartStations = Array.isArray(data.restart_stations)
+    ? data.restart_stations.map((value) => asString(value)).filter(Boolean)
+    : [];
   return {
     bitrate: Math.trunc(bitrate),
     timezone,
     transition,
     revision: asNumber(pickField(data, 'revision', 'config_revision')) ?? asNumber(pickField(source, 'revision')),
+    applyResults,
+    restartStations,
+    restartRequired: Boolean(data.restart_required) || applyResults?.status === 'restart_required',
+    affectedStations: applyResults?.affectedStations ?? [],
     raw: data,
   };
 }
@@ -2909,6 +2956,7 @@ export function normalizePlatformDiskSettings(raw: unknown): PlatformDiskSetting
     reserveBytes: reserve,
     systemReserveBytes: asNumber(data.system_reserve_bytes ?? data.systemReserveBytes) ?? reserve,
     defaultReserveBytes: asNumber(data.default_reserve_bytes ?? data.defaultReserveBytes) ?? reserve,
+    minReserveBytes: asNumber(data.min_reserve_bytes ?? data.minReserveBytes),
     persisted: Boolean(data.persisted),
     disk: normalizeDiskInfo(isObject(data.disk) ? data.disk : data),
     raw: data,
@@ -2990,7 +3038,9 @@ export function normalizeBackupItem(raw: unknown): BackupItem | null {
   const status: BackupItem['status'] =
     statusRaw === 'queued' || statusRaw === 'pending'
       ? 'queued'
-      : statusRaw === 'running' || statusRaw === 'in_progress' || statusRaw === 'preparing' || statusRaw === 'creating' || statusRaw === 'cancelling'
+      : statusRaw === 'cancelling'
+        ? 'cancelling'
+        : statusRaw === 'running' || statusRaw === 'in_progress' || statusRaw === 'preparing' || statusRaw === 'creating'
         ? 'running'
         : statusRaw === 'ready' || statusRaw === 'completed' || statusRaw === 'complete' || statusRaw === 'done' || statusRaw === 'success'
           ? 'ready'
@@ -3457,16 +3507,29 @@ async function platformAnuGet(): Promise<PlatformAnuStatus> {
   return normalizePlatformAnu(await request<unknown>('/api/platform/anu'));
 }
 
-async function platformAnuUpdate(apiKey: string): Promise<PlatformAnuStatus> {
+async function platformAnuUpdate(apiKey: string): Promise<PlatformAnuMutationResult> {
   const raw = await request<unknown>('/api/platform/anu', {
     method: 'PUT',
     body: { api_key: apiKey },
   });
-  return normalizePlatformAnu(raw);
+  const status = normalizePlatformAnu(raw);
+  const applyResults = normalizeApplyResults(raw);
+  return {
+    status,
+    applyResults,
+    affectedStations: applyResults?.affectedStations ?? [],
+  };
 }
 
-async function platformAnuDelete(): Promise<PlatformAnuStatus> {
-  return normalizePlatformAnu(await request<unknown>('/api/platform/anu', { method: 'DELETE' }));
+async function platformAnuDelete(): Promise<PlatformAnuMutationResult> {
+  const raw = await request<unknown>('/api/platform/anu', { method: 'DELETE' });
+  const status = normalizePlatformAnu(raw);
+  const applyResults = normalizeApplyResults(raw);
+  return {
+    status,
+    applyResults,
+    affectedStations: applyResults?.affectedStations ?? [],
+  };
 }
 
 async function platformAnuCheck(apiKey: string): Promise<AnuCheckOutcome> {
@@ -3554,19 +3617,27 @@ function platformBackupDownloadUrl(id: string): string {
   return `/api/platform/backups/${encodeURIComponent(id)}/download`;
 }
 
-async function platformBackupDelete(id: string): Promise<void> {
-  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+async function platformBackupDelete(id: string): Promise<BackupDeleteResult> {
+  const raw = await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return normalizeBackupDeleteResult(raw);
 }
 
-async function platformBackupRestore(id: string): Promise<void> {
-  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/restore`, {
+async function platformBackupRestore(id: string): Promise<BackupRestoreResult> {
+  const raw = await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/restore`, {
     method: 'POST',
     body: { confirm: true },
   });
+  return normalizeBackupRestoreResult(raw);
 }
 
-async function platformBackupCancel(id: string): Promise<void> {
-  await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+async function platformBackupCancel(id: string): Promise<{ cancelling: boolean; cancelled: boolean; raw: Record<string, unknown> }> {
+  const raw = await request<unknown>(`/api/platform/backups/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  const data = isObject(raw) ? raw : {};
+  return {
+    cancelling: Boolean(data.cancelling),
+    cancelled: Boolean(data.cancelled),
+    raw: data,
+  };
 }
 
 async function platformBackupEstimate(payload: {
@@ -4156,8 +4227,7 @@ async function playlistToRotation(id: string): Promise<void> {
   await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/rotation`), { method: 'POST' });
 }
 
-async function rotationGet(): Promise<Rotation> {
-  const raw = await request<unknown>(stationAdminPath('/rotation'));
+function normalizeRotationPayload(raw: unknown): Rotation {
   const data = isObject(raw) ? raw : {};
   const modeRaw = asString(data.mode);
   const mode: RotationMode =
@@ -4166,11 +4236,36 @@ async function rotationGet(): Promise<Rotation> {
     .map((item, index) => normalizeRotationItem(item, index))
     .filter((item): item is RotationItem => item !== null)
     .sort((a, b) => a.position - b.position);
-  return { mode, items };
+  return {
+    mode,
+    items,
+    revision: asNumber(data.state_revision ?? data.revision),
+    raw: data,
+  };
 }
 
-async function rotationSave(payload: { mode: RotationMode; items: Array<Record<string, unknown>> }): Promise<void> {
-  await request<unknown>(stationAdminPath('/rotation'), { method: 'PUT', body: payload });
+async function rotationGet(): Promise<Rotation> {
+  return normalizeRotationPayload(await request<unknown>(stationAdminPath('/rotation')));
+}
+
+async function rotationSave(payload: {
+  mode: RotationMode;
+  items: Array<Record<string, unknown>>;
+  revision?: number | null;
+}): Promise<RotationSaveResult> {
+  const body: Record<string, unknown> = { mode: payload.mode, items: payload.items };
+  if (payload.revision !== null && payload.revision !== undefined) {
+    body.state_revision = payload.revision;
+    body.revision = payload.revision;
+  }
+  const raw = await request<unknown>(stationAdminPath('/rotation'), { method: 'PUT', body });
+  const data = isObject(raw) ? raw : {};
+  const rotationRaw = isObject(data.rotation) ? data.rotation : data;
+  const hasRotation = isObject(data.rotation) || Array.isArray(data.items) || data.mode !== undefined;
+  return {
+    ...normalizeSyncMutation(data),
+    rotation: hasRotation ? normalizeRotationPayload(rotationRaw) : null,
+  };
 }
 
 interface RotationPreview {
@@ -4207,16 +4302,22 @@ async function scheduleGet(): Promise<ScheduleData> {
   };
 }
 
-async function scheduleCreate(payload: ScheduleRuleInput): Promise<void> {
-  await request<unknown>(stationAdminPath('/schedule'), { method: 'POST', body: payload });
+async function scheduleCreate(payload: ScheduleRuleInput): Promise<SyncMutationResult> {
+  return normalizeSyncMutation(
+    await request<unknown>(stationAdminPath('/schedule'), { method: 'POST', body: payload }),
+  );
 }
 
-async function scheduleUpdate(id: string, payload: Partial<ScheduleRuleInput>): Promise<void> {
-  await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'PATCH', body: payload });
+async function scheduleUpdate(id: string, payload: Partial<ScheduleRuleInput>): Promise<SyncMutationResult> {
+  return normalizeSyncMutation(
+    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'PATCH', body: payload }),
+  );
 }
 
-async function scheduleDelete(id: string): Promise<void> {
-  await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'DELETE' });
+async function scheduleDelete(id: string): Promise<SyncMutationResult> {
+  return normalizeSyncMutation(
+    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'DELETE' }),
+  );
 }
 
 async function scheduleConflicts(): Promise<ConflictInfo[]> {
@@ -4312,29 +4413,37 @@ async function stationModeSet(
     body: { mode, playlist_id: playlistId ?? undefined },
   });
   const data = requireObject(raw, 'смена режима станции');
+  const sync = normalizeSyncMutation(data);
   return {
     state: normalizeStationState(data),
-    engineSynced: asBoolean(data.engine_synced),
-    appliedRevision: asNumber(data.applied_revision),
+    engineSynced: sync.engineSynced,
+    application: sync.application,
+    stateRevision: sync.stateRevision,
+    appliedRevision: sync.appliedRevision,
+    error: sync.error,
   };
 }
 
 async function setOverride(payload: {
   playlistId: string;
   scope?: 'until_schedule_change' | 'indefinite';
-}): Promise<void> {
-  await request<unknown>(stationAdminPath('/station/override'), {
-    method: 'POST',
-    body: {
-      kind: 'playlist',
-      scope: payload.scope ?? 'until_schedule_change',
-      playlist_id: payload.playlistId,
-    },
-  });
+}): Promise<SyncMutationResult> {
+  return normalizeSyncMutation(
+    await request<unknown>(stationAdminPath('/station/override'), {
+      method: 'POST',
+      body: {
+        kind: 'playlist',
+        scope: payload.scope ?? 'until_schedule_change',
+        playlist_id: payload.playlistId,
+      },
+    }),
+  );
 }
 
-async function clearOverride(): Promise<void> {
-  await request<unknown>(stationAdminPath('/station/override'), { method: 'DELETE' });
+async function clearOverride(): Promise<SyncMutationResult> {
+  return normalizeSyncMutation(
+    await request<unknown>(stationAdminPath('/station/override'), { method: 'DELETE' }),
+  );
 }
 
 /* ------------------------------------------------------------------ */

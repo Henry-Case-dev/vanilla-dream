@@ -440,6 +440,8 @@ export interface RotationItem {
 export interface Rotation {
   mode: RotationMode;
   items: RotationItem[];
+  revision: number | null;
+  raw?: Record<string, unknown>;
 }
 
 export interface QueueItem {
@@ -625,8 +627,70 @@ export interface PlaylistUpdateResult {
 
 export interface StationModeResult {
   state: StationState;
-  engineSynced: boolean;
+  engineSynced: boolean | null;
+  application: string | null;
+  stateRevision: number | null;
   appliedRevision: number | null;
+  error: string | null;
+}
+
+export interface SyncMutationResult {
+  engineSynced: boolean | null;
+  application: string | null;
+  stateRevision: number | null;
+  appliedRevision: number | null;
+  error: string | null;
+}
+
+export interface RotationSaveResult extends SyncMutationResult {
+  rotation: Rotation | null;
+}
+
+export interface RuntimeApplyResult {
+  applied: boolean;
+  restartRequired: boolean | null;
+  error: string | null;
+  statusCode: number | null;
+  path: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface ApplyResultItem extends RuntimeApplyResult {
+  stationId: string | null;
+  slug: string | null;
+  name: string | null;
+}
+
+export interface ApplyResultsSummary {
+  status: 'applied' | 'restart_required' | 'partial' | 'failed';
+  results: ApplyResultItem[];
+  failed: ApplyResultItem[];
+  restartRequired: ApplyResultItem[];
+  restartStations: string[];
+  appliedCount: number;
+  total: number;
+  affectedStations: StationRef[];
+  error: string | null;
+  raw: Record<string, unknown> | null;
+}
+
+export interface PlatformAnuMutationResult {
+  status: PlatformAnuStatus;
+  applyResults: ApplyResultsSummary | null;
+  affectedStations: StationRef[];
+}
+
+export interface BackupDeleteResult {
+  cancelling: boolean;
+  deleted: boolean;
+  raw: Record<string, unknown>;
+}
+
+export interface BackupRestoreResult {
+  runtime: RuntimeApplyResult | null;
+  effectiveSettingsPush: RuntimeApplyResult | null;
+  restarted: boolean | null;
+  raw: Record<string, unknown>;
 }
 
 export interface DeleteTrackResult {
@@ -1026,6 +1090,8 @@ export interface StationConfig {
   defaults: StationConfigEffective | null;
   originRoles?: OriginRoles;
   anu: StationAnuStatus;
+  runtimeApply: RuntimeApplyResult | null;
+  applyResults: ApplyResultsSummary | null;
   raw: Record<string, unknown>;
 }
 
@@ -1071,6 +1137,10 @@ export interface PlatformDefaults {
   timezone: string;
   transition: string;
   revision: number | null;
+  applyResults: ApplyResultsSummary | null;
+  restartStations: string[];
+  restartRequired: boolean;
+  affectedStations: StationRef[];
   raw: Record<string, unknown>;
 }
 
@@ -1099,6 +1169,7 @@ export interface PlatformDiskSettings {
   reserveBytes: number;
   systemReserveBytes: number;
   defaultReserveBytes: number;
+  minReserveBytes: number | null;
   persisted: boolean;
   disk: PlatformDiskInfo;
   raw: Record<string, unknown>;
@@ -1143,6 +1214,7 @@ export interface BackupPolicy {
 export type BackupStatus =
   | 'queued'
   | 'running'
+  | 'cancelling'
   | 'ready'
   | 'error'
   | 'cancelled'

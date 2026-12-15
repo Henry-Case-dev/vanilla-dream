@@ -19,6 +19,7 @@ import {
 import { ConfirmDialog, Modal } from '../components/Modal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
+import { applyErrorText } from '../components/ApplyOutcomeNotice';
 import { notifyDataChanged } from '../lib/refresh';
 import { useUnsavedChanges } from '../lib/unsaved';
 import { api, ApiError, errorMessage, normalizePlatformDiskInfo } from '../lib/api';
@@ -42,6 +43,7 @@ const TYPE_LABELS: Record<BackupKind, string> = {
 const STATUS_LABELS: Record<BackupItem['status'], string> = {
   queued: 'В очереди',
   running: 'Создаётся…',
+  cancelling: 'Отменяется…',
   ready: 'Готова',
   error: 'Ошибка',
   cancelled: 'Отменена',
@@ -205,6 +207,12 @@ export function BackupsCard({
   const [restoreTarget, setRestoreTarget] = useState<BackupItem | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    tone: 'info' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+  const [pendingDeletes, setPendingDeletes] = useState<Record<string, { label: string }>>({});
+  const deleteRetryRef = useRef<Set<string>>(new Set());
   const [autoEstimate, setAutoEstimate] = useState<{
     totalSize: number | null;
     totalTemp: number | null;
@@ -316,7 +324,7 @@ export function BackupsCard({
     policyDisk;
 
   const activeBackups = (backups.data?.items ?? []).some(
-    (item) => item.status === 'queued' || item.status === 'running',
+    (item) => item.status === 'queued' || item.status === 'running' || item.status === 'cancelling',
   );
   useEffect(() => {
     if (!activeBackups) return;
@@ -435,20 +443,39 @@ export function BackupsCard({
 
   const confirmDelete = async () => {
     if (!deleteTarget || deleteBusy) return;
+    const target = deleteTarget;
+    const label = target.stationName ?? target.stationSlug ?? target.id;
     setDeleteBusy(true);
     setActionError(null);
+    setActionNotice(null);
     try {
-      await api.platform.backups.remove(deleteTarget.id);
+      const result = await api.platform.backups.remove(target.id);
       if (!mounted.current) return;
       setDeleteTarget(null);
-      toast.notify('success', 'Резервная копия удалена');
+      if (result.cancelling) {
+        setPendingDeletes((current) => ({ ...current, [target.id]: { label } }));
+        deleteRetryRef.current.delete(target.id);
+        setActionNotice({
+          tone: 'info',
+          text: `Активная копия «${label}» отменяется перед удалением. Статус обновляется автоматически; запись исчезнет после подтверждения отмены.`,
+        });
+        toast.notify('info', 'Отмена и удаление резервной копии запущены');
+      } else {
+        setPendingDeletes((current) => {
+          const next = { ...current };
+          delete next[target.id];
+          return next;
+        });
+        toast.notify('success', 'Резервная копия удалена');
+      }
       await backups.reload(true);
       onRefreshResources();
     } catch (caught) {
       if (!mounted.current) return;
-      setActionError(errorMessage(caught));
+      const message = errorMessage(caught);
+      setActionError(message);
       setDeleteTarget(null);
-      toast.notify('error', errorMessage(caught));
+      toast.notify('error', message);
     } finally {
       if (mounted.current) setDeleteBusy(false);
     }
@@ -458,32 +485,137 @@ export function BackupsCard({
     if (!restoreTarget || restoreBusy) return;
     setRestoreBusy(true);
     setActionError(null);
+    setActionNotice(null);
     try {
-      await api.platform.backups.restore(restoreTarget.id);
+      const result = await api.platform.backups.restore(restoreTarget.id);
       if (!mounted.current) return;
       setRestoreTarget(null);
-      toast.notify('success', 'Станция восстановлена из копии');
+      const runtimeFailed = result.runtime !== null && !result.runtime.applied;
+      const pushFailed = result.effectiveSettingsPush !== null
+        && !result.effectiveSettingsPush.applied;
+      const failures: string[] = [];
+      if (runtimeFailed && result.runtime) {
+        failures.push(`служба не перезапущена: ${applyErrorText(result.runtime.error)}`);
+      }
+      if (pushFailed && result.effectiveSettingsPush) {
+        failures.push(
+          `настройки не применены на станции: ${applyErrorText(result.effectiveSettingsPush.error)}`,
+        );
+      }
+      if (failures.length > 0) {
+        const text = `Данные станции восстановлены из копии, но ${failures.join('; ')}. Эфир может оставаться остановленным, а настройки — старыми; проверьте службы станции и повторите восстановление/сохранение настроек.`;
+        setActionNotice({ tone: 'warning', text });
+        toast.notify('error', 'Станция восстановлена из копии, но не все изменения применены');
+      } else if (result.runtime?.restartRequired === true) {
+        setActionNotice({
+          tone: 'warning',
+          text: 'Станция восстановлена из копии, но для применения настроек требуется перезапуск движка станции.',
+        });
+        toast.notify('info', 'Станция восстановлена; требуется перезапуск движка');
+      } else {
+        toast.notify('success', 'Станция восстановлена из копии');
+      }
       notifyDataChanged();
       onRestored?.();
       await backups.reload(true);
       onRefreshResources();
     } catch (caught) {
       if (!mounted.current) return;
-      toast.notify('error', errorMessage(caught));
-      setActionError(errorMessage(caught));
+      const message = errorMessage(caught);
+      toast.notify('error', message);
+      setActionError(message);
     } finally {
       if (mounted.current) setRestoreBusy(false);
     }
   };
 
   const cancelBackup = async (item: BackupItem) => {
+    setActionError(null);
     try {
-      await api.platform.backups.cancel(item.id);
+      const result = await api.platform.backups.cancel(item.id);
+      if (result.cancelling) {
+        toast.notify('info', 'Отмена резервной копии запрошена');
+      } else if (result.cancelled) {
+        toast.notify('success', 'Резервная копия отменена');
+      } else {
+        toast.notify('info', 'Операция уже завершена и не требует отмены');
+      }
       await backups.reload(true);
     } catch (caught) {
       toast.notify('error', errorMessage(caught));
     }
   };
+
+  // После 202 cancelling дожидаемся фактической отмены и только затем
+  // повторяем удаление: успех показывается лишь после исчезновения записи.
+  useEffect(() => {
+    const ids = Object.keys(pendingDeletes);
+    if (ids.length === 0 || !backups.data) return;
+    const items = backups.data.items;
+    for (const id of ids) {
+      if (deleteRetryRef.current.has(id)) continue;
+      const item = items.find((entry) => entry.id === id);
+      const label = pendingDeletes[id]?.label ?? id;
+      if (!item) {
+        deleteRetryRef.current.delete(id);
+        setPendingDeletes((current) => {
+          const next = { ...current };
+          delete next[id];
+          return next;
+        });
+        toast.notify('success', 'Резервная копия удалена');
+        onRefreshResources();
+        continue;
+      }
+      if (item.status === 'cancelled') {
+        deleteRetryRef.current.add(id);
+        void (async () => {
+          try {
+            const second = await api.platform.backups.remove(id);
+            if (!mounted.current) return;
+            if (!second.cancelling) {
+              setPendingDeletes((current) => {
+                const next = { ...current };
+                delete next[id];
+                return next;
+              });
+              setActionNotice(null);
+              toast.notify('success', 'Резервная копия удалена');
+              await backups.reload(true);
+              onRefreshResources();
+            } else {
+              setActionNotice({
+                tone: 'info',
+                text: `Копия «${label}» всё ещё отменяется. Удаление повторится автоматически после завершения отмены.`,
+              });
+            }
+          } catch (caught) {
+            if (!mounted.current) return;
+            const message = errorMessage(caught);
+            setPendingDeletes((current) => {
+              const next = { ...current };
+              delete next[id];
+              return next;
+            });
+            setActionError(message);
+            toast.notify('error', message);
+          } finally {
+            deleteRetryRef.current.delete(id);
+          }
+        })();
+      } else if (item.status === 'ready' || item.status === 'error' || item.status === 'unknown') {
+        setPendingDeletes((current) => {
+          const next = { ...current };
+          delete next[id];
+          return next;
+        });
+        setActionNotice({
+          tone: 'warning',
+          text: `Копия «${label}» осталась со статусом «${STATUS_LABELS[item.status]}» — отмена не завершилась удалением. Повторите удаление вручную.`,
+        });
+      }
+    }
+  }, [backups.data, pendingDeletes, backups, onRefreshResources, toast]);
 
   // Оценка будущей автоматической копии по выбранным станциям.
   useEffect(() => {
@@ -756,6 +888,7 @@ export function BackupsCard({
               {backups.data.items.map((item) => {
                 const stationLabel =
                   item.stationName ?? item.stationSlug ?? item.stationId ?? 'Станция';
+                const deletePending = Boolean(pendingDeletes[item.id]);
                 return (
                   <div key={item.id} className="backup-row">
                     <div className="backup-row__main">
@@ -766,7 +899,9 @@ export function BackupsCard({
                         {item.sizeBytes !== null ? formatBytes(item.sizeBytes) : 'размер неизвестен'}
                       </span>
                       <span className={`backup-row__status backup-row__status--${item.status}`}>
-                        {STATUS_LABELS[item.status]}
+                        {deletePending && item.status !== 'cancelled'
+                          ? 'Отмена перед удалением…'
+                          : STATUS_LABELS[item.status]}
                         {item.status === 'running' && item.progress !== null
                           ? ` ${Math.round(item.progress * 100)}%`
                           : ''}
@@ -793,12 +928,13 @@ export function BackupsCard({
                           size="sm"
                           icon={RotateCcw}
                           onClick={() => setRestoreTarget(item)}
+                          disabled={deletePending}
                         >
                           Восстановить
                         </Button>
                       )}
                       {item.canCancel && (
-                        <Button variant="ghost" size="sm" onClick={() => void cancelBackup(item)}>
+                        <Button variant="ghost" size="sm" onClick={() => void cancelBackup(item)} disabled={deletePending}>
                           Отменить
                         </Button>
                       )}
@@ -818,6 +954,17 @@ export function BackupsCard({
             </div>
           ) : (
             <EmptyState compact title="Копий пока нет" description="Создайте копию вручную или включите автоматические копии." />
+          )}
+          {actionNotice && (
+            <div
+              className={`banner ${actionNotice.tone === 'warning' ? 'banner--warning' : actionNotice.tone === 'error' ? 'banner--danger' : 'banner--accent'}`}
+              role={actionNotice.tone === 'warning' || actionNotice.tone === 'error' ? 'alert' : 'status'}
+            >
+              <AlertTriangle size={16} aria-hidden="true" />
+              <div>
+                <p>{actionNotice.text}</p>
+              </div>
+            </div>
           )}
           {actionError && (
             <p className="form-error" role="alert">

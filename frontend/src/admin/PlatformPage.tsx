@@ -32,6 +32,7 @@ import {
   transitionLabel,
 } from '../lib/format';
 import type {
+  ApplyResultsSummary,
   PlatformDiskSettings,
   PlatformResources,
   PlatformServicesPayload,
@@ -42,6 +43,7 @@ import { bytesToGib, gibToBytes } from '../lib/disk-space';
 import { DomainsCard } from './DomainsCard';
 import { PlatformAnuCard } from './PlatformAnuCard';
 import { BackupsCard } from './BackupsCard';
+import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { SettingsLayout } from './SettingsLayout';
 import { useUnsavedChanges } from '../lib/unsaved';
 
@@ -71,6 +73,8 @@ function DefaultsCard({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [applySummary, setApplySummary] = useState<ApplyResultsSummary | null>(null);
+  const [applyBitrate, setApplyBitrate] = useState(false);
   const busyRef = useRef(false);
 
   const draftRef = useRef<{ bitrate: number; timezone: string; transition: string } | null>(null);
@@ -105,6 +109,8 @@ function DefaultsCard({
     setDraft(next);
     setSaved(false);
     setError(null);
+    setApplySummary(null);
+    setApplyBitrate(false);
   };
 
   const dirty = Boolean(
@@ -209,8 +215,26 @@ function DefaultsCard({
         draftRef.current = savedDraft;
         setDraft(savedDraft);
       }
-      setSaved(true);
-      toast.notify('success', 'Настройки по умолчанию сохранены');
+      const summary = next.applyResults;
+      const issue = summary && summary.status !== 'applied' ? summary : null;
+      const bitrateTouched = Boolean(
+        summary && (summary.restartRequired.length > 0 || summary.restartStations.length > 0),
+      ) || (Array.isArray(next.raw.changed) && next.raw.changed.includes('bitrate'));
+      setApplySummary(issue);
+      setApplyBitrate(bitrateTouched);
+      setSaved(!issue);
+      if (!issue) {
+        toast.notify('success', 'Настройки по умолчанию сохранены');
+      } else if (issue.status === 'restart_required') {
+        toast.notify('info', 'Настройки сохранены; для применения битрейта требуется перезапуск движка');
+      } else if (issue.status === 'partial') {
+        toast.notify(
+          'error',
+          `Настройки сохранены, но применены не на всех станциях (${issue.appliedCount} из ${issue.total})`,
+        );
+      } else {
+        toast.notify('error', 'Настройки сохранены, но ни одна станция не получила изменения');
+      }
       await defaults.reload(true);
       onSaved();
     } catch (caught) {
@@ -238,7 +262,11 @@ function DefaultsCard({
           variant="ghost"
           size="sm"
           icon={RefreshCw}
-          onClick={() => void defaults.reload()}
+          onClick={() => {
+            setApplySummary(null);
+            setApplyBitrate(false);
+            void defaults.reload();
+          }}
           loading={defaults.loading && !defaults.data}
         >
           Обновить
@@ -338,6 +366,13 @@ function DefaultsCard({
             <p className="form-error" role="alert">
               {error}
             </p>
+          )}
+          {applySummary && (
+            <ApplyOutcomeNotice
+              summary={applySummary}
+              isOwner
+              bitrateChanged={applyBitrate}
+            />
           )}
         </div>
       ) : null}
@@ -586,14 +621,21 @@ function DiskReserveCard({
   }, [settings.data, dirty]);
 
   const parsed = Number(value.replace(',', '.'));
-  const parsedValid = Number.isFinite(parsed) && parsed >= 0;
-  const nextBytes = parsedValid ? gibToBytes(parsed) : null;
+  const minBytes = settings.data?.minReserveBytes ?? 0;
+  const numeric = Number.isFinite(parsed) && parsed >= 0;
+  const nextBytes = numeric ? gibToBytes(parsed) : null;
+  const belowMin = nextBytes !== null && minBytes > 0 && nextBytes < minBytes;
+  const parsedValid = nextBytes !== null && !belowMin;
   useUnsavedChanges(dirty);
 
   const save = async () => {
     if (saving || !settings.data) return;
-    if (!parsedValid || nextBytes === null) {
+    if (!numeric || nextBytes === null) {
       setError('Укажите неотрицательное число гигабайт');
+      return;
+    }
+    if (belowMin) {
+      setError(`Минимальный системный резерв: ${formatBytes(minBytes)}`);
       return;
     }
     setSaving(true);
@@ -647,7 +689,7 @@ function DiskReserveCard({
               className="input"
               type="number"
               inputMode="decimal"
-              min="0"
+              min={minBytes > 0 ? String(bytesToGib(minBytes)) : '0'}
               step="0.25"
               value={value}
               disabled={saving}
@@ -660,6 +702,7 @@ function DiskReserveCard({
             />
             <span className="field__hint">
               Сейчас на сервере: {formatBytes(settings.data.reserveBytes)} ({settings.data.reserveBytes} Б)
+              {minBytes > 0 ? ` · минимум: ${formatBytes(minBytes)}` : ''}
               {nextBytes !== null && dirty
                 ? ` · будет сохранено: ${formatBytes(nextBytes)} (${nextBytes} Б)`
                 : ''}

@@ -4,6 +4,7 @@ import { Button } from './ui';
 import { useLive, effectiveControl } from '../lib/live';
 import { useToast } from './Toasts';
 import { api, errorMessage } from '../lib/api';
+import { isFailedSync, isPendingSync, isStaleStateError } from '../lib/apply-result';
 import { effectiveSourceName } from '../lib/format';
 import { notifyDataChanged } from '../lib/refresh';
 
@@ -34,14 +35,29 @@ export function ManualOverrideBanner({ compact = false }: { compact?: boolean })
     setHiddenKey(key);
     setBusy(true);
     try {
-      await api.admin.station.clearOverride();
-      toast.notify('success', 'Временное переключение завершено');
+      const result = await api.admin.station.clearOverride();
       reload();
       reloadControl();
       notifyDataChanged();
+      if (isFailedSync(result)) {
+        toast.notify('error', 'Завершение переключения сохранено, но движок не подтвердил применение');
+      } else if (isPendingSync(result)) {
+        toast.notify('info', 'Завершение переключения сохранено, применяется движком…');
+      } else {
+        toast.notify('success', 'Временное переключение завершено');
+      }
     } catch (caught) {
       setHiddenKey(null);
-      toast.notify('error', errorMessage(caught));
+      if (isStaleStateError(caught)) {
+        reload();
+        reloadControl();
+        toast.notify(
+          'error',
+          `${errorMessage(caught)} Состояние источника обновлено — повторите действие.`,
+        );
+      } else {
+        toast.notify('error', errorMessage(caught));
+      }
     } finally {
       setBusy(false);
     }
