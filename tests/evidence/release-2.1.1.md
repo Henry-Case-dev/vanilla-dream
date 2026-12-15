@@ -1,10 +1,10 @@
 # Release 2.1.1 — lifecycle движка, дисковый резерв, мониторинг и навигация админки
 
-- База кандидата: `main` `c955e65` (подготовка версии 2.1.1 и документации,
-  включает `c58dacf` с исправлениями runtime lifecycle, storage, monitoring и
-  admin navigation). Исправления по замечаниям независимого ревью — в текущем
-  рабочем дереве (post-fix candidate); коммит/тег/деплой на момент подготовки
-  evidence не выполнялись.
+- Код-кандидат: `d4fa70283b943f8a68745cf687bccb4a659176c3` (`main`; базовый
+  2.1.1 `c955e65`, доработки по замечаниям независимого ревью `72b10c1` и
+  `d4fa702`; включает `c58dacf` с runtime lifecycle, storage, monitoring и
+  admin navigation). Production-деплой/тег выполняются после независимого
+  одобрения; live-раздел ниже заполняется по факту.
 - Документация релиза: [README](../../README.md),
   [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),
   [PLATFORM](../../docs/PLATFORM.md), [RUNBOOK](../../docs/RUNBOOK.md),
@@ -104,16 +104,23 @@
 
 ## Verification (local, reported results)
 
-- Backend full suite on `main` before admin-nav merge: **993 passed, 20 skipped**.
-- Backend full suite in feature worktrees: runtime **977 passed / 20 skipped**;
-  storage **979 passed / 20 skipped**; monitoring **981 passed / 20 skipped**.
-- Backend targeted suites after integration: **62+58/49** (as reported for the
-  integrated candidate).
-- Frontend unit tests: **201 passed**.
-- Frontend Playwright: full **164 passed** (admin navigation/settings/storage/
-  network/monitoring candidate); targeted monitoring `origins` **15 passed**,
-  `dns` **5 passed**; targeted storage `storage13` **13 passed**, `media`
-  **15 passed**, `network08` **20 passed**.
+- Backend full suite after final backend review fixes: **1022 passed, 20 skipped**
+  (`cd backend && ../.venv/bin/python -m pytest -q`, ~5m). Earlier full runs:
+  runtime 977/20, storage 979/20, monitoring 981/20, integrated pre-fix 993/20,
+  review-fix candidate 1021/20.
+- Backend targeted after final delta fixes: **121 passed** (lifecycle, domains
+  monitor, DNS failover, platform stations, runtime storage); review-fix
+  targeted 214 passed / 2 skipped.
+- Frontend: `npm run typecheck` clean; `npm run test:unit` **19 files / 207
+  passed**; `npm run build` clean (only existing Vite chunk-size warning).
+- Frontend Playwright: targeted after final UI fixes `storage13` + `network08` +
+  `media` **41 passed**; final full suite on `d4fa702` **173 passed** (7.3m,
+  including `admin13-nav`, `experience12-*`, `public04`, `origins`,
+  `dns09-web-fixes`, `quantum-settings`, `storage13`, `media*`); earlier full
+  suite on `c955e65` passed 165 and on `72b10c1` 169.
+- Independent review history: first review `c955e65` NEEDS_FIXES (8 findings);
+  fixes `72b10c1` closed 6/8 and raised 5 residual findings; final fixes
+  `d4fa702` address all residual findings (evidence commit follows).
 
 These are local/mock-stand checks; they do not replace deployment/live
 acceptance below.
