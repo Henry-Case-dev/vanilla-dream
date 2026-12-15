@@ -106,7 +106,21 @@ def ensure_primary_preference(
     allowlist = deployment_origins(settings)
     stored = db.get_setting(conn, PREFERENCE_KEY)
     normalized = _normalize(stored, settings)
+    owner_selected = db.get_setting(conn, "public_primary_owner_set") == "1"
     if normalized and normalized in allowlist:
+        if owner_selected:
+            return normalized
+        # Existing 2.0.0 installs had no persisted platform preference; a
+        # regression backfill could have seeded the env fallback (DuckDNS)
+        # before the station DB was readable. Reconcile from the validated
+        # station effective URL until the owner explicitly chooses primary.
+        candidate = _station_primary_candidate(settings, allowlist)
+        if candidate and candidate != normalized:
+            stamp = to_iso(now) or to_iso(datetime.now().astimezone()) or ""
+            with db.transaction(conn):
+                db.set_setting(conn, PREFERENCE_KEY, candidate, stamp)
+                db.set_setting(conn, "public_primary_owner_set", "0", stamp)
+            return candidate
         return normalized
     candidate = _station_primary_candidate(settings, allowlist)
     if candidate is None:

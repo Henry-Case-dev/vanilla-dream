@@ -521,6 +521,7 @@ async def _change_primary_origin(
     stamp = to_iso(clock.now()) or ""
     with db.transaction(conn):
         db.set_setting(conn, origins.PREFERENCE_KEY, primary, stamp)
+        db.set_setting(conn, "public_primary_owner_set", "1", stamp)
         db.log_audit(
             conn,
             stamp,

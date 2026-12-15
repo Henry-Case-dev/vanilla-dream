@@ -234,6 +234,14 @@ def render_to_file(
         mounts=mounts,
     )
     write_atomic(output_path, text, mode=0o640)
+    # Icecast runs as vdradio; SIGHUP must be able to re-read the rendered config.
+    if os.geteuid() == 0:
+        try:
+            import grp
+
+            os.chown(output_path, 0, grp.getgrnam("vdradio").gr_gid)
+        except (KeyError, OSError):
+            pass
     return text
 
 
