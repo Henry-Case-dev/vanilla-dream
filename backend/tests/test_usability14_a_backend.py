@@ -1916,10 +1916,11 @@ def test_platform_recovery_executor_writes_heartbeat_on_steps_and_waits(
         return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     monkeypatch.setattr(module, "now_iso", fake_now_iso)
-    wait_started = time.monotonic()
+    wait_calls = {"count": 0}
 
     def gateway_healthy():
-        return time.monotonic() - wait_started >= 0.05
+        wait_calls["count"] += 1
+        return wait_calls["count"] >= 4
 
     class FakeSystemctl:
         def __call__(self, verb: str, unit: str):
@@ -1962,6 +1963,7 @@ def test_platform_recovery_executor_writes_heartbeat_on_steps_and_waits(
     ]
     assert len(waiting_heartbeats) >= 2
     assert len({item["heartbeat_at"] for item in waiting_heartbeats}) >= 2
+    assert wait_calls["count"] >= 4
     final = json.loads(
         (cfg.status_dir / f"{op_id}.json").read_text(encoding="utf-8")
     )
