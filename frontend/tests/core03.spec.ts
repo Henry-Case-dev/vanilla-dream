@@ -399,6 +399,12 @@ test('shared track menu exists everywhere, row play works and delete offers afte
   );
   await dialog.getByRole('radio', { name: /Сразу/ }).click();
   await dialog.getByRole('button', { name: 'Удалить' }).click();
+  const pending = dialog.locator('.delete-result');
+  await expect(pending).toContainText('Ожидает удаления');
+  await expect(pending).not.toContainText('Удалён с диска');
+  await expect(pending).toContainText('Файл используется в текущем эфире');
+  await expect(pending).toContainText('Эфир переключён');
+  await dialog.locator('.modal__footer').getByRole('button', { name: 'Закрыть' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator('.track-table tbody tr')).toHaveCount(0);
 });
