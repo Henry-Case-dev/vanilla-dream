@@ -1,6 +1,6 @@
-# Platform (2.0.0)
+# Platform (2.0.1)
 
-Vanilla Dream Radio 2.0.0 is a multi-station platform. A compact **platform
+Vanilla Dream Radio 2.0.1 is a multi-station platform. A compact **platform
 gateway** owns accounts, access control, the station registry, shared defaults,
 QRNG, lifecycle and backup orchestration. Every station runs an isolated copy
 of the station runtime with its own SQLite database, media, encoder and Icecast
@@ -14,12 +14,21 @@ Companion documents: [Architecture](ARCHITECTURE.md) ·
 ## Topology
 
 ```
-Caddy (both HTTPS origins) / one React build
+Caddy (both HTTPS origins, /origins.json) / one React build
     |
 Platform gateway (FastAPI, 127.0.0.1:8100, 1 worker)
+  vdradio; ProtectSystem=strict, NoNewPrivileges=yes; read-only /etc, /opt,
+  accounts and systemd units; no working sudo
   accounts, sessions/CSRF, ACL, invitations, registry, defaults/overrides,
-  routing/proxy, shared QRNG, backups, resources, DNS/domain monitor,
-  lifecycle through the narrow vd-stationctl helper
+  routing/proxy, shared QRNG, backups, resources, DNS/domain monitor
+    |
+    | HMAC-authenticated newline-JSON over /run/vanilla-dream-radio/provision.sock
+    | (dir 0750 root:vdradio, socket 0660 root:vdradio, SO_PEERCRED)
+    v
+Root provisioning worker (vanilla-dream-radio-provision.service, root)
+  runs outside the gateway mount namespace; fixed action allowlist; validates
+  st_<hex>/slug/port/name; no shell or arbitrary paths; calls root
+  vd-stationctl with fixed argv -> systemd templates, /etc, accounts
     |
     +-- Station A: app.main:app on 127.0.0.1:8201+
     |     own app.db, music/, covers/, exports/, runtime/, logs/, Unix user
@@ -27,13 +36,19 @@ Platform gateway (FastAPI, 127.0.0.1:8100, 1 worker)
     +-- Station B: ...
     +-- Station N: ...
     |
-Shared Icecast 127.0.0.1:8101 (unique per-station mounts/credentials)
+Shared Icecast 127.0.0.1:8101 (unique per-station mounts/credentials, SIGHUP)
 ```
 
 - Station runtime entry point: `app.main:app` (existing FastAPI core, queue,
   media, uploads, exports, schedule, rotation).
 - Gateway entry point: `app.platform_main:app`
   (`uvicorn app.platform_main:app --host 127.0.0.1 --port 8100 --workers 1`).
+- Root provisioning worker: `deploy/provision_worker.py` under
+  `vanilla-dream-radio-provision.service` (systemd unit, root, started before
+  the gateway). The gateway never runs inside the worker and does not call
+  `vd-stationctl` through sudo; the worker runs the root-owned
+  `vd-stationctl` helper only with a fixed validated argv. `vd-stationctl`
+  remains available to a root operator for manual/recovery operations.
 - Caddy is the only public listener. Internal paths (`/api/internal/*`,
   `/internal/*`) are never routed by Caddy. Station backends bind loopback only.
 - A station is **not** a child of the first station. There is no `is_original`
@@ -50,14 +65,17 @@ variables:
 | Variable | Default / purpose |
 | --- | --- |
 | `VD_PLATFORM_DB` | `/var/lib/vanilla-dream-radio/platform.db` — platform registry (WAL, `user_version=1`) |
+| `VD_PLATFORM_SECRET_FILE` | Per-installation 0600 secret (derived next to the registry when unset) for ANU key encryption and HMAC token derivation; never printed/logged |
 | `VD_PLATFORM_DATA_DIR` (fallback `VD_PLATFORM_STATION_ROOT`) | `/srv/vanilla-dream-radio/stations` — per-station root |
 | `VD_PLATFORM_BACKUPS_DIR` | `<platform db>/backups` — user backup archives/staging |
-| `VD_PLATFORM_INTERNAL_TOKEN` (fallback `VD_INTERNAL_TOKEN`) | Shared gateway↔station service token (`X-VD-Platform-Token`); empty fails closed |
+| `VD_PLATFORM_PROVISION_SOCKET` | `/run/vanilla-dream-radio/provision.sock` in deployed env — root provisioning worker UNIX socket; if empty/unconfigured local/test deployments fall back to the command runner |
+| `VD_PLATFORM_INTERNAL_TOKEN` | Deployment master secret material only; no longer sent to stations. Gateway↔station and worker↔gateway tokens are derived from the platform secret (`HMAC-SHA256`) |
 | `VD_PLATFORM_STATION_PORT_START` | `8201` — first station loopback backend port |
 | `VD_PLATFORM_STATION_HOST` | `127.0.0.1` — station backend bind host |
-| `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | `/opt/vanilla-dream-radio/current/deploy/stationctl.sh`; production env uses `sudo -n /usr/local/sbin/vd-stationctl` |
+| `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | CLI lifecycle/provisioning fallback `/opt/vanilla-dream-radio/current/deploy/stationctl.sh`; used only when no worker socket is configured/available (local/tests), not production normal path |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` |
-| `VD_PUBLIC_BASE_URL`, `VD_PUBLIC_ORIGINS` | Primary origin and explicit authoritative origin pool (see [DNS](DNS.md)) |
+| `VD_PUBLIC_BASE_URL`, `VD_PUBLIC_ORIGINS` | `VD_PUBLIC_ORIGINS` is the authoritative HTTPS allowlist; `VD_PUBLIC_BASE_URL` is a legacy seed/fallback only while no persisted `public_primary_url` exists inside the allowlist (see [DNS](DNS.md)) |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | defaults to `VD_MIN_FREE_BYTES` (3 GiB) — OS/Adminbot floor in the shared disk reservation ledger |
 | `VD_SECURE_COOKIES` | `1`; set `0` only for isolated local HTTP stands |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | One-time seed for the encrypted global ANU key |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` requests/month per key identity |
@@ -66,10 +84,11 @@ variables:
 | `VD_MIN_FREE_BYTES` | `3221225472` — operational disk reserve |
 | `VD_DNS_*` | Reused by the gateway monitor without copying credentials |
 
-A per-installation `platform.secret` (32 random bytes, `0600`) next to
-`platform.db` supplies authenticated at-rest encryption for stored ANU keys
-(HMAC-SHA256 counter-mode keystream with encrypt-then-MAC tag, prefix `v1:`).
-It never leaves the server. A station env under `/etc/vanilla-dream-radio/stations/<id>/env`
+A per-installation platform secret (32 random bytes, `0600`, read-only for the
+services that need it) supplies authenticated at-rest encryption for stored ANU
+keys (HMAC-SHA256 counter-mode keystream with encrypt-then-MAC tag, prefix
+`v1:`) and derives per-station gateway tokens and the provisioning-worker HMAC
+token. It never leaves the server and is never logged or returned by an API. A station env under `/etc/vanilla-dream-radio/stations/<id>/env`
 sets its immutable `VD_STATION_ID`, `VD_STATION_SLUG`, loopback port,
 directories, mount `/s-<id>.mp3`, unique Icecast credentials, service token and
 `VD_PLATFORM_MODE`/internal URL; the station backend derives all its paths and
@@ -84,11 +103,15 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)` — tokens stored hashed only; 7-day TTL.
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, provision_state ready|pending|failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)` — ACL assignments.
-- `platform_settings(key, value, updated_at)` — defaults, backup policy,
-  encrypted global ANU key/digest, origin pool from migration, CSRF pepper,
-  ANU URL/quota overrides, audit/migration markers.
+- `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every assigned slug; automatic slug generation never reuses historical names, explicit free assignment is allowed, failed creation rollback restores prior history.
+- `station_anu_state(station_id PK, last_used_source, last_used_at)` — per-station music-shuffle source; logo picks do not update it.
+- `disk_reservations(owner_id PK, station_id, kind station|backup|restore|create, reserved_bytes, created_at, updated_at)` — persistent shared disk reservation ledger; station claims survive gateway restart, orphaned gateway claims are cleaned at startup.
+- `platform_settings(key, value, updated_at)` — defaults,
+  backup policy, encrypted global ANU key/digest, `public_primary_url`/
+  `public_primary_owner_set` (primary preference constrained to the deployment allowlist), `anu_generation`,
+  `defaults_revision`, CSRF pepper, ANU URL/quota overrides, migration markers.
 - `backups(id, station_id, type settings_data|full, trigger_type manual|auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
@@ -199,8 +222,10 @@ nullable columns; inheritance is computed by the gateway.
   saving with only the current revision returns `no_changes`.
 - After commit the gateway posts the effective payload to the station backend
   at `POST /api/internal/station/effective-settings` (alias
-  `/api/internal/platform/effective-settings`) with `X-VD-Platform-Token`
-  (station runtime also accepts `X-Internal-Token`). The payload contains
+  `/api/internal/platform/effective-settings`) with the per-station derived
+  `X-VD-Platform-Token = HMAC-SHA256(platform_secret[:32], station_id)`
+  (station runtime also accepts `X-Internal-Token` with the same value); the
+  shared deployment master token is never sent to a station. The payload contains
   metadata, visibility, effective bitrate/timezone/transition, slug, public
   origins/URLs, revision and a status-only nested ANU object (no key material).
   The station applies metadata/ICY, timezone, transition and bitrate; a bitrate
@@ -235,13 +260,18 @@ nullable columns; inheritance is computed by the gateway.
 - Station internal fetch endpoint:
   `POST /internal/platform/qrng/bytes` (aliases `/api/internal/platform/qrng/bytes`,
   `/internal/platform/qrng`, `/api/internal/platform/qrng`; GET
-  `/internal/platform/qrng/bytes?length=&station_id=&raw=1`) with
-  `X-VD-Platform-Token`; body `{station_id?, length}`. JSON returns
-  `{ok, station_id, source: anu|lfdr|system, source_label, length,
+  `/internal/platform/qrng/bytes?length=&station_id=&raw=1`) with the
+  per-station derived `X-VD-Platform-Token` (the shared deployment master is
+  not accepted) and optional matching `X-VD-Station-Id`; body
+  `{station_id?, length}`. JSON returns
+  `{ok, station_id, source: anu|lfdr|local, source_label, length,
   encoding:"base64", bytes}`; `Accept: application/octet-stream` or `raw=true`
-  returns raw bytes with `X-VD-QRNG-Source`. Missing/wrong token → 403,
-  unknown station → 404, length outside 1..65536 → 422. Station runtimes use
-  this service while resolving the real key server-side.
+  returns raw bytes with `X-VD-QRNG-Source`. Missing/wrong/mismatched token →
+  403, length outside 1..65536 → 422. Station runtimes use this service while
+  resolving the real key server-side. The same authentication protects
+  `/internal/platform/disk/reserve|release` for the shared disk ledger
+  (`bytes` non-negative; `bytes=0` checks availability; insufficient space →
+  507 `insufficient_space`; release clamps at zero and is idempotent).
 - Logos: allowlist of 54 Lucide names in `backend/app/platform/constants.py`
   and 10 dark-theme colors (`#B9A5E8`, `#9BB8F5`, `#8ED6E8`, `#7AD9C2`,
   `#F0A6C8`, `#F3C57A`, `#93D18D`, `#D7A8F0`, `#E8A59A`, `#A8C7E8`).
@@ -258,39 +288,68 @@ nullable columns; inheritance is computed by the gateway.
 Canonical routes are station-scoped; legacy single-station root routes are not
 registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
 
-- Public: `GET /api/public/stations` (visible only, registration order),
-  `GET /api/public/stations/{slug}` (direct hidden allowed; unknown → 404;
-  includes `id, slug, name, description, genre, stream_name, icon, color,
-  urls, origins` and runtime status), and
+- Origins: `GET /origins.json` returns the resolved platform role bootstrap
+  `{primary, primary_url, primary_id, reserve, reserve_url, reserves, allowlist,
+  origins}` where every origin entry carries `primary`/`reserve`/`role`.
+  `https://vanilla-dream.cc.cd` is the primary and
+  `https://vanilladream.duckdns.org` the reserve in the production allowlist;
+  role comes only from the allowlist + persisted `public_primary_url`
+  preference (backfilled non-destructively from a validated station primary or
+  deployment seed on upgrade), never list order, request Host, health or
+  current audio origin. Owner-only `PUT/POST /api/platform/domains/primary
+  {primary_url}` validates against the allowlist, persists atomically and
+  pushes effective settings to ready stations. Full origins are returned by
+  public station/API DTOs, M3U/PLS, invite/reset links and Platform Domains.
+- Public: `GET /api/public/stations` (visible + `provision_state=ready` only,
+  registration order), `GET /api/public/stations/{slug}` (direct hidden allowed;
+  pending/failed stations are not resolvable; unknown → 404; includes `id, slug,
+  name, description, genre, stream_name, icon, color, urls, origins/roles,
+  primary_url, reserve_url` and runtime status), and
   `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|
   playlist-cover/{id}` proxied to the station backend with JSON/SSE identity,
-  URL and cover rewrites for the requested allowed origin. Unknown sub-path →
-  404 JSON; unreachable station → 502 JSON.
+  URL and cover rewrites for the requested allowed origin. Only exact safe
+  sub-paths (`now-playing`, `history`, `events`, `cover/<id>`,
+  `playlist-cover/<id>`) are accepted; raw percent-encoded/traversal/dot/backslash
+  paths are rejected with 404 before upstream forwarding. Unknown sub-path → 404
+  JSON; unreachable station → 502 JSON.
 - Audio: `GET|HEAD /{slug}/radio.mp3` streams the exact Icecast mount
   `/s-<station_id>.mp3` without buffering or redirecting to HTML; missing mount
   → JSON 404/503. `GET /{slug}/radio.m3u` and `/{slug}/radio.pls` point to
   `{origin}/{slug}/radio.mp3` using the requested allowed origin and
   `stream_name`/name.
 - Station admin: `GET /api/admin/stations` (owner all, admin assigned,
-  including hidden); `POST /api/admin/stations` (owner or `can_create`; body
-  `name` + optional `slug, description, genre, stream_name, visible, icon,
-  color`; `icon` and `color` must be supplied together or omitted for QRNG
-  selection; `Idempotency-Key` header/field; creates `st_`+12 hex id, next free
-  port, dirs and `station.json`, empty and stopped, creator ACL; failure rolls
-  back row/dirs; repeated same key+body returns stored 201, different body →
-  409). Config/logo/ANU/delete endpoints as above.
-  Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
-  narrow helper and return 502 on failure while recording
-  `last_lifecycle_error` without changing desired state;
-  `.../skip` proxies to the station backend. Legacy
-  `.../station/start|stop|restart` map to the same helper;
-  `.../station/skip` proxies.
+  including hidden, omitting pending/failed creation rows); `POST
+  /api/admin/stations` (owner or `can_create`; body `name` + optional `slug,
+  description, genre, stream_name, visible, icon, color`; `icon` and `color`
+  must be supplied together or omitted for QRNG selection; `Idempotency-Key`
+  header/field; creates `st_`+12 hex id, next free port, empty stopped station
+  and creator ACL). Creation is a durable short-transaction lifecycle: reserve
+  row `pending` + fence + disk claim, run worker `provision` and `start_backend`
+  (management backend only, never engine) outside any SQLite write lock, wait
+  for health readiness, push effective settings, then publish `ready`/order/
+  idempotency/audit atomically. Repeated same key waits for an in-flight
+  creation and returns stored 201 only after readiness; same key with different
+  body → 409. On failure or crash, compensation stops/deprovisions/removes only
+  the new station and restores slug-history/ACL/idempotency; if cleanup cannot
+  be confirmed the row stays hidden `failed` (`provision_error_id`) and is
+  retried on the next request/startup recovery. Responses include compact
+  `error_id`/`correlation_id`; worker stderr/secret detail stays in sanitized
+  journals. Config/logo/ANU/delete endpoints as above.
+  Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` invoke the
+  runtime worker (`start|stop|restart` or `start_backend|start_engine` etc.)
+  and return 502 with `error_id`/`correlation_id` on failure while recording
+  `last_lifecycle_error` without changing desired state; `.../skip` proxies to
+  the station backend. Legacy `.../station/start|stop|restart` map to the same
+  worker action; `.../station/skip` proxies.
 - Catch-all `ANY /api/admin/stations/{slug}/{rest}` proxies to station backend
   `/api/admin/{rest}` preserving query, JSON, multipart/streaming uploads,
   downloads, Range and SSE. Client `Cookie`, `X-CSRF-Token`, `Authorization`,
   `X-VD-*`, `X-Internal-*` headers are stripped; the gateway adds
-  `X-VD-Platform-Token`, `X-VD-Account-Id`, `X-VD-Account-Role`,
-  `X-VD-Station-Id`, `X-VD-Station-Slug`, `X-VD-Public-Origin`.
+  the per-station derived `X-VD-Platform-Token`, `X-VD-Account-Id`,
+  `X-VD-Account-Role`, `X-VD-Station-Id`, `X-VD-Station-Slug`,
+  `X-VD-Public-Origin`. Mutating legacy `/api/admin/settings` paths are
+  rejected (`403 settings_managed_by_platform`); default-playlist changes use
+  `PUT /api/admin/stations/{slug}/default-playlist`.
 - Platform owner (`owner` only; 403 for admins):
   defaults; global ANU; `GET /api/platform/domains`,
   `POST /api/platform/domains/check` (platform-safe probe of `/` SPA and
@@ -302,20 +361,27 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
 
 ## Station lifecycle and isolation
 
-- Provisioning creates a dedicated Unix user/group `vdradio-<station_id>`
+- Provisioning runs through the root provisioning worker (outside the gateway
+  sandbox) and creates a dedicated Unix user/group `vdradio-<station_id>`
   (not a member of `vdradio`), directory
   `/srv/vanilla-dream-radio/stations/<id>` (mode `2770`, owner
   station-user:`vdradio`, files `0660`, other=0), config directory
   `/etc/vanilla-dream-radio/stations/<id>` (`0750 root:station-group`), env,
   per-station Liquidsoap script/env, encoder/station metadata files and a
-  shared-Icecast mount block with unique credentials. Station directories are:
-  `app.db`, `music/`, `covers/` (+ `playlists/`), `runtime/`, `exports/`,
-  `logs/`, `station.json`. The station runtime initializes its own SQLite
-  database. The gateway runs as `vdradio` (shared group `vdradio`) so it can
-  read/write station files for owner backups/restore without cross-station
-  runtime access.
-- Lifecycle (`start|stop|restart`) goes through `vd-stationctl` with validated
-  `st_<hex>` ids and fixed unit names. Starting sets desired state playing and
+  shared-Icecast mount block with unique per-mount username/password. The global
+  Icecast source password is an operator-only fallback and never copied into
+  station env/Liquidsoap config; legacy shared station credentials are rotated
+  on refresh/update. Station directories are: `app.db`, `music/`,
+  `covers/` (+ `playlists/`), `runtime/`, `exports/`, `logs/`, `station.json`.
+  The station runtime initializes its own SQLite database. The gateway runs as
+  `vdradio` (shared group `vdradio`) so it can read/write station files for
+  owner backups/restore without cross-station runtime access.
+- Lifecycle (`start|stop|restart|start_backend|stop_backend|start_engine|
+  stop_engine|fix_ownership|sync_icecast|status`) goes through the worker's
+  fixed allowlist to root `vd-stationctl` with validated `st_<hex>` ids and
+  fixed unit names; the gateway has no working sudo escalations. In local/unit
+  tests without a configured worker socket, the narrow CLI runner is used as an
+  explicit fallback. Starting sets desired state playing and
   starts station backend + Liquidsoap; stopping stops only the engine so
   management remains available. Desired state is persisted per station; an
   explicitly stopped station stays stopped after reboot and is not restarted by
@@ -325,8 +391,10 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   music or auto-starts it.
 - Shared Icecast mount configuration is rendered from root-owned station env
   files by `deploy/icecast_config.py`; mount identity is `/s-<id>.mp3` and per-mount
-  username/password are unique. Adding/removing a mount rewrites config and
-  sends SIGHUP; active sources are not restarted. Legacy root mount
+  username/password are unique (Icecast 2.4.4 `client_check_source_auth`).
+  Config is installed `root:vdradio 0640`; adding/removing a mount or refreshing
+  credentials rewrites it and sends SIGHUP; update always sends SIGHUP after
+  applying config. Active sources are not restarted. Legacy root mount
   `/radio.mp3` is never rendered. Station stats/health query the exact mount
   and station backend; a missing mount is not substituted by another source.
 - `vd-stationctl fix-ownership <id>` repairs only that station's data tree after
@@ -349,17 +417,22 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   only older successful automatic archives of the same station/type after a new
   archive is verified. Manual archives are never auto-pruned.
 - `GET /api/platform/backups/estimate?station_id=|slug=&type=` returns
-  `estimate_bytes`, `free_bytes`, `remaining_after_bytes`, `fits` (requires
-  `free >= VD_MIN_FREE_BYTES + estimate`). `POST /api/platform/backups
-  {station_id|slug, type}` returns 202 after the pre-start reserve check; the
-  worker rechecks before writing and fails with `insufficient_disk` on ENOSPC
-  or guard failure. `GET /api/platform/backups`, `GET .../{id}/download`
+  `estimate_bytes`, `free_bytes`, `remaining_after_bytes`, `fits` plus
+  `floor_bytes`, `reserved_bytes`, `available_bytes` (shared persistent disk
+  ledger: real free space minus floor `VD_PLATFORM_DISK_RESERVE_BYTES`/default
+  3 GiB minus all active claims). `POST /api/platform/backups {station_id|slug,
+  type}` atomically reserves the estimate and returns 202 (507
+  `insufficient_disk` when unavailable); the worker holds/releases the claim
+  around writing and rechecks before writing, failing with `insufficient_disk`
+  on ENOSPC/guard failure. `GET /api/platform/backups`, `GET .../{id}/download`
   (streamed `application/gzip`), `DELETE .../{id}` (cancel active or delete
   finished), `POST .../{id}/cancel`, `POST .../{id}/restore {confirm:true}` are
   owner-only.
 - Archive `.tar.gz` contains `manifest.json`, `station.json`, a sanitized
-  consistent SQLite copy of `app.db` (`settings._qrng*`, sessions and old
-  `admin` rows scrubbed), plus `music/**` and `covers/**` only for `full`.
+  consistent SQLite copy of `app.db` (`settings._qrng*` and `_platform*`
+  markers including `_platform_effective_anu_key`, sessions and old `admin` rows
+  removed, `secure_delete` + WAL checkpoint + `VACUUM` rebuild), plus
+  `music/**` and `covers/**` only for `full`.
   `settings_data` has no audio/covers; restoring it keeps existing audio/covers
   and cannot recover deleted audio files.
 - Restore validates safe archive paths/types, manifest station/backup/type
@@ -410,8 +483,9 @@ converts the old single station into the ordinary first platform station:
 - Creates `platform.db` schema and moves old DB/music/covers/exports into
   `stations/<station_id>/` without duplicating media. Rewrites paths in the
   station DB, preserves tracks, playlists, queue/cycles/rotation/schedule,
-  history, `desired_state`, settings, origins and ANU config/quota. Migrates
-  the legacy quota file into `quota_ledger`.
+  history, `desired_state`, settings, origins and ANU config/quota; the
+  validated effective primary origin is persisted as `public_primary_url`.
+  Migrates the legacy quota file into `quota_ledger`.
 - Creates the owner account from the existing scrypt hash/salt under username
   `Henry-Case-dev` (or `VD_PLATFORM_OWNER_USERNAME`); no password is printed,
   requested or reset. Old single-admin sessions/credentials are invalidated.
@@ -433,31 +507,102 @@ converts the old single station into the ordinary first platform station:
 
 ## Security boundaries
 
-- Caddy is the only public listener. Gateway and station backends bind
-  `127.0.0.1`; Icecast layout is loopback only; station ports and internal
-  endpoints are never published by Caddy (404 for `/api/internal/*` and
-  `/internal/*`).
-- Service token `X-VD-Platform-Token` authenticates gateway→station calls; a
-  station runtime accepts it only in platform mode and only with the shared
-  token, and never trusts client-supplied identity/role/station headers. The
-  internal platform endpoints additionally require a loopback peer. Station auth
-  dependencies bypass local session/CSRF only for that verified token; the
-  gateway remains the authority for accounts, CSRF and ACL.
-- Origin policy validates the `Host` against `VD_PUBLIC_ORIGINS` (unknown →
-  421 `untrusted_host`). Cross-origin public GET reads (catalog/now-playing/
-  history/covers) are allowed without cookies/auth/CSRF and get
-  `Vary: Origin` + CORS origin; SSE is same-origin only. All mutations and
-  admin APIs require same-origin session + CSRF.
-- Files: app tree `/opt/vanilla-dream-radio` is root-owned read-only for
-  services; platform DB/secret and backup archives are `0600`/`0750`; station
-  data dirs are `2770` station-user:vdradio; stations never join the gateway
-  group. `vd-stationctl` is the only sudo right of `vdradio`; no arbitrary
-  shell/systemctl/Caddy/BIND access.
-- Adminbot shares the VPS: its Caddy site, service, database, ports and
-  secrets are outside radio changes. Every Caddy change is validated, reloaded
-  and followed by Adminbot health plus radio HTTPS/public-route checks,
-  restoring only the radio site file on failure.
-- Secrets (ANU keys in provider form, session/invitation tokens, Icecast/admin
-  passwords, `platform.secret`) are never logged or returned by APIs; archive
-  manifests and audit logs omit them. E2E/local tests use deterministic fakes
-  and never call production ANU quota or production services.
+- **Public edge:** Caddy is the only public listener. Gateway and station
+  backends bind `127.0.0.1`; Icecast is loopback only; station ports, the
+  provisioning/Icecast sockets and internal endpoints are never published by
+  Caddy (404 for `/api/internal/*` and `/internal/*`). Legacy root audio routes
+  return 404 and never redirect to HTML.
+- **Gateway sandbox:** `vanilla-dream-radio-api.service` runs as unprivileged
+  `vdradio` with `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
+  `NoNewPrivileges=yes` and an explicit write surface limited to
+  `/var/lib/vanilla-dream-radio`, `/var/log/vanilla-dream-radio`,
+  `/var/backups/vanilla-dream-radio`, `/run/vanilla-dream-radio` and
+  `/srv/vanilla-dream-radio/stations`. `/opt/vanilla-dream-radio`, `/etc`,
+  systemd units and user accounts are read-only for the gateway. Although the
+  sudoers file retains a narrow `vd-stationctl` rule for legacy/manual use, the
+  gateway unit sets `NoNewPrivileges=yes` and cannot escalate via sudo; its
+  provisioning/lifecycle path is the worker socket only.
+- **Root provisioning worker boundary:** `vanilla-dream-radio-provision.service`
+  is a separate root systemd unit running
+  `python3 -I deploy/provision_worker.py` outside the gateway mount namespace
+  (so `ProtectSystem=strict` on the gateway is not inherited). It runs with
+  `ProtectSystem=strict`, `NoNewPrivileges=yes`, `PrivateTmp=yes` and
+  `ReadWritePaths` limited to `/etc`, `/etc/vanilla-dream-radio`,
+  `/etc/systemd/system`, `/srv/vanilla-dream-radio`,
+  `/run/vanilla-dream-radio` and `/var/lib/vanilla-dream-radio`;
+  `/opt/vanilla-dream-radio`, `/home` and `/root` stay read-only. It starts before the gateway (`Before=api`) and is
+  enabled and restarted by install/update before the gateway switch.
+- **Worker IPC authentication and permissions:** the socket path is
+  `/run/vanilla-dream-radio/provision.sock`; the parent directory is
+  `0750 root:vdradio` and the socket is `0660 root:vdradio`, validated for
+  ownership/mode/inode and symlink safety when created. Only root and `vdradio`
+  peer UIDs are accepted via `SO_PEERCRED` (tests with an isolated prefix allow
+  their own UID). Protocol is one newline-delimited JSON object per connection
+  (max 16 KiB, 10 s read timeout, one response line), carrying a `token` equal
+  to hex `HMAC-SHA256(platform_secret[:32], b"provision-worker")`, a fixed
+  `action`, validated `station_id` (`st_<hex>`), optional slug/port/name only
+  for `provision`, and a bounded `correlation_id`. Unknown fields, invalid
+  tokens, wrong peer, unsupported actions and malformed values are rejected
+  before any helper call; mutating helper calls are serialized.
+- **Worker action surface:** only the fixed allowlist
+  `start|stop|restart|status|provision|deprovision|fix_ownership|sync_icecast|
+  start_backend|stop_backend|restart_backend|start_engine|stop_engine|restart_engine`
+  is accepted. The worker constructs a fixed argv for the root-owned
+  `vd-stationctl` helper (never a shell, arbitrary systemctl arguments,
+  paths or user-supplied environment); the helper re-validates IDs/ports/
+  names and only runs fixed unit names. Errors return compact sanitized codes
+  (`unauthorized`, `invalid_request`, `unsupported_action`, `unavailable`,
+  `failed`, `timeout`) plus `correlation_id`; raw stderr/secrets are never
+  returned to the gateway or written to logs (single-line sanitized events
+  only). The gateway receives compact `error_id`/`correlation_id` in API
+  errors while details remain in journald for support.
+- **Lifecycle state and cleanup:** station creation runs as a durable
+  `pending → ready|failed` state machine outside SQLite write locks. Pending and
+  failed rows are hidden from public/admin catalogs; only the fenced
+  publication transaction makes a station visible. Failed creations compensate
+  with `stop_backend` + `deprovision` + confirmed directory/registry/ACL/slug-
+  history/idempotency cleanup; incomplete cleanup leaves a hidden `failed` row
+  with `provision_error_id` that is retried on the next create request and by
+  gateway startup recovery (`recover_pending_creations`), alongside interrupted
+  deletion recovery. Startup also drops orphaned gateway-owned disk claims
+  while preserving station claims. The gateway's station-delete path is
+  owner-only and uses the same worker boundary.
+- **Gateway↔station authentication:** station runtime tokens are derived per
+  station: `X-VD-Platform-Token = HMAC-SHA256(key=platform_secret[:32],
+  message=station_id)` (lowercase hex). The shared deployment master token is
+  never sent to a station or accepted by internal platform endpoints. Station
+  runtimes accept platform tokens only in explicit platform mode and never
+  trust client-supplied identity/role/station headers; gateway strips client
+  cookies/authorization/`X-VD-*`/`X-Internal-*` and supplies trusted headers.
+  Station-internal `/api/internal/*` endpoints additionally require a loopback
+  peer; QRNG and shared disk reservation/release authenticate with the same
+  per-station token and reject mismatched station ids. Station auth dependencies
+  bypass local session/CSRF only for that verified token; the gateway remains
+  the authority for accounts, CSRF and ACL.
+- **Origins and public reads:** origin policy validates `Host` against the
+  `VD_PUBLIC_ORIGINS` allowlist (unknown → 421 `untrusted_host`). Domain roles
+  come from the single platform resolver: allowlist + persisted
+  `public_primary_url`; production makes `https://vanilla-dream.cc.cd` primary
+  and `https://vanilladream.duckdns.org` reserve. Only the owner can change the
+  primary (`PUT/POST /api/platform/domains/primary`), validated inside the
+  allowlist and audited; `/origins.json` exposes roles without secrets.
+  Cross-origin public GET reads (catalog/now-playing/history/covers/M3U/PLS)
+  are allowed without cookies/auth/CSRF between configured origins and get
+  `Vary: Origin` + CORS origin; SSE, auth and admin APIs are same-origin only.
+  All mutations and admin APIs require session + CSRF; streaming proxy strips
+  control characters and forwards `Icy-MetaData` only when requested.
+- **Files and secrets:** app tree `/opt/vanilla-dream-radio` is root-owned
+  read-only for services; platform DB/secret and backup archives are
+  `0600`/`0750`; station data dirs are `2770` station-user:vdradio and stations
+  never join the gateway group; station configs stay root-owned. Secrets (ANU
+  keys in provider form, session/invitation tokens, Icecast/admin passwords,
+  platform secret, worker HMAC token) are never logged or returned by APIs;
+  archive manifests/audit logs omit them and backup SQLite is sanitized/rebuilt.
+  Icecast config groups are applied correctly (`root:vdradio 0640`) so SIGHUP
+  works for `vdradio` without widening permissions.
+- **Adminbot and shared infrastructure:** Adminbot shares the VPS; its Caddy
+  site, service, database, ports and secrets are outside radio changes. Every
+  Caddy change is validated, reloaded and followed by Adminbot health plus radio
+  HTTPS/public-routes, restoring only the radio site file on failure. E2E/local
+  tests use deterministic fakes and never call production ANU quota or
+  production services.

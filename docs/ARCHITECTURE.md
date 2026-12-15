@@ -11,13 +11,20 @@ Companion documents: [README](../README.md) · [Platform](PLATFORM.md) ·
 Browser / VLC / Minecraft World Radio
         │  HTTPS / HTTP (Caddy is the only public entry point)
         ▼
-      Caddy (both configured HTTPS origins)
+      Caddy (both configured HTTPS origins, /origins.json)
         │
-        ├── /api/*, /<slug>/radio.{mp3,m3u,pls} ──► Platform gateway 127.0.0.1:8100
+        ├── /api/*, /origins.json, /<slug>/radio.* ─► Platform gateway 127.0.0.1:8100
         │                                             │  registry, accounts, ACL, CSRF,
         │                                             │  slug routing, proxy, QRNG,
-        │                                             │  defaults/overrides, backups, lifecycle
-        │                                             │  (narrow root helper vd-stationctl)
+        │                                             │  defaults/overrides, backups
+        │                                             │  (vdradio, ProtectSystem=strict,
+        │                                             │   NoNewPrivileges=yes, no working sudo)
+        │                                             │  HMAC UNIX socket provision.sock
+        │                                             ▼
+        │                                      Root provisioning worker
+        │                                      (vanilla-dream-radio-provision.service,
+        │                                       outside gateway mount namespace,
+        │                                       fixed allowlist -> root vd-stationctl)
         │                                             ├──► Station A backend 127.0.0.1:8201+
         │                                             ├──► Station B backend 127.0.0.1:8202+
         │                                             └──► Station N backend ...
@@ -58,19 +65,20 @@ hardcoding or automatic fallback target. The platform works with zero stations.
 | `backend/app/platform/accounts.py`, `security.py`, `crypto.py` | Accounts, scrypt passwords, sessions, CSRF, rate limits, invitations, password resets, ACL guards, encrypted ANU key storage |
 | `backend/app/platform/routes_public.py`, `proxy.py`, `urls.py` | Public catalog and station API/SSE/covers proxy, canonical origin-aware URL/JSON/SSE rewriting, stream proxy to exact mount, M3U/PLS |
 | `backend/app/platform/routes_admin.py` | Station list/create/config/logo/ANU/lifecycle/delete endpoints and authenticated catch-all proxy with ACL/CSRF/header stripping/stream revocation |
-| `backend/app/platform/routes_platform.py`, `routes_auth.py`, `routes_invitations.py` | Platform defaults/global ANU/domains/resources/services/backups/admins/invitations; login/logout/me/password; public invite/reset pages API |
+| `backend/app/platform/routes_platform.py`, `routes_auth.py`, `routes_invitations.py` | Platform defaults/global ANU/domains (incl. owner primary selection)/resources/services/backups/admins/invitations; login/logout/me/password; public invite/reset pages API |
 | `backend/app/platform/qrng.py` | Shared ANU → LfDR → SystemRandom chain, per-key buffers, atomic quota ledger, unbiased sampling, logo allowlist selection |
 | `backend/app/platform/backups.py`, `resources.py`, `services.py`, `domains.py` | Backup policy/worker/restore; real disk/RAM/CPU accounting; unit/station service states; zero-station-safe DNS/HTTPS monitor |
-| `backend/app/platform/runtime.py`, `internal.py`, `config.py`, `db.py`, `constants.py` | Narrow `vd-stationctl` runner, service token-protected QRNG endpoint, environment settings, registry schema, allowlists |
+| `backend/app/platform/runtime.py`, `internal.py`, `config.py`, `db.py`, `disk.py`, `origins.py`, `constants.py` | Worker IPC client with HMAC token and CLI fallback, per-station-token QRNG/disk endpoints, shared disk reservation ledger, domain-role resolver, environment settings, registry schema, allowlists |
 | `backend/app/queue_engine.py` | Per-station source resolution (override → schedule → rotation → default playlist → all library), pass model, repeat modes, manual positions, prepared window, playlist rotation, pass remainder, engine queue file and symlinks |
 | `backend/app/randomness.py` | Per-station shuffle chain; in platform mode ANU bytes come from the gateway shared QRNG endpoint (status/effective key handled server-side) and shuffle state stays station-local |
 | `backend/app/scheduler.py` | Weekly rules in the station IANA timezone, overnight windows, priorities, expiring overrides |
 | `backend/app/station.py`, `icecast.py` | Station desired vs actual state, duration snapshot, allow-listed systemctl/unit names, bounded recovery, listener/bitrate stats strictly for the station's exact mount |
 | `backend/app/media.py`, `uploads.py`, `exports.py`, `api_exports.py` | Streaming upload, SHA-256 dedupe, Mutagen tags/covers, concrete version holds, two-phase import, replacement, snapshotted background exports |
 | `backend/app/liquidsoap.py`, `radio/liquidsoap.liq` | Engine queue file + `vd_sync` command, full/partial ACK parsing, skip, `on_track` callback; per-station rendered script uses `/s-<station_id>.mp3` |
-| `backend/app/api_admin.py`, `api_public.py`, `api_internal.py`, `auth.py`, `public_origins.py` | Station-scoped runtime APIs and internal callbacks; in platform mode accepts the gateway service token and never trusts client headers; legacy server-side routes remain internal/test-compatible |
+| `backend/app/api_admin.py`, `api_public.py`, `api_internal.py`, `auth.py`, `public_origins.py` | Station-scoped runtime APIs and internal callbacks; in platform mode accepts the per-station HMAC-derived gateway token and never trusts client headers; legacy server-side routes remain internal/test-compatible |
 | `frontend/src/` | One React SPA: public player `/` and `/<slug>/`, station admin `/admin/stations/<slug>/...`, all stations, platform, admins, invite/reset pages; station-scoped API client and origin fallback |
-| `deploy/stationctl.sh`, `station_provision.py`, `icecast_config.py` | Narrow privileged lifecycle helper, per-station directories/users/env/Liquidsoap rendering, shared Icecast mount rendering and SIGHUP |
+| `deploy/provision_worker.py` | Root provisioning/lifecycle IPC worker outside gateway sandbox: HMAC-authenticated UNIX socket, peer UID check, fixed action allowlist and validated fixed-argv helper invocation |
+| `deploy/stationctl.sh`, `station_provision.py`, `icecast_config.py` | Root-owned fixed-argument lifecycle/provisioning helper, per-station directories/users/env/Liquidsoap rendering, per-mount Icecast credentials and SIGHUP rendering |
 | `deploy/migrate_v2.py`, `platform_env.py`, `backup_v2.py` | 1.5.1 → 2.0.0 migration/rollback manifest, env key preservation, compact infrastructure DB backup |
 
 ## Isolation and data ownership
@@ -103,11 +111,19 @@ hardcoding or automatic fallback target. The platform works with zero stations.
   slug change updates routing atomically without moving data, changing the
   mount or touching playback. Old slugs return 404, never redirect to another
   station.
-- **Internal API boundary:** station backends bind `127.0.0.1` and accept
-  gateway calls only with the shared `X-VD-Platform-Token` in explicit platform
-  mode; gateway strips client cookies/authorization/`X-VD-*`/`X-Internal-*`
-  headers and supplies trusted identity/station headers. Caddy never routes
-  `/api/internal/*` or `/internal/*`. The gateway enforces platform
+- **Privilege and internal API boundary:** gateway runs as unprivileged
+  `vdradio` with `ProtectSystem=strict`/`NoNewPrivileges=yes` and no write
+  access to `/etc`, systemd units or accounts; station provisioning/lifecycle
+  crosses the separate root `vanilla-dream-radio-provision.service` over
+  `/run/vanilla-dream-radio/provision.sock` (0750 dir / 0660 socket
+  root:vdradio, newline JSON + HMAC-SHA256 token derived from platform secret,
+  `SO_PEERCRED`, fixed allowlist; worker invokes root `vd-stationctl` with fixed
+  argv). Station backends bind `127.0.0.1` and accept gateway calls only with
+  the per-station derived `X-VD-Platform-Token = HMAC-SHA256(platform_secret,
+  station_id)` in explicit platform mode; the shared deployment master token is
+  never sent to stations. Gateway strips client cookies/authorization/`X-VD-*`/
+  `X-Internal-*` headers and supplies trusted identity/station headers. Caddy
+  never routes `/api/internal/*` or `/internal/*`. The gateway enforces platform
   session/CSRF/ACL on every request and streaming response rechecks access.
 
 ## State model
@@ -127,9 +143,13 @@ programming:
 | `error` | unit failed or restarted too often |
 
 A schedule rule can never start a station the owner stopped. Gateway lifecycle
-`start|stop|restart` calls `vd-stationctl`; a failure is reported (502) and
-recorded as `last_lifecycle_error` without faking desired state. Stopping keeps
-the station management backend available and stops only its encoder.
+`start|stop|restart` is delegated over the authenticated provisioning-worker
+socket to root `vd-stationctl`; failure is reported (502 with `error_id`/
+`correlation_id`) and recorded as `last_lifecycle_error` without faking desired
+state. Stopping keeps the station management backend available and stops only
+its encoder. Station creation is a durable `pending → ready|failed` lifecycle
+outside SQLite write locks; pending/failed stations stay hidden, failed cleanup
+is repairable/retried on next request/startup recovery.
 
 ## Queue contract (1.4.0, per station)
 
@@ -289,16 +309,21 @@ One Icecast service on `127.0.0.1:8101` serves all stations. Each station's
 Liquidsoap instance encodes MP3 CBR stereo 44.1 kHz and connects to
 `/s-<station_id>.mp3` with a unique per-mount source username/password rendered
 from its env into the shared Icecast config. Mount additions/removals are
-rendered by `deploy/icecast_config.py` and applied with SIGHUP; active sources
-are not restarted for ordinary station create/start/stop/rename. The legacy
-root mount `/radio.mp3` is never rendered. Statistics/status queries select the
+rendered by `deploy/icecast_config.py` (installed `root:vdradio 0640`) and
+applied with SIGHUP; update always sends SIGHUP after applying config, and
+active sources are not restarted for ordinary station create/start/stop/rename.
+Each station's per-mount credentials are rotated during refresh/update if it
+still carries legacy shared credentials; the global source password is an
+operator-only fallback and never given to a station. The legacy root mount
+`/radio.mp3` is never rendered. Statistics/status queries select the
 exact station mount and report unavailable rather than another source or fake
 zeros.
 
 The gateway proxies `/<slug>/radio.mp3` streaming from the exact Icecast mount
 using a streaming HTTP client with `Accept-Encoding: identity`, no whole-body
-buffering, upstream `icy-*`/content headers preserved and no redirect to HTML;
-missing mount returns honest JSON 404/503. M3U/PLS endpoints return
+buffering, upstream `icy-*`/content headers preserved (UTF-8 fixed via latin-1
+framing with control characters stripped, `Icy-MetaData` only when requested)
+and no redirect to HTML; missing mount returns honest JSON 404/503. M3U/PLS endpoints return
 `audio/x-mpegurl`/`audio/x-scpls` pointing to `{requested allowed
 origin}/{slug}/radio.mp3` with station `stream_name`/name. Listener counts come
 from Icecast stats; a present mount is not treated as proof of audible sound
@@ -368,9 +393,11 @@ Caddy is the only public HTTP/HTTPS listener; the gateway, station backends and
 Icecast bind to localhost only, and Liquidsoap's command socket is a local UNIX
 socket. Canonical routes, origin fallback and authentication boundaries are
 specified in [Public interfaces](PUBLIC_INTERFACES.md). An explicit
-`VD_PUBLIC_ORIGINS` list is authoritative; both production origins
-(`https://vanilla-dream.cc.cd` and `https://vanilladream.duckdns.org`) map to
-the same VPS and serve identical station-scoped paths.
+``VD_PUBLIC_ORIGINS` list is authoritative and the single platform origin
+resolver assigns explicit roles: `https://vanilla-dream.cc.cd` is primary and
+`https://vanilladream.duckdns.org` is reserve (persisted primary preference
+inside the allowlist, `GET /origins.json` bootstrap, owner-only validated
+change). Both map to the same VPS and serve identical station-scoped paths.
 
 A Hidden Primary BIND 9 instance holds the authoritative zone while le_dns and
 1984 Hosting act as independent secondaries delegated by DNSHE; DuckDNS remains
@@ -441,29 +468,38 @@ and error codes.
   resumes stopping and removing only that station's files and row.
 - **Caddy failure:** only the radio site file is restored, validated/reloaded
   and rechecked together with Adminbot health and both radio HTTPS origins.
-- **Gateway↔station mismatch:** the shared service token fails closed when
-  missing/wrong; client-supplied identity headers are ignored.
+- **Gateway↔station mismatch:** the per-station derived HMAC token fails closed
+  when missing/wrong or mismatched with the claimed station; client-supplied
+  identity headers are ignored. Gateway↔worker failures return sanitized
+  `error_id`/`correlation_id`, and incomplete station creation cleanup stays a
+  hidden repairable `failed` row rather than exposing a partial station.
 
-## Deployment (2.0.0)
+## Deployment (2.0.1)
 
 Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
-an idempotent fresh install (gateway + shared Icecast + zero stations) or
-migrates an existing 1.5.1 single-station installation via `deploy/migrate_v2.py`.
-It creates the `vdradio` user/group, station root, state/backup/config
-directories, per-release virtualenv, systemd units/templates, the narrow
-`vd-stationctl` helper and sudoers rule, log rotation, tmpfiles and the rendered
-Caddy site, without touching Adminbot, DNS/BIND/DNSHE/timers or existing data.
+an idempotent fresh install (gateway + root provisioning worker + shared
+Icecast + zero stations) or migrates an existing 1.5.1 single-station
+installation via `deploy/migrate_v2.py`. It creates the `vdradio` user/group,
+station root, state/backup/config directories, per-release virtualenv, systemd
+units/templates (including `vanilla-dream-radio-provision.service`), the root
+`vd-stationctl` helper and sudoers rule (manual/recovery; gateway has
+`NoNewPrivileges=yes`), log rotation, tmpfiles and the rendered Caddy site,
+without touching Adminbot, DNS/BIND/DNSHE/timers or existing data.
 
 `deploy/update.sh` stages `releases/<sha>` with its own virtualenv under
 `venvs/<sha>`, verifies the release SHA and frontend artifact, snapshots
-configuration, backs up existing databases (including compact platform/station
-DB copies), renders and validates units/Icecast XML/Caddy, stops the gateway only
-for the coherent switch, migrates 1.5.1 data if still present, refreshes only
-changed station configs/processes and restarts only affected active station
-backend/engines, then verifies gateway health, migrated station health/mount,
-Adminbot and Caddy on every configured host. Stopped stations and unrelated
-services stay untouched. On failure it restores release, virtualenv, frontend,
-configuration, Caddy site and a deploy-performed migration (via the manifest);
+configuration (including the provision unit), backs up existing databases
+(including compact platform/station DB copies), renders and validates units/
+Icecast XML/Caddy, installs/restarts the root provisioning worker and waits for
+its socket, stops the gateway only for the coherent switch, migrates 1.5.1 data
+if still present, refreshes station configs (including legacy shared-credential
+rotation) and restarts only affected active station backend/engines, always
+sends Icecast SIGHUP after applying config/refresh, then verifies gateway
+health, migrated station health/mount, Adminbot and Caddy on every configured
+host. Stopped stations and unrelated services stay untouched. On failure it
+restores release, virtualenv, frontend, configuration, provision unit and Caddy
+site, restarts the worker if active, reloads Icecast, and reverts a
+deploy-performed migration (via the manifest);
 before starting a previous release it reads that release's own
 `SCHEMA_VERSION` and the live `PRAGMA user_version` and fails closed on a
 mismatch, printing the pre-deploy backup path instead of restoring data

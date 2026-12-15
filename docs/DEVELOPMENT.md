@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.0.0 platform and station runtime. Production deployment
+test suites for the 2.0.1 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).
@@ -62,7 +62,10 @@ gateway tests live in `tests/test_platform_*.py` (registry/inheritance/slugs,
 auth/ACL/invitations, proxy/public rewrites, QRNG/logos, backups/restore,
 resources/services/domains, compatibility and runtime integration) and use
 isolated tmp directories, a fake station/Icecast ASGI transport, fake lifecycle
-runner and deterministic provider stubs. Station runtime changes are covered by
+runner and deterministic provider stubs. Worker IPC protocol/auth/socket
+permissions, origin-role resolution, durable pending/failed creation cleanup and
+the shared disk ledger are covered by `test_network08_deploy.py` and
+`test_platform_*.py`; station runtime changes are covered by
 `test_network08_runtime.py`, deploy/migration/Caddy/systemd/stationctl/backup_v2
 checks by `test_network08_deploy.py` and `test_deploy_update.py`. No production
 ANU quota or network access is used. A few POSIX-only permission/ownership checks
@@ -83,7 +86,6 @@ mkdir -p "$DEV/stations"
 export VD_PLATFORM_DB="$DEV/platform.db"
 export VD_PLATFORM_DATA_DIR="$DEV/stations"
 export VD_PLATFORM_BACKUPS_DIR="$DEV/backups"
-export VD_PLATFORM_INTERNAL_TOKEN="local-dev-platform-token"
 export VD_PUBLIC_BASE_URL="http://127.0.0.1:8100"
 export VD_SECURE_COOKIES=0
 export VD_PLATFORM_BACKUP_SCHEDULER=0
@@ -98,14 +100,17 @@ cd backend
 ```
 
 Check `curl -s http://127.0.0.1:8100/api/public/stations` (empty list is a valid
-state) and `GET /api/auth/me` (unauthenticated). In this minimal mode the
-gateway is fully usable for zero-station inspection, auth, defaults, resources,
-domains and invites. Creating a station invokes the configured provisioning
-helper (`VD_PLATFORM_RUNTIME_COMMAND`, normally
-`/opt/vanilla-dream-radio/current/deploy/stationctl.sh` through sudo); without
-an available helper the API returns an honest 502 `station_provision_failed` and
-rolls back the registry row/directories rather than pretending success. Test
-helpers inject a fake runner; `deploy/stationctl.sh` has an isolated
+state) and `curl -s http://127.0.0.1:8100/origins.json` (resolved
+primary/reserve roles) and `GET /api/auth/me` (unauthenticated). In this minimal
+mode the gateway is fully usable for zero-station inspection, auth, defaults,
+resources, domains and invites. Creating a station in production goes through
+`VD_PLATFORM_PROVISION_SOCKET` to the root
+`vanilla-dream-radio-provision.service` (`deploy/provision_worker.py`, HMAC
+token, fixed allowlist); local tests inject a runner or configure the narrow CLI
+fallback `VD_PLATFORM_RUNTIME_COMMAND`. Without a worker or helper the API
+returns an honest 502 with `error_id`/`correlation_id` and rolls back the
+registry row/directories rather than pretending success. Test helpers inject a
+fake runner; `deploy/stationctl.sh` has an isolated
 `VDR_PREFIX`/`VDR_SYSTEMCTL` mode used by tests that expects a prepared test
 prefix layout. Never point a local trial at production units/ports. For real
 content, use the isolated stand below; `/api/internal/station/...` settings
@@ -160,7 +165,8 @@ runtime starts without Icecast or Liquidsoap and reports stopped/engine
 unavailable; starting a station or decoding audio needs the real engine stack.
 In production, each station instead receives its own
 `/etc/vanilla-dream-radio/stations/<id>/env` from provisioning (station id/slug,
-port, directories, mount `/s-<id>.mp3`, Icecast credentials, platform token),
+port, directories, mount `/s-<id>.mp3`, unique per-mount Icecast credentials and
+the per-station HMAC-derived platform token),
 so all paths/units derive from immutable station identity. Set
 `VD_SECURE_COOKIES=0` only for local HTTP development; production uses secure
 cookies over HTTPS.
@@ -180,8 +186,9 @@ and the legacy root `/radio.*` entries to `127.0.0.1:8100`/`8101`. Canonical
 `/<slug>/radio.mp3|m3u|pls` routes are served by Caddy/gateway in production and
 on the front-door stand; the SPA routes are:
 
-- `/` and `/<slug>/` — public player (catalog, visible station selection, hidden
-  direct link, stopped/empty states, history, direct links across origins);
+- `/` and `/<slug>/` — public player (catalog from `/origins.json` + public
+  stations, visible station selection, hidden direct link, stopped/empty states,
+  history, direct links across origins);
 - `/admin` — login or station index;
 - `/admin/stations/<slug>/{library,playlists,playlists/:id,schedule,settings}` —
   station panel;
@@ -266,13 +273,13 @@ bash -n deploy/install.sh deploy/update.sh deploy/permissions.sh \
   deploy/dns/install_primary.sh deploy/dns/backup_primary.sh
 python3 -m py_compile deploy/dns/prepare.py deploy/radio_env.py \
   deploy/platform_env.py deploy/station_provision.py deploy/icecast_config.py \
-  deploy/backup_v2.py deploy/migrate_v2.py
+  deploy/backup_v2.py deploy/migrate_v2.py deploy/provision_worker.py
 ```
 
 `backend/tests/test_network08_deploy.py`, `test_network08_runtime.py` and
-`test_deploy_update.py` exercise migration, station provisioning, static Caddy/
-systemd/sudoers wiring, Icecast mount isolation and pure deploy helper functions
-in isolation. They do not run `install.sh`/`update.sh` or DNS scripts against
+`test_deploy_update.py` exercise migration, station provisioning, root worker
+socket/authentication/IPC, static Caddy/systemd/sudoers wiring, Icecast
+per-mount credentials and pure deploy helper functions in isolation. They do not run `install.sh`/`update.sh` or DNS scripts against
 production. Use `python3 deploy/migrate_v2.py check` / `migrate --dry-run` and a
 temporary `--prefix` tree for migration rehearsals; never test migration against
 live production data.

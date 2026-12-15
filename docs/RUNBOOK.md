@@ -1,15 +1,16 @@
 # Runbook
 
-Operations for Vanilla Dream Radio 2.0.0 (platform gateway, isolated station
-runtimes, shared Icecast). Architecture and API contracts are in
-[`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md) and
-[`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
+Operations for Vanilla Dream Radio 2.0.1 (platform gateway, root provisioning
+worker, isolated station runtimes, shared Icecast). Architecture and API
+contracts are in [`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
+and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
 
 ## Units
 
 | Unit | Role | Enabled |
 | --- | --- | --- |
-| `vanilla-dream-radio-api.service` | Platform gateway (`app.platform_main:app`) on 127.0.0.1:8100 | yes |
+| `vanilla-dream-radio-api.service` | Platform gateway (`app.platform_main:app`) on 127.0.0.1:8100; unprivileged `vdradio`, `ProtectSystem=strict`, `NoNewPrivileges=yes` | yes |
+| `vanilla-dream-radio-provision.service` | Root provisioning/lifecycle worker outside the gateway mount namespace; listens on `/run/vanilla-dream-radio/provision.sock` | yes |
 | `vanilla-dream-radio-icecast.service` | Shared Icecast on 127.0.0.1:8101 | yes |
 | `vanilla-dream-radio-station@<station_id>.service` | Isolated station backend (`app.main:app`) on its loopback port | enabled per station |
 | `vanilla-dream-radio-liquidsoap@<station_id>.service` | Station encoder/engine, started when that station is on air | enabled per station |
@@ -18,6 +19,21 @@ runtimes, shared Icecast). Architecture and API contracts are in
 | `vanilla-dream-radio-dns-monitor.timer` | five-minute DNS/HTTPS/platform monitor | yes |
 | `vanilla-dream-radio-dnshe-renew.timer` | daily DNSHE renewal check | yes |
 | `vanilla-dream-radio-backup.service` / `.timer` | daily compact database backup (`deploy/backup_v2.py`, no music; root, `UMask=0077`) | timer yes |
+
+The gateway has no effective sudo and cannot write `/etc`, accounts or systemd
+units. The separate root `vanilla-dream-radio-provision.service` starts before
+the gateway (`Before=vanilla-dream-radio-api.service`), runs with
+`ProtectSystem=strict` and explicit write paths for `/etc`, `/etc/systemd/system`,
+`/srv/vanilla-dream-radio`, `/run/vanilla-dream-radio` and
+`/var/lib/vanilla-dream-radio`, and serves the local UNIX socket
+`/run/vanilla-dream-radio/provision.sock` (directory `0750 root:vdradio`, socket
+`0660 root:vdradio`). Requests are newline-delimited JSON with an HMAC-SHA256
+token derived from the platform secret, accepted only from the root/`vdradio`
+peer UIDs (`SO_PEERCRED`), limited to a fixed action allowlist and validated
+station IDs/slug/ports/names; the worker calls the root-owned `vd-stationctl`
+helper with fixed argv only (no shell, no arbitrary paths). The gateway's
+`VD_PLATFORM_PROVISION_SOCKET` points to that socket; the command helper
+fallback is only for isolated/local installations without a worker.
 
 The legacy single-station `vanilla-dream-radio-liquidsoap.service` is removed
 during 2.0.0 installation/migration. Each station has its own directory
@@ -36,17 +52,21 @@ Most day-to-day actions are in the panel (`/admin/stations/<slug>/...`,
 `/admin/platform`). The commands below are for diagnosis/recovery.
 
 ```bash
-systemctl status vanilla-dream-radio-api vanilla-dream-radio-icecast
+systemctl status vanilla-dream-radio-api vanilla-dream-radio-provision vanilla-dream-radio-icecast
 systemctl status "vanilla-dream-radio-station@<station_id>" \
   "vanilla-dream-radio-liquidsoap@<station_id>"
 journalctl -u vanilla-dream-radio-api -n 100 --no-pager
+journalctl -u vanilla-dream-radio-provision -n 100 --no-pager
 journalctl -u "vanilla-dream-radio-station@<station_id>" -n 100 --no-pager
 journalctl -u "vanilla-dream-radio-liquidsoap@<station_id>" -n 100 --no-pager
 curl -s http://127.0.0.1:8100/api/public/stations
+curl -s http://127.0.0.1:8100/origins.json
 ```
 
-Type the station id without shell wildcards. The gateway invokes the narrow
-root helper for lifecycle; from a root shell the same operations are:
+Type the station id without shell wildcards. The gateway delegates lifecycle
+and provisioning to the root provisioning worker over the authenticated socket;
+`vd-stationctl` is invoked by the worker and can also be used by a root operator
+for manual/recovery operations (not through a gateway sudo escalation):
 
 ```bash
 sudo /usr/local/sbin/vd-stationctl start|stop|restart <station_id>
@@ -62,13 +82,44 @@ sudo /usr/local/sbin/vd-stationctl sync-icecast
 available; deleting a station through the gateway stops and removes its backend,
 engine, isolated files/config and mount. Never pass arbitrary systemctl
 arguments or paths through `vd-stationctl`; it validates `st_<hex>` ids, ports
-8201–8999 and fixed unit names. `vdradio` has no other sudo rights.
+8201–8999 and fixed unit names. The gateway itself cannot invoke sudo
+(`NoNewPrivileges=yes`); `vd-stationctl` is executed by the root provisioning
+worker or by a root operator.
+
+### Root provisioning worker and socket diagnostics
+
+```bash
+systemctl status vanilla-dream-radio-provision.service
+journalctl -u vanilla-dream-radio-provision.service -n 100 --no-pager
+stat -c '%a %U:%G %n' /run/vanilla-dream-radio /run/vanilla-dream-radio/provision.sock
+ss -xl | grep provision.sock
+systemctl restart vanilla-dream-radio-provision.service
+```
+
+The socket is recreated by the worker on start; wait until
+`provision.sock` exists again. Restarting the worker does not restart stations or
+Icecast; the gateway reconnects. Do not change socket/directory permissions to
+world-accessible values and do not print the HMAC token or platform secret.
+Worker/gateway logs contain sanitized single-line events (`correlation_id`,
+`action`, `station_id`, `code`, `stage`, `rc`, `errno`) and never raw secrets or
+raw stderr. If the socket is missing, check the worker unit journal; if the
+worker reports a read-only error (`EROFS`) or `unavailable`, verify the unit's
+`ReadWritePaths`/mount namespace and `/etc`/station paths rather than running
+`vd-stationctl` from inside the gateway sandbox. On isolated/local hosts without
+a worker, set `VD_PLATFORM_RUNTIME_COMMAND` to the CLI helper (tests only); in
+production configure `VD_PLATFORM_PROVISION_SOCKET` (default deployed value
+`/run/vanilla-dream-radio/provision.sock`).
 
 ### The panel says "ошибка" or "восстановление соединения"
 
 ```bash
 # Gateway reachable? zero stations is a normal answer.
 curl -s http://127.0.0.1:8100/api/public/stations
+# Resolved origin roles (primary/reserve/allowlist).
+curl -s http://127.0.0.1:8100/origins.json
+# Provisioning worker and authenticated socket state.
+systemctl status vanilla-dream-radio-provision.service
+stat -c '%a %U:%G %n' /run/vanilla-dream-radio/provision.sock
 # Per-station backend health on its allocated loopback port:
 cat /srv/vanilla-dream-radio/stations/<station_id>/station.json
 curl -s http://127.0.0.1:<port>/api/internal/health
@@ -100,10 +151,24 @@ and repeat are not reset.
 - Create via «Все станции» (`/admin/all-stations`) or
   `POST /api/admin/stations` (owner or admin with `can_create`). The new station
   is empty and stopped; inherit defaults does not copy music or auto-start.
-  Creation through production uses `vd-stationctl provision`, which creates the
-  Unix user, directories (`2770`), config, Liquidsoap script and Icecast mount
-  then reloads shared Icecast with SIGHUP. A failure rolls back the registry row
-  and directory/helper state; existing stations are not touched.
+  Creation is a durable short-transaction lifecycle: the gateway reserves the
+  station row (`provision_state=pending`, fence, port, slug/ACL/idempotency, disk
+  claim) and runs the provisioning worker `provision` + `start_backend` (never
+  the engine), waits for `/api/internal/platform/health` readiness, pushes
+  effective settings, then atomically publishes `ready`. Pending/failed rows are
+  hidden from public and admin catalogs. In production the gateway calls the
+  root worker over the HMAC-authenticated UNIX socket, which validates the
+  request and runs `vd-stationctl provision` (Unix user, dirs `2770`, config,
+  Liquidsoap script, per-mount Icecast credentials, SIGHUP reload of shared
+  Icecast). A failure compensates by stopping/deprovisioning/removing only the
+  new station; if cleanup is not confirmed the row remains `failed` (hidden,
+  repairable) and is retried on the next request/startup. Responses include
+  compact `error_id`/`correlation_id`; check the sanitized gateway/worker
+  journals with that correlation id for diagnosis. Existing stations are not
+  touched. If creation returns `station_provision_failed`/`station_start_failed`/
+  `station_health_failed`/`station_effective_settings_failed`, first verify the
+  worker/socket status and retry after the worker is healthy; do not edit
+  registry rows by hand.
 - Public/admin URLs use the editable slug (`/<slug>/`, `/admin/stations/<slug>/`).
   Changing it in station settings atomically updates routing/links after
   confirmation; old copies stop working immediately (404, no redirect). The
@@ -114,11 +179,36 @@ and repeat are not reset.
   boundary. Stopped stations remain visible with stopped status.
 - Delete is owner-only. Preview (`delete-preview`) shows data size/file count,
   active stream and required exact station name; `DELETE` with matching
-  `confirm_name` marks it deleting, stops/removes only its services/files/config,
-  then removes registry/ACL rows. An interrupted deletion is resumed by the
-  gateway on startup. No automatic full backup is created; offer the owner a
-  manual `full` backup/download first if needed. Deleting the last/first station
-  leaves the platform and other stations working.
+  `confirm_name` marks it deleting, stops/removes only its services/files/config
+  through the provisioning worker, then removes registry/ACL rows. An interrupted
+  deletion is resumed by the gateway on startup; interrupted creation cleanup is
+  also resumed on startup (`recover_pending_creations`), and failed rows stay
+  hidden/repairable until confirmed cleanup. No automatic full backup is created;
+  offer the owner a manual `full` backup/download first if needed. Deleting the
+  last/first station leaves the platform and other stations working.
+
+### Icecast, per-mount credentials and SIGHUP
+
+Shared Icecast serves `/s-<station_id>.mp3`; every station has its own mount
+username/password rendered from its root-owned station env. The global Icecast
+source password is an operator-only fallback for unlisted mounts and is never
+copied into station env or Liquidsoap config. On `refresh`/update legacy stations
+still carrying the old shared credentials are rotated automatically; mount
+changes rewrite the config (owned `root:vdradio`, mode `0640`) and send
+`SIGHUP` to the active shared Icecast without restarting it or interrupting
+other streams. Update always sends `SIGHUP` after applying the rendered Icecast
+config and after per-station refresh; rollback also restarts the provisioning
+worker if it was active and reloads Icecast.
+
+If a station's stream returns 401/auth errors or another mount is missing:
+check the exact mount in `http://127.0.0.1:8101/status-json.xsl`, verify the
+Icecast unit is active and the config is group-readable (`stat -c '%a %U:%G'
+/etc/vanilla-dream-radio/icecast.xml` → `640 root:vdradio`), inspect
+`journalctl -u vanilla-dream-radio-icecast`, and reload only via
+`sudo systemctl kill -s HUP vanilla-dream-radio-icecast.service` or the worker
+`sync_icecast` path. Restart only the affected station's encoder/backend
+(`vd-stationctl restart <station_id>` or its unit) — never restart shared
+Icecast or other stations for a normal station operation.
 
 ### Playlists and «Вся медиатека»
 
@@ -222,27 +312,32 @@ retention keep 1 latest successful automatic copy. Enabling does not create an
 archive immediately; the in-process scheduler runs only when enabled and due.
 Types:
 
-- `settings_data` — station SQLite (sanitized `_qrng*`/sessions/old admin rows)
-  and `station.json`, no audio/covers. Restoring keeps existing audio/covers
-  and cannot recover deleted audio files.
+- `settings_data` — station SQLite (sanitized `_qrng*`/`_platform*` markers/
+  sessions/old admin rows, checkpointed and rebuilt with `VACUUM`) and
+  `station.json`, no audio/covers. Restoring keeps existing audio/covers and
+  cannot recover deleted audio files.
 - `full` — same plus that station's `music/**` and `covers/**` (can be large).
 
 Before create/restore, `GET /api/platform/backups/estimate?station_id=|slug=&type=`
-shows estimate/free/remaining and `fits`; the reserve is `VD_MIN_FREE_BYTES`
-(default 3 GiB) + estimate and is rechecked before writing. `POST
-/api/platform/backups {station_id|slug, type}` returns 202 and streams the
-archive in the background; the panel can cancel (`POST .../{id}/cancel` or
-`DELETE .../{id}`), download (`GET .../{id}/download`) and delete finished
-archives. Retention prunes only older successful automatic archives of the same
+shows estimate/free/remaining/fits plus `floor_bytes`, `reserved_bytes` and
+`available_bytes`; the shared persistent disk reservation ledger enforces the
+floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, default `VD_MIN_FREE_BYTES` = 3 GiB)
+plus all active station/backup/restore/create claims, and the reserve is
+rechecked before writing. `POST /api/platform/backups {station_id|slug, type}`
+atomically reserves the estimate and returns 202 (507 `insufficient_disk` when
+unavailable), then streams the archive in the background; the panel can cancel
+(`POST .../{id}/cancel` or `DELETE .../{id}`), download
+(`GET .../{id}/download`) and delete finished archives. Retention prunes only older successful automatic archives of the same
 station/type after a new archive is verified; manual archives are never pruned
 automatically. Failed/cancelled jobs clean staging and keep older successes.
 
 Restore (`POST /api/platform/backups/{id}/restore {confirm:true}`) validates the
-archive/manifest/type, SQLite `integrity_check`, slug collision, disk reserve,
-stops only the target station via the helper, swaps only its DB/files with
+archive/manifest/type, SQLite `integrity_check`, slug collision, disk ledger
+claims (temporary extract + final target, released in `finally`), stops only the
+target station through the provisioning worker, swaps only its DB/files with
 rollback, preserves the current ANU key, restores a deleted station with the same
-id/slug, runs `vd-stationctl fix-ownership` before service start (failure returns
-502 `restore_ownership_failed` and rolls back), keeps a stopped station stopped
+id/slug, runs `fix-ownership` before service start (failure returns 502
+`restore_ownership_failed` and rolls back), keeps a stopped station stopped
 (management backend available) or restarts it if it was playing, pushes effective
 settings and leaves all other stations/accounts untouched. Do not test restore
 against production data without a verified archive; rehearse on an isolated copy.
@@ -282,7 +377,7 @@ the verified deploy plan):
 ```bash
 sudo python3 deploy/migrate_v2.py check
 sudo python3 deploy/migrate_v2.py migrate --dry-run
-sudo python3 deploy/migrate_v2.py migrate
+sudo python3 deploy/migrate_v2.py migrate [--manifest-path <path>]
 sudo python3 deploy/migrate_v2.py rollback-manifest \
   /var/backups/vanilla-dream-radio/v2-migration/<stamp>/manifest.json
 ```
@@ -293,7 +388,8 @@ consistent copy `pre-v2/app-<stamp>.db` and writes the manifest; creates
 `stations/<station_id>/` without duplicating media; rewrites stored paths;
 preserves tracks, playlists, queue/cycles/rotation/schedule, history,
 `desired_state`, settings, origins and ANU key/quota (legacy quota file →
-`quota_ledger`); creates owner account `Henry-Case-dev` (or
+`quota_ledger`), and stores the validated effective primary origin as
+`public_primary_url`; creates owner account `Henry-Case-dev` (or
 `VD_PLATFORM_OWNER_USERNAME`) from the existing password hash/salt without
 printing/resetting a password; invalidates old single-admin sessions; sets
 platform defaults/global encrypted ANU key; chooses slug `vanilla-dream` and
@@ -441,7 +537,7 @@ mount, and one station's error does not mark others offline. DNSHE/DuckDNS
 policy, renewal state and BIND are shared infrastructure and are not
 duplicated per station.
 
-## Deploy / rollback (2.0.0)
+## Deploy / rollback (2.0.1)
 
 ```bash
 # from the developer machine
@@ -459,20 +555,25 @@ sudo bash /opt/vanilla-dream-radio/releases/<sha>/deploy/update.sh \
 ```
 
 Fresh install (`deploy/install.sh --sha <commit> [--admin-password-file <path>]`)
-creates the platform gateway, shared Icecast, `vd-stationctl` and zero stations
-(or migrates an existing 1.5.1 installation). Updates stage
-`releases/<sha>` with their own virtualenv in `venvs/<sha>`, verify the staged
-SHA/frontend artifact, snapshot configuration, write pre-deploy database
-backups (`pre-deploy/app-*.db` plus compact `platform-*.db`/`station-*.db`),
-render/validate units and Icecast XML, and switch only the gateway coherently.
-The gateway runs migration if needed, refreshes per-station configs, restarts
-only active stations whose code/config/unit actually changed, reloads shared
-Icecast with SIGHUP only when its rendered config changed, and starts a migrated
-station backend (and engine only if it was active/desired playing). Stopped
-stations and unrelated services stay untouched. On a failed check `update.sh`
-restores previous release/virtualenv/frontend/configuration, Caddy site and a
-deploy-performed migration, and verifies gateway health, station health/exact
-mount, Adminbot and Caddy on both configured origins.
+creates the platform gateway, the root `vanilla-dream-radio-provision.service`
+and socket, shared Icecast, `vd-stationctl` and zero stations (or migrates an
+existing 1.5.1 installation). Updates stage `releases/<sha>` with their own
+virtualenv in `venvs/<sha>`, verify the staged SHA/frontend artifact, snapshot
+configuration (including the provision unit), write pre-deploy database backups
+(`pre-deploy/app-*.db` plus compact `platform-*.db`/`station-*.db`), render and
+validate units/Icecast XML, install and restart the provision worker and wait
+for `/run/vanilla-dream-radio/provision.sock`, and switch only the gateway
+coherently. The deploy runs migration if needed, refreshes per-station configs
+(including per-mount credential rotation for legacy shared credentials), restarts
+only active stations whose code/config/unit actually changed, always sends
+Icecast `SIGHUP` after applying its config and again after station refresh, and
+starts a migrated station backend (and engine only if it was active/desired
+playing). Stopped stations and unrelated services stay untouched. On a failed
+check `update.sh` restores previous release/virtualenv/frontend/configuration,
+provision unit and Caddy site, restarts the provision worker if it was active and
+reloads Icecast, restores a deploy-performed migration, and verifies gateway
+health, station health/exact mount, Adminbot and Caddy on both configured
+origins.
 
 Before starting a previous release, `update.sh` reads that release's own
 `SCHEMA_VERSION` (`releases/<old-sha>/backend/app/db.py`) and the actual
@@ -489,18 +590,23 @@ and edits survive.
 Caddy is the only public listener; the radio site is rendered from the verified
 release by `deploy/caddy/site.sh` into
 `/etc/caddy/sites/vanilla-dream.caddy` (shared `/etc/caddy/Caddyfile` and
-Adminbot's site are read-only inputs). It routes `/api/*` and
+Adminbot's site are read-only inputs). It routes `/api/*`, `/origins.json` and
 `/<slug>/radio.{mp3,m3u,pls}` to the gateway `127.0.0.1:8100`, serves SPA static
 assets with fallback, returns 404 for `/api/internal/*`, `/internal/*`, legacy
 `/radio.{mp3,m3u,pls}` and any other audio extension, and keeps plain HTTP
 canonical public stream/API routes for players that require HTTP while other
-HTTP paths redirect to HTTPS. Both `https://vanilla-dream.cc.cd` and
-`https://vanilladream.duckdns.org` must serve the same canonical layout.
+HTTP paths redirect to HTTPS. Both `https://vanilla-dream.cc.cd` (primary) and
+`https://vanilladream.duckdns.org` (reserve) serve the same canonical layout;
+origin roles come from the platform resolver and allowlist, not from host order
+or health. `GET /origins.json` returns the resolved primary/reserve/allowlist
+bootstrap; an owner can change the primary within the allowlist via
+`/api/platform/domains/primary` (roles are shown in `/admin/platform` Domains),
+which persists the preference and pushes effective settings to stations.
 
 Any Caddy change (including deploy) validates, reloads and then verifies
 Adminbot health (`http://127.0.0.1:8000/healthz`) and radio HTTPS endpoints on
-all configured hosts (gateway `/api/public/stations`, legacy root 404s, internal
-API 404, canonical M3U/PLS/stream assets). On failure only
+all configured hosts (gateway `/api/public/stations`, `/origins.json`, legacy
+root 404s, internal API 404, canonical M3U/PLS/stream assets). On failure only
 `/etc/caddy/sites/vanilla-dream.caddy` is restored (or removed if it was absent)
 and revalidated/reloaded; shared files and Adminbot are never restored or
 mutated. Verify Adminbot after any rollback.
@@ -612,7 +718,11 @@ sudo ln -sfn /opt/vanilla-dream-radio/releases/<old-sha> /opt/vanilla-dream-radi
 sudo mv -Tf /opt/vanilla-dream-radio/current.tmp /opt/vanilla-dream-radio/current
 # only for a release that has its own venv directory:
 sudo ln -sfn /opt/vanilla-dream-radio/venvs/<old-sha> /opt/vanilla-dream-radio/venv
+# the root worker runs deploy/provision_worker.py from the active release tree:
+sudo systemctl restart vanilla-dream-radio-provision.service
 sudo systemctl restart vanilla-dream-radio-api.service
+# apply the previous rendered Icecast config without restarting active streams:
+sudo systemctl kill -s HUP vanilla-dream-radio-icecast.service
 ```
 
 A manual rollback has the same rule: if the two numbers differ, do not start the
@@ -644,9 +754,13 @@ kept while any download is active and expires after the configured TTL once
 idle. Replaced or deleted audio versions stay on disk until the engine, an export
 snapshot, an open download or a preview releases the concrete version hold, so
 short-term free space can be lower than the catalog size. Platform-wide free
-space is also enforced for station creation, user backups and restores
-(`VD_MIN_FREE_BYTES` + estimate); check `/admin/platform` resources or
-`GET /api/platform/resources`.
+space is enforced by the persistent shared disk reservation ledger: floor
+`VD_PLATFORM_DISK_RESERVE_BYTES` (default `VD_MIN_FREE_BYTES` = 3 GiB) plus all
+active station reservations and gateway create/backup/restore claims. Station
+runtimes reserve/release through the internal platform disk endpoints before
+uploads/exports/copies; check `/admin/platform` resources or
+`GET /api/platform/resources`, and `GET /api/platform/backups/estimate` for
+backups.
 
 ## Safety notes
 
@@ -655,8 +769,11 @@ space is also enforced for station creation, user backups and restores
   unit to `DNS_UNITS`, never restart or reconfigure BIND from a deploy, and never
   copy the TSIG include into Git or a shared directory; use
   `deploy/dns/install_primary.sh` for every BIND change.
-- Never publish ports 8100/8101/station ports or the UNIX socket; never expose
-  `/api/internal/*` or `/internal/*` through Caddy.
+- Never publish ports 8100/8101/station ports or the provisioning/Icecast UNIX
+  sockets; never expose `/api/internal/*` or `/internal/*` through Caddy. The
+  provisioning socket must stay under `/run/vanilla-dream-radio` (`0750
+  root:vdradio`) with mode `0660 root:vdradio`; never make it world-writable or
+  expose the HMAC token.
 - Never log or paste the ANU key, raw QRNG bytes, session/invitation tokens,
   platform secret or station env secrets. The platform DB, `platform.secret`
   and station DBs must stay `0600`; platform/backup directories stay `0750`
@@ -668,10 +785,14 @@ space is also enforced for station creation, user backups and restores
   with `ProtectSystem=strict` and deliberately do not list the application tree
   in `ReadWritePaths`; a regressed on-disk mode still cannot let a service modify
   code or the frontend build.
-- The only sudo right of `vdradio` is the narrow
-  `/usr/local/sbin/vd-stationctl` helper (validated IDs/fixed vocabulary). Never
-  add generic sudo/systemctl/shell access for the web service or allow web
-  administrators to edit Caddy/BIND files.
+- The gateway runs as unprivileged `vdradio` with `ProtectSystem=strict` and
+  `NoNewPrivileges=yes`; it must not regain write access to `/etc`, systemd
+  units, accounts or the application tree. Provisioning/lifecycle crosses the
+  root `vanilla-dream-radio-provision.service` boundary only over the
+  HMAC-authenticated UNIX socket; the worker validates each request and invokes
+  root `/usr/local/sbin/vd-stationctl` with fixed argv (no shell/paths/arbitrary
+  systemctl). Never add generic sudo/systemctl/shell access for the web service
+  or allow web administrators to edit Caddy/BIND files.
 - `/etc/vanilla-dream-radio` is `0750 root:vdradio`; legacy files and per-station
   `stations/<id>/` configs are validated as data (single-line `VD_*`
   assignments, no shell evaluation). `encoder.liq`/`station.liq` metadata files
