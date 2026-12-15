@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -101,8 +103,25 @@ def open_decisions(page: Page) -> bool:
     return False
 
 
+def _fixture_source(work: Path) -> Path:
+    override = os.environ.get("VD_E2E_FIXTURES")
+    if override:
+        return Path(override)
+    candidates = [
+        work,
+        Path(tempfile.gettempdir()) / "vdr-fixtures",
+        Path.home() / ".cache" / "vdr-e2e-fixtures",
+    ]
+    for candidate in candidates:
+        if (candidate / "01-pervyy-test.mp3").is_file() and (
+            candidate / "playlist-cover.png"
+        ).is_file():
+            return candidate
+    return candidates[1]
+
+
 def make_fixtures(work: Path) -> dict[str, Path]:
-    src = Path(r"C:\Users\main\AppData\Local\Temp\opencode\e2e-fixtures")
+    src = _fixture_source(work)
     out = work / "media-fixtures"
     out.mkdir(parents=True, exist_ok=True)
     a = out / "01-unique.mp3"
@@ -110,6 +129,13 @@ def make_fixtures(work: Path) -> dict[str, Path]:
     same_hash = out / "03-same-bytes.mp3"
     same_tags = out / "04-same-tags.mp3"
     if not a.exists():
+        required = ("01-pervyy-test.mp3", "02-second-track.mp3", "playlist-cover.png")
+        missing = [name for name in required if not (src / name).is_file()]
+        if missing:
+            raise SystemExit(
+                f"Missing e2e fixtures in {src}: {', '.join(missing)}. "
+                f"Run tests/e2e/make_fixtures.py --out {src}"
+            )
         shutil.copyfile(src / "01-pervyy-test.mp3", a)
         shutil.copyfile(src / "02-second-track.mp3", b)
         shutil.copyfile(a, same_hash)

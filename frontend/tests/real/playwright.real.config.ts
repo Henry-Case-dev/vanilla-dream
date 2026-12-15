@@ -8,7 +8,7 @@ import { defineConfig } from '@playwright/test';
 // Не участвует в основном mock-наборе (testMatch *.e2e.ts).
 const STATE_FILE =
   process.env.VD_UI04_STATE_FILE ??
-  path.join(os.tmpdir(), 'opencode', 'vd06-ui04-real', 'state.json');
+  path.join(os.tmpdir(), 'vd06-ui04-real', 'state.json');
 process.env.VD_UI04_STATE_FILE = STATE_FILE;
 
 const here = path.dirname(fileURLToPath(import.meta.url));

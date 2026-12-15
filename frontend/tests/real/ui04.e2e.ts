@@ -6,7 +6,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 
 const STATE_FILE =
   process.env.VD_UI04_STATE_FILE ??
-  path.join(os.tmpdir(), 'opencode', 'vd06-ui04-real', 'state.json');
+  path.join(os.tmpdir(), 'vd06-ui04-real', 'state.json');
 const ICECAST = 'http://127.0.0.1:8101';
 
 interface StandState {
