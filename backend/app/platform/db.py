@@ -215,7 +215,9 @@ CREATE TABLE IF NOT EXISTS platform_operations (
     result_stations TEXT,
     created_by TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0,
+    last_dispatch_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_platform_operations_scope_status
     ON platform_operations(scope, status, created_at);
@@ -296,6 +298,14 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
     for name, ddl in slug_additions.items():
         if name not in slug_columns:
             conn.execute(f"ALTER TABLE slug_history ADD COLUMN {name} {ddl}")
+    ops_columns = _columns(conn, "platform_operations")
+    ops_additions = {
+        "dispatch_attempts": "INTEGER NOT NULL DEFAULT 0",
+        "last_dispatch_at": "TEXT",
+    }
+    for name, ddl in ops_additions.items():
+        if name not in ops_columns:
+            conn.execute(f"ALTER TABLE platform_operations ADD COLUMN {name} {ddl}")
 
 
 def init_db(settings) -> None:

@@ -476,6 +476,36 @@ def _station_and_acl(conn, session: dict, slug: str):
     return row
 
 
+def _reject_maintenance_start(row) -> None:
+    maintenance = operations.station_maintenance_fields(row)
+    if maintenance["maintenance"]:
+        raise ApiError(
+            409,
+            "maintenance_active",
+            "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+            extra={
+                "station_id": row["id"],
+                "maintenance": True,
+                "maintenance_state": "maintenance",
+            },
+        )
+
+
+def _is_product_start_path(normalized_rest: str) -> bool:
+    """Return True for station/playlist product paths that start the air."""
+
+    if normalized_rest in ("start", "station/start"):
+        return True
+    segments = normalized_rest.split("/")
+    if (
+        len(segments) == 3
+        and segments[0] == "playlists"
+        and segments[2] in ("play", "restart")
+    ):
+        return True
+    return False
+
+
 @router.get("/api/admin/stations/{slug}/config")
 def get_station_config(
     slug: str,
@@ -672,18 +702,7 @@ async def _lifecycle_endpoint(
     request.state.platform_account = session
     fresh_before_apply = get_station_by_id(conn, row["id"])
     if action == "start" and fresh_before_apply is not None:
-        maintenance = operations.station_maintenance_fields(fresh_before_apply)
-        if maintenance["maintenance"]:
-            raise ApiError(
-                409,
-                "maintenance_active",
-                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
-                extra={
-                    "station_id": row["id"],
-                    "maintenance": True,
-                    "maintenance_state": "maintenance",
-                },
-            )
+        _reject_maintenance_start(fresh_before_apply)
     pre_apply = None
     if action in ("start", "restart") and fresh_before_apply is not None:
         # Push effective settings BEFORE the runner starts/restarts the engine
@@ -707,18 +726,8 @@ async def _lifecycle_endpoint(
         fresh_before = get_station_by_id(conn, row["id"])
         if fresh_before is None:
             raise ApiError(404, "station_not_found", "Станция не найдена.")
-        maintenance = operations.station_maintenance_fields(fresh_before)
-        if action == "start" and maintenance["maintenance"]:
-            raise ApiError(
-                409,
-                "maintenance_active",
-                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
-                extra={
-                    "station_id": row["id"],
-                    "maintenance": True,
-                    "maintenance_state": "maintenance",
-                },
-            )
+        if action == "start":
+            _reject_maintenance_start(fresh_before)
         lifecycle_action = action
         if (
             action == "start"
@@ -1047,6 +1056,14 @@ async def station_admin_proxy(
         _require_csrf_value(request, session, conn, clock)
     row = require_station_by_slug(conn, slug)
     check_acl(conn, session["account"], row)
+    if (
+        request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+        and _is_product_start_path(rest.strip("/").lower())
+    ):
+        # Block every product start/resume path before proxying or touching
+        # the station backend (direct start aliases and playlist play/restart),
+        # including harmless spelling variants such as a trailing slash.
+        _reject_maintenance_start(row)
     if not _raw_admin_path_is_safe(request):
         raise ApiError(404, "not_found", "Не найдено.")
     try:
@@ -1060,19 +1077,6 @@ async def station_admin_proxy(
             "platform_owner_only",
             "Перезапуск служб станции доступен только владельцу платформы.",
         )
-    if normalized_rest in ("start", "station/start"):
-        maintenance = operations.station_maintenance_fields(row)
-        if maintenance["maintenance"]:
-            raise ApiError(
-                409,
-                "maintenance_active",
-                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
-                extra={
-                    "station_id": row["id"],
-                    "maintenance": True,
-                    "maintenance_state": "maintenance",
-                },
-            )
     if session["role"] != "owner" and _is_blocked_admin_path(normalized_rest):
         raise ApiError(
             403,

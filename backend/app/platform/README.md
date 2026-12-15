@@ -62,7 +62,7 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `backups(id, station_id, type settings_data/full, trigger_type manual/auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
-- `platform_operations(id PK, scope all_radio/station, action, station_id, status queued/running/completed/failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at)` — durable owner service/global recovery operation records (status JSON under `<db dir>/operations/` reconciled by the gateway)
+- `platform_operations(id PK, scope all_radio/station, action, station_id, status queued/running/completed/failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at, dispatch_attempts INTEGER DEFAULT 0, last_dispatch_at)` — durable owner service/global recovery operation records (status JSON under `<db dir>/operations/` reconciled by the gateway; missing status files for global recovery are re-queued idempotently after a grace interval with that same operation id, bounded by `dispatch_attempts`, and fail with a sanitized `error_id` when exhausted)
 - `audit_log(id, at, actor_id, action, station_id, details)`
 
 Passwords use `app.auth.hash_password/verify_password` (scrypt). Session,

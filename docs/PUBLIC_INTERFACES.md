@@ -245,8 +245,12 @@ of different stations are never shared.
   payloads expose durable `maintenance` + `maintenance_state`
   (`maintenance`/`normal`), `maintenance_since`/`maintenance_reason`; during
   maintenance public/admin status is `off` (`reason: maintenance`) while
-  desired intent is preserved. Product `start` during maintenance returns 409
-  `maintenance_active`; product `stop` remains allowed. Storage status via
+  desired intent is preserved. Product start/resume paths during maintenance —
+  `POST .../start`, `.../station/start`, `.../playlists/{id}/play`,
+  `.../playlists/{id}/restart` and proxied aliases — return 409
+  `maintenance_active` before proxying or mutating the station DB/queue;
+  product `stop` remains allowed. Failed station-side engine starts roll back
+  `desired_state`/lifecycle flags to the previous intent. Storage status via
   `GET .../storage/disk` (shared ledger aggregates only, including
   `system_reserve_bytes`); owner-only `GET .../delete-preview` and
   `DELETE ...` (`confirm_name`, optional `station_id`/`revision`).
@@ -301,7 +305,10 @@ of different stations are never shared.
   with `reused:true`), operational status
   `GET /api/platform/services/operations/{operation_id}` (owner; durable
   `queued|running|completed|failed`, `started_at`, `finished_at`,
-  `current_step`, `error_id`, `error`, `stations`), `/api/platform/backups/
+  `current_step`, `error_id`, `error`, `stations`; a queued/running operation
+  without a status file is idempotently re-queued with the same id after the
+  grace interval and ultimately fails with a sanitized `error_id` if attempts
+  are exhausted), `/api/platform/backups/
   policy|estimate|...` (`DELETE` of an active backup returns 202 `cancelling`;
   restore returns 200 with `runtime`/`effective_settings_push`; defaults/ANU/
   primary report per-station `apply_results`), `/api/platform/admins`,

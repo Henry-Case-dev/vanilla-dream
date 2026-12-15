@@ -12,18 +12,27 @@ the gateway service user.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
 import stat
 from pathlib import Path
 
-from app.util import to_iso
+from app.util import parse_iso, to_iso
 
 from . import db
 
+LOGGER = logging.getLogger("vdradio.platform.operations")
+
 OPERATION_ID_RE = re.compile(r"^op_[a-f0-9]{16}$")
 MAX_STATUS_FILE_BYTES = 256 * 1024
+# Grace before re-queuing an active recovery operation whose status file has
+# not appeared yet. A repeated dispatch uses the same operation id/unit, so it
+# remains idempotent and cannot start a second parallel recovery.
+RECONCILE_GRACE_SECONDS = 30.0
+MAX_DISPATCH_ATTEMPTS = 3
+DISPATCH_EXHAUSTED_CODE = "platform_recovery_dispatch_exhausted"
 
 
 def new_operation_id() -> str:
@@ -188,7 +197,170 @@ def update_operation(conn, clock, operation_id: str, **fields) -> None:
         )
 
 
-def reconcile_operation(conn, settings, clock, row) -> dict:
+def _reload_operation(conn, operation_id: str) -> dict:
+    fresh = conn.execute(
+        "SELECT * FROM platform_operations WHERE id = ?", (operation_id,)
+    ).fetchone()
+    return dict(fresh) if fresh is not None else {}
+
+
+def _reconcile_grace_seconds(settings) -> float:
+    raw = getattr(settings, "operations_reconcile_grace_seconds", None)
+    if raw is None:
+        return RECONCILE_GRACE_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return RECONCILE_GRACE_SECONDS
+
+
+def _max_dispatch_attempts(settings) -> int:
+    raw = getattr(settings, "operations_max_dispatch_attempts", None)
+    if raw is None:
+        return MAX_DISPATCH_ATTEMPTS
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return MAX_DISPATCH_ATTEMPTS
+
+
+def _operation_stale(settings, row: dict, now) -> bool:
+    # An operation that was never claimed for dispatch has no oneshot in
+    # flight; it is safe to enqueue immediately after the insert/dispatch crash
+    # window (the atomic claim still prevents races with a pending background
+    # task). Once a dispatch was claimed, wait the full grace interval so an
+    # active oneshot has time to write its status file.
+    if int(row.get("dispatch_attempts") or 0) <= 0:
+        return True
+    reference = parse_iso(row.get("last_dispatch_at"))
+    if reference is None:
+        return True
+    return (now - reference).total_seconds() >= _reconcile_grace_seconds(settings)
+
+
+def _resolve_runner(settings, runner):
+    if runner is not None:
+        return runner
+    from .runtime import make_runner
+
+    return make_runner(settings, getattr(settings, "runtime_runner", None))
+
+
+def _reconcile_missing_status(
+    conn, settings, clock, row: dict, *, runner=None, allow_dispatch: bool = True
+) -> dict:
+    operation_id = str(row.get("id") or "")
+    status = str(row.get("status") or "queued")
+    if status not in ("queued", "running"):
+        return row
+    # Only durable global recovery operations are executed by the root oneshot
+    # and therefore can be safely re-queued by the gateway. Station service
+    # operations are synchronous and have no status file.
+    if str(row.get("scope") or "") != "all_radio" or str(
+        row.get("action") or ""
+    ) != "restart":
+        return row
+    if not allow_dispatch:
+        return row
+    now = clock.now()
+    if not _operation_stale(settings, row, now):
+        return row
+    return dispatch_operation(
+        conn,
+        settings,
+        clock,
+        operation_id,
+        runner=runner,
+        require_stale=True,
+    )
+
+
+def dispatch_operation(
+    conn,
+    settings,
+    clock,
+    operation_id: str,
+    *,
+    runner=None,
+    require_stale: bool = False,
+    initial_only: bool = False,
+) -> dict:
+    """Idempotently claim and queue the fixed recovery oneshot.
+
+    The claim (attempt increment + last_dispatch_at) is committed before the
+    worker/systemctl call, so concurrent readers/background tasks cannot queue
+    two dispatches for the same attempt and a crash window is durable.
+    """
+
+    now = clock.now()
+    now_text = to_iso(now) or ""
+    row = _reload_operation(conn, operation_id)
+    if not row or str(row.get("status") or "") not in ("queued", "running"):
+        return row
+    attempts_now = int(row.get("dispatch_attempts") or 0)
+    if initial_only and attempts_now > 0:
+        return row
+    if require_stale and not _operation_stale(settings, row, now):
+        return row
+
+    max_attempts = _max_dispatch_attempts(settings)
+    abandon = False
+    with db.transaction(conn):
+        fresh = _reload_operation(conn, operation_id)
+        if not fresh or str(fresh.get("status") or "") not in ("queued", "running"):
+            return fresh
+        fresh_attempts = int(fresh.get("dispatch_attempts") or 0)
+        if initial_only and fresh_attempts > 0:
+            return fresh
+        if require_stale and not _operation_stale(settings, fresh, now):
+            return fresh
+        if fresh_attempts >= max_attempts:
+            abandon = True
+        else:
+            cursor = conn.execute(
+                "UPDATE platform_operations SET dispatch_attempts = ?, "
+                "last_dispatch_at = ?, updated_at = ? "
+                "WHERE id = ? AND status IN ('queued', 'running') "
+                "AND dispatch_attempts = ?",
+                (
+                    fresh_attempts + 1,
+                    now_text,
+                    now_text,
+                    operation_id,
+                    fresh_attempts,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return _reload_operation(conn, operation_id)
+    if abandon:
+        mark_operation_failed(
+            conn, clock, operation_id, code=DISPATCH_EXHAUSTED_CODE
+        )
+        return _reload_operation(conn, operation_id)
+
+    resolved_runner = _resolve_runner(settings, runner)
+    try:
+        request_global_restart(settings, resolved_runner, operation_id)
+    except Exception as exc:  # noqa: BLE001 - sanitize diagnostics into DB row
+        code = getattr(exc, "code", None) or type(exc).__name__
+        LOGGER.warning(
+            "platform recovery queue failed operation_id=%s code=%s",
+            operation_id,
+            str(code)[:80],
+        )
+        mark_operation_failed(conn, clock, operation_id, code=str(code))
+    return _reload_operation(conn, operation_id)
+
+
+def reconcile_operation(
+    conn,
+    settings,
+    clock,
+    row,
+    *,
+    runner=None,
+    allow_dispatch: bool = True,
+) -> dict:
     row = dict(row)
     operation_id = str(row.get("id") or "")
     file_data = read_status_file(settings, operation_id)
@@ -221,7 +393,15 @@ def reconcile_operation(conn, settings, clock, row) -> dict:
                 ).fetchone()
                 if fresh is not None:
                     row = dict(fresh)
-    return row
+            return row
+    return _reconcile_missing_status(
+        conn,
+        settings,
+        clock,
+        row,
+        runner=runner,
+        allow_dispatch=allow_dispatch,
+    )
 
 
 def operation_payload(row: dict) -> dict:
@@ -245,17 +425,25 @@ def operation_payload(row: dict) -> dict:
     }
 
 
-def get_operation(conn, settings, clock, operation_id: str) -> dict | None:
+def get_operation(conn, settings, clock, operation_id: str, *, runner=None) -> dict | None:
     row = conn.execute(
         "SELECT * FROM platform_operations WHERE id = ?", (operation_id,)
     ).fetchone()
     if row is None:
         return None
-    row = reconcile_operation(conn, settings, clock, row)
+    row = reconcile_operation(conn, settings, clock, row, runner=runner)
     return operation_payload(row)
 
 
-def latest_platform_operation(conn, settings, clock, *, scope: str = "all_radio") -> dict | None:
+def latest_platform_operation(
+    conn,
+    settings,
+    clock,
+    *,
+    scope: str = "all_radio",
+    runner=None,
+    allow_dispatch: bool = True,
+) -> dict | None:
     row = conn.execute(
         "SELECT * FROM platform_operations WHERE scope = ? "
         "ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -263,24 +451,46 @@ def latest_platform_operation(conn, settings, clock, *, scope: str = "all_radio"
     ).fetchone()
     if row is None:
         return None
-    row = reconcile_operation(conn, settings, clock, row)
+    row = reconcile_operation(
+        conn,
+        settings,
+        clock,
+        row,
+        runner=runner,
+        allow_dispatch=allow_dispatch,
+    )
     return operation_payload(row)
 
 
-def active_platform_operation(conn, settings, clock, *, scope: str = "all_radio") -> dict | None:
+def active_platform_operation(
+    conn,
+    settings,
+    clock,
+    *,
+    scope: str = "all_radio",
+    runner=None,
+    allow_dispatch: bool = True,
+) -> dict | None:
     rows = conn.execute(
         "SELECT * FROM platform_operations WHERE scope = ? AND status IN ('queued', 'running') "
         "ORDER BY created_at DESC, id DESC",
         (scope,),
     ).fetchall()
     for raw in rows:
-        row = reconcile_operation(conn, settings, clock, raw)
+        row = reconcile_operation(
+            conn,
+            settings,
+            clock,
+            raw,
+            runner=runner,
+            allow_dispatch=allow_dispatch,
+        )
         if row.get("status") in ("queued", "running"):
             return operation_payload(row)
     return None
 
 
-def recover_active_operations(settings, clock) -> int:
+def recover_active_operations(settings, clock, runner=None) -> int:
     """Reconcile interrupted/active operation rows at gateway startup."""
 
     conn = db.open_db(settings)
@@ -289,7 +499,14 @@ def recover_active_operations(settings, clock) -> int:
             "SELECT * FROM platform_operations WHERE status IN ('queued', 'running')"
         ).fetchall()
         for row in rows:
-            reconcile_operation(conn, settings, clock, row)
+            try:
+                reconcile_operation(conn, settings, clock, row, runner=runner)
+            except Exception:  # noqa: BLE001 - one row must not stop startup recovery
+                LOGGER.warning(
+                    "platform operation reconciliation failed operation_id=%s",
+                    str(dict(row).get("id") or "")[:80],
+                    exc_info=False,
+                )
         return len(rows)
     finally:
         conn.close()

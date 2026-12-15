@@ -966,28 +966,73 @@ class StationController:
             )
         return False
 
+    @staticmethod
+    def _snapshot_start_intent(conn) -> dict:
+        keys = (
+            "desired_state",
+            "_stopping",
+            "_platform_bitrate_restart_required",
+            "_engine_start_at",
+            "_engine_start_synced",
+            "_engine_suspect_since",
+            "_engine_recovery_blocked",
+            "_engine_recovery_attempts",
+            "_engine_audio_state",
+            "_engine_audio_checked_at",
+        )
+        placeholders = ",".join("?" for _ in keys)
+        rows = conn.execute(
+            f"SELECT key, value FROM settings WHERE key IN ({placeholders})",
+            keys,
+        ).fetchall()
+        snapshot = {key: None for key in keys}
+        for row in rows:
+            snapshot[str(row["key"])] = row["value"]
+        return snapshot
+
+    def _restore_start_intent(self, conn, previous: dict) -> None:
+        previous_desired = str(previous.get("desired_state") or "stopped")
+        if self.desired(conn) != previous_desired:
+            self._set_desired(conn, previous_desired)
+        for key, value in previous.items():
+            if key == "desired_state":
+                continue
+            if value is None:
+                db.delete_setting(conn, key)
+            else:
+                db.set_setting(conn, key, value)
+        conn.commit()
+
     @_serialized_lifecycle
     def start(self, conn, now: datetime | None = None) -> dict:
         now = now or self.clock.now()
-        db.delete_setting(conn, "_stopping")
-        was_playing = self.desired(conn) == "playing" and self.unit_info(now)[0]
-        self._set_desired(conn, "playing")
-        self._clear_recovery_state(conn)
-        conn.commit()
-        if not was_playing:
-            self._forget_current(conn, now)
-            self._reset_prepared(conn)
-        db.delete_setting(conn, "_platform_bitrate_restart_required")
-        queue_engine.ensure_queue(conn, self.settings, now)
-        if db.library_totals(conn)["count"] == 0:
-            db.log_event(
-                conn,
-                "warning",
-                "station",
-                "Эфир включён без музыки: техническая тишина",
-                None,
-            )
-        self._start_unit(conn, now, raise_on_error=True)
+        previous_intent = self._snapshot_start_intent(conn)
+        try:
+            db.delete_setting(conn, "_stopping")
+            was_playing = self.desired(conn) == "playing" and self.unit_info(now)[0]
+            self._set_desired(conn, "playing")
+            self._clear_recovery_state(conn)
+            conn.commit()
+            if not was_playing:
+                self._forget_current(conn, now)
+                self._reset_prepared(conn)
+            db.delete_setting(conn, "_platform_bitrate_restart_required")
+            queue_engine.ensure_queue(conn, self.settings, now)
+            if db.library_totals(conn)["count"] == 0:
+                db.log_event(
+                    conn,
+                    "warning",
+                    "station",
+                    "Эфир включён без музыки: техническая тишина",
+                    None,
+                )
+            self._start_unit(conn, now, raise_on_error=True)
+        except BaseException:
+            # A failed engine start must not leave a stale desired=playing /
+            # cleared _stopping intent behind; restore the previous intent
+            # while keeping the recorded failure diagnostics.
+            self._restore_start_intent(conn, previous_intent)
+            raise
         self._wait_for_remote_engine_socket(conn, now)
         sync_result = {"acknowledged": False, "application": "unavailable"}
         if self.engine is not None:

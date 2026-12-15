@@ -740,11 +740,13 @@ def get_services(
     session: dict = Depends(require_owner_read),
     clock: Clock = Depends(get_clock),
 ):
+    settings = request.app.state.settings
     inspector = make_service_inspector(
-        request.app.state.settings, getattr(request.app.state, "service_inspector", None)
+        settings, getattr(request.app.state, "service_inspector", None)
     )
+    runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
     return services.services_payload(
-        request.app.state.settings, inspector, clock=clock
+        settings, inspector, clock=clock, runner=runner
     )
 
 
@@ -760,52 +762,66 @@ async def restart_radio_platform(
 
     settings = request.app.state.settings
     now_text = to_iso(clock.now()) or ""
+    runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
     existing = None
     created = None
     affected: list[dict] = []
-    with db.transaction(conn):
-        station_services.require_current_owner(conn, session["account_id"])
-        active = operations.active_platform_operation(
-            conn, settings, clock, scope="all_radio"
-        )
-        if active is not None:
-            existing = active
-        else:
-            rows = conn.execute(
-                "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
-                "ORDER BY order_index ASC, created_at ASC, id ASC"
-            ).fetchall()
-            affected = [
-                {
-                    "id": row["id"],
-                    "slug": row["slug"],
-                    "name": row["name"],
-                    "desired_state": row["desired_state"],
-                    "maintenance": bool(row["maintenance"]),
-                }
-                for row in rows
-            ]
-            created = operations.create_operation(
+    # Reconcile/redispatch any stale active operation outside the write
+    # transaction so a worker call never holds the platform DB lock.
+    station_services.require_current_owner(conn, session["account_id"])
+    active = operations.active_platform_operation(
+        conn, settings, clock, scope="all_radio", runner=runner
+    )
+    if active is not None:
+        existing = active
+    else:
+        with db.transaction(conn):
+            station_services.require_current_owner(conn, session["account_id"])
+            active = operations.active_platform_operation(
                 conn,
+                settings,
                 clock,
                 scope="all_radio",
-                action="restart",
-                affected_stations=affected,
-                actor_id=session["account_id"],
-                status="queued",
-                current_step="queued",
+                allow_dispatch=False,
             )
-            db.log_audit(
-                conn,
-                now_text,
-                session["account_id"],
-                "platform.services.radio.restart",
-                None,
-                {
-                    "operation_id": created["id"],
-                    "affected_count": len(affected),
-                },
-            )
+            if active is not None:
+                existing = active
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
+                    "ORDER BY order_index ASC, created_at ASC, id ASC"
+                ).fetchall()
+                affected = [
+                    {
+                        "id": row["id"],
+                        "slug": row["slug"],
+                        "name": row["name"],
+                        "desired_state": row["desired_state"],
+                        "maintenance": bool(row["maintenance"]),
+                    }
+                    for row in rows
+                ]
+                created = operations.create_operation(
+                    conn,
+                    clock,
+                    scope="all_radio",
+                    action="restart",
+                    affected_stations=affected,
+                    actor_id=session["account_id"],
+                    status="queued",
+                    current_step="queued",
+                )
+                db.log_audit(
+                    conn,
+                    now_text,
+                    session["account_id"],
+                    "platform.services.radio.restart",
+                    None,
+                    {
+                        "operation_id": created["id"],
+                        "affected_count": len(affected),
+                    },
+                )
     if existing is not None:
         return JSONResponse(
             {
@@ -819,32 +835,21 @@ async def restart_radio_platform(
     operation_id = created["id"]
 
     async def _queue_operation() -> None:
-        runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
-        try:
-            await asyncio.to_thread(
-                operations.request_global_restart,
-                settings,
-                runner,
-                operation_id,
-            )
-        except Exception as exc:  # noqa: BLE001 - operation status carries diagnostics
-            code = getattr(exc, "code", None) or type(exc).__name__
-            LOGGER.warning(
-                "platform recovery queue failed operation_id=%s code=%s",
-                operation_id,
-                str(code)[:80],
-            )
-            fail_conn = db.open_db(settings)
+        def _dispatch() -> None:
+            queue_conn = db.open_db(settings)
             try:
-                await asyncio.to_thread(
-                    operations.mark_operation_failed,
-                    fail_conn,
+                operations.dispatch_operation(
+                    queue_conn,
+                    settings,
                     clock,
                     operation_id,
-                    code=str(code),
+                    runner=runner,
+                    initial_only=True,
                 )
             finally:
-                fail_conn.close()
+                queue_conn.close()
+
+        await asyncio.to_thread(_dispatch)
 
     background_tasks.add_task(_queue_operation)
     payload = {
@@ -874,8 +879,10 @@ def get_platform_operation(
 ):
     if not operations.valid_operation_id(operation_id):
         raise ApiError(404, "operation_not_found", "Операция не найдена.")
+    settings = request.app.state.settings
+    runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
     payload = operations.get_operation(
-        conn, request.app.state.settings, clock, operation_id
+        conn, settings, clock, operation_id, runner=runner
     )
     if payload is None:
         raise ApiError(404, "operation_not_found", "Операция не найдена.")

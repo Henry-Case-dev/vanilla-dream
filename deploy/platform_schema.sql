@@ -201,7 +201,9 @@ CREATE TABLE IF NOT EXISTS platform_operations (
     result_stations TEXT,
     created_by TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0,
+    last_dispatch_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_platform_operations_scope_status
     ON platform_operations(scope, status, created_at);

@@ -146,6 +146,54 @@ def _read_only_conn(path: Path, *, immutable_ok: bool = True) -> sqlite3.Connect
         raise RecoveryError("platform_db_unavailable") from None
 
 
+def _normalize_desired(value: object) -> str:
+    desired = str(value or "stopped")
+    return desired if desired in ("playing", "stopped") else "stopped"
+
+
+def _station_state_from_row(station_id: str, row, fallback: dict | None = None) -> dict:
+    fallback = fallback or {}
+    if row is None:
+        return {
+            "id": station_id,
+            "slug": str(fallback.get("slug") or ""),
+            "name": str(fallback.get("name") or ""),
+            "desired_state": _normalize_desired(fallback.get("desired_state")),
+            "maintenance": bool(fallback.get("maintenance")),
+            "data_dir": str(fallback.get("data_dir") or ""),
+            "present": False,
+        }
+    present = not int(row["deleting"] or 0) and str(row["provision_state"] or "") == "ready"
+    return {
+        "id": station_id,
+        "slug": str(row["slug"] or ""),
+        "name": str(row["name"] or ""),
+        "desired_state": _normalize_desired(row["desired_state"]),
+        "maintenance": bool(row["maintenance"]),
+        "data_dir": str(row["data_dir"] or ""),
+        "present": present,
+    }
+
+
+def _read_station_state(
+    cfg: RecoveryConfig, station_id: str, fallback: dict | None = None
+) -> dict:
+    """Re-read the current station intent/presence from the platform DB."""
+
+    conn = _read_only_conn(cfg.platform_db)
+    try:
+        row = conn.execute(
+            "SELECT id, slug, name, data_dir, deleting, provision_state, "
+            "desired_state, maintenance FROM stations WHERE id = ?",
+            (station_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        raise RecoveryError("platform_db_unavailable") from None
+    finally:
+        conn.close()
+    return _station_state_from_row(station_id, row, fallback)
+
+
 def load_operation(cfg: RecoveryConfig) -> dict:
     conn = _read_only_conn(cfg.platform_db)
     try:
@@ -169,30 +217,22 @@ def load_operation(cfg: RecoveryConfig) -> dict:
             station_id = str(item.get("id") or "")
             if not STATION_ID_RE.fullmatch(station_id) or len(station_id) > 24:
                 raise RecoveryError("invalid_operation_snapshot")
-            desired = str(item.get("desired_state") or "stopped")
-            if desired not in ("playing", "stopped"):
-                desired = "stopped"
             station_row = conn.execute(
                 "SELECT id, slug, name, data_dir, port, deleting, provision_state, "
                 "desired_state, maintenance FROM stations WHERE id = ?",
                 (station_id,),
             ).fetchone()
-            present = (
-                station_row is not None
-                and not int(station_row["deleting"] or 0)
-                and str(station_row["provision_state"] or "") == "ready"
-            )
+            snapshot_fallback = {
+                "slug": item.get("slug") or "",
+                "name": item.get("name") or "",
+                "desired_state": item.get("desired_state"),
+                "maintenance": bool(item.get("maintenance")),
+                "data_dir": "",
+            }
             stations.append(
-                {
-                    "id": station_id,
-                    "slug": str(item.get("slug") or (station_row["slug"] if station_row else "")),
-                    "name": str(item.get("name") or (station_row["name"] if station_row else "")),
-                    "desired_state": desired,
-                    "maintenance": bool(item.get("maintenance"))
-                    or bool(station_row["maintenance"] if station_row is not None else 0),
-                    "data_dir": str(station_row["data_dir"]) if station_row is not None else "",
-                    "present": present,
-                }
+                _station_state_from_row(
+                    station_id, station_row, snapshot_fallback
+                )
             )
         return {"terminal": False, "stations": stations}
     except sqlite3.Error:
@@ -390,11 +430,15 @@ def run_recovery(
         for station in stations:
             if not station["present"]:
                 continue
+            current = _read_station_state(cfg, station["id"], station)
             base_result = {
-                k: station[k]
+                k: current[k]
                 for k in ("id", "slug", "name", "desired_state", "maintenance")
             }
-            if station["maintenance"]:
+            if not current["present"]:
+                station_results.append({**base_result, "status": "removed"})
+                continue
+            if current["maintenance"]:
                 station_results.append({**base_result, "status": "maintenance_kept"})
                 continue
             backend_unit, engine_unit = _station_units(station["id"])
@@ -411,12 +455,25 @@ def run_recovery(
                 )
                 fail(RecoveryError("station_start_failed"))
                 continue
-            if station["desired_state"] != "playing":
+            # Re-read after the backend start: an administrator may have
+            # stopped/maintained/deleted the station while the operation ran.
+            current = _read_station_state(cfg, station["id"], current)
+            base_result = {
+                k: current[k]
+                for k in ("id", "slug", "name", "desired_state", "maintenance")
+            }
+            if not current["present"]:
+                station_results.append({**base_result, "status": "removed"})
+                continue
+            if current["maintenance"]:
+                station_results.append({**base_result, "status": "maintenance_kept"})
+                continue
+            if current["desired_state"] != "playing":
                 station_results.append(
                     {**base_result, "status": "backend_started_stopped"}
                 )
                 continue
-            count, error = library_count(station["data_dir"])
+            count, error = library_count(current["data_dir"])
             if error is not None:
                 station_results.append(
                     {**base_result, "status": "failed", "error": error}
@@ -427,6 +484,23 @@ def run_recovery(
                 # Empty stations stay off air: no Liquidsoap unit is started.
                 station_results.append(
                     {**base_result, "status": "backend_started_empty"}
+                )
+                continue
+            # Re-read immediately before starting the air engine as well.
+            current = _read_station_state(cfg, station["id"], current)
+            base_result = {
+                k: current[k]
+                for k in ("id", "slug", "name", "desired_state", "maintenance")
+            }
+            if not current["present"]:
+                station_results.append({**base_result, "status": "removed"})
+                continue
+            if current["maintenance"]:
+                station_results.append({**base_result, "status": "maintenance_kept"})
+                continue
+            if current["desired_state"] != "playing":
+                station_results.append(
+                    {**base_result, "status": "backend_started_stopped"}
                 )
                 continue
             ok_engine, _ = systemctl("start", engine_unit)

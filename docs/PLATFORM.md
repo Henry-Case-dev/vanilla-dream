@@ -125,7 +125,7 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `backups(id, station_id, type settings_data|full, trigger_type manual|auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
-- `platform_operations(id PK, scope all_radio|station, action, station_id?, status queued|running|completed|failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at)` — durable station-service and global recovery operation status; root recovery writes atomic status JSON under `<platform db dir>/operations/` and the gateway reconciles it.
+- `platform_operations(id PK, scope all_radio|station, action, station_id?, status queued|running|completed|failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at, dispatch_attempts, last_dispatch_at)` — durable station-service and global recovery operation status; root recovery writes atomic status JSON under `<platform db dir>/operations/` and the gateway reconciles it. A queued/running global recovery without a status file is claimed and re-queued with the same `operation_id` after a 30 s grace interval (or immediately when it was never dispatched), at most 3 attempts; exhausted attempts mark it `failed` with a sanitized `error_id` instead of leaving it active forever.
 - `audit_log(id, at, actor_id, action, station_id, details)` — no tokens, passwords or ANU keys.
 
 All additive columns/tables are applied idempotently on startup and by
@@ -437,7 +437,15 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   `maintenance_reason` on station payloads/state/status/services/public status;
   maintenance overrides public/admin status to `off` (`reason: maintenance`)
   while preserving desired intent, and blocks internal engine start/restart
-  with 409 `maintenance_active`.
+  with 409 `maintenance_active`. The gateway rejects every product start/resume
+  path during maintenance before proxying or touching station state — direct
+  `start`/`station/start` and `playlists/*/play|restart` (including catch-all
+  aliases) — with 409 `maintenance_active`; product `stop`, deletion,
+  configuration and owner service actions remain available. A failed engine
+  start in the station backend restores the previous `desired_state` and
+  lifecycle flags (`_stopping`, bitrate-restart/recovery/engine-start markers)
+  while keeping diagnostics, so a rejected or failed launch never leaves a
+  stale `desired_state=playing` behind.
 
   Global radio platform recovery: owner-only `POST
   /api/platform/services/radio/restart` (CSRF) creates a durable
@@ -453,12 +461,21 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   and gateway in order, waits for gateway health, then starts station backends
   (skipping maintenance stations) and starts Liquidsoap only for stations with
   desired intent `playing` and a non-empty library; stopped/empty/maintenance
-  stations stay off air. It writes atomic status JSON under
+  stations stay off air. Before starting each station backend and again before
+  starting its Liquidsoap unit, the executor re-reads the current station row
+  (`desired_state`, `maintenance`, presence/deleting) from the platform DB
+  instead of trusting the operation snapshot, so stops, maintenance entries or
+  deletions made while an operation is queued/running are honored. It writes
+  atomic status JSON under
   `<platform db dir>/operations/`; the gateway reconciles it and serves
   `GET /api/platform/services/operations/{operation_id}` (owner) with
   `{operation_id, scope, status, started_at, finished_at, current_step,
   error_id, error, stations}`. Repeated restart while queued/running returns
-  the existing operation (`reused:true`) without starting a parallel one.
+  the existing operation (`reused:true`) without starting a parallel one; if
+  the background dispatch or oneshot never produced a status file, startup/read
+  reconciliation re-queues the same operation id after a grace interval (max
+  3 attempts, then `failed` with a sanitized `error_id`) so the operation
+  cannot block recovery forever.
   `GET /api/platform/services` keeps `services`/`stations`/`station_count` and
   adds per-station `maintenance` fields, top-level `maintenance` summary and
   `platform_operation` (latest all_radio operation). The executor never exposes
@@ -572,11 +589,14 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   recovery/scheduler) through the gateway internal lifecycle endpoint with its
   per-station HMAC token; it fails closed when the IPC endpoint is unavailable
   and never falls back to local mutating `systemctl`. Platform and station
-  desired state are synchronized after success/failure; readiness is verified
+  desired state are synchronized after success/failure; a failed station-side
+  start rolls `desired_state` and related lifecycle flags back to the previous
+  intent, and readiness is verified
   by engine socket, queue ACK, mount and audio rather than treating
   `systemctl start` as proof of broadcast. Desired state is persisted per
-  station; an explicitly stopped station stays stopped after reboot and is not
-  restarted by schedules or backend restarts. A backend restart does not by
+  station; an explicitly stopped or maintenance station stays stopped/off
+  after reboot and is not restarted by schedules, auto-start or backend
+  restarts. A backend restart does not by
   itself drop the stream; engine failure recovery restores the same desired
   state/source. Station creation returns an empty, stopped station;
   inheritance never copies music or auto-starts it.

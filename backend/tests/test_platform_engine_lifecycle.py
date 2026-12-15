@@ -1069,7 +1069,9 @@ def test_station_ipc_failure_is_sanitized_fail_closed_with_diagnostic_ids(tmp_pa
 
         conn = station_db.open_db(env.settings)
         try:
-            assert station_db.get_setting(conn, "desired_state") == "playing"
+            # A failed start rolls the intent back to the previous stopped
+            # state instead of leaving a stale desired=playing behind.
+            assert station_db.get_setting(conn, "desired_state") == "stopped"
             last_error = station_db.get_setting(conn, "engine_last_error")
             assert last_error
             assert "RAW STDERR" not in last_error
@@ -1082,7 +1084,8 @@ def test_station_ipc_failure_is_sanitized_fail_closed_with_diagnostic_ids(tmp_pa
             status = env.station.status(conn, env.clock.now())
         finally:
             conn.close()
-        assert status["state"] == "error"
+        assert status["state"] == "off"
+        assert status["reason"] == "stopped_by_owner"
         assert status["state"] != "starting"
         assert status["unit_active"] is False
         assert status["last_error_id"] == "err_gateway123"
@@ -1120,7 +1123,7 @@ def test_station_unavailable_or_unconfigured_gateway_fails_closed(tmp_path):
             status = env.station.status(conn, env.clock.now())
         finally:
             conn.close()
-        assert status["state"] == "error"
+        assert status["state"] == "off"
 
     # platform_mode=true with no configured platform base URL: fail closed.
     root = tmp_path / "unconfigured"
@@ -1157,6 +1160,90 @@ def test_station_unavailable_or_unconfigured_gateway_fails_closed(tmp_path):
         assert failed.status_code == 502
         assert failed.json()["detail"]["error_id"].startswith("err_")
         assert runner.mutations == []
+
+
+def test_station_failed_start_restores_previous_intent_and_flags(tmp_path):
+    gateway = _FakeGateway(
+        http_error={
+            "detail": {
+                "code": "maintenance_active",
+                "message": "Станция остановлена на техническое обслуживание.",
+                "error_id": "err-maint-1",
+                "correlation_id": "corr-maint-1",
+            }
+        }
+    )
+    env = _station_env(tmp_path, gateway=gateway)
+    with TestClient(env.app) as client:
+        env.client = client
+        client.headers.update(env.headers)
+        _upload(env, "track-rollback")
+        now = env.clock.now()
+        conn = station_db.open_db(env.settings)
+        try:
+            station_db.set_setting(conn, "desired_state", "stopped")
+            station_db.set_setting(conn, "_stopping", "1")
+            station_db.set_setting(conn, "_platform_bitrate_restart_required", "1")
+            station_db.set_setting(conn, "_engine_suspect_since", "2026-12-15T08:00:00Z")
+            conn.commit()
+        finally:
+            conn.close()
+
+        failed = client.post("/api/admin/station/start")
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["detail"]["code"] == "engine_start_failed"
+        conn = station_db.open_db(env.settings)
+        try:
+            def raw(key: str):
+                row = conn.execute(
+                    "SELECT value FROM settings WHERE key = ?", (key,)
+                ).fetchone()
+                return row["value"] if row is not None else None
+
+            assert station_db.get_setting(conn, "desired_state") == "stopped"
+            assert station_db.get_setting(conn, "_stopping") == "1"
+            assert (
+                station_db.get_setting(conn, "_platform_bitrate_restart_required")
+                == "1"
+            )
+            assert (
+                station_db.get_setting(conn, "_engine_suspect_since")
+                == "2026-12-15T08:00:00Z"
+            )
+            assert raw("_engine_start_at") is None
+            assert raw("_engine_start_synced") is None
+            assert station_db.get_setting(conn, "engine_last_error")
+            assert station_db.get_setting(conn, "_engine_last_error_id") == "err-maint-1"
+        finally:
+            conn.close()
+
+        # A previous playing intent is also preserved when a start attempt fails.
+        conn = station_db.open_db(env.settings)
+        try:
+            station_db.set_setting(conn, "desired_state", "playing")
+            station_db.delete_setting(conn, "_stopping")
+            station_db.delete_setting(conn, "_platform_bitrate_restart_required")
+            station_db.delete_setting(conn, "_engine_suspect_since")
+            conn.commit()
+        finally:
+            conn.close()
+        failed_playing = client.post("/api/admin/station/start")
+        assert failed_playing.status_code == 502, failed_playing.text
+        conn = station_db.open_db(env.settings)
+        try:
+            def raw2(key: str):
+                row = conn.execute(
+                    "SELECT value FROM settings WHERE key = ?", (key,)
+                ).fetchone()
+                return row["value"] if row is not None else None
+
+            assert station_db.get_setting(conn, "desired_state") == "playing"
+            assert raw2("_stopping") is None
+            assert raw2("_platform_bitrate_restart_required") is None
+            assert raw2("_engine_start_at") is None
+        finally:
+            conn.close()
+        assert env.runner.mutations == []
 
 
 def test_station_remote_stop_failure_keeps_desired_and_sanitizes(tmp_path):
