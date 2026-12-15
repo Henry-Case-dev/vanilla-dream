@@ -2,12 +2,14 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.0.0 runs several independent radio stations on one
+Vanilla Dream Radio 2.0.1 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
 platform gateway owns accounts, access control, station registry, shared
-defaults and lifecycle.
+defaults and lifecycle. Station provisioning crosses an explicit privilege
+boundary: an unprivileged gateway talks over an authenticated local UNIX socket
+to a separate root provisioning worker outside its sandboxed mount namespace.
 
 Public player: <https://vanilla-dream.cc.cd/> (primary HTTPS address). The
 independent DuckDNS address <https://vanilladream.duckdns.org/> is a reserve
@@ -29,10 +31,14 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   including the migrated first one — use the same runtime and ACL; the platform
   works with zero stations, and removing the last station does not break it.
 - **Shared Icecast, separate streams.** Each station mounts at
-  `/s-<station_id>.mp3` with unique source credentials. Ordinary station
-  create/start/stop/rename operations do not restart other stations or the
-  shared Icecast service. Every station encodes its own MP3 CBR stereo 44.1 kHz
-  stream (default 128 kbps, configurable per station/override).
+  `/s-<station_id>.mp3` with unique per-mount source username/password
+  credentials; the shared global Icecast source password is an operator-only
+  fallback and is never given to a station. Legacy shared station credentials
+  are rotated during refresh/update. Ordinary station
+  create/start/stop/rename operations update the Icecast config and reload it
+  with SIGHUP without restarting other stations or the shared service. Every
+  station encodes its own MP3 CBR stereo 44.1 kHz stream (default 128 kbps,
+  configurable per station/override).
 - **Public player and direct links.** `/` is the common public player (the
   first visible station in registration order opens by default); `/<slug>/` is
   the station player. The player shows track, cover, progress, source,
@@ -40,10 +46,16 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   local volume and direct MP3/M3U/PLS links. Hidden stations remain directly
   reachable by slug but are omitted from the public list; stopped stations stay
   visible with their stopped state.
-- **Resilient origins.** Explicit HTTPS addresses (`VD_PUBLIC_ORIGINS`);
-  metadata, history, covers and playlist links fall back between origins while
-  keeping the selected station and without reloading the page. The fallback
-  never switches to another station's music.
+- **Resilient origins and explicit roles.** `VD_PUBLIC_ORIGINS` is the
+  authoritative allowlist of HTTPS origins; one persisted primary preference
+  makes `https://vanilla-dream.cc.cd` the primary and
+  `https://vanilladream.duckdns.org` the reserve (never decided by list order,
+  request host or health checks). `GET /origins.json` exposes the same resolved
+  roles for bootstrap, and the owner can change the primary atomically inside
+  the allowlist via `/api/platform/domains/primary`. Metadata, history, covers
+  and playlist links fall back between origins while keeping the selected
+  station and without reloading the page; the fallback never switches to another
+  station's music.
 - **Accounts, ACL and invitations.** Owner and admin roles with server-side
   sessions and CSRF protection. The owner manages all stations, platform
   settings, accounts, invitations, password resets, backups and station
@@ -120,6 +132,7 @@ external players once to the canonical `/<slug>/...` URLs of the station.
 | M3U / PLS playlist | `/<slug>/radio.m3u`, `/<slug>/radio.pls` |
 | Public station list | `/api/public/stations` |
 | Public station data | `/api/public/stations/<slug>/...` |
+| Origin roles bootstrap | `/origins.json` |
 | Station admin panel | `/admin/stations/<slug>/...` |
 | All accessible stations | `/admin/all-stations` |
 | Platform management (owner) | `/admin/platform` |
@@ -137,9 +150,9 @@ The old single-station paths are intentionally not registered.
 
 ```mermaid
 flowchart LR
-  Browser["Browser: public player / station panel / platform panel"] --> Caddy["Caddy: HTTPS on both origins"]
+  Browser["Browser: public player / station panel / platform panel"] --> Caddy["Caddy: HTTPS on both origins, /origins.json"]
   Players["External players: VLC, mobile, Minecraft World Radio"] --> Caddy
-  Caddy -->|"/api/*, /<slug>/radio.*"| Gateway["Platform gateway FastAPI 127.0.0.1:8100"]
+  Caddy -->|"/api/*, /origins.json, /<slug>/radio.*"| Gateway["Platform gateway FastAPI 127.0.0.1:8100 (vdradio, ProtectSystem=strict, NoNewPrivileges)"]
   Caddy -->|"static SPA: /, /<slug>/, /admin/*"| SPA["React build"]
   SPA -->|"API calls"| Gateway
   Gateway --> PDB[("Platform SQLite: accounts, ACL, registry, defaults, backups, quota ledger")]
@@ -154,7 +167,8 @@ flowchart LR
   LB -->|"MP3 /s-st_<B>.mp3"| Icecast
   Icecast --> Listeners["Listeners"]
   Gateway -->|"shared QRNG: ANU -> LfDR -> SystemRandom"| QRNG["Encrypted ANU keys, quota ledger"]
-  Gateway -->|"narrow sudo helper vd-stationctl"| Lifecycle["systemd templates: station@, liquidsoap@"]
+  Gateway -->|"HMAC UNIX socket /run/vanilla-dream-radio/provision.sock"| Worker["vanilla-dream-radio-provision.service (root, outside gateway mount namespace)"]
+  Worker -->|"validated fixed argv"| Lifecycle["root vd-stationctl -> systemd templates, /etc, accounts"]
   DNSHE["DNSHE delegation"] --> Secondaries["le_dns / 1984 Hosting secondaries"]
   BIND["Hidden Primary BIND 9"] -->|"AXFR/IXFR + NOTIFY"| Secondaries
   DuckDNS["DuckDNS reserve origin"] --> Caddy
@@ -162,20 +176,30 @@ flowchart LR
 
 The gateway owns accounts, sessions, CSRF, ACL, invitations, the station
 registry, slug routing, defaults/overrides, shared QRNG, station lifecycle,
-backups/resources and DNS monitoring. Each station runs the existing FastAPI
-station runtime with one worker on a loopback port, its own SQLite database,
-directories, Unix user, systemd units and Liquidsoap config. The backend owns
-programming: library membership, playlists, pass cycles, shuffle/repeat,
-rotation, schedule, overrides, queue and history live in the station's SQLite
-and Python; Liquidsoap only decodes/encodes prepared requests and reports actual
-starts. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and
-[`docs/PLATFORM.md`](docs/PLATFORM.md).
+backups/resources and DNS monitoring. It runs as unprivileged `vdradio` with
+`ProtectSystem=strict` and `NoNewPrivileges=yes`; it has no effective sudo and
+cannot write `/etc`, systemd units or user accounts. Station lifecycle,
+provisioning and Icecast mount synchronization are delegated over the local UNIX
+socket `/run/vanilla-dream-radio/provision.sock` (directory `0750 root:vdradio`,
+socket `0660 root:vdradio`) to the separate root
+`vanilla-dream-radio-provision.service` outside the gateway mount namespace.
+Messages are newline-delimited JSON authenticated with an HMAC-SHA256 token
+derived from the platform secret, restricted to a fixed action allowlist and
+peer-checked; the worker validates IDs/ports/names and invokes the root-owned
+`vd-stationctl` helper with fixed argv (never a shell or arbitrary paths). Each
+station runs the existing FastAPI station runtime with one worker on a loopback
+port, its own SQLite database, directories, Unix user, systemd units and
+Liquidsoap config. The backend owns programming: library membership, playlists,
+pass cycles, shuffle/repeat, rotation, schedule, overrides, queue and history
+live in the station's SQLite and Python; Liquidsoap only decodes/encodes prepared
+requests and reports actual starts. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 ### Stack and versions
 
 | Area | Components |
 | --- | --- |
-| Release | `2.0.0` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Release | `2.0.1` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 6, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
@@ -186,8 +210,11 @@ Exact pins are in `backend/requirements.txt`, `backend/requirements-dev.txt`
 and `frontend/package-lock.json`. Runtime uses `VD_*` environment variables.
 Production configuration lives in `/etc/vanilla-dream-radio/env`; deployment
 adds missing platform keys (`VD_PLATFORM_DB`, `VD_PLATFORM_DATA_DIR`,
-`VD_PLATFORM_INTERNAL_TOKEN`, etc.) without overwriting existing DNS or origin
-settings. See [`docs/PLATFORM.md`](docs/PLATFORM.md) for every platform variable.
+`VD_PLATFORM_PROVISION_SOCKET`, etc.) without overwriting existing DNS or origin
+settings. The shared deployment master token is no longer sent to stations;
+each station and the provisioning worker use HMAC tokens derived from the
+platform secret. See [`docs/PLATFORM.md`](docs/PLATFORM.md) for every platform
+variable.
 
 ## Quick start
 
@@ -207,7 +234,6 @@ DEV="$PWD/.tmp/dev"; mkdir -p "$DEV/stations"
 export VD_PLATFORM_DB="$DEV/platform.db"
 export VD_PLATFORM_DATA_DIR="$DEV/stations"
 export VD_PLATFORM_BACKUPS_DIR="$DEV/backups"
-export VD_PLATFORM_INTERNAL_TOKEN="local-dev-platform-token"
 export VD_PUBLIC_BASE_URL="http://127.0.0.1:8100"
 export VD_SECURE_COOKIES=0
 printf '%s\n' 'change-me-locally' > "$DEV/owner-password"
@@ -229,8 +255,9 @@ cd frontend && npm run dev    # http://127.0.0.1:5173
 
 Vite's default proxy covers `/api` and the legacy `/radio.*` paths; canonical
 `/<slug>/radio.*` stream routing is served by Caddy on the deployed stand. In
-this minimal zero-station setup station creation needs an available provisioning
-helper (`VD_PLATFORM_RUNTIME_COMMAND`, normally `vd-stationctl`); without it the
+this minimal zero-station setup there is no root provisioning worker; station
+creation requires either the production `VD_PLATFORM_PROVISION_SOCKET` worker or
+the local/unit-test `VD_PLATFORM_RUNTIME_COMMAND` fallback, and otherwise the
 API returns an honest error and rolls back. The minimal run shows stopped/
 engine-off states and does not start systemd stations or real audio. Full
 multi-station audio requires the isolated Linux host stand with systemd,
@@ -254,21 +281,28 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
-[`tests/evidence/release-2.0.0.md`](tests/evidence/release-2.0.0.md).
+[`tests/evidence/release-2.0.1.md`](tests/evidence/release-2.0.1.md).
 
 ## Deployment, migration and rollback
 
 Production targets Ubuntu 24.04 with systemd, Caddy, Icecast, Liquidsoap,
 FFmpeg and Python 3.12. The gateway runs as `vanilla-dream-radio-api.service`
-(`app.platform_main:app`, loopback port 8100). Each station has its own
-`vanilla-dream-radio-station@<id>.service` and
-`vanilla-dream-radio-liquidsoap@<id>.service`; the shared
+(`app.platform_main:app`, loopback port 8100) as unprivileged `vdradio` with
+`ProtectSystem=strict` and `NoNewPrivileges=yes`. Station lifecycle and
+provisioning are executed by the root
+`vanilla-dream-radio-provision.service` outside the gateway namespace over the
+authenticated `/run/vanilla-dream-radio/provision.sock` (HMAC-SHA256 from the
+platform secret, strict action allowlist, `SO_PEERCRED`). That worker calls the
+root-owned `vd-stationctl` fixed-argument helper (also usable by a root operator
+for recovery). Each station has its own `vanilla-dream-radio-station@<id>.service`
+and `vanilla-dream-radio-liquidsoap@<id>.service`; the shared
 `vanilla-dream-radio-icecast.service` is not restarted for ordinary station
-operations. Service account `vdradio` has exactly one narrow root helper,
-`vd-stationctl`, for start/stop/restart/provision/deprovision/fix-ownership/
-sync-icecast.
+operations. Its config is applied with SIGHUP, and each mount authenticates its
+station with unique per-mount source credentials (legacy shared credentials are
+rotated on refresh/update).
 
-Fresh installation starts with the gateway, shared Icecast and zero stations:
+Fresh installation starts with the gateway, the root provisioning worker, shared
+Icecast and zero stations:
 
 ```bash
 sudo bash deploy/install.sh --sha <git-commit> \
@@ -293,11 +327,13 @@ sudo python3 deploy/migrate_v2.py rollback-manifest <manifest-path> [--force]
 ```
 
 Updates stage `releases/<sha>` with their own virtualenv, build the React frontend
-locally, verify the artifact, back up existing databases/configuration, migrate
-if needed, restart only affected station processes, validate Caddy, reload
-Icecast with SIGHUP only when its config changed, and roll back release,
-frontend, configuration and a deploy-performed migration on failure while
-verifying Adminbot and radio endpoints. A failed rollback gate keeps the API
+locally, verify the artifact, back up existing databases/configuration, install
+and restart `vanilla-dream-radio-provision.service`, wait for its socket,
+migrate if needed, refresh per-station config/credentials, restart only affected
+station processes, validate Caddy, always send Icecast SIGHUP after applying its
+config (and again after station refresh), and roll back release, frontend,
+configuration, worker, Icecast reload and a deploy-performed migration on
+failure while verifying Adminbot and radio endpoints. A failed rollback gate keeps the API
 stopped and names the pre-deploy backup instead of starting an incompatible
 release. On a workstation with configured SSH access, `pwsh deploy/deploy.ps1`
 builds the frontend, pushes `main` and runs the staged release script; on the
@@ -308,9 +344,9 @@ The daily `vanilla-dream-radio-backup.timer` runs the compact infrastructure
 backup (`deploy/backup_v2.py`) of the platform database and every station
 database only (no music/covers), integrity-checked and permission-restricted.
 User-facing station backups are configured in `/admin/platform` and are off by
-default. Caddy routes `/api/*` and `/<slug>/radio.{mp3,m3u,pls}` to the gateway,
-serves the SPA elsewhere, and returns 404 for legacy root audio paths; internal
-API paths are never exposed. Operations, diagnostics, provisioning, backup/
+default. Caddy routes `/api/*`, `/origins.json` and `/<slug>/radio.{mp3,m3u,pls}`
+to the gateway, serves the SPA elsewhere, and returns 404 for legacy root audio
+paths; internal API paths are never exposed. Operations, diagnostics, provisioning, backup/
 restore, migration, deploy/rollback and DNS procedures are in
 [`docs/RUNBOOK.md`](docs/RUNBOOK.md) and [`docs/DNS.md`](docs/DNS.md).
 
@@ -323,8 +359,8 @@ frontend/      React/TypeScript public player, station/platform admin panel,
                unit and Playwright tests
 radio/         Liquidsoap script and legacy Icecast template (station mounts are
                rendered from deploy/icecast.xml.template)
-deploy/         install/update, migration v2, stationctl/station provisioning,
-               compact backup v2, systemd units, Caddy, DNS/BIND tooling
+deploy/         install/update, migration v2, root provision_worker, stationctl/
+               station provision, compact backup v2, systemd units, Caddy, DNS/BIND
 docs/          platform, architecture, development, media library, public
                interfaces, runbook, DNS
 tests/         isolated flows and release acceptance evidence
@@ -339,7 +375,7 @@ tests/         isolated flows and release acceptance evidence
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Docker/WSL, local gateway and station config, commands, test suites, host stand |
 | [`docs/MEDIA_LIBRARY.md`](docs/MEDIA_LIBRARY.md) | Per-station media isolation, import formats, duplicates, replacement, metadata/covers, deletion, exports |
 | [`docs/PUBLIC_INTERFACES.md`](docs/PUBLIC_INTERFACES.md) | Canonical station-scoped URLs, public API/SSE, origins/fallback, auth/internal boundaries |
-| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Units, `vd-stationctl`, migration, backup/restore, deploy/rollback, Caddy, diagnostics |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Units incl. root provisioning worker/socket, migration, backup/restore, deploy/rollback, Icecast reload, Caddy, diagnostics |
 | [`docs/DNS.md`](docs/DNS.md) | Hidden Primary, delegation, providers, renewal, monitoring |
 | [`CHANGELOG.md`](CHANGELOG.md) | Full release history |
 | [`tests/evidence/`](tests/evidence/README.md) | Acceptance summaries and reproducible checks |
@@ -382,7 +418,9 @@ line by hand.
   design.
 - Migration to 2.0.0 intentionally breaks old single-station URLs; external
   players must be updated once to `/<slug>/radio.mp3` (or M3U/PLS). The old
-  first station has no special privileges or fallback routing.
+  first station has no special privileges or fallback routing. Domain roles are
+  explicit (`https://vanilla-dream.cc.cd` primary, DuckDNS reserve); changing the
+  primary is an owner selection within the configured allowlist.
 - No SLA or high availability: one VPS/one shared Icecast remains a single
   point of failure for all streams; DNS and reserve origins improve
   name/address resilience only, and third-party players may cache the primary
