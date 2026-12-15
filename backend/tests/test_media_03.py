@@ -1136,7 +1136,7 @@ def test_migration_v4_to_v5_preserves_data(settings):
     finally:
         conn.close()
 
-    assert version == db.SCHEMA_VERSION == 6
+    assert version == db.SCHEMA_VERSION == 7
     assert {"replaced_at"} <= track_columns
     assert {"match_sha", "decision_target", "decision_result"} <= pending_columns
     assert "duration" in playback_columns

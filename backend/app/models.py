@@ -204,24 +204,28 @@ def playlist_available_ids(conn: sqlite3.Connection, playlist_id: str) -> list[s
 def playlist_stats(conn: sqlite3.Connection, playlist_id: str) -> dict[str, int | float]:
     if playlist_id == SYSTEM_PLAYLIST_ID:
         row = conn.execute(
-            "SELECT COUNT(*) AS count, COALESCE(SUM(duration), 0) AS duration, "
-            "0 AS pending FROM tracks WHERE pending_delete = 0"
+            "SELECT "
+            "COALESCE(SUM(CASE WHEN pending_delete = 0 THEN 1 ELSE 0 END), 0) AS count, "
+            "COALESCE(SUM(CASE WHEN pending_delete = 0 THEN duration ELSE 0 END), 0) AS duration, "
+            "COALESCE(SUM(CASE WHEN pending_delete = 1 THEN 1 ELSE 0 END), 0) AS pending, "
+            "COALESCE(SUM(CASE WHEN pending_delete = 1 THEN size ELSE 0 END), 0) AS pending_bytes "
+            "FROM tracks"
         ).fetchone()
-        pending = 0
     else:
         row = conn.execute(
             "SELECT COALESCE(SUM(CASE WHEN t.pending_delete = 0 THEN 1 ELSE 0 END), 0) AS count, "
             "COALESCE(SUM(CASE WHEN t.pending_delete = 0 THEN t.duration ELSE 0 END), 0) AS duration, "
-            "COALESCE(SUM(CASE WHEN t.pending_delete = 1 THEN 1 ELSE 0 END), 0) AS pending "
+            "COALESCE(SUM(CASE WHEN t.pending_delete = 1 THEN 1 ELSE 0 END), 0) AS pending, "
+            "COALESCE(SUM(CASE WHEN t.pending_delete = 1 THEN t.size ELSE 0 END), 0) AS pending_bytes "
             "FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id "
             "WHERE pt.playlist_id = ?",
             (playlist_id,),
         ).fetchone()
-        pending = int(row["pending"] or 0)
     return {
         "count": int(row["count"] or 0),
         "duration": float(row["duration"] or 0.0),
-        "pending_delete_count": pending,
+        "pending_delete_count": int(row["pending"] or 0),
+        "pending_delete_bytes": int(row["pending_bytes"] or 0),
     }
 
 
@@ -297,6 +301,7 @@ def playlist_payload(
         "track_count": stats["count"],
         "duration": stats["duration"],
         "pending_delete_count": stats["pending_delete_count"],
+        "pending_delete_bytes": stats["pending_delete_bytes"],
         "created_at": _value(row, "created_at"),
         "updated_at": updated_at,
     }

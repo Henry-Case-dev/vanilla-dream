@@ -734,6 +734,37 @@ async def platform_effective_settings(
     }
 
 
+@router.post("/station/stopped")
+@router.post("/platform/station-stopped", include_in_schema=False)
+def platform_station_stopped(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    """Gateway-owned engine stop completed: reconcile the station-local state.
+
+    This endpoint never starts or stops services. It is authenticated with the
+    per-station platform token and only marks the station stopped, closes the
+    current playback row and purges deferred track deletions whose engine
+    references are gone.
+    """
+
+    _require_platform_service(request)
+    state = request.app.state
+    now = state.clock.now()
+    status = state.station.reconcile_stopped(conn, now)
+    state.station_status = status
+    wake = getattr(state.scheduler, "wake", None)
+    if callable(wake):
+        wake()
+    return {
+        "ok": True,
+        "desired": status.get("desired"),
+        "state": status.get("state"),
+        "reason": status.get("reason"),
+        "has_current": status.get("has_current"),
+        "status": status,
+    }
+
+
 @router.get("/platform/health")
 def platform_health(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     _require_platform_service(request)

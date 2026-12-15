@@ -546,6 +546,68 @@ async def wait_station_ready(
         await asyncio.sleep(delay)
 
 
+async def reconcile_station_stopped(app, station_row) -> dict:
+    """Tell a reachable station backend that the platform stopped its engine.
+
+    The root worker may not be able to update the station SQLite (busy/locked or
+    permissions), so after a successful platform stop the backend applies the
+    local stopped transition and purges deferred deletions. Failure is reported
+    honestly and never starts/stops services through another path.
+    """
+
+    settings = app.state.settings
+    headers = {
+        "X-VD-Platform-Token": station_service_token(settings, station_row),
+        "X-VD-Station-Id": station_row["id"],
+        "X-VD-Station-Slug": station_row["slug"],
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    client = _client_for(app, "station", JSON_TIMEOUT)
+    try:
+        response = await client.post(
+            station_base_url(settings, station_row) + "/api/internal/station/stopped",
+            headers=headers,
+            json={},
+        )
+    except Exception:  # noqa: BLE001 - station may be intentionally unreachable
+        return {"applied": False, "error": "unreachable"}
+    finally:
+        await client.aclose()
+    if 200 <= response.status_code < 300:
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        return {
+            "applied": True,
+            "status_code": response.status_code,
+            "desired": data.get("desired"),
+            "state": data.get("state"),
+        }
+    if response.status_code == 404:
+        return {
+            "applied": False,
+            "status_code": response.status_code,
+            "error": "not_supported",
+        }
+    error = "station_rejected"
+    try:
+        data = response.json()
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if isinstance(detail, dict) and detail.get("code"):
+            error = str(detail["code"])
+    except ValueError:
+        pass
+    return {
+        "applied": False,
+        "status_code": response.status_code,
+        "error": error,
+    }
+
+
 async def forward_station_json(
     request: Request, station_row, method: str, path: str, payload: dict
 ):

@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     duplicate_confirmed_at TEXT,
     play_count INTEGER DEFAULT 0,
     pending_delete INTEGER DEFAULT 0,
+    pending_delete_reason TEXT,
+    pending_delete_at TEXT,
+    pending_delete_mode TEXT,
     created_at TEXT,
     updated_at TEXT,
     replaced_at TEXT

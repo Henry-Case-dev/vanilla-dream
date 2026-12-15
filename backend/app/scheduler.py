@@ -422,6 +422,60 @@ class SchedulerLoop:
             return None
         return head
 
+    def _skip_pending_deleted_current(
+        self, conn, now, *, already_skipped: bool = False
+    ) -> bool:
+        """Retry an armed "delete now" skip once the queue sync is confirmed.
+
+        The skip marker is bound to the current position id, so a scheduler
+        tick or engine callback that has not moved playback yet can never issue
+        a second skip for the same track. A new position (or next callback)
+        naturally gets a fresh attempt.
+        """
+
+        from . import db, media
+        from .util import to_iso
+
+        row = conn.execute(
+            "SELECT p.position_id, p.track_id, t.pending_delete, t.pending_delete_mode "
+            "FROM playback_state p JOIN tracks t ON t.id = p.track_id "
+            "WHERE p.singleton = 1 AND p.track_id IS NOT NULL"
+        ).fetchone()
+        if row is None or not int(row["pending_delete"] or 0):
+            return False
+        if str(row["pending_delete_mode"] or "after") != "now":
+            return False
+        position_id = str(row["position_id"] or "")
+        if not position_id:
+            return False
+        marker = f"_pending_delete_skip:{position_id}"
+        if already_skipped:
+            db.set_setting(conn, marker, "1")
+            return True
+        if db.get_setting(conn, marker) == "1":
+            return False
+        if self.engine is None:
+            return False
+        if not self.engine.skip():
+            media.mark_pending_reason(
+                conn, str(row["track_id"]), "skip_failed", now
+            )
+            return False
+        db.set_setting(conn, marker, "1")
+        media.mark_pending_reason(conn, str(row["track_id"]), "current_track", now)
+        db.log_event(
+            conn,
+            "info",
+            "media",
+            "Повторное переключение для удаляемого текущего трека",
+            {
+                "track_id": str(row["track_id"]),
+                "position_id": position_id,
+            },
+            at=to_iso(now),
+        )
+        return True
+
     def _execute_immediate(self, conn, now, mode: str, rule) -> bool:
         """Skip at most once, and only for a confirmed replacement head."""
 
@@ -730,7 +784,12 @@ class SchedulerLoop:
                 if synced:
                     # One confirmed skip per transition, only after the freshly
                     # synced queue confirms the replacement head.
-                    self._execute_immediate(conn, now, mode, rule)
+                    immediate_skipped = self._execute_immediate(
+                        conn, now, mode, rule
+                    )
+                    self._skip_pending_deleted_current(
+                        conn, now, already_skipped=immediate_skipped
+                    )
                 if self.station.auto_start_if_needed(conn, now, status):
                     status = self.station.status(conn, now, stats)
             else:

@@ -258,8 +258,12 @@ try:
                 "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value = '1'"
             )
-except Exception:
-    pass
+except Exception as exc:
+    # Never report a successful lifecycle transition if the station DB could
+    # not be marked; the platform fails/restores instead of leaving a stale
+    # desired_state=playing behind.
+    print(f"station state update failed: {type(exc).__name__}", file=sys.stderr)
+    raise SystemExit(1)
 PY
 }
 

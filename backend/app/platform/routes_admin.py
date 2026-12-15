@@ -592,7 +592,13 @@ def get_delete_preview(
     session: dict = Depends(require_owner_read),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    row = require_station_by_slug(conn, slug)
+    row = get_station_by_slug(conn, slug)
+    if row is None:
+        tombstone = get_station_by_slug(conn, slug, include_deleting=True)
+        if tombstone is not None and int(tombstone["deleting"] or 0):
+            row = tombstone
+    if row is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
     return delete_preview(conn, request.app.state.settings, row)
 
 
@@ -613,16 +619,18 @@ async def delete_station_endpoint(
     if row is None:
         raise ApiError(404, "station_not_found", "Станция не найдена.")
     body = await _json_body_optional(request)
-    result = await asyncio.to_thread(
-        delete_station,
-        conn,
-        request.app.state.settings,
-        clock,
-        make_runner(request.app.state.settings, getattr(request.app.state, "runtime_runner", None)),
-        row,
-        body,
-        session["account_id"],
-    )
+    lock = station_lifecycle_lock(request.app, row["id"])
+    async with lock:
+        result = await asyncio.to_thread(
+            delete_station,
+            conn,
+            request.app.state.settings,
+            clock,
+            make_runner(request.app.state.settings, getattr(request.app.state, "runtime_runner", None)),
+            row,
+            body,
+            session["account_id"],
+        )
     return result
 
 
@@ -686,6 +694,15 @@ async def _lifecycle_endpoint(
             update_lifecycle_state, conn, clock, row["id"], action, ok=True
         )
         fresh = get_station_by_id(conn, row["id"])
+        station_state_sync = None
+        if action == "stop":
+            # The worker stopped the engine and updated the platform row. Make
+            # the station backend converge its local desired/playback state and
+            # finish deferred deletion cleanup; legacy/offline backends are
+            # reported honestly without failing the already applied stop.
+            station_state_sync = await proxy.reconcile_station_stopped(
+                request.app, fresh or row
+            )
     runtime_apply = None
     if fresh is not None and action in ("start", "restart"):
         if pre_apply is not None and pre_apply.get("applied"):
@@ -714,6 +731,11 @@ async def _lifecycle_endpoint(
         },
         "runtime_apply": runtime_apply,
     }
+    if action == "stop":
+        result["station_state_sync"] = station_state_sync or {"applied": False}
+        result["station_state_synced"] = bool(
+            (station_state_sync or {}).get("applied")
+        )
     return result
 
 @router.post("/api/admin/stations/{slug}/start")

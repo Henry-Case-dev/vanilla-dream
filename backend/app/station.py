@@ -1041,23 +1041,43 @@ class StationController:
         self._clear_engine_start(conn)
         self._clear_recovery_state(conn)
         db.delete_setting(conn, "_engine_sync_error")
-        state = conn.execute(
-            "SELECT position_id FROM playback_state WHERE singleton = 1"
-        ).fetchone()
-        if state is not None and state["position_id"]:
-            if conn.execute(
-                "UPDATE history SET ended_at = ? WHERE position_id = ? AND ended_at IS NULL",
-                (to_iso(now), state["position_id"]),
-            ).rowcount:
-                queue_engine.bump_history_revision(conn)
-            if conn.execute(
-                "DELETE FROM queue_positions WHERE id = ?", (state["position_id"],)
-            ).rowcount:
-                queue_engine.bump_queue_revision(conn)
-            remove_queue_link(self.settings, str(state["position_id"]))
-        conn.execute("DELETE FROM playback_state WHERE singleton = 1")
-        media.delete_pending_after_change(conn, self.settings)
+        queue_engine.discard_current_playback(conn, self.settings, now)
+        media.delete_pending_after_change(conn, self.settings, now)
         db.log_event(conn, "info", "station", "Эфир остановлен владельцем", None)
+        conn.commit()
+        return self.status(conn, now)
+
+    @_serialized_lifecycle
+    def reconcile_stopped(self, conn, now: datetime | None = None) -> dict:
+        """Reconcile the station DB after the platform stopped the engine.
+
+        The platform gateway owns the root engine stop action, so the station
+        backend may still hold ``desired_state=playing`` and a current playback
+        row if the helper could not update the DB. This narrow internal action
+        performs only the local state transition (no systemctl call): mark
+        desired stopped, close the current history entry, release the current
+        playback/queue row and purge deferred deletions now that no engine can
+        reference them.
+        """
+
+        now = now or self.clock.now()
+        db.set_setting(conn, "_stopping", "1")
+        self._set_desired(conn, "stopped")
+        self._clear_failures(conn)
+        db.delete_setting(conn, "_engine_active_since")
+        self._clear_engine_start(conn)
+        self._clear_recovery_state(conn)
+        db.delete_setting(conn, "_engine_sync_error")
+        queue_engine.discard_current_playback(conn, self.settings, now)
+        media.delete_pending_after_change(conn, self.settings, now)
+        db.log_event(
+            conn,
+            "info",
+            "station",
+            "Эфир остановлен платформой: состояние станции согласовано",
+            {"source": "platform"},
+            at=to_iso(now),
+        )
         conn.commit()
         return self.status(conn, now)
 

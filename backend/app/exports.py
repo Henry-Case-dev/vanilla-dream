@@ -357,7 +357,9 @@ def single_download(
 ) -> tuple[Path, str, str, object | None]:
     if mode not in ("tags", "original"):
         raise ApiError(422, "invalid_mode", "Режим скачивания должен быть tags или original.")
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     source = media.resolve_track_path(settings, row)
@@ -517,8 +519,6 @@ def _append_missing(missing: list[dict], entry: dict) -> None:
 
 
 ACTIVE_EXPORT_STATES = ("queued", "preparing", "ready", "downloading")
-
-
 def track_is_exported(conn: sqlite3.Connection, track_id: str) -> bool:
     placeholders = ",".join("?" for _ in ACTIVE_EXPORT_STATES)
     rows = conn.execute(
