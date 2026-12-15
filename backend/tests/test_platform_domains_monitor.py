@@ -19,6 +19,7 @@ from app.platform import db, domains
 from app.util import to_iso
 from tests.test_platform_support import (
     create_admin,
+    create_station,
     login,
     make_settings,
     platform_env,
@@ -886,3 +887,261 @@ def test_existing_acl_owner_only_contract_for_domains(tmp_path):
         assert env.client.post(
             "/api/platform/domains/check", headers=headers
         ).status_code == 403
+
+
+def test_hidden_station_counts_in_owner_summary_but_not_public_catalog(
+    tmp_path, monkeypatch
+):
+    with platform_env(
+        tmp_path,
+        dns_domain="radio.example.test",
+        dns_ipv4="8.8.8.8",
+        dns_resolvers=(),
+        dns_parent_servers=(),
+        dns_providers=(),
+    ) as env:
+        live = create_station(
+            env, name="Hidden Live", slug="hidden-live", icon="Orbit", color="#B9A5E8"
+        )["station"]
+        stopped = create_station(
+            env, name="Hidden Stopped", slug="hidden-stop", icon="Star", color="#93D18D"
+        )["station"]
+        conn = db.open_db(env.settings)
+        try:
+            conn.execute("UPDATE stations SET visible = 0 WHERE id IN (?, ?)", (live["id"], stopped["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Hidden stations are absent from the public catalog but still directly
+        # reachable, which must remain unchanged by the owner summary fix.
+        assert env.client.get("/api/public/stations").json() == {"stations": []}
+        assert (
+            env.client.get(f"/api/public/stations/{live['slug']}").status_code == 200
+        )
+
+        calls = []
+        expiry = "2099-01-01T00:00:00Z"
+
+        async def fake_addresses(host, server, semaphore):
+            return {
+                "A": {"status": "online", "addresses": ["8.8.8.8"]},
+                "AAAA": {"status": "offline", "addresses": []},
+            }
+
+        async def fake_topology(settings, now, semaphore, *, observations=None):
+            return observations
+
+        def fake_fetch(host, address, path, limit):
+            calls.append(path)
+            if path == "/":
+                return 200, "text/html", b'<div id="root"></div>', expiry
+            if path == "/api/public/stations":
+                return 200, "application/json", b'{"stations": []}', expiry
+            if path == "/api/public/stations/hidden-live/now-playing":
+                payload = {"station": {"desired": "playing", "status": "on_air"}}
+                return 200, "application/json", json.dumps(payload).encode(), expiry
+            if path == "/api/public/stations/hidden-stop/now-playing":
+                payload = {"station": {"desired": "stopped", "status": "off"}}
+                return 200, "application/json", json.dumps(payload).encode(), expiry
+            if path == "/hidden-live/radio.mp3":
+                return 200, "audio/mpeg", b"\xff\xfb\x90\x00" + b"\x00" * 64, expiry
+            raise AssertionError(f"unexpected platform probe path {path}")
+
+        monkeypatch.setattr(dns_probes, "addresses", fake_addresses)
+        monkeypatch.setattr(dns_probes, "topology", fake_topology)
+        monkeypatch.setattr(dns_probes, "_fetch", fake_fetch)
+
+        checked = env.client.post(
+            "/api/platform/domains/check", headers=env.owner_headers
+        )
+        assert checked.status_code == 200, checked.text
+        for origin in checked.json()["origins"]:
+            assert origin["status"] == "online"
+            broadcast = origin["detail"]["broadcast"]
+            assert broadcast["stations_total"] == 2
+            assert broadcast["on_air"] == 1
+            assert broadcast["stopped"] == 1
+            assert broadcast["state"] == "on_air"
+            assert broadcast["stream_ok"] is True
+            assert broadcast["streams"] == {
+                "checked": 1,
+                "ok": 1,
+                "failed": 0,
+                "unavailable": 0,
+                "not_checked": 1,
+            }
+            by_slug = {item["slug"]: item for item in broadcast["stations"]}
+            assert by_slug["hidden-live"]["visible"] is False
+            assert by_slug["hidden-live"]["stream_status"] == "ok"
+            assert by_slug["hidden-stop"]["stream_status"] == "not_checked"
+            assert by_slug["hidden-stop"]["stream_ok"] is None
+        assert "/hidden-live/radio.mp3" in calls
+        assert "/hidden-stop/radio.mp3" not in calls
+        # Snapshot sanitization keeps the new structured fields.
+        again = env.client.get(
+            "/api/platform/domains", headers=env.owner_headers
+        ).json()
+        again_broadcast = again["origins"][0]["detail"]["broadcast"]
+        assert again_broadcast["stream_ok"] is True
+        assert len(again_broadcast["stations"]) == 2
+
+
+def test_stream_probe_distinguishes_ok_failed_unavailable_and_stopped(
+    tmp_path, monkeypatch
+):
+    settings = _origin_settings(tmp_path)
+    catalog = _stations_probe(
+        [
+            {
+                "slug": "live",
+                "visible": True,
+                "desired": "playing",
+                "status": "on_air",
+            }
+        ]
+    )
+
+    def fetch_ok(host, address, path, limit):
+        if path == "/":
+            return 200, "text/html", b'<div id="root"></div>', VALID_EXPIRY
+        if path == "/api/public/stations":
+            return catalog
+        if path == "/live/radio.mp3":
+            assert limit <= 8192
+            return 200, "audio/mpeg", b"\xff\xfb\x90\x00" + b"\x00" * 32, VALID_EXPIRY
+        raise AssertionError(path)
+
+    ok, calls = _run_origin(settings, monkeypatch, api=catalog, fetch=fetch_ok)
+    assert ok["status"] == "online"
+    assert ok["detail"]["broadcast"]["state"] == "on_air"
+    assert ok["detail"]["broadcast"]["stream_ok"] is True
+    assert ok["detail"]["broadcast"]["streams"]["ok"] == 1
+    assert ok["detail"]["broadcast"]["stations"][0]["stream_status"] == "ok"
+    assert "/live/radio.mp3" in {path for _h, _a, path, _l in calls}
+
+    def fetch_failed(host, address, path, limit):
+        if path == "/":
+            return 200, "text/html", b'<div id="root"></div>', VALID_EXPIRY
+        if path == "/api/public/stations":
+            return catalog
+        if path == "/live/radio.mp3":
+            return 503, "text/html", b"not on air", VALID_EXPIRY
+        raise AssertionError(path)
+
+    failed, _ = _run_origin(settings, monkeypatch, api=catalog, fetch=fetch_failed)
+    assert failed["status"] == "online"
+    assert failed["detail"]["broadcast"]["stream_ok"] is False
+    assert failed["detail"]["broadcast"]["state"] == "unavailable"
+    assert failed["detail"]["broadcast"]["streams"]["failed"] == 1
+    assert failed["detail"]["broadcast"]["stations"][0]["stream_ok"] is False
+
+    def fetch_unavailable(host, address, path, limit):
+        if path == "/":
+            return 200, "text/html", b'<div id="root"></div>', VALID_EXPIRY
+        if path == "/api/public/stations":
+            return catalog
+        if path == "/live/radio.mp3":
+            raise TimeoutError("stream probe timeout")
+        raise AssertionError(path)
+
+    unavailable, _ = _run_origin(
+        settings, monkeypatch, api=catalog, fetch=fetch_unavailable
+    )
+    assert unavailable["status"] == "online"
+    assert unavailable["detail"]["broadcast"]["stream_ok"] is None
+    assert unavailable["detail"]["broadcast"]["state"] == "unavailable"
+    assert unavailable["detail"]["broadcast"]["streams"]["unavailable"] == 1
+    assert unavailable["detail"]["broadcast"]["stations"][0]["stream_ok"] is None
+    assert (
+        unavailable["detail"]["broadcast"]["stations"][0]["stream_status"]
+        == "unavailable"
+    )
+
+    stopped_catalog = _stations_probe(
+        [
+            {"slug": "rest", "desired": "stopped", "status": "off"},
+            {"slug": "broken", "desired": "playing", "status": "error"},
+        ]
+    )
+    stopped, calls = _run_origin(
+        settings,
+        monkeypatch,
+        api=stopped_catalog,
+        fetch=lambda host, address, path, limit: (
+            (200, "text/html", b'<div id="root"></div>', VALID_EXPIRY)
+            if path == "/"
+            else stopped_catalog
+            if path == "/api/public/stations"
+            else (_ for _ in ()).throw(AssertionError(path))
+        ),
+    )
+    assert stopped["status"] == "online"
+    broadcast = stopped["detail"]["broadcast"]
+    assert broadcast["state"] == "degraded"
+    assert broadcast["stream_ok"] is None
+    assert broadcast["streams"]["not_checked"] == 2
+    assert broadcast["streams"]["checked"] == 0
+    assert {item["stream_status"] for item in broadcast["stations"]} == {
+        "not_checked"
+    }
+    assert {path for _h, _a, path, _l in calls} == {"/", "/api/public/stations"}
+
+
+def test_domain_broadcast_sanitizer_rejects_forged_stream_fields():
+    safe = dns_status._safe_detail(
+        {
+            "broadcast": {
+                "state": "on_air",
+                "stream_ok": True,
+                "streams": {
+                    "checked": -5,
+                    "ok": "3",
+                    "failed": 2,
+                    "unavailable": True,
+                },
+                "stations": [
+                    {
+                        "slug": "../bad",
+                        "visible": "yes",
+                        "desired": "forged",
+                        "status": "forged",
+                        "stream_ok": "true",
+                        "stream_status": "forged",
+                    },
+                    {
+                        "slug": "valid-slug",
+                        "visible": False,
+                        "desired": "playing",
+                        "status": "on_air",
+                        "stream_ok": True,
+                        "stream_status": "ok",
+                    },
+                ],
+            }
+        }
+    )
+    broadcast = safe["broadcast"]
+    assert broadcast["streams"] == {
+        "checked": 0,
+        "ok": 0,
+        "failed": 2,
+        "unavailable": 0,
+        "not_checked": 0,
+    }
+    assert broadcast["stations"][0] == {
+        "slug": None,
+        "visible": False,
+        "desired": None,
+        "status": None,
+        "stream_ok": None,
+        "stream_status": "not_checked",
+    }
+    assert broadcast["stations"][1] == {
+        "slug": "valid-slug",
+        "visible": False,
+        "desired": "playing",
+        "status": "on_air",
+        "stream_ok": True,
+        "stream_status": "ok",
+    }

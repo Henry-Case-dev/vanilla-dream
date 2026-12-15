@@ -136,6 +136,90 @@ def _applied_revision(request: Request) -> int | None:
     return int(value) if value is not None else None
 
 
+def _request_state_revision(body) -> int | None:
+    """Parse an optional optimistic ``state_revision`` from a JSON body."""
+
+    if not isinstance(body, dict) or "state_revision" not in body:
+        return None
+    raw = body.get("state_revision")
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.") from None
+    if value < 0:
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
+    return value
+
+
+def _state_payload(
+    request: Request,
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+) -> dict:
+    settings = _settings(request)
+    now = now or _now(request)
+    status = request.app.state.station.status(conn, now)
+    request.app.state.station_status = status
+    state = queue_engine.station_state(
+        conn,
+        settings,
+        now,
+        status=status,
+        engine_instance=request.app.state.station.engine_instance(),
+    )
+    return {
+        **state,
+        "station": status,
+        "applied_revision": _applied_revision(request),
+    }
+
+
+def _check_state_revision(
+    request: Request,
+    conn: sqlite3.Connection,
+    body,
+    *,
+    now: datetime | None = None,
+    current_factory=None,
+) -> None:
+    """Reject a stale optimistic mutation before any side effect."""
+
+    provided = _request_state_revision(body)
+    if provided is None:
+        return
+    current = queue_engine.state_revision(conn)
+    if provided < current:
+        state = _state_payload(request, conn, now)
+        extra: dict = {"state_revision": current, "state": state}
+        if current_factory is not None:
+            try:
+                extra["current"] = current_factory()
+            except Exception:  # noqa: BLE001 - conflict payload is best effort
+                pass
+        raise ApiError(
+            409,
+            "stale_state",
+            "Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.",
+            extra=extra,
+        )
+
+
+def _application_fields(
+    request: Request, conn: sqlite3.Connection, synced: bool
+) -> dict:
+    playing = request.app.state.station.desired(conn) == "playing"
+    if not playing:
+        return {"engine_synced": False, "application": "saved"}
+    return {
+        "engine_synced": bool(synced),
+        "application": "applied" if synced else "pending",
+    }
+
+
 def _prefetch_shuffle_source(
     request: Request, conn: sqlite3.Connection, playlist_id: str | None = None
 ) -> None:
@@ -1202,18 +1286,12 @@ def patch_playlist(
 ):
     settings = _settings(request)
     now = _now(request)
-    provided_revision = (body or {}).get("state_revision") if isinstance(body, dict) else None
-    if provided_revision is not None:
-        try:
-            provided_revision = int(provided_revision)
-        except (TypeError, ValueError):
-            raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
-        if provided_revision < queue_engine.state_revision(conn):
-            raise ApiError(
-                409,
-                "stale_state",
-                "Настройки уже изменились в другой вкладке. Обновите данные.",
-            )
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     before = playlists.require_playlist(conn, playlist_id)
     payload = playlists.update_playlist(conn, settings, playlist_id, body or {}, now)
     shuffle_changed = isinstance(body, dict) and "shuffle" in body and bool(body.get("shuffle")) != bool(before["shuffle"])
@@ -1262,10 +1340,18 @@ def patch_playlist(
 def delete_playlist(
     playlist_id: str,
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
     settings = _settings(request)
+    now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     rotation_item_ids = [
         str(row["id"])
         for row in conn.execute(
@@ -1275,15 +1361,22 @@ def delete_playlist(
     pending = queue_engine.pending_source(conn)
     if pending is not None and str(pending.get("playlist_id")) == playlist_id:
         queue_engine.cancel_pending_source(conn)
-    result = playlists.delete_playlist(conn, settings, playlist_id, _now(request))
+    result = playlists.delete_playlist(conn, settings, playlist_id, now)
     queue_engine.bump_state_revision(conn)
     queue_engine.invalidate_playlist_sources(conn, playlist_id)
     queue_engine.invalidate_position_refs(
         conn, [f":item:{item_id}:" for item_id in rotation_item_ids]
     )
-    queue_engine.ensure_queue(conn, settings, _now(request))
-    _sync(request, conn)
+    queue_engine.ensure_queue(conn, settings, now)
+    synced = _sync(request, conn)
     request.app.state.scheduler.wake()
+    result.update(
+        {
+            "state_revision": queue_engine.state_revision(conn),
+            "applied_revision": _applied_revision(request),
+            **_application_fields(request, conn, synced),
+        }
+    )
     return result
 
 
@@ -1298,6 +1391,12 @@ def add_playlist_tracks(
     ids = body.get("track_ids") if isinstance(body, dict) else None
     settings = _settings(request)
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     before = set(queue_engine.playlist_track_ids(conn, playlist_id))
     result = playlists.add_tracks(
         conn, settings, playlist_id, ids or [], now
@@ -1351,11 +1450,18 @@ def remove_playlist_track(
     playlist_id: str,
     track_id: str,
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
     settings = _settings(request)
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     result = playlists.remove_track(
         conn, settings, playlist_id, track_id, now
     )
@@ -1388,6 +1494,12 @@ def reorder_playlist(
 ):
     settings = _settings(request)
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     result = playlists.reorder(
         conn,
         settings,
@@ -1474,6 +1586,12 @@ def play_playlist(
     settings = _settings(request)
     now = _now(request)
     data = body or {}
+    _check_state_revision(
+        request,
+        conn,
+        data,
+        now=now,
+    )
     mode = str(data.get("mode") or "now")
     restart = bool(data.get("restart"))
     station = request.app.state.station
@@ -1618,6 +1736,7 @@ def play_playlist(
         "started": started,
         "engine_synced": synced,
         "engine_application": sync_application,
+        "application": sync_application,
         "recovery": recovery,
         "station": status,
         "playlist": playlist_payload(
@@ -1652,6 +1771,14 @@ def add_playlist_to_rotation(
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
+    now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+        current_factory=lambda: _rotation_payload(conn),
+    )
     playlists.require_playlist(conn, playlist_id)
     rotation = queue_engine.get_rotation(conn)
     existing = conn.execute(
@@ -1674,8 +1801,19 @@ def add_playlist_to_rotation(
         conn.execute(
             "UPDATE rotation_items SET enabled = 1 WHERE id = ?", (existing["id"],)
         )
+    queue_engine.bump_state_revision(conn)
     conn.commit()
-    return {"rotation": _rotation_payload(conn)}
+    queue_engine.ensure_queue(conn, _settings(request), now)
+    synced = _sync(request, conn)
+    if queue_engine.playback_mode(conn) == "auto":
+        request.app.state.scheduler.wake()
+    payload = _rotation_payload(conn)
+    return {
+        "rotation": payload,
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1709,6 +1847,14 @@ def put_rotation(
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
+    now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+        current_factory=lambda: _rotation_payload(conn),
+    )
     mode = str(body.get("mode") or "sequential")
     if mode not in ROTATION_MODES:
         raise ApiError(422, "invalid_mode", "Недопустимый режим ротации.")
@@ -1758,14 +1904,22 @@ def put_rotation(
         )
     conn.execute(
         "UPDATE rotations SET mode = ?, updated_at = ? WHERE id = ?",
-        (mode, to_iso(_now(request)), rotation["id"]),
+        (mode, to_iso(now), rotation["id"]),
     )
     conn.execute("DELETE FROM rotation_state WHERE id LIKE 'cursor:%'")
+    queue_engine.bump_state_revision(conn)
     conn.commit()
-    queue_engine.ensure_queue(conn, _settings(request), _now(request))
-    _sync(request, conn)
+    queue_engine.ensure_queue(conn, _settings(request), now)
+    synced = _sync(request, conn)
+    request.app.state.scheduler.wake()
     payload = _rotation_payload(conn)
-    return {**payload, "rotation": payload}
+    return {
+        **payload,
+        "rotation": payload,
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
+    }
 
 
 @router.get("/rotation/next-preview")
@@ -1868,10 +2022,8 @@ def _rule_payload_from_body(conn, body: dict, existing: sqlite3.Row | None, now:
     }
 
 
-@router.get("/schedule")
-def get_schedule(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+def _schedule_payload(conn: sqlite3.Connection, now: datetime) -> dict:
     rows = conn.execute("SELECT * FROM schedule_rules ORDER BY priority DESC, start_min ASC").fetchall()
-    now = _now(request)
     active = scheduler.active_rule(conn, now)
     change_at, rule_name = scheduler.next_schedule_change(conn, now)
     return {
@@ -1886,6 +2038,12 @@ def get_schedule(request: Request, conn: sqlite3.Connection = Depends(get_conn))
     }
 
 
+@router.get("/schedule")
+def get_schedule(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    now = _now(request)
+    return _schedule_payload(conn, now)
+
+
 @router.post("/schedule", status_code=201)
 def post_schedule(
     request: Request,
@@ -1894,6 +2052,13 @@ def post_schedule(
     session: dict = Depends(require_csrf),
 ):
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+        current_factory=lambda: _schedule_payload(conn, now),
+    )
     values = _rule_payload_from_body(conn, body, None, now)
     rule_id = uuid.uuid4().hex
     conn.execute(
@@ -1916,11 +2081,18 @@ def post_schedule(
         ),
     )
     db.set_setting(conn, "last_schedule_change", to_iso(now) or "")
+    queue_engine.bump_state_revision(conn)
     conn.commit()
     queue_engine.ensure_queue(conn, _settings(request), now)
-    _sync(request, conn)
+    synced = _sync(request, conn)
+    request.app.state.scheduler.wake()
     row = conn.execute("SELECT * FROM schedule_rules WHERE id = ?", (rule_id,)).fetchone()
-    return {"rule": schedule_rule_payload(conn, row)}
+    return {
+        "rule": schedule_rule_payload(conn, row),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
+    }
 
 
 @router.patch("/schedule/{rule_id}")
@@ -1935,6 +2107,13 @@ def patch_schedule(
     if existing is None:
         raise ApiError(404, "rule_not_found", "Правило расписания не найдено.")
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+        current_factory=lambda: _schedule_payload(conn, now),
+    )
     values = _rule_payload_from_body(conn, body, existing, now)
     conn.execute(
         "UPDATE schedule_rules SET name = ?, playlist_id = ?, rotation = ?, days = ?, "
@@ -1955,30 +2134,52 @@ def patch_schedule(
         ),
     )
     db.set_setting(conn, "last_schedule_change", to_iso(now) or "")
+    queue_engine.bump_state_revision(conn)
     conn.commit()
     queue_engine.ensure_queue(conn, _settings(request), now)
-    _sync(request, conn)
+    synced = _sync(request, conn)
+    request.app.state.scheduler.wake()
     row = conn.execute("SELECT * FROM schedule_rules WHERE id = ?", (rule_id,)).fetchone()
-    return {"rule": schedule_rule_payload(conn, row)}
+    return {
+        "rule": schedule_rule_payload(conn, row),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
+    }
 
 
 @router.delete("/schedule/{rule_id}")
 def delete_schedule(
     rule_id: str,
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
     existing = conn.execute("SELECT id FROM schedule_rules WHERE id = ?", (rule_id,)).fetchone()
     if existing is None:
         raise ApiError(404, "rule_not_found", "Правило расписания не найдено.")
-    conn.execute("DELETE FROM schedule_rules WHERE id = ?", (rule_id,))
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+        current_factory=lambda: _schedule_payload(conn, now),
+    )
+    conn.execute("DELETE FROM schedule_rules WHERE id = ?", (rule_id,))
     db.set_setting(conn, "last_schedule_change", to_iso(now) or "")
+    queue_engine.bump_state_revision(conn)
     conn.commit()
     queue_engine.ensure_queue(conn, _settings(request), now)
-    _sync(request, conn)
-    return {"deleted": True}
+    synced = _sync(request, conn)
+    request.app.state.scheduler.wake()
+    return {
+        "deleted": True,
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
+    }
 
 
 @router.get("/schedule/conflicts")
@@ -2161,8 +2362,26 @@ def station_mode(
 ):
     settings = _settings(request)
     now = _now(request)
-    mode = str((body or {}).get("mode") or "")
-    playlist_id = (body or {}).get("playlist_id")
+    data = body if isinstance(body, dict) else {}
+    _check_state_revision(
+        request,
+        conn,
+        data,
+        now=now,
+    )
+    mode = str(data.get("mode") or "")
+    playlist_id = data.get("playlist_id")
+    if mode not in queue_engine.STATE_MODES:
+        raise ApiError(422, "invalid_mode", "Режим должен быть playlist или auto.")
+    if mode == "playlist":
+        selected = (
+            str(playlist_id)
+            if playlist_id
+            else (queue_engine.selected_playlist_id(conn) or SYSTEM_PLAYLIST_ID)
+        )
+        if selected != SYSTEM_PLAYLIST_ID and queue_engine.get_playlist(conn, selected) is None:
+            if playlist_id:
+                raise ApiError(404, "playlist_not_found", "Плейлист не найден.")
     if queue_engine.pending_source(conn) is not None:
         queue_engine.cancel_pending_source(conn)
     queue_engine.set_playback_mode(conn, mode, str(playlist_id) if playlist_id else None)
@@ -2187,8 +2406,9 @@ def station_mode(
     return {
         **state,
         "station": status,
-        "engine_synced": synced,
+        "state_revision": state["state_revision"],
         "applied_revision": _applied_revision(request),
+        **_application_fields(request, conn, synced),
     }
 
 
@@ -2465,6 +2685,12 @@ def create_station_override(
 ):
     settings = _settings(request)
     now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     kind = str(body.get("kind") or "playlist")
     if kind not in ("playlist", "rotation"):
         raise ApiError(422, "invalid_kind", "Недопустимый тип переопределения.")
@@ -2509,9 +2735,10 @@ def create_station_override(
     queue_engine.bump_state_revision(conn)
     conn.commit()
     queue_engine.ensure_queue(conn, settings, now)
-    _sync(request, conn)
+    synced = _sync(request, conn)
     request.app.state.scheduler.wake()
     status = request.app.state.station.status(conn, now)
+    request.app.state.station_status = status
     return {
         "override": _override_payload(conn, override_id),
         "queue": queue_engine.queue_snapshot(conn, settings, now),
@@ -2519,24 +2746,33 @@ def create_station_override(
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
         "station": status,
+        **_application_fields(request, conn, synced),
     }
 
 
 @router.delete("/station/override")
 def delete_station_override(
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
+    settings = _settings(request)
+    now = _now(request)
+    _check_state_revision(
+        request,
+        conn,
+        body,
+        now=now,
+    )
     conn.execute("UPDATE overrides SET active = 0 WHERE active = 1")
     queue_engine.bump_state_revision(conn)
     conn.commit()
-    settings = _settings(request)
-    now = _now(request)
     queue_engine.ensure_queue(conn, settings, now)
-    _sync(request, conn)
+    synced = _sync(request, conn)
     request.app.state.scheduler.wake()
     status = request.app.state.station.status(conn, now)
+    request.app.state.station_status = status
     return {
         "cleared": True,
         "queue": queue_engine.queue_snapshot(conn, settings, now),
@@ -2547,6 +2783,7 @@ def delete_station_override(
         "state_revision": queue_engine.state_revision(conn),
         "applied_revision": _applied_revision(request),
         "station": status,
+        **_application_fields(request, conn, synced),
     }
 
 
@@ -2764,9 +3001,10 @@ def put_settings(
         key == "public_base_url" or previous.get(key) == value for key, value in values.items()
     )
     status = state.station_status
+    synced = False
     if not public_base_only:
         queue_engine.ensure_queue(conn, request.app.state.settings, now)
-        _sync(request, conn)
+        synced = _sync(request, conn)
         request.app.state.scheduler.wake()
         if desired_change == "playing":
             _prefetch_shuffle_source(request, conn)
@@ -2778,12 +3016,20 @@ def put_settings(
         request.app.state.settings.public_base_url,
         request.app.state.settings.public_origins,
     )
+    application_fields = (
+        {"engine_synced": False, "application": "saved"}
+        if public_base_only
+        else _application_fields(request, conn, synced)
+    )
     return {
         **settings_map,
         "settings": settings_map,
         "station": status,
         "engine_restarted": engine_restarted,
         "engine_fields_changed": sorted(changed_engine_fields),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+        **application_fields,
     }
 
 

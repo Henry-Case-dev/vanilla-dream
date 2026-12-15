@@ -363,15 +363,24 @@ def test_disk_ledger_concurrent_reserve_never_exceeds_limit(tmp_path):
 
 
 def test_platform_settings_env_disk_reserve_bytes(monkeypatch, tmp_path):
+    from app.platform.disk import MIN_SYSTEM_RESERVE_BYTES
+
     monkeypatch.setenv("VD_PLATFORM_DB", str(tmp_path / "platform.db"))
-    monkeypatch.setenv("VD_PLATFORM_DISK_RESERVE_BYTES", "1234567")
+    large = MIN_SYSTEM_RESERVE_BYTES + 1234567
+    monkeypatch.setenv("VD_PLATFORM_DISK_RESERVE_BYTES", str(large))
     monkeypatch.delenv("VD_MIN_FREE_BYTES", raising=False)
     settings = PlatformSettings.from_env()
-    assert settings.disk_reserve_bytes == 1234567
+    assert settings.disk_reserve_bytes == large
+    # An env value below the safe minimum is clamped fail-safe, never 0.
+    monkeypatch.setenv("VD_PLATFORM_DISK_RESERVE_BYTES", "1234567")
+    monkeypatch.setenv("VD_MIN_FREE_BYTES", "0")
+    clamped = PlatformSettings.from_env()
+    assert clamped.disk_reserve_bytes == MIN_SYSTEM_RESERVE_BYTES
+    assert clamped.min_free_bytes == MIN_SYSTEM_RESERVE_BYTES
     monkeypatch.delenv("VD_PLATFORM_DISK_RESERVE_BYTES")
-    monkeypatch.setenv("VD_MIN_FREE_BYTES", "2048")
+    monkeypatch.setenv("VD_MIN_FREE_BYTES", str(MIN_SYSTEM_RESERVE_BYTES + 2048))
     fallback = PlatformSettings.from_env()
-    assert fallback.disk_reserve_bytes == 2048
+    assert fallback.disk_reserve_bytes == MIN_SYSTEM_RESERVE_BYTES + 2048
 
 
 def _station_dir(env, station_id: str) -> Path:

@@ -219,7 +219,14 @@ next schedule change, until cancelled) and never replace the mode.
 A switch writes the new state, rebuilds and confirms the engine queue, and only
 then moves the playback (`now`) or schedules it for the end of the current track
 (`next`, stored as `pending_source`). Every state change bumps `state_revision`,
-so a late result cannot roll the station back to an older selection.
+so a late result cannot roll the station back to an older selection. Mode,
+override, schedule, rotation and related playlist programming mutations accept
+an optional optimistic `state_revision`; a stale value returns 409
+`stale_state` with the current `detail.state`/`state_revision` (and
+`current` resource for schedule/rotation) before any mutation. Their responses
+always report the actual `engine_synced`/`application` (saved/applied/pending),
+`state_revision` and `applied_revision`, so a saved-but-unconfirmed change is
+never presented as an engine-confirmed application.
 
 The engine instance is identified by the station Liquidsoap unit's start
 timestamp: a station-backend-only restart keeps `prepared` positions, an engine
@@ -479,15 +486,19 @@ Two distinct backup layers exist:
 per-station usage without fake zeros; `GET /api/platform/services` reports
 gateway/shared Icecast and per-station backend/engine unit states. The shared
 disk ledger uses a persisted owner `disk_reserve_bytes` (default 3 GiB,
-`GET /api/platform/disk`, `PUT /api/platform/disk/reserve` alias
-`PUT /api/platform/settings/disk`, audited) applied to every station at once;
+minimum 512 MiB, `GET /api/platform/disk` with `min_reserve_bytes`,
+`PUT /api/platform/disk/reserve` alias `PUT /api/platform/settings/disk`,
+audited) applied to every station at once; values below the minimum are
+rejected 422 and legacy persisted values below it clamp fail-safe; freeing
+operations are never blocked;
 station admins receive aggregate status without foreign paths
 (`GET .../storage/disk`, internal `/internal/platform/disk/status`) and the
 upload dialog renders a compact disk meter with pre-upload warning and concrete
 507 reason/available bytes. Multipart/staging/copy/cover/replacement/export/
 download/backup writes reserve peak bytes and hand written bytes back with
-`note_written`; cancellation/errors and station backend restart
-(`disk/reset` for that station only) release claims. See
+`note_written` only after the multipart downstream consumes each chunk;
+cancellation/errors and station backend restart (`disk/reset` for that station
+only) release claims. See
 [Platform](PLATFORM.md#backups-and-resources) for policy fields, archive layout
 and error codes.
 
