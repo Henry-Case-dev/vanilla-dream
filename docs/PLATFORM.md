@@ -84,7 +84,7 @@ variables:
 | `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | CLI lifecycle/provisioning fallback `/opt/vanilla-dream-radio/current/deploy/stationctl.sh`; used only when no worker socket is configured/available (local/tests), not production normal path |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` |
 | `VD_PUBLIC_BASE_URL`, `VD_PUBLIC_ORIGINS` | `VD_PUBLIC_ORIGINS` is the authoritative HTTPS allowlist; `VD_PUBLIC_BASE_URL` is a legacy seed/fallback only while no persisted `public_primary_url` exists inside the allowlist (see [DNS](DNS.md)) |
-| `VD_PLATFORM_DISK_RESERVE_BYTES` | fallback defaults to `VD_MIN_FREE_BYTES` (3 GiB) — OS/Adminbot floor in the shared disk reservation ledger when no persisted owner setting `disk_reserve_bytes` exists |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | fallback defaults to `VD_MIN_FREE_BYTES` (3 GiB) — OS/Adminbot floor in the shared disk reservation ledger when no persisted owner setting `disk_reserve_bytes` exists; values below the safe minimum (512 MiB) are clamped fail-safe |
 | `VD_SECURE_COOKIES` | `1`; set `0` only for isolated local HTTP stands |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | One-time seed for the encrypted global ANU key |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` requests/month per key identity |
@@ -224,7 +224,9 @@ nullable columns; inheritance is computed by the gateway.
 - `GET /api/platform/defaults` (owner), `PUT /api/platform/defaults` updates
   only inheriting stations whose effective value changed, applies effective
   settings, returns `affected_stations`, `restart_required`/`restart_stations`
-  and `apply_results`; works with zero stations.
+  and `apply_results`; `restart_stations` lists only stations whose push was
+  applied and reported `restart_required`; failed pushes stay visible in
+  `apply_results` with `applied:false`/`error`; works with zero stations.
 - `GET /api/admin/stations/{slug}/config` returns `station`, `metadata`,
   `settings` with per-field `override/default/effective/inherited`,
   `effective`, `defaults`, `revision`, `supported` allowlists, `urls`, `origins`
@@ -409,12 +411,24 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   `/radio.mp3`; reports DNS `ok|mismatch|unconfigured|unknown`, HTTPS
   connection/certificate, page and API `ok|http_error|invalid|unavailable` and
   aggregate broadcast `no_stations|stopped|on_air|unavailable|degraded`
-  separately; page/API errors are not certificate/HTTPS errors and
-  zero/stopped/faulty stations do not make the domain unavailable); primary
-  change requires a fresh confirmed check; `GET /api/platform/resources`;
-  `GET /api/platform/disk` and `PUT /api/platform/disk/reserve` (alias
-  `PUT /api/platform/settings/disk`; persisted `disk_reserve_bytes`, 0 allowed,
-  CSRF, audited `platform.disk.reserve.update`);
+  separately; the broadcast summary includes ready non-deleting hidden
+  (`visible=0`) stations, keeps declared `desired`/`status` distinct from the
+  lightweight stream probe (`stream_ok` plus `stream_status`
+  `ok|failed|unavailable|not_checked`, and `streams`/`stations` details), and
+  does not treat an unchecked stream as verified; page/API errors are not
+  certificate/HTTPS errors and zero/stopped/faulty stations do not make the
+  domain unavailable); primary change requires a fresh confirmed check;
+  `GET /api/platform/resources`;
+  `GET /api/platform/disk` returns `reserve_bytes`, `system_reserve_bytes`,
+  `default_reserve_bytes`, `min_reserve_bytes` (512 MiB minimum for OS,
+  SQLite/WAL, logs and Adminbot; default 3 GiB unchanged). `PUT
+  /api/platform/disk/reserve` (alias `PUT /api/platform/settings/disk`)
+  persists owner `disk_reserve_bytes`, CSRF, audited
+  `platform.disk.reserve.update`, rejects below-minimum values with 422
+  `invalid_reserve_bytes` (`fields.reserve_bytes`, `min_reserve_bytes`,
+  `reserve_bytes`), applies legacy below-minimum stored values fail-safe as
+  the minimum without rewriting the row, and never blocks freeing operations;
+  env values below the minimum are clamped fail-safe at startup;
   `GET /api/platform/services` (gateway, shared Icecast and per-station
   backend/engine; zero stations normal); backup policy/estimate/list/create/
   cancel/download/delete/restore; admin accounts/invitations/reset endpoints.
@@ -518,11 +532,14 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   `estimate_bytes`, `free_bytes`, `remaining_after_bytes`, `fits` plus
   `floor_bytes`, `reserved_bytes`, `available_bytes` (shared persistent disk
   ledger: real free space minus persisted owner `disk_reserve_bytes` (fallback
-  `VD_PLATFORM_DISK_RESERVE_BYTES`, default 3 GiB) minus all active claims).
+  `VD_PLATFORM_DISK_RESERVE_BYTES`, default 3 GiB; minimum 512 MiB) minus all
+  active claims).
   The same reserve applies to every station immediately and is editable by the
   owner in the «Платформа» tab (`GET /api/platform/disk`,
   `PUT /api/platform/disk/reserve`, alias `PUT /api/platform/settings/disk`,
-  CSRF, audit `platform.disk.reserve.update`). Ledger status/reset aggregates
+  CSRF, audit `platform.disk.reserve.update`; values below `min_reserve_bytes`
+  are rejected 422 and legacy stored values below it clamp fail-safe). Ledger
+  status/reset aggregates
   are available to station backends via per-station token
   (`/internal/platform/disk/status|reset`, aliases `/api/internal/platform/...`)
   without exposing station names/paths; a probe failure returns 503
@@ -553,8 +570,12 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   restored station), keeps a non-playing station stopped (starts only its
   management backend), restarts a permanently playing station, pushes effective
   settings and leaves all other stations/platform accounts untouched.
-  Corrupt/foreign archives return 422 `restore_validation_failed` before
-  mutation.
+  `DELETE /api/platform/backups/{id}` on a queued/running/cancelling backup
+  returns 202 `{ok:true, cancelling:true, backup:{state:"cancelling"}}`; a
+  finished backup returns 200 `{deleted:true}`. Restore returns 200 after
+  files/DB mutation with `runtime` (`applied:false, error:"restart_failed"`
+  when the service restart failed) and `effective_settings_push`; corrupt/
+  foreign archives return 422 `restore_validation_failed` before mutation.
 
 ### Resources
 
@@ -570,9 +591,13 @@ configured origins; `POST .../domains/check` runs the platform-safe probe
 shared with `python -B -m app.platform.dns_monitor` (separate DNS `ok|mismatch|
 unconfigured|unknown`, HTTPS connection/certificate, page/API `ok|http_error|
 invalid|unavailable|unknown` and broadcast `no_stations|stopped|on_air|
-unavailable|degraded|unknown` observations; no legacy routes; page/API errors
-are not certificate/HTTPS errors, and zero/stopped/faulty stations keep the
-domain available; primary change requires a fresh confirmed check).
+unavailable|degraded|unknown` observations; hidden ready stations count in
+the owner broadcast summary without appearing in `/api/public/stations`;
+declared runtime status is kept separate from the lightweight `/<slug>/radio.mp3`
+prefix probe (`stream_ok`, `stream_status`, `streams`, `stations`); no legacy
+routes; page/API errors are not certificate/HTTPS errors, and
+zero/stopped/faulty stations keep the domain available; primary change
+requires a fresh confirmed check).
 
 ### Infrastructure database backup
 

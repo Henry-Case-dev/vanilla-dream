@@ -31,7 +31,7 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | `VD_PLATFORM_STATION_HOST` | `127.0.0.1` | Station backend bind host used by gateway |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` | Shared Icecast base URL |
 | `VD_MIN_FREE_BYTES` | `3221225472` | Disk reserve checked for create/backup/restore |
-| `VD_PLATFORM_DISK_RESERVE_BYTES` | `VD_MIN_FREE_BYTES` (3 GiB) | fallback OS/Adminbot floor used by the shared disk ledger when no persisted owner setting `disk_reserve_bytes` exists; the owner setting applies to every station immediately |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | `VD_MIN_FREE_BYTES` (3 GiB; minimum 512 MiB) | fallback OS/Adminbot floor used by the shared disk ledger when no persisted owner setting `disk_reserve_bytes` exists; the owner setting applies to every station immediately; values below the 512 MiB minimum are clamped fail-safe |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | empty | One-time seed for the encrypted global ANU key (stored encrypted on first start; never returned) |
 | `VD_ANU_API_URL`, `VD_LFDR_API_URL` | upstream ANU/LfDR URLs | Provider endpoints |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` | Monthly ANU request budget per key identity |
@@ -411,13 +411,21 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
   `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all owners
   (all stations plus gateway operations). The floor is a persisted platform
-  setting `disk_reserve_bytes` (integer bytes, `0` allowed) editable only by
-  the owner via `GET /api/platform/disk` and
-  `PUT /api/platform/disk/reserve` (alias `PUT /api/platform/settings/disk`,
-  CSRF enforced, audited as `platform.disk.reserve.update`); every ledger
-  operation reads it immediately for all stations and falls back to
-  `VD_PLATFORM_DISK_RESERVE_BYTES`/`VD_MIN_FREE_BYTES` when no setting is
-  stored. A successful reserve increases the station/owner claim and returns
+  setting `disk_reserve_bytes` (integer bytes, default 3 GiB, minimum
+  `MIN_SYSTEM_RESERVE_BYTES = 512 MiB` for OS/SQLite/WAL/logs/Adminbot; no
+  upper cap or percentage) editable only by the owner via
+  `GET /api/platform/disk` (returns current `reserve_bytes` and
+  `min_reserve_bytes`) and `PUT /api/platform/disk/reserve` (alias
+  `PUT /api/platform/settings/disk`, CSRF enforced, audited as
+  `platform.disk.reserve.update`). Values below the minimum return 422
+  `invalid_reserve_bytes` with `min_reserve_bytes`/`reserve_bytes`;
+  legacy/hand-edited below-minimum stored values are applied fail-safe as the
+  minimum without rewriting the row, and env values below the minimum clamp at
+  startup. Freeing operations (deletion/release) are never blocked by the
+  minimum. Every ledger operation reads the setting immediately for all
+  stations and falls back to `VD_PLATFORM_DISK_RESERVE_BYTES`/
+  `VD_MIN_FREE_BYTES` when no setting is stored. A successful reserve increases
+  the station/owner claim and returns
   `{ok:true, station_id, owner_id, reserved_bytes, total_reserved_bytes,
   available_bytes, free_bytes, total_bytes, floor_bytes}`. Insufficient space
   returns 507 `detail.code = "insufficient_space"` with no claim change;
@@ -456,7 +464,10 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   proxied per station) exposes the same aggregates to ordinary station admins;
   incoming multipart bodies are reserved through the same ledger by the
   station ASGI guard, and written bytes are handed back with `note_written`
-  across ingest, staging, replacements, single downloads, ZIP exports and
+  only after the downstream multipart parser/handler consumes each chunk (the
+  next `receive` or handler completion), releasing residual claims on
+  success/error/cancel/507 with no double accounting; the same accounting
+  applies to ingest, staging, replacements, single downloads, ZIP exports and
   backup archives. The upload dialog renders a compact total/used/available/
   reserve meter with segments, pre-upload warning and concrete 507
   reason/available bytes (or an honest unavailable state). There are no
@@ -608,10 +619,15 @@ station UID can read it via the shared group.
   `python -B -m app.platform.dns_monitor` service and owner `POST
   /api/platform/domains/check` share the same `domains.collect` collector
   (`/` + SPA root and `/api/public/stations` on the pinned IP, plus reused
-  topology probes), never old single-station routes. The snapshot separates
-  DNS, HTTPS connection/certificate, page, public API and aggregate broadcast
-  state; zero stations and stopped/faulty stations keep the domain available,
-  while page/API errors are distinct from HTTPS/certificate errors.
+  topology probes and lightweight per-station probes), never old single-station
+  routes. The snapshot separates DNS, HTTPS connection/certificate, page,
+  public API and aggregate broadcast state; hidden ready stations are read from
+  the platform DB for the owner broadcast summary only (the public catalog
+  remains `visible=1`), declared runtime status stays distinct from the
+  `/<slug>/radio.mp3` prefix probe (`stream_ok`, `stream_status`, `streams`,
+  `stations`), and unchecked streams are never reported as verified; zero
+  stations and stopped/faulty stations keep the domain available, while
+  page/API errors are distinct from HTTPS/certificate errors.
 - `GET /api/platform/services` lists gateway, shared Icecast and per-station
   backend/engine unit states via a read-only injectable inspector; zero
   stations is a normal state.

@@ -228,22 +228,47 @@ of different stations are never shared.
   lifecycle via `POST .../start|stop|restart|skip` (desired/observed state
   synchronized with the privileged worker; failures return `error_id`/
   `correlation_id`); storage status via `GET .../storage/disk` (shared
-  ledger aggregates only); owner-only `GET .../delete-preview` and `DELETE ...`
-  (`confirm_name`). Full request/response contracts are in
-  [`PLATFORM.md`](PLATFORM.md).
+  ledger aggregates only, including `system_reserve_bytes`); owner-only
+  `GET .../delete-preview` and `DELETE ...`
+  (`confirm_name`). Config/subscription pushes report `runtime_apply`
+  (`applied:false` with `error`/`restart_required`) instead of implying that
+  an unreachable station applied the change. Full request/response contracts
+  are in [`PLATFORM.md`](PLATFORM.md).
 - Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
   `/check`), `/api/platform/domains` (+ `/check`, separated DNS/HTTPS/
   certificate/page/API/broadcast states sharing `domains.collect` with the
   periodic `python -B -m app.platform.dns_monitor` service; no legacy routes;
   zero/stopped/faulty stations keep the domain available; primary change
-  requires a fresh confirmed check), `/api/platform/resources`,
+  requires a fresh confirmed check; the owner broadcast summary counts all
+  ready non-deleting stations including `visible=0`, while the public catalog
+  still returns only visible stations, and separates declared runtime status
+  from a lightweight stream probe `stream_ok`/`stream_status` plus
+  `streams`/`stations` details), `/api/platform/resources`,
   `/api/platform/disk` and `PUT /api/platform/disk/reserve` (alias
-  `PUT /api/platform/settings/disk`, persisted owner `disk_reserve_bytes`
-  default 3 GiB, CSRF, audited), `/api/platform/services`,
-  `/api/platform/backups/policy|estimate|...`, `/api/platform/admins`,
+  `/api/platform/settings/disk`, persisted owner `disk_reserve_bytes`
+  default 3 GiB, minimum `min_reserve_bytes = 512 MiB`, CSRF, audited;
+  below-minimum values return 422 with `min_reserve_bytes` and current
+  `reserve_bytes`; legacy stored below-minimum values apply fail-safe as the
+  minimum without rewriting storage; freeing disk space is never blocked),
+  `/api/platform/services`, `/api/platform/backups/policy|estimate|...`
+  (`DELETE` of an active backup returns 202 `cancelling`; restore returns 200
+  with `runtime`/`effective_settings_push`; defaults/ANU/primary report
+  per-station `apply_results`), `/api/platform/admins`,
   `/api/platform/invitations`, `/api/platform/accounts/...`. Stored secrets
   (ANU keys, Icecast/admin credentials, session/invite tokens) are never
   returned by admin/public responses.
+- Station programming mutations (`PUT .../station/mode`, `POST/DELETE
+  .../station/override`, `POST/PATCH/DELETE .../schedule`, `PUT .../rotation`,
+  `POST .../playlists/{id}/play` and playlist mutations/delete) accept optional
+  `state_revision` and return the factual sync outcome `engine_synced`,
+  `application` (`saved` for stopped/intent-only, `applied` for a confirmed
+  engine ACK, `pending` when saved but not confirmed), `state_revision` and
+  `applied_revision`; `PUT .../settings` also returns those sync/revision
+  fields. A stale revision is rejected with 409 `stale_state` and
+  `detail.state`/`detail.state_revision` (schedule and rotation also include
+  `detail.current`) before any side effect. Invalid revision types return 422
+  `invalid_revision`. HTTP 200/201 for a pending application does not claim
+  the engine confirmed it.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
   `/api/internal/platform/health`, `/internal/platform/qrng/bytes`,

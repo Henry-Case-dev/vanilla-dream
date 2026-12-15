@@ -310,10 +310,19 @@ Primary promotion requires a fresh confirmed check, including an explicit
 boolean `detail.dns.mismatch` value; a missing or non-boolean flag fails closed.
 A platform with zero
 stations, only hidden stations or only stopped stations is a normal state and
-must not be reported as a DNS/HTTPS failure. Each broadcasting station is
-observed separately by its canonical `/<slug>/...` route and exact Icecast
-mount; one station's outage does not mark the platform or other stations
-offline. DNS/origins remain shared infrastructure: station creation does not
+must not be reported as a DNS/HTTPS failure. The owner broadcast summary reads
+all ready non-deleting platform stations including hidden (`visible=0`) ones,
+so hidden stations are counted there while `/api/public/stations` keeps its
+visible-only filter and hidden stations remain directly reachable. Each
+declared on-air station is checked with a lightweight prefix GET of its
+canonical `/<slug>/radio.mp3` route (a few KiB, MP3 frame check, no full
+decode); the snapshot keeps declared runtime status separate from the probe:
+`broadcast.stream_ok` / `stream_status` (`ok|failed|unavailable|not_checked`)
+plus `broadcast.streams` counters and per-station `broadcast.stations`
+entries. Unchecked streams are never reported as independently verified;
+stopped/zero/faulty stations do not mark the domain as a DNS/HTTPS failure and
+one station's outage does not mark the platform or other stations offline.
+DNS/origins remain shared infrastructure: station creation does not
 create DNS zones, wildcard/CNAME records, Caddy sites or DNSHE timers, and deploy
 never duplicates them per station.
 

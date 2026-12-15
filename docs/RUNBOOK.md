@@ -847,10 +847,13 @@ HTTP 200 from an old API as proof that rollback succeeded.
 Station music lives in
 `/srv/vanilla-dream-radio/stations/<station_id>/music`. The shared ledger
 refuses uploads when available space is below the configured system reserve
-(persisted owner setting `disk_reserve_bytes`, default 3 GiB, editable in
-«Настройки» → «Платформа» via `GET /api/platform/disk` /
+(persisted owner setting `disk_reserve_bytes`, default 3 GiB, minimum 512 MiB,
+editable in «Настройки» → «Платформа» via `GET /api/platform/disk` /
 `PUT /api/platform/disk/reserve`) or above an explicit configured
-`max_library_gb`; there are no artificial quotas by default. A 507 response
+`max_library_gb`; there are no artificial quotas by default. Values below
+`min_reserve_bytes` are rejected 422; legacy stored values below the minimum
+are applied fail-safe as the minimum without rewriting the DB, and freeing
+space/deleting music remains available at the reserve limit. A 507 response
 names the concrete reason and available bytes; cancellation, errors and a
 station backend restart release claims (`/internal/platform/disk/reset` for
 that station). Check with `df -h /srv`. Exports live under each station's `exports/<job>/`; an archive is
@@ -859,11 +862,13 @@ idle. Replaced or deleted audio versions stay on disk until the engine, an expor
 snapshot, an open download or a preview releases the concrete version hold, so
 short-term free space can be lower than the catalog size. Platform-wide free space is enforced by the persistent shared disk reservation
 ledger: persisted `disk_reserve_bytes` (fallback `VD_PLATFORM_DISK_RESERVE_BYTES`
-/ `VD_MIN_FREE_BYTES` = 3 GiB) plus all active station reservations and gateway
+/ `VD_MIN_FREE_BYTES` = 3 GiB, clamped fail-safe to the 512 MiB minimum) plus
+all active station reservations and gateway
 create/backup/restore claims. The owner change applies to every station
 immediately; every ledger operation reads it. Station runtimes reserve peak
 usage before multipart/staging/copy/cover/replacement/export/backup work and
-hand written bytes back with `note_written` (no double counting). Aggregated
+hand written bytes back with `note_written` after the downstream has consumed
+each multipart chunk (no double counting). Aggregated
 disk status is available to station admins (`GET .../storage/disk`) and shown
 in the «Загрузка музыки» dialog (total/used/available/reserve segments,
 pre-upload warning, concrete 507 reason/available, honest error state, polling);

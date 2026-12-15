@@ -37,12 +37,16 @@ playlist:
 - Upload size is controlled by the `max_upload_mb` station setting (default
   300 MB); library quota is controlled by `max_library_gb` (0 means no library
   quota). In platform mode the shared disk ledger uses the persisted owner
-  setting `disk_reserve_bytes` (default 3 GiB, editable in the platform
-  settings) as its single authoritative floor; station-local
+  setting `disk_reserve_bytes` (default 3 GiB, minimum 512 MiB, editable in the
+  platform settings) as its single authoritative floor; station-local
   `VD_MIN_FREE_BYTES` and `VD_EXPORT_RESERVE_BYTES` are not added on top.
   Incoming multipart bodies, pending files, replacements, covers, exports and
   backups reserve their peak bytes through that ledger (`note_written` returns
   claims as data reaches disk) and fail with HTTP 507 instead of overcommitting.
+  The multipart guard keeps the current chunk's claim until the downstream
+  multipart parser/handler has consumed that chunk (the next `receive` call or
+  handler completion) and releases the residual claim on success, error,
+  cancellation or 507; it never counts the same bytes twice.
   In standalone mode without the platform ledger the station-local
   `VD_MIN_FREE_BYTES` floor applies, with `VD_EXPORT_RESERVE_BYTES` as the
   additional local-only reserve for replacement and export staging paths.
