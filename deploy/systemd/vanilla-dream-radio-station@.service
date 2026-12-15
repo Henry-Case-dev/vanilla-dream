@@ -41,7 +41,7 @@ LockPersonality=yes
 # this station's unique UID, group vdradio (gateway backup/restore), mode 2770
 # dirs / 0660 files, other=0. Only its encoder.liq/station.liq metadata files
 # in /etc are writable by the station backend; env and liquidsoap.liq stay read-only.
-ReadWritePaths=/srv/vanilla-dream-radio/stations/%i /etc/vanilla-dream-radio/stations/%i/encoder.liq /etc/vanilla-dream-radio/stations/%i/station.liq
+ReadWritePaths=/srv/vanilla-dream-radio/stations/%i /etc/vanilla-dream-radio/stations/%i
 
 [Install]
 WantedBy=multi-user.target
