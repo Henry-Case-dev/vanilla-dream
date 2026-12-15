@@ -417,8 +417,14 @@ export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp)
 }
 
 export interface RollbackBarrier {
-  timeMs: number;
+  timeMs: number | null;
   revision: number;
+  /**
+   * Верхняя граница pre-rollback поколения для legacy-ответов без server_time:
+   * снимок с ревизией >= ceiling относится к старому поколению до первого
+   * пост-rollback публичного обновления.
+   */
+  legacyCeiling?: number | null;
 }
 
 /**
@@ -433,10 +439,19 @@ export function isStaleRollbackSnapshot(
 ): boolean {
   if (!barrier) return false;
   const incomingTime = serverTimeMs(incoming.serverTime);
-  if (incomingTime === null) return false;
-  if (incomingTime < barrier.timeMs) return true;
-  if (incomingTime > barrier.timeMs) return false;
-  return incoming.revision !== current.revision;
+  if (barrier.timeMs !== null && incomingTime !== null) {
+    if (incomingTime < barrier.timeMs) return true;
+    if (incomingTime > barrier.timeMs) return false;
+    return incoming.revision !== current.revision;
+  }
+  if (
+    barrier.legacyCeiling != null &&
+    incoming.revision >= barrier.legacyCeiling &&
+    incoming.revision !== current.revision
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function readStoredAdminSlug(): string | null {
@@ -844,7 +859,14 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         rollbackBarrierRef.current = {
           timeMs: incomingTime,
           revision: parsed.station.revision,
+          legacyCeiling:
+            previousRevision > parsed.station.revision ? previousRevision : null,
         };
+      }
+    } else {
+      const barrier = rollbackBarrierRef.current;
+      if (barrier && barrier.timeMs === null && parsed.station.revision > barrier.revision) {
+        rollbackBarrierRef.current = null;
       }
     }
     snapshotSeqRef.current += 1;
@@ -1239,13 +1261,37 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       // Последний запрос состояния — источник истины, в том числе после
       // восстановления/rollback с меньшим поколением state_revision.
       const previousRevision = revisionRef.current;
+      const nextTimeMs = serverTimeMs(next.serverTime ?? null);
+      const previousTimeMs = serverTimeMs(serverTimeRef.current);
       revisionRef.current = next.revision;
       if (next.revision < previousRevision) {
         // Публичный снимок с прежней большей ревизией уже неактуален:
         // не даём effectiveControl поднять ревизию обратно до rollback-ответа.
-        // serverTimeRef сохраняем, чтобы более старый HTTP-снимок всё ещё отбрасывался.
         snapshotSeqRef.current += 1;
         setSnapshot({ slug: forSlug, now: null });
+        const legacyCeiling = previousRevision > next.revision ? previousRevision : null;
+        if (nextTimeMs !== null) {
+          const barrierTime =
+            previousTimeMs !== null ? Math.max(previousTimeMs, nextTimeMs) : nextTimeMs;
+          rollbackBarrierRef.current = {
+            timeMs: barrierTime,
+            revision: next.revision,
+            legacyCeiling,
+          };
+          // serverTimeRef только растёт: более старые публичные снимки не
+          // должны пройти после rollback из control-ответа.
+          if (previousTimeMs === null || nextTimeMs >= previousTimeMs) {
+            serverTimeRef.current = next.serverTime ?? null;
+          }
+        } else {
+          // Legacy/mock без server_time: запрещаем pre-rollback снимки с
+          // ревизией из старого поколения до первого нового публичного снимка.
+          rollbackBarrierRef.current = {
+            timeMs: null,
+            revision: next.revision,
+            legacyCeiling,
+          };
+        }
       }
       controlRef.current = next;
       setControlState({ slug: forSlug, control: next });

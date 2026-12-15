@@ -59,6 +59,7 @@ describe('CORE-03 station state', () => {
       engine_instance: 'engine-1',
       state_revision: 14,
       applied_revision: 13,
+      server_time: '2026-12-15T12:00:04.000Z',
       notice: 'Выбранный плейлист пуст',
       diagnostic_reason: 'playlist_empty',
     });
@@ -76,6 +77,7 @@ describe('CORE-03 station state', () => {
     expect(state.override?.id).toBe('ov1');
     expect(state.revision).toBe(14);
     expect(state.appliedRevision).toBe(13);
+    expect(state.serverTime).toBe('2026-12-15T12:00:04.000Z');
     expect(state.notice).toContain('пуст');
   });
 
@@ -91,6 +93,7 @@ describe('CORE-03 station state', () => {
     expect(state.repeatGovernedBy).toBe('rotation');
     expect(state.effectiveSource).toBeNull();
     expect(state.override).toBeNull();
+    expect(state.serverTime).toBeNull();
     expect(() => normalizeStationState(null)).toThrow(PayloadError);
   });
 });

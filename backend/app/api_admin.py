@@ -2560,6 +2560,7 @@ def station_state(request: Request, conn: sqlite3.Connection = Depends(get_conn)
         engine_instance=request.app.state.station.engine_instance(),
     )
     state["applied_revision"] = _applied_revision(request)
+    state["server_time"] = to_iso(now)
     return state
 
 

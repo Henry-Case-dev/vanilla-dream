@@ -121,6 +121,49 @@ describe('snapshot generation guard', () => {
     ).toBe(false);
   });
 
+  it('uses legacy revision ceiling fallback when rollback has no server_time', () => {
+    const barrier = { timeMs: null, revision: 5, legacyCeiling: 100 };
+    // Старый pre-rollback HTTP-снимок с ревизией из прежнего поколения отбрасывается.
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: null },
+        { revision: 100, serverTime: null },
+        barrier,
+      ),
+    ).toBe(true);
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: null },
+        { revision: 100, serverTime: '2026-11-30T10:00:03+00:00' },
+        barrier,
+      ),
+    ).toBe(true);
+    // Первый пост-rollback снимок с новой ревизией проходит.
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: null },
+        { revision: 6, serverTime: null },
+        barrier,
+      ),
+    ).toBe(false);
+    // Временной barrier также отбрасывает ответ без server_time со старой ревизией.
+    const timed = { timeMs: Date.parse(later), revision: 5, legacyCeiling: 100 };
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 100, serverTime: null },
+        timed,
+      ),
+    ).toBe(true);
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 6, serverTime: null },
+        timed,
+      ),
+    ).toBe(false);
+  });
+
   it('normalizes server_time from the now-playing payload', () => {
     const payload = {
       station: {

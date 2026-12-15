@@ -57,6 +57,7 @@ export interface StationState {
   engineInstance: string | null;
   revision: number;
   appliedRevision: number | null;
+  serverTime?: string | null;
   notice: string | null;
   diagnosticReason: string | null;
   maintenance?: boolean;

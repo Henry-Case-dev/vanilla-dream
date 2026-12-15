@@ -290,3 +290,171 @@ test('polling feed survives revision rollback, keeps updating and ignores stale/
     timeout: 6000,
   });
 });
+
+
+for (const legacyNoTime of [false, true]) {
+  test(
+    `admin-control-first rollback rejects delayed pre-rollback public snapshot (${legacyNoTime ? 'legacy without server_time' : 'server_time barrier'})`,
+    async ({ page, request }) => {
+      const freshNow = (await (
+        await request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)
+      ).json()) as Record<string, unknown>;
+      const freshState = (await (
+        await request.get(`${BASE}/api/admin/stations/vanilla-dream/station/state`)
+      ).json()) as Record<string, unknown>;
+
+      const T00 = '2026-12-15T12:00:00.000Z';
+      const T03 = '2026-12-15T12:00:03.000Z';
+      const T04 = '2026-12-15T12:00:04.000Z';
+      const T05 = '2026-12-15T12:00:05.000Z';
+
+      const publicSnapshot = (revision: number, serverTime: string, title: string) => {
+        const copy = JSON.parse(JSON.stringify(freshNow)) as {
+          station: Record<string, unknown>;
+          track: Record<string, unknown> | null;
+          source: Record<string, unknown> | null;
+          server_time?: string;
+        };
+        copy.station.state_revision = revision;
+        copy.station.mode = 'playlist';
+        copy.station.program_playlist_id = 'p1';
+        copy.station.selected_playlist_id = 'p1';
+        copy.station.effective_source = {
+          kind: 'playlist',
+          playlist_id: 'p1',
+          name: 'Ночной сиреневый',
+          reason: 'selected_playlist',
+        };
+        copy.station.pending_source = null;
+        copy.station.override = null;
+        copy.source = {
+          kind: 'playlist',
+          label: 'Плейлист',
+          playlist_id: 'p1',
+          name: 'Ночной сиреневый',
+        };
+        copy.track = {
+          ...(copy.track ?? {
+            id: `track-${revision}`,
+            title,
+            artist: 'Артист',
+            album: null,
+            genre: null,
+            year: null,
+            cover_url: null,
+            duration: 200,
+            started_at: serverTime,
+            elapsed: 10,
+            progress: 0.05,
+          }),
+          id: `track-${revision}`,
+          title,
+          artist: 'Артист',
+          started_at: serverTime,
+        };
+        if (legacyNoTime) delete copy.server_time;
+        else copy.server_time = serverTime;
+        return copy;
+      };
+
+      const controlPayload = (
+        revision: number,
+        serverTime: string,
+        mode: 'playlist' | 'auto',
+      ) => {
+        const copy = JSON.parse(JSON.stringify(freshState)) as Record<string, unknown>;
+        copy.state_revision = revision;
+        copy.mode = mode;
+        copy.selected_playlist_id = mode === 'auto' ? 'p3' : 'p1';
+        copy.program_playlist_id = mode === 'auto' ? 'p3' : 'p1';
+        copy.effective_source =
+          mode === 'auto'
+            ? { kind: 'rotation', playlist_id: 'p3', name: 'Ротация', reason: 'rotation' }
+            : {
+                kind: 'playlist',
+                playlist_id: 'p1',
+                name: 'Ночной сиреневый',
+                reason: 'selected_playlist',
+              };
+        copy.desired = 'playing';
+        copy.status = 'on_air';
+        copy.reason = 'playing';
+        if (legacyNoTime) delete copy.server_time;
+        else copy.server_time = serverTime;
+        return copy;
+      };
+
+      await page.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
+
+      let publicResponse = publicSnapshot(100, T00, 'До restore');
+      const delayedPreRollbackPublic = publicSnapshot(100, T03, 'СТАРЫЙ PUBLIC R100');
+      let holdNextPublic = false;
+      let releaseHeldPublic: (() => void) | null = null;
+      let markPublicHeldStarted: (() => void) | null = null;
+      const publicHeldStarted = new Promise<void>((resolve) => {
+        markPublicHeldStarted = resolve;
+      });
+      const publicHeldRelease = new Promise<void>((resolve) => {
+        releaseHeldPublic = resolve;
+      });
+      await page.route('**/api/public/stations/vanilla-dream/now-playing', async (route) => {
+        if (holdNextPublic) {
+          holdNextPublic = false;
+          markPublicHeldStarted?.();
+          await publicHeldRelease;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(delayedPreRollbackPublic),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(publicResponse),
+        });
+      });
+
+      let controlResponse = controlPayload(100, T00, 'playlist');
+      await page.route('**/api/admin/stations/vanilla-dream/station/state', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(controlResponse),
+        });
+      });
+
+      await page.goto('/admin/stations/vanilla-dream');
+      await expect(page.locator('.np-hero__title')).toHaveText('До restore');
+      const playlistMode = page.locator('.segmented').getByRole('button', { name: 'Плейлист' });
+      const autoMode = page.locator('.segmented').getByRole('button', { name: 'Автоматически' });
+      await expect(playlistMode).toHaveAttribute('aria-pressed', 'true');
+
+      // Задерживаем pre-rollback публичный HTTP-ответ R100/T03.
+      holdNextPublic = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await publicHeldStarted;
+
+      // Rollback первым приходит через admin-control: R5/T04, mode=auto.
+      controlResponse = controlPayload(5, T04, 'auto');
+      await page.evaluate(() => window.dispatchEvent(new Event('vd:data-changed')));
+      await expect(autoMode).toHaveAttribute('aria-pressed', 'true');
+
+      // Отпускаем задержанный старый публичный ответ: он обязан быть отброшен.
+      releaseHeldPublic?.();
+      await page.waitForTimeout(450);
+      await expect(page.locator('.np-hero__title')).not.toHaveText('СТАРЫЙ PUBLIC R100');
+      await expect(autoMode).toHaveAttribute('aria-pressed', 'true');
+
+      // Первый пост-rollback публичный снимок R6/T05 применяется и обновляет UI.
+      controlResponse = controlPayload(6, T05, 'playlist');
+      publicResponse = publicSnapshot(6, T05, 'После restore R6');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(page.locator('.np-hero__title')).toHaveText('После restore R6', {
+        timeout: 7000,
+      });
+      await expect(playlistMode).toHaveAttribute('aria-pressed', 'true');
+    },
+  );
+}

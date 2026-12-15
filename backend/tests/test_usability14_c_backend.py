@@ -446,6 +446,12 @@ def _mode(env, body: dict):
     return env.client.put("/api/admin/station/mode", json={"state_revision": live_revision(env.client), **(body)})
 
 
+def test_station_state_exposes_server_time_for_control_reconciliation(env, admin):
+    state = _state(env)
+    assert isinstance(state.get("server_time"), str)
+    assert state["server_time"]
+
+
 def test_c4_mode_override_schedule_rotation_report_actual_sync_result(env, admin):
     first = _upload(env, "c4-first")
     second = _upload(env, "c4-second")

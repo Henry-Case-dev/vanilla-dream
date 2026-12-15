@@ -1023,6 +1023,7 @@ function stationStatePayload() {
     engine_instance: 'mock-engine-1',
     state_revision: state.revision,
     applied_revision: state.appliedRevision,
+    server_time: nowIso(),
     notice: state.notice ?? null,
     diagnostic_reason: null,
     maintenance,

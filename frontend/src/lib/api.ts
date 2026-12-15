@@ -710,6 +710,9 @@ export function normalizeStationState(raw: unknown): StationState {
     engineInstance: asStringOrNull(state.engine_instance),
     revision: asNumber(state.state_revision ?? state.revision) ?? 0,
     appliedRevision: asNumber(state.applied_revision),
+    serverTime: asStringOrNull(
+      state.server_time ?? state.serverTime ?? data.server_time ?? data.serverTime,
+    ),
     notice: asStringOrNull(state.notice),
     diagnosticReason: asStringOrNull(state.diagnostic_reason),
     maintenance: maintenanceActive(state),
