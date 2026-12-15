@@ -743,7 +743,7 @@ def test_gateway_maintenance_blocks_playlist_start_paths_before_side_effects(
         played = env.client.post(
             start_paths[0][0],
             headers=admin_headers,
-            json={"mode": "now"},
+            json={"mode": "now", "state_revision": state.json()["state_revision"]},
         )
         assert played.status_code == 200, played.text
         body = played.json()
