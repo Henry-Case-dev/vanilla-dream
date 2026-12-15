@@ -416,6 +416,29 @@ export function isStaleSnapshot(current: SnapshotStamp, incoming: SnapshotStamp)
   return incoming.revision < current.revision;
 }
 
+export interface RollbackBarrier {
+  timeMs: number;
+  revision: number;
+}
+
+/**
+ * После принятого rollback/restore старый HTTP-ответ с временем не новее
+ * rollback-снимка (включая ту же миллисекунду с другой ревизией) устарел,
+ * даже если его revision больше новой.
+ */
+export function isStaleRollbackSnapshot(
+  current: SnapshotStamp,
+  incoming: SnapshotStamp,
+  barrier: RollbackBarrier | null,
+): boolean {
+  if (!barrier) return false;
+  const incomingTime = serverTimeMs(incoming.serverTime);
+  if (incomingTime === null) return false;
+  if (incomingTime < barrier.timeMs) return true;
+  if (incomingTime > barrier.timeMs) return false;
+  return incoming.revision !== current.revision;
+}
+
 function readStoredAdminSlug(): string | null {
   try {
     const value = window.sessionStorage.getItem(LAST_ADMIN_STATION_KEY);
@@ -543,6 +566,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const revisionRef = useRef(0);
   const serverTimeRef = useRef<string | null>(null);
   const snapshotSeqRef = useRef(0);
+  const rollbackBarrierRef = useRef<RollbackBarrier | null>(null);
   const generationRef = useRef(0);
   const controlRef = useRef<StationState | null>(null);
   const mountedControlRequest = useRef(0);
@@ -715,6 +739,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       generationRef.current += 1;
       revisionRef.current = 0;
       serverTimeRef.current = null;
+      rollbackBarrierRef.current = null;
       stationOriginsRef.current = [];
       mountedControlRequest.current += 1;
       controlRef.current = null;
@@ -747,6 +772,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     generationRef.current += 1;
     revisionRef.current = 0;
     serverTimeRef.current = null;
+    rollbackBarrierRef.current = null;
     stationOriginsRef.current = [];
     controlRef.current = null;
     mountedControlRequest.current += 1;
@@ -786,6 +812,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       { revision: previousRevision, serverTime: serverTimeRef.current },
       { revision: parsed.station.revision, serverTime: parsed.serverTime },
     );
+    const staleAfterRollback = isStaleRollbackSnapshot(
+      { revision: previousRevision, serverTime: serverTimeRef.current },
+      { revision: parsed.station.revision, serverTime: parsed.serverTime },
+      rollbackBarrierRef.current,
+    );
     // Ordered SSE stream без server_time: меньшее поколение после restore/rollback
     // является новым состоянием, а не устаревшим HTTP-ответом.
     const streamRollback =
@@ -793,7 +824,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       parsed.station.revision < previousRevision &&
       !parsed.serverTime &&
       !serverTimeRef.current;
-    if (stale && !streamRollback) {
+    if ((stale && !streamRollback) || staleAfterRollback) {
       return false;
     }
     const rollback =
@@ -803,9 +834,18 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         incomingTime > currentTime) ||
         streamRollback);
     if (rollback) {
-      generationRef.current += 1;
+      // Rollback не меняет поколение станции: активный PublicFeed должен
+      // продолжать принимать последующие снимки. Инвалидируем только
+      // in-flight admin-control запросы, начатые до rollback.
+      mountedControlRequest.current += 1;
       controlRef.current = null;
       setControlState({ slug: forSlug, control: null });
+      if (incomingTime !== null) {
+        rollbackBarrierRef.current = {
+          timeMs: incomingTime,
+          revision: parsed.station.revision,
+        };
+      }
     }
     snapshotSeqRef.current += 1;
     revisionRef.current = parsed.station.revision;

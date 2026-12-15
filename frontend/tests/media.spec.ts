@@ -68,7 +68,9 @@ test('upload dialog shows per-file states, filters, decisions apply only to unde
   const search = decisions.getByLabel('Поиск совпадений');
   await expect(search).toBeFocused();
 
-  // Сравнение: обе стороны и причина.
+  // Сравнение: обе стороны и причина. Дожидаемся первичного раскрытия
+  // первого совпадения, чтобы не соревноваться с эффектом открытия диалога.
+  await expect(decisions.getByRole('button', { name: 'Свернуть сравнение' })).toBeVisible();
   await decisions.getByRole('button', { name: 'Сравнить файлы' }).first().click();
   await expect(decisions.getByText('В медиатеке').first()).toBeVisible();
   await expect(decisions.getByText('Новый файл').first()).toBeVisible();

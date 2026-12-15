@@ -110,3 +110,183 @@ test('settings change in another tab does not steal focus or typing', async ({ p
   await expect(name).toHaveValue('Черновик без потери фокуса');
   await other.close();
 });
+
+
+test('polling feed survives revision rollback, keeps updating and ignores stale/admin-control responses', async ({
+  page,
+  request,
+}) => {
+  const freshNow = (await (
+    await request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)
+  ).json()) as Record<string, unknown>;
+  const freshState = (await (
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/station/state`)
+  ).json()) as Record<string, unknown>;
+
+  const T1 = '2026-12-15T10:00:00.000Z';
+  const T2 = '2026-12-15T10:00:05.000Z';
+  const T3 = '2026-12-15T10:00:10.000Z';
+  const T4 = '2026-12-15T10:00:15.000Z';
+
+  const snapshot = (revision: number, serverTime: string, title: string) => {
+    const copy = JSON.parse(JSON.stringify(freshNow)) as {
+      station: Record<string, unknown>;
+      track: Record<string, unknown> | null;
+      source: Record<string, unknown> | null;
+      server_time?: string;
+    };
+    copy.station.state_revision = revision;
+    copy.station.mode = 'playlist';
+    copy.station.program_playlist_id = 'p1';
+    copy.station.effective_source = {
+      kind: 'playlist',
+      playlist_id: 'p1',
+      name: 'Ночной сиреневый',
+      reason: 'selected_playlist',
+    };
+    copy.station.pending_source = null;
+    copy.station.override = null;
+    copy.source = {
+      kind: 'playlist',
+      label: 'Плейлист',
+      playlist_id: 'p1',
+      name: 'Ночной сиреневый',
+    };
+    copy.track = {
+      ...(copy.track ?? {
+        id: `track-${revision}`,
+        title,
+        artist: 'Артист',
+        album: null,
+        genre: null,
+        year: null,
+        cover_url: null,
+        duration: 200,
+        started_at: serverTime,
+        elapsed: 10,
+        progress: 0.05,
+      }),
+      id: `track-${revision}`,
+      title,
+      artist: 'Артист',
+      started_at: serverTime,
+    };
+    copy.server_time = serverTime;
+    return copy;
+  };
+
+  const controlState = (revision: number, mode: 'playlist' | 'auto') => {
+    const copy = JSON.parse(JSON.stringify(freshState)) as Record<string, unknown>;
+    copy.state_revision = revision;
+    copy.mode = mode;
+    copy.selected_playlist_id = mode === 'auto' ? 'p3' : 'p1';
+    copy.program_playlist_id = mode === 'auto' ? 'p3' : 'p1';
+    copy.effective_source =
+      mode === 'auto'
+        ? { kind: 'rotation', playlist_id: 'p3', name: 'Ротация', reason: 'rotation' }
+        : {
+            kind: 'playlist',
+            playlist_id: 'p1',
+            name: 'Ночной сиреневый',
+            reason: 'selected_playlist',
+          };
+    copy.desired = 'playing';
+    copy.status = 'on_air';
+    copy.reason = 'playing';
+    return copy;
+  };
+
+  await page.route('**/api/public/stations/vanilla-dream/events', (route) => route.abort());
+
+  let activeNow = snapshot(10, T1, 'Первый снимок');
+  let nowPlayingRequests = 0;
+  await page.route('**/api/public/stations/vanilla-dream/now-playing', async (route) => {
+    nowPlayingRequests += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(activeNow),
+    });
+  });
+
+  let currentControl = controlState(10, 'playlist');
+  const oldHeldControl = controlState(3, 'auto');
+  let holdNextControl = false;
+  let releaseHeldControl: (() => void) | null = null;
+  let markHeldStarted: (() => void) | null = null;
+  const heldStarted = new Promise<void>((resolve) => {
+    markHeldStarted = resolve;
+  });
+  const heldRelease = new Promise<void>((resolve) => {
+    releaseHeldControl = resolve;
+  });
+  await page.route('**/api/admin/stations/vanilla-dream/station/state', async (route) => {
+    if (holdNextControl) {
+      holdNextControl = false;
+      markHeldStarted?.();
+      await heldRelease;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(oldHeldControl),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentControl),
+    });
+  });
+
+  await page.goto('/admin/stations/vanilla-dream');
+  await expect(page.locator('.np-hero__title')).toHaveText('Первый снимок');
+  const playlistMode = page.locator('.segmented').getByRole('button', { name: 'Плейлист' });
+  const autoMode = page.locator('.segmented').getByRole('button', { name: 'Автоматически' });
+  await expect(playlistMode).toHaveAttribute('aria-pressed', 'true');
+  const initialRequests = nowPlayingRequests;
+
+  // Начинаем admin-control запрос до rollback и держим его незавершённым.
+  holdNextControl = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('vd:data-changed')));
+  await heldStarted;
+
+  // Rollback через polling (SSE отключён): меньшее поколение с более новым временем.
+  activeNow = snapshot(3, T2, 'Снимок после rollback');
+  currentControl = controlState(3, 'playlist');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('.np-hero__title')).toHaveText('Снимок после rollback');
+  expect(nowPlayingRequests).toBeGreaterThan(initialRequests);
+
+  // Старый in-flight admin-control с той же ревизией, но устаревшим mode=auto,
+  // не должен перетереть состояние после rollback.
+  releaseHeldControl?.();
+  await page.waitForTimeout(500);
+  await expect(page.locator('.np-hero__title')).toHaveText('Снимок после rollback');
+  await expect(playlistMode).toHaveAttribute('aria-pressed', 'true');
+  await expect(autoMode).toHaveAttribute('aria-pressed', 'false');
+
+  // Следующий HTTP-снимок с большей ревизией и более новым временем должен
+  // приниматься активным PublicFeed, хотя generation сохранился после rollback.
+  const beforeNext = nowPlayingRequests;
+  currentControl = controlState(12, 'playlist');
+  activeNow = snapshot(12, T3, 'Третий снимок');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('.np-hero__title')).toHaveText('Третий снимок');
+  expect(nowPlayingRequests).toBeGreaterThan(beforeNext);
+  await expect(page.locator('.np-hero__title')).not.toHaveText('Первый снимок');
+
+  // Задержавшийся старый HTTP-ответ с временем rollback и старой ревизией отбрасывается.
+  activeNow = snapshot(10, T2, 'СТАРЫЙ HTTP');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.waitForTimeout(700);
+  await expect(page.locator('.np-hero__title')).toHaveText('Третий снимок');
+
+  // После отброшенного старого ответа feed восстанавливается и принимает новый снимок.
+  currentControl = controlState(14, 'playlist');
+  activeNow = snapshot(14, T4, 'Четвёртый снимок');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('.np-hero__title')).toHaveText('Четвёртый снимок', {
+    timeout: 6000,
+  });
+});

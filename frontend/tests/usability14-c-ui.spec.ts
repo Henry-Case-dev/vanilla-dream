@@ -332,7 +332,7 @@ test('C-2 bitrate restart_required gives assigned admin a product restart action
   const restartAction = notice.getByRole('button', { name: 'Перезапустить эфир для применения битрейта' });
   await expect(restartAction).toBeEnabled();
   await restartAction.click();
-  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' })).toBeVisible();
+  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' }).last()).toBeVisible();
   await expect(broadcast.locator('.banner--warning')).toHaveCount(0);
   await expect(broadcast.locator('.save-state')).toHaveText('Сохранено');
   expect(paths.filter((path) => path.endsWith('/config/apply'))).toEqual([
@@ -351,7 +351,7 @@ test('C-2 bitrate restart_required gives assigned admin a product restart action
   await broadcast.getByRole('button', { name: 'Сохранить вещание' }).click();
   const secondDialog = page.getByRole('dialog', { name: 'Изменить битрейт этой станции?' });
   await secondDialog.getByRole('button', { name: 'Сохранить и перезапустить эфир' }).click();
-  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' })).toBeVisible();
+  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' }).last()).toBeVisible();
   await expect(broadcast.locator('.banner--warning')).toHaveCount(0);
   config = (await (await request.get(`${BASE}${STATION}/config`, { headers: COOKIE })).json()) as {
     effective: { bitrate: number };
@@ -392,7 +392,7 @@ test('C-2 bitrate retry reports maintenance with ID and keeps retry until recove
 
   await request.get(`${BASE}/api/mock/station-services?maintenance=0`);
   await failure.getByRole('button', { name: 'Повторить применение' }).click();
-  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' })).toBeVisible();
+  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' }).last()).toBeVisible();
   await expect(broadcast.getByRole('alert')).toHaveCount(0);
   await expect(broadcast.locator('.banner--warning')).toHaveCount(0);
   const config = (await (await request.get(`${BASE}${STATION}/config`, { headers: COOKIE })).json()) as {
@@ -421,7 +421,7 @@ test('C-2 stopped station bitrate apply never starts broadcast', async ({ page, 
     if (req.method() !== 'GET') paths.push(new URL(req.url()).pathname);
   });
   await notice.getByRole('button', { name: 'Применить настройки' }).click();
-  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' })).toBeVisible();
+  await expect(page.locator('.toast--success').filter({ hasText: 'Битрейт применён на станции' }).last()).toBeVisible();
   await expect(broadcast.locator('.banner--warning')).toHaveCount(0);
   const state = await stationState(request);
   expect(state.desired).toBe('stopped');

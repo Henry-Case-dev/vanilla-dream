@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeNowPlaying } from '../../src/lib/api';
-import { effectiveControl, isStaleHttp, isStaleSnapshot } from '../../src/lib/live';
+import {
+  effectiveControl,
+  isStaleHttp,
+  isStaleRollbackSnapshot,
+  isStaleSnapshot,
+} from '../../src/lib/live';
 import { playlistAirState } from '../../src/lib/playlist-air';
 import type { NowPlaying, StationState } from '../../src/lib/types';
 
@@ -76,6 +81,42 @@ describe('snapshot generation guard', () => {
       isStaleSnapshot(
         { revision: 10, serverTime: null },
         { revision: 11, serverTime: null },
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects stale pre-rollback HTTP snapshots after an accepted rollback', () => {
+    const barrier = { timeMs: Date.parse(later), revision: 5 };
+    // Старый ответ с более ранним временем отбрасывается.
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 100, serverTime: earlier },
+        barrier,
+      ),
+    ).toBe(true);
+    // Та же миллисекунда rollback, но старая большая ревизия тоже устарела.
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 100, serverTime: later },
+        barrier,
+      ),
+    ).toBe(true);
+    // Новый снимок после rollback с более новым временем принимается.
+    const newest = '2026-11-30T10:00:09+00:00';
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 8, serverTime: newest },
+        barrier,
+      ),
+    ).toBe(false);
+    expect(
+      isStaleRollbackSnapshot(
+        { revision: 5, serverTime: later },
+        { revision: 8, serverTime: newest },
+        null,
       ),
     ).toBe(false);
   });
