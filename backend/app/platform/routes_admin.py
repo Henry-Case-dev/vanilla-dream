@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 
 from app.util import ApiError, Clock, to_iso
 
-from . import db, proxy, registry
+from . import db, operations, proxy, registry, station_services
 from .lifecycle import station_lifecycle_lock
 from .registry import (
     account_station_payloads,
@@ -626,16 +626,75 @@ async def delete_station_endpoint(
     return result
 
 
+def _require_fresh_station_access(conn, account_id: str, station_id: str) -> None:
+    account = conn.execute(
+        "SELECT id, role, can_create, revoked_at FROM accounts WHERE id = ?",
+        (account_id,),
+    ).fetchone()
+    if account is None or account["revoked_at"]:
+        raise ApiError(403, "forbidden", "Доступ отозван.")
+    station = get_station_by_id(conn, station_id)
+    if station is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+    if account["role"] == "owner":
+        return
+    row = conn.execute(
+        "SELECT 1 FROM station_admins WHERE account_id = ? AND station_id = ?",
+        (account_id, station_id),
+    ).fetchone()
+    if row is None:
+        raise ApiError(403, "forbidden", "Нет доступа к этой станции.")
+
+
+async def _finalize_platform_stop(request: Request, row) -> dict:
+    """Bring the running station backend to the same stopped state/cleanup."""
+
+    try:
+        response = await proxy.forward_station_json(
+            request,
+            row,
+            "POST",
+            "/api/internal/platform/station-stop",
+            {},
+        )
+    except Exception:  # noqa: BLE001 - backend may already be unavailable
+        return {"applied": False, "status_code": None}
+    applied = 200 <= int(response.status_code) < 300
+    if not applied:
+        return {"applied": False, "status_code": int(response.status_code)}
+    return {"applied": True, "status_code": int(response.status_code)}
+
+
 async def _lifecycle_endpoint(
     request: Request, session: dict, conn, clock, slug: str, action: str
 ):
+    if action == "restart":
+        raise ApiError(
+            403,
+            "platform_owner_only",
+            "Перезапуск служб станции доступен только владельцу платформы.",
+        )
     row = _station_and_acl(conn, session, slug)
     settings = request.app.state.settings
     qrng = request.app.state.qrng
     runner = make_runner(
         settings, getattr(request.app.state, "runtime_runner", None)
     )
+    request.state.platform_account = session
     fresh_before_apply = get_station_by_id(conn, row["id"])
+    if action == "start" and fresh_before_apply is not None:
+        maintenance = operations.station_maintenance_fields(fresh_before_apply)
+        if maintenance["maintenance"]:
+            raise ApiError(
+                409,
+                "maintenance_active",
+                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+                extra={
+                    "station_id": row["id"],
+                    "maintenance": True,
+                    "maintenance_state": "maintenance",
+                },
+            )
     pre_apply = None
     if action in ("start", "restart") and fresh_before_apply is not None:
         # Push effective settings BEFORE the runner starts/restarts the engine
@@ -652,8 +711,26 @@ async def _lifecycle_endpoint(
             request.app, fresh_before_apply, effective_payload
         )
     lock = station_lifecycle_lock(request.app, row["id"])
+    station_sync: dict | None = None
     async with lock:
+        # Check the current account role/revocation, ACL, station readiness and
+        # maintenance state immediately before the worker side effect.
+        _require_fresh_station_access(conn, session["account_id"], row["id"])
         fresh_before = get_station_by_id(conn, row["id"])
+        if fresh_before is None:
+            raise ApiError(404, "station_not_found", "Станция не найдена.")
+        maintenance = operations.station_maintenance_fields(fresh_before)
+        if action == "start" and maintenance["maintenance"]:
+            raise ApiError(
+                409,
+                "maintenance_active",
+                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+                extra={
+                    "station_id": row["id"],
+                    "maintenance": True,
+                    "maintenance_state": "maintenance",
+                },
+            )
         lifecycle_action = action
         if (
             action == "start"
@@ -682,6 +759,11 @@ async def _lifecycle_endpoint(
                 error=exc.code,
             )
             raise
+        if action == "stop":
+            # The worker stopped the engine and marked the station DB desired
+            # stopped. If the management backend is running, ask it to clear
+            # playback/current queue state and purge deferred deletions now.
+            station_sync = await _finalize_platform_stop(request, fresh_before)
         await asyncio.to_thread(
             update_lifecycle_state, conn, clock, row["id"], action, ok=True
         )
@@ -714,6 +796,8 @@ async def _lifecycle_endpoint(
         },
         "runtime_apply": runtime_apply,
     }
+    if station_sync is not None:
+        result["station_sync"] = station_sync
     return result
 
 @router.post("/api/admin/stations/{slug}/start")
@@ -742,11 +826,14 @@ async def stop_station(
 async def restart_station(
     slug: str,
     request: Request,
-    session: dict = Depends(require_csrf_account),
+    session: dict = Depends(require_owner),
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    return await _lifecycle_endpoint(request, session, conn, clock, slug, "restart")
+    row = require_station_by_slug(conn, slug)
+    return await station_services.run_station_service_action(
+        request.app, session, conn, clock, row["id"], "restart"
+    )
 
 
 @router.put("/api/admin/stations/{slug}/default-playlist")
@@ -862,11 +949,14 @@ async def legacy_station_stop(
 async def legacy_station_restart(
     slug: str,
     request: Request,
-    session: dict = Depends(require_csrf_account),
+    session: dict = Depends(require_owner),
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    return await _lifecycle_endpoint(request, session, conn, clock, slug, "restart")
+    row = require_station_by_slug(conn, slug)
+    return await station_services.run_station_service_action(
+        request.app, session, conn, clock, row["id"], "restart"
+    )
 
 
 @router.post("/api/admin/stations/{slug}/station/skip")
@@ -969,6 +1059,25 @@ async def station_admin_proxy(
     except ValueError:
         raise ApiError(404, "not_found", "Не найдено.") from None
     normalized_rest = safe_rest.strip("/").lower()
+    if normalized_rest in ("restart", "station/restart"):
+        raise ApiError(
+            403,
+            "platform_owner_only",
+            "Перезапуск служб станции доступен только владельцу платформы.",
+        )
+    if normalized_rest in ("start", "station/start"):
+        maintenance = operations.station_maintenance_fields(row)
+        if maintenance["maintenance"]:
+            raise ApiError(
+                409,
+                "maintenance_active",
+                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+                extra={
+                    "station_id": row["id"],
+                    "maintenance": True,
+                    "maintenance_state": "maintenance",
+                },
+            )
     if session["role"] != "owner" and _is_blocked_admin_path(normalized_rest):
         raise ApiError(
             403,
@@ -987,6 +1096,25 @@ async def station_admin_proxy(
             "settings_managed_by_platform",
             "Параметры вещания и метаданные станции изменяются через настройки платформы.",
         )
+    rewrite = None
+    if normalized_rest in ("station/state", "station/status"):
+        maintenance = operations.station_maintenance_fields(row)
+        desired_snapshot = row["desired_state"]
+
+        def rewrite(payload: dict, _m=maintenance, _desired=desired_snapshot) -> dict:
+            if not isinstance(payload, dict):
+                return payload
+            payload["maintenance"] = _m["maintenance"]
+            payload["maintenance_state"] = _m["maintenance_state"]
+            payload["maintenance_since"] = _m["maintenance_since"]
+            payload["maintenance_reason"] = _m["maintenance_reason"]
+            if _m["maintenance"]:
+                payload["status"] = "off"
+                payload["state"] = "off"
+                payload["reason"] = "maintenance"
+                payload["desired"] = _desired
+            return payload
+
     request.state.platform_account = session
     station_id = row["id"]
     account_id = session["account_id"]
@@ -995,5 +1123,6 @@ async def station_admin_proxy(
         request,
         row,
         f"/api/admin/{safe_rest}",
+        allow_json_rewrite=rewrite,
         check_allowed=lambda: _acl_still_allowed(settings, account_id, station_id),
     )

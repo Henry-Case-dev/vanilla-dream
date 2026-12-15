@@ -1,0 +1,29 @@
+[Unit]
+Description=Vanilla Dream Radio platform recovery operation %i
+Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
+After=network-online.target local-fs.target
+# Queued by the root provision worker with systemctl start --no-block; this
+# independent oneshot is not part of the gateway or provision worker cgroup,
+# so restarting those services does not terminate the recovery executor.
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+Group=root
+UMask=0027
+# The fixed operation id is validated by both the provision worker and the
+# script (^op_[a-f0-9]{16}$); no caller-provided shell or unit names exist.
+ExecStart=/usr/bin/python3 -I /opt/vanilla-dream-radio/current/deploy/platform_recovery.py --operation-id %i
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+ProtectSystem=full
+# The fixed root script reads the platform registry read-only and writes only
+# durable operation status JSON (atomic root:vdradio 0640 files).

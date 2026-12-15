@@ -15,7 +15,7 @@ from app import __version__
 from app.public_origins import OriginPolicy
 from app.util import ApiError, Clock
 
-from . import db
+from . import db, operations
 from .backups import BackupManager
 from .config import PlatformSettings
 from .disk import DiskLedger
@@ -90,6 +90,10 @@ async def lifespan(app: FastAPI):
         )
     except Exception:  # noqa: BLE001 - startup recovery must not break the gateway
         LOGGER.warning("pending station deletion recovery failed", exc_info=False)
+    try:
+        await asyncio.to_thread(operations.recover_active_operations, settings, clock)
+    except Exception:  # noqa: BLE001 - startup reconciliation must not break the gateway
+        LOGGER.warning("platform operation reconciliation failed", exc_info=False)
     app.state.backup_manager.start_scheduler()
     app.state.shutdown_event.clear()
     try:

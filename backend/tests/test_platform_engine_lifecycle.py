@@ -967,9 +967,13 @@ def test_station_mutating_paths_and_settings_use_remote_lifecycle(tmp_path):
 
         started = client.post("/api/admin/station/start")
         assert started.status_code == 200
+        calls_before_restart = len(gateway.calls)
+        # Station-side engine restart is not an ordinary product action in
+        # platform mode: only the owner technical service API may restart it.
         restarted = client.post("/api/admin/station/restart")
-        assert restarted.status_code == 200, restarted.text
-        assert gateway.calls[-1]["payload"]["action"] == "restart_engine"
+        assert restarted.status_code == 403, restarted.text
+        assert restarted.json()["detail"]["code"] == "platform_owner_only"
+        assert len(gateway.calls) == calls_before_restart
 
         bitrate = client.put("/api/admin/settings", json={"bitrate": 192})
         assert bitrate.status_code == 200, bitrate.text

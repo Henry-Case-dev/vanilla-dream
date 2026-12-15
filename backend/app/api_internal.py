@@ -734,6 +734,22 @@ async def platform_effective_settings(
     }
 
 
+@router.post("/platform/station-stop")
+def platform_station_stop(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    """Platform worker stopped the engine; converge local state/queue/purge."""
+
+    _require_platform_service(request)
+    state = request.app.state
+    status = state.station.finalize_platform_stop(conn, state.clock.now())
+    state.station_status = status
+    wake = getattr(state.scheduler, "wake", None)
+    if callable(wake):
+        wake()
+    return {"ok": True, "status": status}
+
+
 @router.get("/platform/health")
 def platform_health(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     _require_platform_service(request)

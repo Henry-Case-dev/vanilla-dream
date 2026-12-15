@@ -87,7 +87,10 @@ CREATE TABLE IF NOT EXISTS stations (
     desired_state TEXT NOT NULL DEFAULT 'stopped'
         CHECK(desired_state IN ('playing', 'stopped')),
     observed_state TEXT NOT NULL DEFAULT 'stopped',
-    last_lifecycle_error TEXT
+    last_lifecycle_error TEXT,
+    maintenance INTEGER NOT NULL DEFAULT 0,
+    maintenance_since TEXT,
+    maintenance_reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS station_admins (
@@ -181,4 +184,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
     station_id TEXT,
     details TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS platform_operations (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    action TEXT,
+    station_id TEXT,
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK(status IN ('queued', 'running', 'completed', 'failed')),
+    started_at TEXT,
+    finished_at TEXT,
+    current_step TEXT,
+    error_id TEXT,
+    error TEXT,
+    affected_stations TEXT NOT NULL DEFAULT '[]',
+    result_stations TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_platform_operations_scope_status
+    ON platform_operations(scope, status, created_at);
 

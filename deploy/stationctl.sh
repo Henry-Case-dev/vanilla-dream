@@ -19,6 +19,7 @@
 #   vd-stationctl deprovision <station_id>
 #   vd-stationctl fix-ownership <station_id>
 #   vd-stationctl sync-icecast
+#   vd-stationctl platform-recovery <operation_id>  (queues fixed oneshot only)
 #
 # fix-ownership repairs only /srv/vanilla-dream-radio/stations/<id> after a
 # platform restore: recursive chown -R station_uid:vdradio_gid (without
@@ -32,6 +33,7 @@ set -Eeuo pipefail
 STATION_ID_RE='^st_[a-f0-9]+$'
 SLUG_RE='^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'
 ACTION_RE='^(start|stop|restart|status)$'
+OPERATION_ID_RE='^op_[a-f0-9]{16}$'
 
 prefix="${VDR_PREFIX:-}"
 if [[ -n "$prefix" ]]; then
@@ -238,28 +240,40 @@ STOPPED_CLEAR = (
     "_sync_warned",
     "_last_auto_start",
 )
-try:
-    conn = sqlite3.connect(sys.argv[1], timeout=5)
-    conn.execute("PRAGMA busy_timeout = 5000")
-    desired = sys.argv[2]
-    with conn:
-        conn.execute(
-            "INSERT INTO settings(key, value) VALUES('desired_state', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (desired,),
-        )
-        keys = PLAYING_CLEAR if desired == "playing" else STOPPED_CLEAR
-        conn.execute(
-            "DELETE FROM settings WHERE key IN (%s)" % ",".join("?" for _ in keys),
-            keys,
-        )
-        if desired == "stopped":
-            conn.execute(
-                "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = '1'"
-            )
-except Exception:
-    pass
+import time
+last_error = None
+for attempt in range(5):
+    try:
+        conn = sqlite3.connect(sys.argv[1], timeout=10)
+        try:
+            conn.execute("PRAGMA busy_timeout = 10000")
+            desired = sys.argv[2]
+            with conn:
+                conn.execute(
+                    "INSERT INTO settings(key, value) VALUES('desired_state', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (desired,),
+                )
+                keys = PLAYING_CLEAR if desired == "playing" else STOPPED_CLEAR
+                conn.execute(
+                    "DELETE FROM settings WHERE key IN (%s)" % ",".join("?" for _ in keys),
+                    keys,
+                )
+                if desired == "stopped":
+                    conn.execute(
+                        "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+                    )
+        finally:
+            conn.close()
+        last_error = None
+        break
+    except Exception as exc:
+        last_error = exc
+        time.sleep(0.2)
+if last_error is not None:
+    import sys as _sys
+    print("vd-stationctl: warning: station desired-state update failed", file=_sys.stderr)
 PY
 }
 
@@ -447,6 +461,13 @@ case "$action" in
     validate_id "$id"
     require_root
     fix_ownership "$id"
+    ;;
+  platform-recovery)
+    (($# == 1)) || die "usage: vd-stationctl platform-recovery <operation_id>"
+    op="$1"
+    [[ "$op" =~ $OPERATION_ID_RE ]] || die "invalid operation id"
+    require_root
+    run_systemctl start --no-block "vanilla-dream-radio-platform-recovery@$op.service"
     ;;
   sync-icecast)
     (($# == 0)) || die "usage: vd-stationctl sync-icecast"

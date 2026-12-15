@@ -731,8 +731,8 @@ MIGRATED_STATION_ENGINE_STARTED=0
 CONFIG_NAMES=(
   liquidsoap.liq env icecast.xml icecast-source-password icecast-relay-password
   slice api.service liquidsoap.service station@.service liquidsoap@.service
-  icecast.service backup.service backup.timer provision.service sudoers
-  stationctl logrotate tmpfiles
+  platform-recovery@.service icecast.service backup.service backup.timer
+  provision.service sudoers stationctl logrotate tmpfiles
 )
 CONFIG_PATHS=(
   "$ETC_DIR/liquidsoap.liq" "$ETC_DIR/env" "$ETC_DIR/icecast.xml"
@@ -742,6 +742,7 @@ CONFIG_PATHS=(
   /etc/systemd/system/vanilla-dream-radio-liquidsoap.service
   /etc/systemd/system/vanilla-dream-radio-station@.service
   /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
+  /etc/systemd/system/vanilla-dream-radio-platform-recovery@.service
   /etc/systemd/system/vanilla-dream-radio-icecast.service
   /etc/systemd/system/vanilla-dream-radio-backup.service
   /etc/systemd/system/vanilla-dream-radio-backup.timer
@@ -849,6 +850,7 @@ for unit in api icecast backup provision; do
 done
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-station@.service" "$STAGE/vanilla-dream-radio-station@.service"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-liquidsoap@.service" "$STAGE/vanilla-dream-radio-liquidsoap@.service"
+install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-platform-recovery@.service" "$STAGE/vanilla-dream-radio-platform-recovery@.service"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-backup.timer" "$STAGE/vanilla-dream-radio-backup.timer"
 install -o root -g root -m 0440 "$REL/deploy/sudoers/vanilla-dream-radio" "$STAGE/sudoers"
 install -o root -g root -m 0755 "$REL/deploy/stationctl.sh" "$STAGE/stationctl"
@@ -991,6 +993,7 @@ for unit in api icecast backup provision; do
 done
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-liquidsoap@.service" /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
+install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-platform-recovery@.service" /etc/systemd/system/vanilla-dream-radio-platform-recovery@.service
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-backup.timer" /etc/systemd/system/vanilla-dream-radio-backup.timer
 install -o root -g root -m 0440 "$STAGE/sudoers" /etc/sudoers.d/vanilla-dream-radio
 install -o root -g root -m 0755 "$STAGE/stationctl" "$STATIONCTL"

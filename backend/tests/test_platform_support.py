@@ -84,6 +84,7 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         health_desired="stopped",
         health_listeners=0,
         health_status_code=200,
+        finalize_calls=0,
     )
 
     def _check_token(request: Request):
@@ -247,6 +248,22 @@ def make_fake_station_app(expected_secret: bytes | None = None):
     @app.get("/api/public/playlist-cover/{playlist_id}")
     def public_playlist_cover(playlist_id: str):
         return Response(content=state.cover_bytes, media_type="image/jpeg")
+
+    @app.post("/api/internal/platform/station-stop")
+    def platform_station_stop(request: Request):
+        rejection = _check_token(request)
+        if rejection is not None:
+            return rejection
+        state.finalize_calls += 1
+        return {
+            "ok": True,
+            "status": {
+                "state": "off",
+                "status": "off",
+                "desired": "stopped",
+                "reason": "stopped_by_owner",
+            },
+        }
 
     @app.get("/api/internal/platform/health")
     def platform_health(request: Request):

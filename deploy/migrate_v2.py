@@ -226,6 +226,15 @@ def _sqlite_backup(source: Path, target: Path) -> None:
 def init_platform_schema(conn: sqlite3.Connection) -> None:
     sql = SCHEMA_PATH.read_text(encoding="utf-8")
     conn.executescript(sql)
+    # Idempotent additive migrations for an already initialized registry.
+    station_columns = _table_columns(conn, "stations")
+    for name, ddl in (
+        ("maintenance", "INTEGER NOT NULL DEFAULT 0"),
+        ("maintenance_since", "TEXT"),
+        ("maintenance_reason", "TEXT"),
+    ):
+        if name not in station_columns:
+            conn.execute(f"ALTER TABLE stations ADD COLUMN {name} {ddl}")
     conn.execute(f"PRAGMA user_version = {PLATFORM_SCHEMA_VERSION}")
     conn.commit()
 

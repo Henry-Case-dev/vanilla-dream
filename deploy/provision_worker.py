@@ -77,14 +77,25 @@ ALLOWED_ACTIONS = frozenset(
         "start_engine",
         "stop_engine",
         "restart_engine",
+        "platform_restart",
     }
 )
 REQUEST_KEYS = frozenset(
-    {"token", "action", "station_id", "slug", "port", "name", "correlation_id"}
+    {
+        "token",
+        "action",
+        "station_id",
+        "slug",
+        "port",
+        "name",
+        "correlation_id",
+        "operation_id",
+    }
 )
 STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")
 CORRELATION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+OPERATION_ID_RE = re.compile(r"^op_[a-f0-9]{16}$")
 
 # action -> stationctl argv after the executable (with {id} placeholder).
 SIMPLE_UNIT_ACTIONS = {
@@ -195,6 +206,12 @@ def validate_port(value: object) -> int:
     return port
 
 
+def validate_operation_id(value: object) -> str:
+    if not isinstance(value, str) or not OPERATION_ID_RE.fullmatch(value):
+        raise RequestError("invalid_request", "invalid platform operation id")
+    return value
+
+
 def validate_name(value: object) -> str:
     if value is None:
         return ""
@@ -247,6 +264,7 @@ class ValidatedRequest:
     slug: str | None
     port: int | None
     name: str | None
+    operation_id: str | None = None
 
 
 def _correlation_from(data: dict, supplied: object) -> str:
@@ -308,7 +326,13 @@ def validate_request(
         port_raw = data.get("port")
         name_raw = data.get("name")
 
-        if action in {"sync_icecast", "status"}:
+        operation_id = None
+        if action == "platform_restart":
+            if station_id_raw not in (None, ""):
+                raise RequestError("invalid_request", "unexpected station id")
+            station_id = None
+            operation_id = validate_operation_id(data.get("operation_id"))
+        elif action in {"sync_icecast", "status"}:
             if station_id_raw in (None, ""):
                 station_id = None
             else:
@@ -316,6 +340,8 @@ def validate_request(
         else:
             station_id = validate_station_id(station_id_raw)
 
+        if action != "platform_restart" and data.get("operation_id") not in (None, ""):
+            raise RequestError("invalid_request", "unexpected field")
         if action == "provision":
             slug = validate_slug(slug_raw)
             if port_raw is None:
@@ -323,6 +349,12 @@ def validate_request(
             port = validate_port(port_raw)
             name = validate_name(name_raw)
             req = ValidatedRequest(action, corr, station_id, slug, port, name)
+        elif action == "platform_restart":
+            if slug_raw not in (None, "") or port_raw is not None or name_raw not in (None, ""):
+                raise RequestError("invalid_request", "unexpected field")
+            req = ValidatedRequest(
+                action, corr, None, None, None, None, operation_id=operation_id
+            )
         else:
             if slug_raw not in (None, "") or port_raw is not None or name_raw not in (None, ""):
                 raise RequestError("invalid_request", "unexpected field")
@@ -586,8 +618,84 @@ def _unit_state(cfg: WorkerConfig, req: ValidatedRequest, kind: str) -> str:
     return "unknown"
 
 
+def _run_platform_recovery(cfg: WorkerConfig, req: ValidatedRequest) -> None:
+    if req.action != "platform_restart" or not req.operation_id:
+        raise RequestError("invalid_request", "invalid platform operation")
+    unit = f"vanilla-dream-radio-platform-recovery@{req.operation_id}.service"
+    systemctl = cfg.systemctl
+    try:
+        st = os.lstat(systemctl)
+    except OSError as exc:
+        raise WorkerFailure(
+            "unavailable", "systemctl is unavailable", errno_value=exc.errno
+        ) from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or not st.st_mode & stat.S_IXUSR:
+        raise WorkerFailure("unavailable", "systemctl is unavailable")
+    if os.geteuid() == 0 and cfg.prefix is None:
+        if st.st_uid != 0 or (st.st_mode & 0o022):
+            raise WorkerFailure("unavailable", "systemctl is unavailable")
+    try:
+        completed = subprocess.run(
+            [str(systemctl), "start", "--no-block", unit],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=min(cfg.timeout, 30.0),
+            env=_child_env(cfg),
+            check=False,
+            text=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        log_event(
+            event="execute",
+            correlation_id=req.correlation_id,
+            action=req.action,
+            stage="queue_recovery",
+            code="timeout",
+            rc=124,
+        )
+        raise WorkerFailure("timeout", "operation timed out", rc=124) from exc
+    except OSError as exc:
+        log_event(
+            event="execute",
+            correlation_id=req.correlation_id,
+            action=req.action,
+            stage="queue_recovery",
+            code="unavailable",
+            errno=exc.errno,
+        )
+        raise WorkerFailure(
+            "unavailable", "systemctl unavailable", errno_value=exc.errno
+        ) from exc
+    if completed.returncode != 0:
+        detail, errno_value = _classify_failure(completed.stderr, completed.returncode)
+        log_event(
+            event="execute",
+            correlation_id=req.correlation_id,
+            action=req.action,
+            stage="queue_recovery",
+            code="failed",
+            rc=completed.returncode,
+            errno=errno_value,
+        )
+        raise WorkerFailure(
+            "failed", detail, rc=completed.returncode, errno_value=errno_value
+        )
+    log_event(
+        event="execute",
+        correlation_id=req.correlation_id,
+        action=req.action,
+        stage="queue_recovery",
+        code="queued",
+        rc=0,
+    )
+
+
 def execute_request(cfg: WorkerConfig, req: ValidatedRequest) -> dict:
     station_id = req.station_id
+    if req.action == "platform_restart":
+        _run_platform_recovery(cfg, req)
+        return response(True, req.action, "queued", req.correlation_id)
     if req.action == "status":
         if station_id is None:
             return response(

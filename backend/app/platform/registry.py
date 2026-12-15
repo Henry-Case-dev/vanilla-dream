@@ -370,11 +370,20 @@ def station_payload(
     payload["desired"] = row["desired_state"]
     payload["desired_state"] = row["desired_state"]
     payload["observed_state"] = row["observed_state"]
+    from .operations import station_maintenance_fields
+
+    maintenance = station_maintenance_fields(row)
+    payload["maintenance"] = maintenance["maintenance"]
+    payload["maintenance_state"] = maintenance["maintenance_state"]
+    payload["maintenance_since"] = maintenance["maintenance_since"]
+    payload["maintenance_reason"] = maintenance["maintenance_reason"]
     if include_runtime:
         payload["runtime"] = {
             "desired_state": row["desired_state"],
             "observed_state": row["observed_state"],
             "last_error": row["last_lifecycle_error"],
+            "maintenance": maintenance["maintenance"],
+            "maintenance_state": maintenance["maintenance_state"],
         }
     return payload
 

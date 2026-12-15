@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from . import db
+from app.util import Clock
+
+from . import db, operations
 
 
 def _unit_status(inspector, unit: str) -> str:
@@ -21,13 +23,17 @@ def _unit_status(inspector, unit: str) -> str:
     return "unknown"
 
 
-def services_payload(settings, inspector) -> dict:
+def services_payload(settings, inspector, clock=None) -> dict:
+    effective_clock = clock or Clock()
     conn = db.open_db(settings)
     try:
         rows = conn.execute(
             "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
             "ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
+        platform_operation = operations.latest_platform_operation(
+            conn, settings, effective_clock, scope="all_radio"
+        )
     finally:
         conn.close()
     icecast_unit = getattr(settings, "icecast_unit", "vanilla-dream-radio-icecast.service")
@@ -62,6 +68,7 @@ def services_payload(settings, inspector) -> dict:
     for row in rows:
         station_unit = f"vanilla-dream-radio-station@{row['id']}.service"
         engine_unit = f"vanilla-dream-radio-liquidsoap@{row['id']}.service"
+        maintenance = operations.station_maintenance_fields(row)
         stations.append(
             {
                 "id": row["id"],
@@ -69,6 +76,10 @@ def services_payload(settings, inspector) -> dict:
                 "name": row["name"],
                 "desired_state": row["desired_state"],
                 "observed_state": row["observed_state"],
+                "maintenance": maintenance["maintenance"],
+                "maintenance_state": maintenance["maintenance_state"],
+                "maintenance_since": maintenance["maintenance_since"],
+                "maintenance_reason": maintenance["maintenance_reason"],
                 "backend": {
                     "unit": station_unit,
                     "status": _unit_status(inspector, station_unit),
@@ -79,8 +90,14 @@ def services_payload(settings, inspector) -> dict:
                 },
             }
         )
+    maintenance_ids = [item["id"] for item in stations if item["maintenance"]]
     return {
         "services": services,
         "stations": stations,
         "station_count": len(stations),
+        "platform_operation": platform_operation,
+        "maintenance": {
+            "active": bool(maintenance_ids),
+            "station_ids": maintenance_ids,
+        },
     }

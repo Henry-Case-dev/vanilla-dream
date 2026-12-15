@@ -1035,6 +1035,15 @@ class StationController:
                 "Не удалось остановить движок. Проверьте службу и журнал.",
                 extra=self._lifecycle_extra(result, attempts=count),
             )
+        self._mark_stopped_local(
+            conn, now, message="Эфир остановлен владельцем"
+        )
+        return self.status(conn, now)
+
+    def _mark_stopped_local(self, conn, now: datetime, *, message: str) -> None:
+        """Converge local persisted state to stopped and purge deferred tracks."""
+
+        db.set_setting(conn, "_stopping", "1")
         self._set_desired(conn, "stopped")
         self._clear_failures(conn)
         db.delete_setting(conn, "_engine_active_since")
@@ -1057,8 +1066,18 @@ class StationController:
             remove_queue_link(self.settings, str(state["position_id"]))
         conn.execute("DELETE FROM playback_state WHERE singleton = 1")
         media.delete_pending_after_change(conn, self.settings)
-        db.log_event(conn, "info", "station", "Эфир остановлен владельцем", None)
+        db.log_event(conn, "info", "station", message, None)
         conn.commit()
+
+    @_serialized_lifecycle
+    def finalize_platform_stop(self, conn, now: datetime | None = None) -> dict:
+        """Apply the stopped state locally after the platform worker stopped
+        the engine; the station backend management stays available."""
+
+        now = now or self.clock.now()
+        self._mark_stopped_local(
+            conn, now, message="Эфир остановлен платформой"
+        )
         return self.status(conn, now)
 
     def _forget_current(self, conn, now: datetime) -> None:
