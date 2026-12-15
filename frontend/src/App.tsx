@@ -4,6 +4,8 @@ import { ToastProvider } from './components/Toasts';
 import { AuthProvider, RequireAuth, RequireOwner, useAuth } from './lib/auth';
 import { LiveProvider } from './lib/live';
 import { AudioProvider } from './lib/audio';
+import { StationLifecycleProvider } from './lib/station-lifecycle';
+import { PlatformOpsProvider } from './lib/platform-ops';
 import { AdminIndex, AdminLayout } from './admin/AdminLayout';
 import { LoginPage } from './admin/LoginPage';
 import { OverviewPage } from './admin/OverviewPage';
@@ -72,6 +74,8 @@ export function App() {
           <AuthProvider>
             <LiveProvider>
               <AudioProvider>
+                <StationLifecycleProvider>
+                  <PlatformOpsProvider>
                 <Routes>
                   <Route path="/" element={<PublicPlayerPage />} />
                   <Route path="/:slug" element={<PublicPlayerPage />} />
@@ -121,6 +125,8 @@ export function App() {
                   <Route path="/reset/:token" element={<ResetPasswordPage />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Routes>
+                  </PlatformOpsProvider>
+                </StationLifecycleProvider>
               </AudioProvider>
             </LiveProvider>
           </AuthProvider>

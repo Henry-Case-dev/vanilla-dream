@@ -25,7 +25,17 @@ const REASON_COPY: Record<string, ReasonCopy> = {
   stopped_by_owner: {
     label: 'Эфир остановлен',
     shortLabel: 'Остановлен',
-    detail: 'Станция не вещает. Запустите эфир кнопкой в нижней панели.',
+    detail: 'Станция не вещает. Запустите эфир кнопкой на странице обзора или выбранного плейлиста.',
+  },
+  maintenance: {
+    label: 'Техническое обслуживание',
+    shortLabel: 'Обслуживание',
+    detail: 'Службы станции временно остановлены владельцем. Эфир вернётся после восстановления.',
+  },
+  maintenance_stop: {
+    label: 'Техническое обслуживание',
+    shortLabel: 'Обслуживание',
+    detail: 'Службы станции временно остановлены владельцем. Эфир вернётся после восстановления.',
   },
   engine_starting: {
     label: 'Эфир запускается…',
@@ -241,8 +251,11 @@ export function describeStationStatus(
     };
   }
   const copy = copyFor(normalizedStatus, normalizedReason);
-  const tone: StatusTone =
-    normalizedStatus === 'on_air'
+  const maintenance =
+    normalizedReason === 'maintenance' || normalizedReason === 'maintenance_stop';
+  const tone: StatusTone = maintenance
+    ? 'pending'
+    : normalizedStatus === 'on_air'
       ? 'live'
       : normalizedStatus === 'starting' || normalizedStatus === 'reconnecting'
         ? 'pending'
@@ -254,8 +267,8 @@ export function describeStationStatus(
     shortLabel: copy.shortLabel,
     detail: copy.detail,
     tone,
-    isLive: normalizedStatus === 'on_air',
-    isProblem: normalizedStatus === 'error' || normalizedStatus === 'no_music',
+    isLive: normalizedStatus === 'on_air' && !maintenance,
+    isProblem: !maintenance && (normalizedStatus === 'error' || normalizedStatus === 'no_music'),
     reason: normalizedReason,
   };
 }

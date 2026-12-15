@@ -10,11 +10,13 @@ import {
   Pencil,
   Play,
   Plus,
-  Radio,
+  RefreshCw,
   Repeat,
   Repeat1,
   RotateCw,
   Shuffle,
+  ShieldAlert,
+  Square,
   Trash2,
   Upload,
   X,
@@ -37,11 +39,13 @@ import { TrackMenu } from '../components/TrackMenu';
 import { DeleteTrackDialog } from '../components/DeleteTrackDialog';
 import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
 import { TemporarySwitchDialog } from '../components/SourceControl';
+import { PendingSwitchPanel } from '../components/PendingSwitchPanel';
 import { InlineError } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useResource } from '../lib/hooks';
-import { useLive, effectiveControl } from '../lib/live';
-import { playlistAirMarker, playlistAirState, playlistRecoveryNotice } from '../lib/playlist-air';
+import { useLive } from '../lib/live';
+import { useStationLifecycle } from '../lib/station-lifecycle';
+import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { describeStationStatus } from '../lib/status';
@@ -61,7 +65,8 @@ export function PlaylistDetailPage() {
   const navigate = useNavigate();
   const stationPath = useStationPath();
   const toast = useToast();
-  const { now, control, revision, reload: reloadLive, reloadControl } = useLive();
+  const { now, revision, reloadControl } = useLive();
+  const lifecycle = useStationLifecycle();
   const settingsStore = usePlaylistSettings();
 
   const detail = useResource(
@@ -75,10 +80,9 @@ export function PlaylistDetailPage() {
   const shuffle = stored?.shuffle ?? playlist?.shuffle ?? false;
   const repeatMode = stored?.repeatMode ?? playlist?.repeatMode ?? 'none';
   const repeatGovernedBy = stored?.repeatGovernedBy ?? playlist?.repeatGovernedBy ?? null;
-  const state = effectiveControl(control, now);
+  const state = lifecycle.state;
   const [ordered, setOrdered] = useState<Track[]>([]);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const actionBusyRef = useRef<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -87,12 +91,6 @@ export function PlaylistDetailPage() {
   const [exportComposition, setExportComposition] = useState<ExportComposition | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [tempOpen, setTempOpen] = useState(false);
-  const [switching, setSwitching] = useState<{
-    mode: 'now' | 'next';
-    playlistId: string;
-    name: string;
-    startedAt: string | null;
-  } | null>(null);
   const [cyclePending, setCyclePending] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
@@ -112,50 +110,6 @@ export function PlaylistDetailPage() {
     if (revision > 0) void detail.reload(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision]);
-
-  useEffect(() => {
-    if (!switching) return;
-    if (switching.mode === 'next') {
-      if (state?.pendingSource) {
-        if (state.pendingSource.playlistId !== switching.playlistId) setSwitching(null);
-        return;
-      }
-      if (
-        state?.effectiveSource?.playlistId === switching.playlistId &&
-        now?.station.status === 'on_air'
-      ) {
-        setSwitching(null);
-      }
-      return;
-    }
-    const startedAt = now?.track?.startedAt ?? null;
-    if (
-      state?.effectiveSource?.playlistId === switching.playlistId &&
-      now?.station.status === 'on_air' &&
-      startedAt &&
-      startedAt !== switching.startedAt
-    ) {
-      setSwitching(null);
-      return;
-    }
-    // Источник уже применён, а ждать смену композиции нечего: техническая
-    // тишина или запуск без текущего трека. «Ожидает эфира» не должно
-    // залипать до первого старта трека.
-    if (
-      state?.effectiveSource?.playlistId === switching.playlistId &&
-      now?.station.status !== 'off' &&
-      (!now?.track || now?.station.status === 'no_music')
-    ) {
-      setSwitching(null);
-    }
-  }, [
-    switching,
-    state?.pendingSource,
-    state?.effectiveSource?.playlistId,
-    now?.station.status,
-    now?.track?.startedAt,
-    now?.track?.id,
-  ]);
 
   useEffect(() => {
     if (cyclePending === null || !state) return;
@@ -187,53 +141,10 @@ export function PlaylistDetailPage() {
     notifyDataChanged();
   };
 
-  const switchPlaylist = async (mode: 'now' | 'next', restart = false) => {
+  const startPlaylistAction = async (mode: 'now' | 'next' = 'now', restart = false) => {
     if (!playlist || playlist.trackCount === 0) return;
-    // Повторное нажатие до перерисовки не должно отправить вторую команду.
-    if (actionBusyRef.current) return;
-    actionBusyRef.current = mode === 'now' ? 'play' : 'next';
-    setActionBusy(actionBusyRef.current);
-    try {
-      const result = await api.admin.playlists.play(playlist.id, mode, restart);
-      reloadLive();
-      // `already_active` больше не равно «всё хорошо»: сначала честный исход
-      // восстановления, иначе ограниченное восстановление выглядело бы успехом.
-      const recoveryNotice = playlistRecoveryNotice(result.recovery);
-      if (recoveryNotice) {
-        toast.notify(recoveryNotice.kind, recoveryNotice.message);
-        // Восстановление что-то изменило на сервере — берём его состояние,
-        // а не локальное предположение (перезапуск может ещё идти).
-        refresh();
-        return;
-      }
-      if (result.status === 'already_active') {
-        toast.notify('info', 'Плейлист уже является источником эфира');
-        return;
-      }
-      if (result.status === 'applied') {
-        setSwitching(null);
-        refresh();
-        return;
-      }
-      setSwitching({
-        mode,
-        playlistId: playlist.id,
-        name: playlist.name,
-        startedAt: now?.track?.startedAt ?? null,
-      });
-      refresh();
-    } catch (caught) {
-      toast.notify('error', errorMessage(caught));
-      // Команда могла быть применена частично: возвращаем подтверждённое
-      // состояние сервера, а не остаёмся на локальном предположении.
-      reloadLive();
-    } finally {
-      actionBusyRef.current = null;
-      setActionBusy(null);
-    }
+    await lifecycle.startPlaylist(playlist.id, mode, restart);
   };
-
-  const playInAir = () => switchPlaylist('now');
 
   const cycleRepeat = async () => {
     if (!playlist) return;
@@ -469,76 +380,213 @@ export function PlaylistDetailPage() {
   const tracksTotal = detail.data?.tracksTotal ?? ordered.length;
   const limited = tracksTotal > ordered.length;
   const canReorder = !isSystem && !savingOrder && !limited;
+  const pendingTarget = lifecycle.pendingPlaylistTarget(playlist.id);
   const pendingSourceSelected = state?.pendingSource?.playlistId === playlist.id;
-  const pendingName =
-    (state?.pendingSource
-      ? settingsStore.playlists?.find((item) => item.id === state.pendingSource?.playlistId)?.name
-      : null) ?? playlist.name;
-  const switchBusy = switching?.playlistId === playlist.id;
-  // Одно состояние для маркера и основной кнопки: эффективный программный
-  // источник, ожидающий источник и подтверждённое желаемое состояние станции.
+  const switchPending = pendingTarget.pending;
   const air = playlistAirState({
     playlistId: playlist.id,
     state,
     now,
-    awaiting: switchBusy,
+    awaiting: switchPending && pendingTarget.mode === 'next',
   });
   const marker = playlistAirMarker(air);
   const isLive = air === 'live';
-  // Станция вещает, но этот плейлист музыку не даёт (пуст/исчерпан):
-  // действие остаётся доступным, но это не подтверждённое воспроизведение.
   const isSilent = air === 'silent';
   const isPending = air === 'pending';
-  const isStarting = air === 'starting' || air === 'reconnecting';
-  const isAwaiting = isPending || isStarting;
-  const isError = air === 'error';
-  const isResume = air === 'resume';
-  const playDisabled = isEmpty || isLive || isAwaiting || !state;
-  const playIcon = isLive ? Radio : isAwaiting ? Hourglass : Play;
-  const playLabel = isLive
-    ? 'В эфире'
-    : isAwaiting
-      ? 'Ожидает эфира'
-      : isResume || isSilent
-        ? 'Запустить эфир'
-        : 'В эфир';
-  const playVariant = isLive ? 'success' : isAwaiting || isSilent ? 'secondary' : 'primary';
-  const playClass = [
-    'playlist-air-btn',
-    isLive ? 'is-live' : '',
-    isAwaiting ? 'is-awaiting' : '',
-    isError ? 'is-error' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const markerClass = isLive
-    ? 'playlist-live-marker'
-    : isPending || isStarting
+  const isStartingAir = air === 'starting' || air === 'reconnecting';
+  const isErrorAir = air === 'error';
+  const controlKind = lifecycle.control.kind;
+  const blocked = lifecycle.forbidden || lifecycle.missing;
+  const dataUnknown = controlKind === 'unknown' || blocked;
+  const maintenance = controlKind === 'maintenance';
+  const stopping = controlKind === 'stopping';
+  const starting = controlKind === 'starting';
+  const fault = controlKind === 'fault';
+  const stopped = controlKind === 'stopped' || controlKind === 'empty_source';
+  const effectiveSource = state?.effectiveSource?.playlistId === playlist.id;
+  const markerClass = dataUnknown
+    ? 'playlist-selected-marker'
+    : maintenance || stopping
       ? 'playlist-awaiting-marker'
-      : isError
-        ? 'playlist-error-marker'
-        : 'playlist-selected-marker';
-  // При технической тишине маркер плейлиста берёт существующий нейтральный
-  // текст статуса станции («Пустой плейлист», «Плейлист завершён»), а не
-  // зелёное «Сейчас в эфире».
-  const markerText = marker ?? (isSilent ? describeStationStatus(state?.status, state?.reason).shortLabel : null);
-  const playTitle = isEmpty
-    ? 'В плейлисте нет доступных треков'
-    : isLive
-      ? 'Плейлист уже в эфире'
-      : isPending
-        ? 'Переключение уже запрошено — дождитесь подтверждения эфира'
-        : air === 'starting'
-          ? 'Эфир запускается — дождитесь подтверждения'
-          : air === 'reconnecting'
-            ? 'Поток переподключается — дождитесь подтверждения'
-            : isError
-              ? 'Восстановить эфир на этом плейлисте'
-              : isResume || isSilent
-                ? 'Запустить эфир с выбранного плейлиста'
-                : !state
-                  ? 'Состояние эфира ещё не получено'
-                  : 'Запустить плейлист в эфир';
+      : isLive
+        ? 'playlist-live-marker'
+        : isPending || isStartingAir
+          ? 'playlist-awaiting-marker'
+          : isErrorAir
+            ? 'playlist-error-marker'
+            : 'playlist-selected-marker';
+  const markerText = dataUnknown
+    ? null
+    : maintenance
+      ? 'Обслуживание'
+      : stopping
+        ? 'Останавливается…'
+        : marker ?? (isSilent ? describeStationStatus(state?.status, state?.reason).shortLabel : null);
+  const otherOperationPending = lifecycle.pending !== null && !switchPending;
+
+  let mainLabel = 'Запустить эфир';
+  let mainIcon = Play;
+  let mainTone: 'start' | 'stop' | 'neutral' | 'warning' = 'start';
+  let mainDisabled = false;
+  let mainLoading = false;
+  let mainTitle = 'Запустить эфир с выбранного плейлиста';
+  let mainAction: (() => void) | null = null;
+  let showStopSecondary = false;
+  let stopSecondaryLabel = 'Остановить эфир';
+  let showAfterSecondary = false;
+  let showRefresh = false;
+  let hint: string | null = null;
+  let hintKind: string | null = null;
+  let showEmptyActions = false;
+
+  if (blocked) {
+    mainLabel = 'Недоступно';
+    mainIcon = ShieldAlert;
+    mainTone = 'neutral';
+    mainDisabled = true;
+    mainTitle = 'Управление эфиром недоступно';
+  } else if (dataUnknown) {
+    mainLabel = 'Состояние уточняется';
+    mainIcon = RefreshCw;
+    mainTone = 'neutral';
+    mainDisabled = true;
+    showRefresh = true;
+    hint = 'Состояние эфира не получено. Обновите данные. Действие появится после подтверждения сервера.';
+    hintKind = 'unknown';
+  } else if (maintenance) {
+    mainLabel = 'Обслуживание';
+    mainIcon = ShieldAlert;
+    mainTone = 'warning';
+    mainDisabled = true;
+    showRefresh = true;
+    showStopSecondary = state?.desired === 'playing';
+    stopSecondaryLabel = 'Остановить эфир';
+    hint =
+      state?.desired === 'playing'
+        ? 'Службы станции временно остановлены владельцем. Эфир не вещает; намерение вещать сохранено. Остановить эфир можно этой кнопкой.'
+        : 'Службы станции временно остановлены владельцем. Управление эфиром вернётся после восстановления.';
+    hintKind = 'maintenance';
+  } else if (stopping) {
+    mainLabel = 'Останавливается…';
+    mainIcon = Square;
+    mainTone = 'stop';
+    mainDisabled = true;
+    mainLoading = true;
+    hint = 'Подтверждаем остановку эфира на сервере…';
+  } else if (stopped) {
+    if (isEmpty) {
+      mainLabel = 'Запустить эфир';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = true;
+      hint = isSystem
+        ? 'Медиатека пуста. Загрузите музыку, чтобы запустить «Всю медиатеку» в эфир.'
+        : 'В плейлисте нет доступных треков. Добавьте треки, чтобы запустить эфир.';
+      hintKind = 'empty';
+      showEmptyActions = true;
+      mainTitle = 'В плейлисте нет доступных треков';
+    } else {
+      mainLabel = 'Запустить эфир';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = otherOperationPending;
+      mainLoading = switchPending && pendingTarget.mode === 'now';
+      mainTitle = 'Запустить эфир с выбранного плейлиста';
+      mainAction = () => void startPlaylistAction('now');
+    }
+  } else if (effectiveSource) {
+    if (starting) {
+      mainLabel = 'Запускается…';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = true;
+      mainLoading = true;
+      showStopSecondary = true;
+      stopSecondaryLabel = 'Остановить запуск';
+      hint = 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.';
+      hintKind = 'starting';
+    } else if (fault) {
+      mainLabel = 'Повторить запуск';
+      mainIcon = RotateCw;
+      mainTone = 'start';
+      mainDisabled = lifecycle.pending?.kind === 'stop';
+      mainLoading = switchPending;
+      mainTitle = 'Повторить запуск этого плейлиста (продуктовая операция)';
+      mainAction = () => void startPlaylistAction('now');
+      showStopSecondary = true;
+      stopSecondaryLabel = 'Остановить эфир';
+      hint = 'Станция должна вещать, но сервер сообщает о неисправности. Можно повторить запуск или остановить эфир.';
+      hintKind = 'fault';
+    } else {
+      mainLabel = 'Остановить эфир';
+      mainIcon = Square;
+      mainTone = 'stop';
+      mainDisabled = blocked;
+      mainTitle =
+        state?.mode === 'auto'
+          ? 'Остановить вещание всей станции, включая расписание'
+          : 'Остановить эфир всей выбранной станции';
+      mainAction = () => void lifecycle.stopBroadcast();
+      if (isEmpty) {
+        hint = 'Плейлист пуст, но эфир станции включён. Остановить его можно этой кнопкой.';
+        hintKind = 'source-empty';
+      } else if (lifecycle.control.hint) {
+        hint = lifecycle.control.hint;
+        hintKind = lifecycle.control.hintKind;
+      }
+    }
+  } else {
+    // Станция вещает другой источник: включаем этот плейлист сразу или после трека.
+    if (isEmpty) {
+      mainLabel = 'Включить в эфир';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = true;
+      hint = isSystem
+        ? 'Медиатека пуста. Загрузите музыку, чтобы включить «Всю медиатеку» в эфир.'
+        : 'В плейлисте нет доступных треков. Добавьте треки, чтобы включить его в эфир.';
+      hintKind = 'empty';
+      showEmptyActions = true;
+      mainTitle = 'В плейлисте нет доступных треков';
+    } else if (starting) {
+      mainLabel = 'Включить в эфир';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = true;
+      hint = 'Сначала дождитесь подтверждения запуска текущего эфира.';
+      hintKind = 'starting';
+    } else if (isPending && pendingSourceSelected) {
+      mainLabel = 'Ожидает переключения';
+      mainIcon = Hourglass;
+      mainTone = 'warning';
+      mainDisabled = true;
+    } else {
+      mainLabel = 'Включить в эфир';
+      mainIcon = Play;
+      mainTone = 'start';
+      mainDisabled = otherOperationPending;
+      mainLoading = switchPending && pendingTarget.mode === 'now';
+      mainTitle = 'Сразу переключить эфир станции на этот плейлист';
+      mainAction = () => void startPlaylistAction('now');
+      showAfterSecondary = true;
+    }
+  }
+
+  const broadcastError =
+    lifecycle.error &&
+    (lifecycle.error.scope === 'broadcast' || lifecycle.error.scope === 'command')
+      ? lifecycle.error
+      : null;
+  const autoModeNote =
+    state?.mode === 'auto' && effectiveSource && (isLive || fault || starting) && !dataUnknown;
+  const pendingNote =
+    switchPending &&
+    !(pendingTarget.mode === 'next' && pendingSourceSelected) &&
+    !dataUnknown
+      ? pendingTarget.mode === 'next'
+        ? `Отправляем переключение после текущего трека: ${playlist.name}…`
+        : `Переключаем на «${playlist.name}»…`
+      : null;
 
   const openPlaylistExport = () => {
     const sizeKnown = ordered.every((track) => track.size !== null);
@@ -603,31 +651,74 @@ export function PlaylistDetailPage() {
 
           <div className="playlist-head__actions">
             <Button
-              variant={playVariant}
-              icon={playIcon}
-              className={playClass}
-              onClick={() => void playInAir()}
-              loading={actionBusy === 'play'}
-              disabled={playDisabled}
-              title={playTitle}
+              variant="secondary"
+              size="lg"
+              icon={mainIcon}
+              className={`playlist-air-btn broadcast-btn broadcast-btn--${mainTone}`}
+              onClick={() => mainAction?.()}
+              loading={mainLoading}
+              disabled={mainDisabled}
+              title={mainTitle}
+              data-testid="playlist-broadcast-main"
             >
-              {playLabel}
+              {mainLabel}
             </Button>
+            {showStopSecondary && (
+              <Button
+                variant="secondary"
+                size="md"
+                icon={Square}
+                className="broadcast-btn broadcast-btn--stop-secondary"
+                onClick={() => void lifecycle.stopBroadcast()}
+                loading={lifecycle.pending?.kind === 'stop'}
+                disabled={blocked || lifecycle.pending?.kind === 'stop'}
+                title="Остановить эфир всей выбранной станции"
+              >
+                {stopSecondaryLabel}
+              </Button>
+            )}
+            {showAfterSecondary && (
+              <Button
+                variant="secondary"
+                size="md"
+                icon={Hourglass}
+                className="playlist-after-btn"
+                onClick={() => void startPlaylistAction('next')}
+                loading={switchPending && pendingTarget.mode === 'next'}
+                disabled={blocked || lifecycle.pending !== null}
+                title="Переключить на этот плейлист после текущего трека, не прерывая эфир"
+              >
+                После текущего трека
+              </Button>
+            )}
+            {showRefresh && (
+              <Button
+                variant="ghost"
+                size="md"
+                icon={RefreshCw}
+                loading={lifecycle.refreshing}
+                onClick={() => void lifecycle.refresh()}
+              >
+                Обновить
+              </Button>
+            )}
             <MenuButton
               label="Варианты запуска плейлиста"
               items={[
                 {
-                  label: 'После текущего трека',
-                  onSelect: () => void switchPlaylist('next'),
-                  disabled: isAwaiting,
-                },
-                {
                   label: 'Начать сначала',
-                  onSelect: () => void switchPlaylist('now', true),
+                  onSelect: () => void startPlaylistAction('now', true),
+                  disabled:
+                    isEmpty ||
+                    blocked ||
+                    dataUnknown ||
+                    maintenance ||
+                    lifecycle.pending !== null,
                 },
                 {
                   label: 'Временное переключение',
                   onSelect: () => setTempOpen(true),
+                  disabled: blocked || dataUnknown || maintenance || lifecycle.pending !== null,
                 },
               ]}
               align="start"
@@ -698,20 +789,60 @@ export function PlaylistDetailPage() {
             />
           </div>
 
-          {switchBusy && switching?.mode === 'now' && (
+          {pendingNote && (
             <p className="playlist-switch-note" role="status">
-              Переключаем на «{switching.name}»…
+              {pendingNote}
             </p>
           )}
-          {switchBusy && switching?.mode === 'next' && (
-            <p className="playlist-switch-note" role="status">
-              После текущего трека: {switching.name}
+          <PendingSwitchPanel />
+          {hint && (
+            <p className={`playlist-air-hint playlist-air-hint--${hintKind ?? 'unknown'}`}>
+              {hint}
             </p>
           )}
-          {!switchBusy && pendingSourceSelected && (
-            <p className="playlist-switch-note" role="status">
-              После текущего трека: {pendingName}
+          {showEmptyActions && (
+            <div className="playlist-air-links">
+              {isSystem ? (
+                <Link className="btn btn--secondary btn--sm" to={stationPath('/library?upload=1')}>
+                  <Upload size={14} aria-hidden="true" />
+                  <span className="btn__label">Загрузить музыку</span>
+                </Link>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Plus}
+                  onClick={() => setAddOpen(true)}
+                >
+                  Добавить треки
+                </Button>
+              )}
+            </div>
+          )}
+          {autoModeNote && (
+            <p className="playlist-air-hint playlist-air-hint--auto">
+              Автоматический режим: «Остановить эфир» останавливает вещание всей станции, а не
+              только текущий элемент расписания.
             </p>
+          )}
+          {broadcastError && (
+            <div className="playlist-action-error" role="alert">
+              <span>{broadcastError.message}</span>
+              {broadcastError.kind === 'forbidden' ? (
+                <Link className="btn btn--ghost btn--sm" to="/admin/all-stations">
+                  Доступные станции
+                </Link>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={RefreshCw}
+                  onClick={() => void lifecycle.refresh()}
+                >
+                  {broadcastError.actionLabel}
+                </Button>
+              )}
+            </div>
           )}
           {cyclePending !== null && (
             <p className="playlist-sync-note" role="status">
@@ -826,7 +957,7 @@ export function PlaylistDetailPage() {
                     className="row-play"
                     title="Воспроизвести в эфире"
                     aria-label={`Воспроизвести в эфире: ${track.title}`}
-                    disabled={state?.desired !== 'playing'}
+                    disabled={state?.desired !== 'playing' || dataUnknown || maintenance || blocked}
                     onClick={() => void playTrackInAir(track)}
                   >
                     <span className="row-play__number">{index + 1}</span>

@@ -13,7 +13,7 @@ describe('station status copy', () => {
   it('keeps the operator instruction on the admin surface', () => {
     const operator = describeStationStatus('off', 'stopped_by_owner', 'admin');
     expect(operator.detail).toContain(
-      'Запустите эфир кнопкой в нижней панели',
+      'Запустите эфир кнопкой на странице обзора или выбранного плейлиста',
     );
   });
 });

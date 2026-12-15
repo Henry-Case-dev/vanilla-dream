@@ -3944,31 +3944,61 @@
   color: var(--text-muted);
 }
 
-/* Основное действие не меняет ширину между состояниями и остаётся читаемым
-   в недоступном состоянии подтверждённого эфира/ожидания. */
+/* Основное действие не меняет ширину между состояниями: фиксированная
+   ширина слота на desktop и полная ширина на мобильном. */
 .playlist-head__actions .playlist-air-btn {
-  flex: 0 0 158px;
-  width: 158px;
-  min-width: 158px;
+  flex: 0 0 auto;
+  width: 210px;
+  min-width: 210px;
+  height: 42px;
 }
 
-.playlist-head__actions .playlist-air-btn.is-live:disabled {
-  opacity: 1;
-  background: var(--success-soft);
-  border-color: rgba(114, 203, 160, 0.32);
-  color: #a9e6c6;
+.playlist-head__actions .playlist-after-btn {
+  height: 38px;
 }
 
-.playlist-head__actions .playlist-air-btn.is-awaiting:disabled {
-  opacity: 1;
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
-  color: var(--accent-hover);
+.playlist-air-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
-.playlist-air-btn.is-awaiting svg {
-  width: 14px;
-  height: 14px;
+.playlist-air-hint--empty,
+.playlist-air-hint--fault,
+.playlist-air-hint--maintenance,
+.playlist-air-hint--source-empty {
+  color: var(--warning);
+}
+
+.playlist-air-hint--auto {
+  color: var(--text-secondary);
+}
+
+.playlist-air-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.source-control__stopped-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.source-control > .pending-switch {
+  margin-top: 2px;
+}
+
+.source-control__error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .queue-row__grip {
@@ -4492,5 +4522,27 @@
   .upload-disk__legend {
     gap: 3px 10px;
     font-size: 10.5px;
+  }
+}
+
+
+@media (max-width: 640px) {
+  .playlist-head__actions .playlist-air-btn {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    height: 46px;
+    order: -1;
+  }
+
+  .playlist-head__actions .broadcast-btn--stop-secondary,
+  .playlist-head__actions .playlist-after-btn {
+    min-height: 44px;
+  }
+
+  .pending-switch__actions .btn,
+  .playlist-air-links .btn,
+  .playlist-action-error .btn {
+    min-height: 44px;
   }
 }

@@ -1466,7 +1466,7 @@ test('engine control failure toast keeps error_id and correlation_id', async ({ 
     }),
   );
   await page.goto('/admin');
-  const start = page.getByRole('button', { name: 'Запустить эфир для всех слушателей' });
+  const start = page.locator('[data-testid="broadcast-main-action"]');
   await expect(start).toBeEnabled();
   await start.click();
   const toast = page.locator('.toast--error').last();

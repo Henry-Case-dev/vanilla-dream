@@ -10,7 +10,7 @@ const VIEWPORTS = [
 const STOPPED_LISTENER_DETAIL =
   'Вещание приостановлено. Эфир вернётся после запуска станцией.';
 const OPERATOR_INSTRUCTION =
-  'Станция не вещает. Запустите эфир кнопкой в нижней панели.';
+  'Станция не вещает. Запустите эфир кнопкой на странице обзора или выбранного плейлиста.';
 const shots = process.env.VD_WEB_SHOTS;
 
 function collectErrors(page: Page): string[] {
@@ -135,9 +135,8 @@ test('an already open admin overview follows an external shutdown without reload
     });
     await expect(page.locator('.np-hero .eyebrow')).toHaveText('Состояние эфира');
     await expect(page.locator('.pb-air__text')).toHaveText('Остановлен');
-    await expect(
-      page.getByRole('button', { name: 'Запустить эфир для всех слушателей' }),
-    ).toBeEnabled();
+    await expect(page.locator('[data-testid="broadcast-main-action"]')).toHaveText('Запустить эфир');
+    await expect(page.locator('[data-testid="broadcast-main-action"]')).toBeEnabled();
     expect(
       await page.evaluate(
         () =>
@@ -207,9 +206,8 @@ test('an open admin overview drops a stale runtime stop after the station resume
   await expect(heroTitle).toHaveText('Ночной трамвай', { timeout: 6000 });
   await expect(page.locator('.np-hero .eyebrow')).toHaveText('Сейчас в эфире');
   await expect(airText).toHaveText('В эфире');
-  await expect(
-    page.getByRole('button', { name: 'Остановить эфир для всех слушателей' }),
-  ).toBeEnabled();
+  await expect(page.locator('[data-testid="broadcast-main-action"]')).toHaveText('Остановить эфир');
+  await expect(page.locator('[data-testid="broadcast-main-action"]')).toBeEnabled();
   const resumedIn = await page.evaluate(
     () =>
       Date.now() -

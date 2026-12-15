@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Pause,
   Play,
-  Power,
   Repeat,
   Repeat1,
   RotateCw,
@@ -15,16 +14,16 @@ import {
 import { Cover } from '../components/Cover';
 import { Equalizer, IconButton } from '../components/ui';
 import { VolumeControl } from '../components/VolumeControl';
-import { ConfirmDialog } from '../components/Modal';
 import { useToast } from '../components/Toasts';
 import { useAudio } from '../lib/audio';
-import { useLive, effectiveControl } from '../lib/live';
+import { useAuth } from '../lib/auth';
+import { useLive } from '../lib/live';
+import { useStationLifecycle } from '../lib/station-lifecycle';
 import { usePlaylistSettings } from '../lib/playlist-settings';
-import { api, errorMessage } from '../lib/api';
 import { describeStationStatus, statusDotClass } from '../lib/status';
-import { notifyDataChanged } from '../lib/refresh';
 import { stationUrl } from '../lib/routes';
 import type { RepeatMode } from '../lib/types';
+import { OwnerEngineControls } from './OwnerEngineControls';
 
 function repeatTooltip(mode: RepeatMode, target: string | null): string {
   const where = target ? ` «${target}»` : '';
@@ -55,23 +54,25 @@ function localLabel(audio: ReturnType<typeof useAudio>, canPlay: boolean): strin
 }
 
 /**
- * Нижняя панель: текущий трек / музыка и локальное прослушивание / глобальные
- * действия. Shuffle и Repeat управляют постоянными настройками программного
- * плейлиста, а не разовой очередью.
+ * Нижняя панель. Для обычного администратора станции — текущий трек,
+ * локальное прослушивание и компактный неинтерактивный статус эфира.
+ * Технический блок движка/служб рендерится только владельцу платформы.
  */
 export function PlayerBar({ showStationName = false }: { showStationName?: boolean }) {
-  const { now, control, reload, reloadControl, stationSlug } = useLive();
+  const { now, stationSlug } = useLive();
+  const lifecycle = useStationLifecycle();
+  const { isOwner } = useAuth();
   const audio = useAudio();
   const toast = useToast();
   const settings = usePlaylistSettings();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [restartOpen, setRestartOpen] = useState(false);
 
   const station = now?.station ?? null;
   const track = now?.track ?? null;
   const desired = station?.desired ?? 'stopped';
-  const state = effectiveControl(control, now);
-  const statusView = describeStationStatus(station?.status, station?.reason);
+  const state = lifecycle.state ?? null;
+  const statusView =
+    lifecycle.statusView ??
+    describeStationStatus(station?.status, station?.reason);
 
   const programId =
     state?.programPlaylistId ?? state?.selectedPlaylistId ?? null;
@@ -107,21 +108,8 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
     if (!audio.error) lastAudioError.current = null;
   }, [audio.error, audio.state, toast]);
 
-  const run = async (key: string, action: () => Promise<void>, message: string) => {
-    setBusy(key);
-    try {
-      await action();
-      if (message) toast.notify('success', message);
-      reload();
-      reloadControl();
-      notifyDataChanged();
-    } catch (caught) {
-      toast.notify('error', errorMessage(caught));
-    } finally {
-      setBusy(null);
-    }
-  };
-
+  // Настройки shuffle/repeat относятся к программному плейлисту и остаются
+  // доступными и владельцу, и обычному администратору станции.
   const toggleShuffle = async () => {
     if (!programId) return;
     const current = settings.get(programId)?.shuffle ?? false;
@@ -142,14 +130,14 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
       : (audio.state === 'station_off' || audio.state === 'buffering') && audio.intent !== 'idle'
         ? 'Остановить локальное прослушивание'
         : audio.state === 'blocked'
-      ? 'Нажмите Play, чтобы продолжить'
-      : localBusy
-        ? 'Отменить подключение'
-        : localFailure
-          ? 'Переподключиться к потоку'
-          : audio.playing
-            ? 'Остановить локальное прослушивание'
-            : 'Слушать эфир локально (эфир не меняется)';
+          ? 'Нажмите Play, чтобы продолжить'
+          : localBusy
+            ? 'Отменить подключение'
+            : localFailure
+              ? 'Переподключиться к потоку'
+              : audio.playing
+                ? 'Остановить локальное прослушивание'
+                : 'Слушать эфир локально (эфир не меняется)';
 
   const localClick = () => {
     if (localBusy) {
@@ -163,19 +151,26 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
     void audio.toggle();
   };
 
-  const airDisabled = busy !== null;
   const playTargetName = program?.name ?? null;
   // Пропуск реально возможен только для подтверждённого текущего трека:
   // желаемое состояние «playing» само по себе ещё не доказывает вещание.
   const canSkip = desired === 'playing' && station?.status === 'on_air';
+  const skipBusy = lifecycle.commandBusy('skip');
+  const controlBlocked =
+    lifecycle.forbidden || lifecycle.missing || lifecycle.pending !== null;
   const skipLabel = !canSkip
     ? desired === 'playing'
       ? 'Эфир ещё не подтверждён'
       : 'Сначала запустите эфир'
-    : 'Пропустить трек для всех слушателей';
+    : lifecycle.control.kind === 'unknown'
+      ? 'Состояние эфира уточняется'
+      : 'Пропустить трек для всех слушателей';
 
   return (
-    <footer className="player-bar" aria-label="Панель прослушивания и управления эфиром">
+    <footer
+      className={`player-bar ${isOwner ? 'player-bar--owner' : 'player-bar--admin'}`.trim()}
+      aria-label="Панель прослушивания и управления эфиром"
+    >
       <div className="pb-track">
         <Link
           to={stationSlug ? stationUrl(stationSlug) : '/admin/all-stations'}
@@ -217,7 +212,11 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
                 : `Включить перемешивание${playTargetName ? ` «${playTargetName}»` : ''}`)
             }
             active={shuffle && Boolean(program)}
-            disabled={Boolean(shuffleDisabledReason) || airDisabled}
+            disabled={
+              Boolean(shuffleDisabledReason) ||
+              controlBlocked ||
+              lifecycle.commandBusy('skip')
+            }
             loading={Boolean(programId && settings.busy(programId, 'shuffle'))}
             onClick={() => void toggleShuffle()}
           />
@@ -226,7 +225,11 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
             label={repeatDisabledReason ?? repeatTooltip(repeatMode, playTargetName)}
             title={repeatDisabledReason ?? repeatTooltip(repeatMode, playTargetName)}
             active={repeatMode !== 'none' && Boolean(program) && repeatGovernedBy !== 'rotation'}
-            disabled={Boolean(repeatDisabledReason) || airDisabled}
+            disabled={
+              Boolean(repeatDisabledReason) ||
+              controlBlocked ||
+              lifecycle.commandBusy('skip')
+            }
             loading={Boolean(programId && settings.busy(programId, 'repeat'))}
             onClick={() => void cycleRepeat()}
           />
@@ -234,8 +237,9 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
             icon={SkipForward}
             label={skipLabel}
             title={skipLabel}
-            disabled={!canSkip || airDisabled}
-            onClick={() => void run('skip', api.admin.station.skip, 'Пропуск передан движку')}
+            loading={skipBusy}
+            disabled={!canSkip || skipBusy || controlBlocked}
+            onClick={() => void lifecycle.skipTrack()}
           />
         </div>
 
@@ -269,55 +273,22 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
         </div>
       </div>
 
-      <div className="pb-air">
-        <span className="pb-air__label" title={statusView.detail} aria-live="polite">
+      <div className={`pb-air ${isOwner ? 'pb-air--owner' : 'pb-air--status-only'}`.trim()}>
+        <span
+          className="pb-air__label"
+          title={isOwner ? statusView.detail : undefined}
+          aria-live="polite"
+        >
           <span className={`dot ${statusDotClass(statusView.tone)}`} aria-hidden="true" />
           <span className="pb-air__text">{statusView.shortLabel}</span>
         </span>
-        <div className="pb-air__buttons">
-          <IconButton
-            icon={Power}
-            label={desired === 'playing' ? 'Эфир уже запущен для всех слушателей' : 'Запустить эфир для всех слушателей'}
-            title={desired === 'playing' ? `Эфир уже запущен. ${statusView.detail}` : 'Запустить эфир для всех слушателей'}
-            tone="accent"
-            active={desired === 'playing'}
-            disabled={desired === 'playing' || airDisabled}
-            onClick={() => void run('start', api.admin.station.start, 'Эфир запускается')}
+        {isOwner && (
+          <OwnerEngineControls
+            stationId={lifecycle.stationId}
+            stationName={lifecycle.stationName}
           />
-          <IconButton
-            icon={Square}
-            label={desired === 'stopped' ? 'Эфир уже остановлен' : 'Остановить эфир для всех слушателей'}
-            title={desired === 'stopped' ? 'Эфир уже остановлен' : 'Остановить эфир для всех слушателей'}
-            disabled={desired === 'stopped' || airDisabled}
-            onClick={() => void run('stop', api.admin.station.stop, 'Эфир останавливается')}
-          />
-          <IconButton
-            icon={RotateCw}
-            label={desired === 'stopped' ? 'Сначала запустите эфир' : 'Перезапустить движок для всех слушателей'}
-            title={
-              desired === 'stopped'
-                ? 'Сначала запустите эфир'
-                : 'Перезапустить движок для всех слушателей. Эфир прервётся на несколько секунд.'
-            }
-            loading={busy === 'restart'}
-            disabled={desired === 'stopped' || airDisabled}
-            onClick={() => setRestartOpen(true)}
-          />
-        </div>
+        )}
       </div>
-
-      <ConfirmDialog
-        open={restartOpen}
-        title="Перезапустить движок?"
-        description="Эфир прервётся на несколько секунд для всех слушателей. Локальное прослушивание в этом браузере переподключится автоматически."
-        confirmLabel="Перезапустить"
-        busy={busy === 'restart'}
-        onConfirm={() => {
-          setRestartOpen(false);
-          void run('restart', api.admin.station.restart, 'Движок перезапускается');
-        }}
-        onCancel={() => setRestartOpen(false)}
-      />
     </footer>
   );
 }

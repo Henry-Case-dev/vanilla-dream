@@ -162,6 +162,14 @@ const state = {
   liquidsoapServiceState: null,
   liquidsoapServiceStateLabel: null,
   transitionTimers: [],
+  stationServiceStatus: { backend: 'active', engine: 'active', maintenance: false, maintenance_state: 'normal', maintenance_since: null, maintenance_reason: null },
+  platformServicesGlobalMaintenance: false,
+  platformOperation: null,
+  operations: {},
+  operationSeq: 0,
+  restartHold: false,
+  restartFail: false,
+  restartDelayMs: 700,
   revision: 5,
   appliedRevision: 5,
   queueRevision: 3,
@@ -347,6 +355,15 @@ function resetMock() {
   state.lastErrorCorrelationId = null;
   state.liquidsoapServiceState = null;
   state.liquidsoapServiceStateLabel = null;
+  state.transitionTimers = state.transitionTimers || [];
+  state.stationServiceStatus = { backend: 'active', engine: 'active', maintenance: false, maintenance_state: 'normal', maintenance_since: null, maintenance_reason: null };
+  state.platformServicesGlobalMaintenance = false;
+  state.platformOperation = null;
+  state.operations = {};
+  state.operationSeq = 0;
+  state.restartHold = false;
+  state.restartFail = false;
+  state.restartDelayMs = 700;
   state.revision = 5;
   state.appliedRevision = 5;
   state.queueRevision = 3;
@@ -932,9 +949,11 @@ function overridePayload() {
 function stationRuntimePayload(req) {
   const stoppedHeader = req.headers['x-mock-stopped'] === '1';
   const desired = stoppedHeader ? 'stopped' : state.desired;
-  const playing = desired === 'playing';
-  const status = playing ? state.status : 'off';
-  const reason = playing ? state.reason : 'stopped_by_owner';
+  const service = state.stationServiceStatus;
+  const maintenance = Boolean(service.maintenance || state.platformServicesGlobalMaintenance);
+  const playing = !maintenance && desired === 'playing';
+  const status = maintenance ? 'off' : playing ? state.status : 'off';
+  const reason = maintenance ? 'maintenance' : playing ? state.reason : 'stopped_by_owner';
   return {
     state: status,
     status,
@@ -954,6 +973,10 @@ function stationRuntimePayload(req) {
     audio_reality: state.audioReality === false ? '0' : '1',
     recovery_pending: Boolean(state.recoveryPending),
     recovery_blocked: Boolean(state.recoveryBlocked),
+    maintenance,
+    maintenance_state: maintenance ? 'maintenance' : 'normal',
+    maintenance_since: service.maintenance_since ?? null,
+    maintenance_reason: service.maintenance_reason ?? null,
     since: null,
     last_start: state.settings.engine_last_start,
     last_error: state.settings.engine_last_error || null,
@@ -964,7 +987,9 @@ function stationRuntimePayload(req) {
 }
 
 function stationStatePayload() {
-  const status = state.desired === 'playing' ? state.status : 'off';
+  const service = state.stationServiceStatus;
+  const maintenance = Boolean(service.maintenance || state.platformServicesGlobalMaintenance);
+  const status = maintenance ? 'off' : state.desired === 'playing' ? state.status : 'off';
   return {
     mode: state.mode,
     selected_playlist_id: state.selectedPlaylistId,
@@ -974,13 +999,21 @@ function stationStatePayload() {
     override: overridePayload(),
     desired: state.desired,
     status,
-    reason: state.desired === 'playing' ? state.reason : 'stopped_by_owner',
+    reason: maintenance
+      ? 'maintenance'
+      : state.desired === 'playing'
+        ? state.reason
+        : 'stopped_by_owner',
     repeat_governed_by: repeatGovernedBy(),
     engine_instance: 'mock-engine-1',
     state_revision: state.revision,
     applied_revision: state.appliedRevision,
     notice: state.notice ?? null,
     diagnostic_reason: null,
+    maintenance,
+    maintenance_state: maintenance ? 'maintenance' : 'normal',
+    maintenance_since: service.maintenance_since ?? null,
+    maintenance_reason: service.maintenance_reason ?? null,
   };
 }
 
@@ -988,10 +1021,26 @@ function nowPlaying(req) {
   const base = baseForRequest(req);
   const stoppedHeader = req.headers['x-mock-stopped'] === '1';
   const desired = stoppedHeader ? 'stopped' : state.desired;
-  const playing = desired === 'playing';
+  const service = state.stationServiceStatus;
+  const maintenance = Boolean(service.maintenance || state.platformServicesGlobalMaintenance);
+  const playing = !maintenance && desired === 'playing';
   const current = playing ? byId.get(state.currentTrackId) ?? byId.get('t1') : null;
-  const status = stoppedHeader ? 'off' : playing ? (state.status === 'on_air' ? 'on_air' : state.status) : 'off';
-  const reason = stoppedHeader ? 'stopped_by_owner' : playing ? state.reason : 'stopped_by_owner';
+  const status = maintenance
+    ? 'off'
+    : stoppedHeader
+      ? 'off'
+      : playing
+        ? state.status === 'on_air'
+          ? 'on_air'
+          : state.status
+        : 'off';
+  const reason = maintenance
+    ? 'maintenance'
+    : stoppedHeader
+      ? 'stopped_by_owner'
+      : playing
+        ? state.reason
+        : 'stopped_by_owner';
   const effective = effectiveSourcePayload();
   const nextTrack = state.queue[0] ? byId.get(state.queue[0].trackId) : null;
   return {
@@ -1000,7 +1049,13 @@ function nowPlaying(req) {
       public_origins: currentDemoOrigins(),
       description: state.settings.station_description,
       status,
-      status_label: status === 'on_air' ? 'В эфире' : status === 'off' ? 'Остановлено' : status,
+      status_label: maintenance
+        ? 'Обслуживание'
+        : status === 'on_air'
+          ? 'В эфире'
+          : status === 'off'
+            ? 'Остановлено'
+            : status,
       reason,
       desired,
       stream_url: `${base}/radio.mp3`,
@@ -1017,6 +1072,10 @@ function nowPlaying(req) {
       state_revision: state.revision,
       notice: state.notice ?? null,
       diagnostic_reason: null,
+      maintenance,
+      maintenance_state: maintenance ? 'maintenance' : 'normal',
+      maintenance_since: service.maintenance_since ?? null,
+      maintenance_reason: service.maintenance_reason ?? null,
     },
     track: current
       ? (() => {
@@ -1430,7 +1489,13 @@ function isPrimaryStation(station) {
 function stationSummaryPayload(station, req = null) {
   const primary = isPrimaryStation(station);
   const desired = primary ? state.desired : (station.desired || 'stopped');
-  const status = primary ? (desired === 'playing' ? state.status : 'off') : (station.status || 'off');
+  const record = stationServiceRecord(station);
+  const maintenance = Boolean(record.maintenance || (primary && state.platformServicesGlobalMaintenance));
+  const status = maintenance
+    ? 'off'
+    : primary
+      ? (desired === 'playing' ? state.status : 'off')
+      : (station.status || 'off');
   const payload = {
     id: station.id,
     slug: station.slug,
@@ -1442,9 +1507,14 @@ function stationSummaryPayload(station, req = null) {
     color: station.color || '#B9A5E8',
     visible: station.visible !== false,
     status,
+    reason: maintenance ? 'maintenance' : desired === 'stopped' ? 'stopped_by_owner' : null,
     desired,
     listeners: primary ? 3 : null,
     revision: station.revision,
+    maintenance,
+    maintenance_state: maintenance ? 'maintenance' : 'normal',
+    maintenance_since: record.maintenance_since ?? null,
+    maintenance_reason: record.maintenance_reason ?? null,
   };
   if (!state.demoOrigins) return payload;
   return originFields(payload, baseForRequest(req), req);
@@ -1725,13 +1795,58 @@ function platformResourcesPayload() {
   };
 }
 
+function stationServiceRecord(station) {
+  if (isPrimaryStation(station)) return state.stationServiceStatus;
+  if (!station.serviceStatus) {
+    station.serviceStatus = {
+      backend: 'active',
+      engine: (station.status || 'off') === 'on_air' || station.desired === 'playing' ? 'active' : 'inactive',
+      maintenance: false,
+      maintenance_state: null,
+    };
+  }
+  return station.serviceStatus;
+}
+
+function stationServicePayload(station) {
+  const record = stationServiceRecord(station);
+  const primary = isPrimaryStation(station);
+  const desired = primary ? state.desired : station.desired || 'stopped';
+  const observed = primary ? (state.desired === 'playing' ? state.status : 'off') : station.status || 'off';
+  return {
+    id: station.id,
+    slug: station.slug,
+    name: station.name,
+    desired_state: desired,
+    observed_state: observed,
+    backend: {
+      unit: `vanilla-dream-radio-station@${station.id}.service`,
+      status: record.backend,
+    },
+    engine: {
+      unit: `vanilla-dream-radio-liquidsoap@${station.id}.service`,
+      status: record.engine,
+    },
+    maintenance: Boolean(record.maintenance),
+    maintenance_state: record.maintenance ? 'maintenance' : 'normal',
+    maintenance_since: record.maintenance_since ?? null,
+    maintenance_reason: record.maintenance_reason ?? null,
+  };
+}
+
 function platformServicesPayload() {
+  const stations = allStations().map(stationServicePayload);
+  const maintenanceIds = stations.filter((station) => station.maintenance).map((station) => station.id);
   return {
     services: [
       { id: 'icecast', unit: 'vanilla-dream-radio-icecast.service', label: 'Icecast', state: 'active', state_label: 'Работает', detail: 'Общий Icecast', last_start: '2026-11-25T00:00:00+00:00', last_error: null },
       { id: 'gateway', unit: 'vanilla-dream-radio-gateway.service', label: 'Gateway', state: 'active', state_label: 'Работает', detail: 'Управляющий API', last_start: '2026-11-25T00:00:00+00:00', last_error: null },
       { id: 'dns-monitor', unit: 'vd-dns-monitor.timer', label: 'Мониторинг DNS', state: 'active', state_label: 'Активен', detail: 'Проверка доменов', last_start: null, last_error: null },
     ],
+    stations,
+    station_count: stations.length,
+    maintenance: { active: maintenanceIds.length > 0 || Boolean(state.platformServicesGlobalMaintenance), station_ids: maintenanceIds },
+    platform_operation: state.platformOperation,
     last_start: '2026-11-25T00:00:00+00:00',
     last_error: null,
   };
@@ -2361,6 +2476,52 @@ const server = http.createServer(async (req, res) => {
     state.queueRevision += 1;
     return json(res, 200, { ok: true });
   }
+  if (route === '/api/mock/restart-mode') {
+    const params = url.searchParams;
+    if (params.has('hold')) state.restartHold = params.get('hold') === '1';
+    if (params.has('fail')) state.restartFail = params.get('fail') === '1';
+    if (params.has('delay')) state.restartDelayMs = Math.max(0, Number(params.get('delay') || 0));
+    return json(res, 200, { hold: state.restartHold, fail: state.restartFail, delay: state.restartDelayMs });
+  }
+  if (route === '/api/mock/restart-complete') {
+    const status = url.searchParams.get('status') === 'failed' ? 'failed' : 'completed';
+    const id = url.searchParams.get('operation_id') || state.platformOperation?.operation_id;
+    const op = id ? state.operations[id] : null;
+    if (!op) return json(res, 404, { detail: { code: 'operation_not_found', message: 'Операция не найдена' } });
+    op.status = status;
+    op.current_step = status === 'failed' ? 'failed' : 'completed';
+    op.finished_at = nowIso();
+    if (status === 'failed') {
+      op.error = 'Не удалось перезапустить часть служб радиостанции.';
+      op.error_id = 'err_restart_mock_1';
+    }
+    state.platformOperation = { ...op };
+    state.operations[op.operation_id] = state.platformOperation;
+    return json(res, 200, state.platformOperation);
+  }
+  if (route === '/api/mock/pending-source') {
+    const playlistId = url.searchParams.get('playlist');
+    if (!playlistId) {
+      state.pendingSource = null;
+    } else {
+      state.pendingSource = { playlist_id: playlistId, mode: 'playlist', requested_at: nowIso() };
+    }
+    state.revision += 1;
+    return json(res, 200, { state: stationStatePayload() });
+  }
+  if (route === '/api/mock/station-services') {
+    const params = url.searchParams;
+    if (params.has('backend')) state.stationServiceStatus.backend = params.get('backend');
+    if (params.has('engine')) state.stationServiceStatus.engine = params.get('engine');
+    if (params.has('maintenance')) {
+      state.stationServiceStatus.maintenance = params.get('maintenance') === '1';
+      state.stationServiceStatus.maintenance_state = state.stationServiceStatus.maintenance ? 'maintenance' : 'normal';
+      state.stationServiceStatus.maintenance_since = state.stationServiceStatus.maintenance ? nowIso() : null;
+      state.stationServiceStatus.maintenance_reason = state.stationServiceStatus.maintenance ? 'owner_service_stop' : null;
+    }
+    state.revision += 1;
+    return json(res, 200, { ok: true, services: platformServicesPayload() });
+  }
   if (route === '/api/mock/remainder') {
     const params = url.searchParams;
     if (params.has('append')) {
@@ -2802,7 +2963,158 @@ const server = http.createServer(async (req, res) => {
       stateMedia.disk.reservePersisted = true;
       return json(res, 200, platformDiskSettingsPayload());
     }
-    if (route === '/api/platform/services') return json(res, 200, platformServicesPayload());
+    if (route === '/api/platform/services' && req.method === 'GET') {
+      return json(res, 200, platformServicesPayload());
+    }
+    const stationServiceMatch = route.match(
+      /^\/api\/platform\/stations\/([^/]+)\/services\/(start|stop|restart)$/,
+    );
+    if (stationServiceMatch && req.method === 'POST') {
+      const stationId = decodeURIComponent(stationServiceMatch[1]);
+      const action = stationServiceMatch[2];
+      const station = findStationById(stationId);
+      if (!station) {
+        return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+      }
+      const record = stationServiceRecord(station);
+      const primaryDesired = isPrimaryStation(station) ? state.desired : station.desired || 'stopped';
+      const previousMaintenance = Boolean(record.maintenance);
+      if (action === 'stop') {
+        record.backend = 'inactive';
+        record.engine = 'inactive';
+        record.maintenance = true;
+        record.maintenance_state = 'maintenance';
+        record.maintenance_since = record.maintenance_since || nowIso();
+        record.maintenance_reason = 'owner_service_stop';
+        if (isPrimaryStation(station)) {
+          state.revision += 1;
+        }
+      } else {
+        record.maintenance = false;
+        record.maintenance_state = 'normal';
+        record.maintenance_since = null;
+        record.maintenance_reason = null;
+        record.backend = 'active';
+        record.engine = primaryDesired === 'playing' ? 'active' : 'inactive';
+        if (isPrimaryStation(station)) {
+          state.revision += 1;
+        }
+      }
+      state.operationSeq += 1;
+      const operationId = `op_station_${state.operationSeq}`;
+      const correlationId = `req_station_${state.operationSeq}`;
+      const stationState = isPrimaryStation(station) ? stationStatePayload() : { desired: primaryDesired, observed_state: action === 'stop' ? 'stopped' : 'stopped' };
+      const runtimeObserved = action === 'stop' || primaryDesired !== 'playing' ? 'stopped' : 'running';
+      return json(res, 200, {
+        ok: true,
+        operation_id: operationId,
+        correlation_id: correlationId,
+        action,
+        station_id: station.id,
+        maintenance: Boolean(record.maintenance),
+        maintenance_state: record.maintenance ? 'maintenance' : 'normal',
+        maintenance_since: record.maintenance_since ?? null,
+        station: stationState,
+        services: {
+          backend: { unit: `vanilla-dream-radio-station@${station.id}.service`, status: record.backend },
+          engine: { unit: `vanilla-dream-radio-liquidsoap@${station.id}.service`, status: record.engine },
+        },
+        runtime: {
+          desired_state: primaryDesired,
+          observed_state: runtimeObserved,
+          last_error: previousMaintenance ? null : null,
+        },
+      });
+    }
+    const operationMatch = route.match(/^\/api\/platform\/services\/operations\/([^/]+)$/);
+    if (operationMatch && req.method === 'GET') {
+      const operationId = decodeURIComponent(operationMatch[1]);
+      const op = state.operations[operationId];
+      if (!op) {
+        return json(res, 404, { detail: { code: 'operation_not_found', message: 'Операция не найдена' } });
+      }
+      return json(res, 200, op);
+    }
+    if (route === '/api/platform/services/radio/restart' && req.method === 'POST') {
+      const activeStatuses = new Set(['queued', 'pending', 'accepted', 'running', 'in_progress', 'restarting']);
+      const affectedRows = allStations().map((station) => ({
+        id: station.id,
+        slug: station.slug,
+        name: station.name,
+        desired_state: isPrimaryStation(station) ? state.desired : station.desired || 'stopped',
+        maintenance: Boolean(stationServiceRecord(station).maintenance),
+      }));
+      if (
+        state.platformOperation &&
+        activeStatuses.has(String(state.platformOperation.status || '').toLowerCase())
+      ) {
+        return json(res, 202, {
+          ...state.platformOperation,
+          reused: true,
+          deduplicated: true,
+        });
+      }
+      state.operationSeq += 1;
+      const operationId = `op_restart_${state.operationSeq}`;
+      const op = {
+        operation_id: operationId,
+        scope: 'all_radio',
+        action: 'restart',
+        status: 'queued',
+        station_id: null,
+        affected_stations: affectedRows,
+        stations: affectedRows,
+        started_at: null,
+        finished_at: null,
+        current_step: 'queued',
+        error: null,
+        error_id: null,
+      };
+      state.platformOperation = op;
+      state.operations[operationId] = op;
+      // queued -> running, then completion unless tests hold the operation.
+      scheduleTransition(() => {
+        const current = state.operations[operationId];
+        if (!current || current.status !== 'queued') return;
+        current.status = 'running';
+        current.current_step = 'restarting_gateway';
+        current.started_at = current.started_at || nowIso();
+        state.platformOperation = current;
+      }, 80);
+      if (!state.restartHold) {
+        const delay = Math.max(state.restartDelayMs, 200);
+        scheduleTransition(() => {
+          const current = state.operations[operationId];
+          if (!current) return;
+          if (state.restartFail) {
+            current.status = 'failed';
+            current.current_step = 'failed';
+            current.error = 'Не удалось перезапустить часть служб радиостанции.';
+            current.error_id = 'err_restart_mock_1';
+          } else {
+            current.status = 'completed';
+            current.current_step = 'completed';
+          }
+          current.finished_at = nowIso();
+          state.platformOperation = current;
+        }, delay);
+      }
+      return json(res, 202, {
+        operation_id: operationId,
+        scope: 'all_radio',
+        status: op.status,
+        affected_stations: affectedRows,
+        stations: affectedRows,
+        action: 'restart',
+        started_at: null,
+        finished_at: null,
+        current_step: 'queued',
+        error_id: null,
+        error: null,
+        reused: false,
+        deduplicated: false,
+      });
+    }
     if (route === '/api/platform/backups/estimate' && req.method === 'GET') {
       const estimate = estimateForBackup(
         url.searchParams.get('station_id') || '',
@@ -4650,6 +4962,74 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/admin/station/state' && req.method === 'GET') {
       return json(res, 200, stationStatePayload());
     }
+    if (route === '/api/admin/station/pending-source/cancel' && req.method === 'POST') {
+      const body = await readBody(req);
+      const playlistId = String(body.playlist_id || '');
+      const rawExpected = body.expected_revision;
+      if (rawExpected !== undefined && rawExpected !== null) {
+        const numeric =
+          typeof rawExpected === 'number'
+            ? rawExpected
+            : typeof rawExpected === 'string' && rawExpected.trim()
+              ? Number(rawExpected)
+              : Number.NaN;
+        if (!Number.isInteger(numeric)) {
+          return json(res, 422, {
+            detail: { code: 'invalid_revision', message: 'Некорректная ревизия состояния.' },
+          });
+        }
+        if (numeric !== state.revision) {
+          return json(res, 409, {
+            detail: {
+              code: 'stale_state',
+              message: 'Состояние станции уже изменилось. Обновите данные и повторите.',
+              state: stationStatePayload(),
+              station: stationRuntimePayload(req),
+              state_revision: state.revision,
+              applied_revision: state.appliedRevision,
+            },
+          });
+        }
+      }
+      if (
+        state.pendingSource &&
+        playlistId &&
+        state.pendingSource.playlist_id !== playlistId
+      ) {
+        return json(res, 409, {
+          detail: {
+            code: 'stale_state',
+            message: 'Ожидаемое переключение уже изменилось. Обновите данные.',
+            state: stationStatePayload(),
+            station: stationRuntimePayload(req),
+            state_revision: state.revision,
+            applied_revision: state.appliedRevision,
+          },
+        });
+      }
+      if (!state.pendingSource) {
+        return json(res, 200, {
+          cancelled: false,
+          state: stationStatePayload(),
+          station: stationRuntimePayload(req),
+          engine_synced: false,
+          application: 'unchanged',
+          state_revision: state.revision,
+          applied_revision: state.appliedRevision,
+        });
+      }
+      state.pendingSource = null;
+      state.revision += 1;
+      return json(res, 200, {
+        cancelled: true,
+        state: stationStatePayload(),
+        station: stationRuntimePayload(req),
+        engine_synced: true,
+        application: 'applied',
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+      });
+    }
     if (route === '/api/admin/station/mode' && req.method === 'PUT') {
       const body = await readBody(req);
       if (state.mockC.modeSync === 'stale') {
@@ -4717,6 +5097,17 @@ const server = http.createServer(async (req, res) => {
     if (stationAction) {
       const action = stationAction[1];
       if (action === 'start') {
+        if (state.stationServiceStatus?.maintenance || state.platformServicesGlobalMaintenance) {
+          return json(res, 409, {
+            detail: {
+              code: 'maintenance_active',
+              message: 'Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.',
+              station_id: state.station.id,
+              maintenance: true,
+              maintenance_state: 'maintenance',
+            },
+          });
+        }
         state.desired = 'playing';
         state.status = 'starting';
         state.reason = 'engine_starting';

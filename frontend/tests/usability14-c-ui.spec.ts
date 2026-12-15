@@ -88,7 +88,7 @@ test('C-1 deleted station in open admin tab stops audio, hides controls and send
   expect(removed.ok()).toBe(true);
   mutations.length = 0;
 
-  await expect(page.locator('.state__title')).toHaveText('Станция удалена или недоступна', {
+  await expect(page.locator('.state__title')).toHaveText('Станция не найдена или удалена', {
     timeout: 15_000,
   });
   await expect(page.getByRole('link', { name: 'Доступные станции' })).toBeVisible();

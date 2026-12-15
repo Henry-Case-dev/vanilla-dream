@@ -59,6 +59,10 @@ export interface StationState {
   appliedRevision: number | null;
   notice: string | null;
   diagnosticReason: string | null;
+  maintenance?: boolean;
+  maintenanceState?: string | null;
+  maintenanceSince?: string | null;
+  maintenanceReason?: string | null;
 }
 
 export type DeleteMode = 'after' | 'now';
@@ -286,6 +290,10 @@ export interface NowStation {
   revision: number;
   notice: string | null;
   diagnosticReason: string | null;
+  maintenance?: boolean;
+  maintenanceState?: string | null;
+  maintenanceSince?: string | null;
+  maintenanceReason?: string | null;
 }
 
 export interface NextScheduleChange {
@@ -512,6 +520,11 @@ export interface StationRuntimeStatus {
   audioReality: boolean | null;
   recoveryPending: boolean;
   recoveryBlocked: boolean;
+  /** Временное техническое обслуживание, назначенное владельцем. */
+  maintenance: boolean;
+  maintenanceState: string | null;
+  maintenanceSince: string | null;
+  maintenanceReason: string | null;
   since: string | null;
   lastStart: string | null;
   lastError: string | null;
@@ -1051,6 +1064,10 @@ export interface StationSummary {
   trackCount: number | null;
   bytes: number | null;
   revision: number | null;
+  maintenance?: boolean;
+  maintenanceState?: string | null;
+  maintenanceSince?: string | null;
+  maintenanceReason?: string | null;
   raw?: Record<string, unknown>;
 }
 
@@ -1273,10 +1290,104 @@ export interface PlatformService extends ServiceInfo {
   scope?: string | null;
 }
 
+export interface PlatformServiceUnitStatus {
+  unit: string | null;
+  status: string;
+}
+
+/** Станция в ответе GET /api/platform/services (owner-only). */
+export interface PlatformServiceStation {
+  id: string;
+  slug: string | null;
+  name: string;
+  desiredState: string | null;
+  observedState: string | null;
+  backend: PlatformServiceUnitStatus | null;
+  engine: PlatformServiceUnitStatus | null;
+  maintenance: boolean;
+  maintenanceState: string | null;
+  maintenanceSince: string | null;
+  maintenanceReason: string | null;
+  raw?: Record<string, unknown>;
+}
+
+export interface PendingSourceCancelResult {
+  cancelled: boolean | null;
+  state: StationState | null;
+  stateRevision: number | null;
+  appliedRevision: number | null;
+  engineSynced: boolean | null;
+  application: string | null;
+}
+
+/** Durable статус глобальной или станционной технической операции. */
+export interface PlatformOperation {
+  id: string | null;
+  operationId: string | null;
+  scope: string | null;
+  action: string | null;
+  status: string;
+  stationId: string | null;
+  affectedStations: string[];
+  startedAt: string | null;
+  finishedAt: string | null;
+  currentStep: string | null;
+  error: string | null;
+  errorId: string | null;
+  correlationId: string | null;
+  reused?: boolean;
+  deduplicated?: boolean;
+  raw?: Record<string, unknown>;
+}
+
 export interface PlatformServicesPayload {
   services: PlatformService[];
+  stations: PlatformServiceStation[];
+  stationCount: number | null;
+  maintenance: boolean;
+  maintenanceState: string | null;
+  maintenanceStationIds: string[];
+  platformOperation: PlatformOperation | null;
   lastStart: string | null;
   lastError: string | null;
+  raw?: Record<string, unknown>;
+}
+
+export interface StationServiceUnitStatuses {
+  backend: PlatformServiceUnitStatus | null;
+  engine: PlatformServiceUnitStatus | null;
+}
+
+export interface StationServiceRuntime {
+  desiredState: string | null;
+  observedState: string | null;
+  lastError: string | null;
+}
+
+export interface StationServiceActionResult {
+  ok: boolean;
+  operationId: string | null;
+  correlationId: string | null;
+  stationId: string;
+  action: string;
+  maintenance: boolean;
+  maintenanceState: string | null;
+  maintenanceSince: string | null;
+  station: Record<string, unknown> | null;
+  services: StationServiceUnitStatuses | null;
+  runtime: StationServiceRuntime | null;
+  errorId: string | null;
+  raw?: Record<string, unknown>;
+}
+
+export interface RadioRestartResult {
+  operationId: string | null;
+  scope: string;
+  status: string;
+  affectedStations: string[];
+  reused: boolean;
+  deduplicated: boolean;
+  raw?: Record<string, unknown>;
 }
 
 export interface StationRef {

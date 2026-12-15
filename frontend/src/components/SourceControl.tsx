@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Hand, Radio, Wand2 } from 'lucide-react';
+import { Hand, Radio } from 'lucide-react';
 import { Button, SelectField } from './ui';
 import { Modal } from './Modal';
-import { useToast } from './Toasts';
-import { useLive, effectiveControl } from '../lib/live';
+import { PendingSwitchPanel } from './PendingSwitchPanel';
+import { useLive } from '../lib/live';
+import { useStationLifecycle } from '../lib/station-lifecycle';
 import { usePlaylistSettings } from '../lib/playlist-settings';
-import { api, errorMessage } from '../lib/api';
-import { isFailedSync, isPendingSync, isStaleStateError } from '../lib/apply-result';
 import { effectiveSourceName, effectiveSourceWhy } from '../lib/format';
-import { notifyDataChanged } from '../lib/refresh';
 import type { PlaybackMode } from '../lib/types';
 
 export function TemporarySwitchDialog({
@@ -20,52 +18,29 @@ export function TemporarySwitchDialog({
   onClose: () => void;
   defaultPlaylistId: string;
 }) {
-  const toast = useToast();
-  const { reload, reloadControl } = useLive();
+  const lifecycle = useStationLifecycle();
   const settings = usePlaylistSettings();
   const [playlistId, setPlaylistId] = useState(defaultPlaylistId);
   const [scope, setScope] = useState<'until_schedule_change' | 'indefinite'>(
     'until_schedule_change',
   );
-  const [busy, setBusy] = useState(false);
+  const busy = lifecycle.commandBusy('override');
 
   useEffect(() => {
     if (!open) return;
     setPlaylistId(defaultPlaylistId);
     setScope('until_schedule_change');
+    lifecycle.clearError();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, defaultPlaylistId]);
 
   const submit = async () => {
     if (!playlistId) return;
-    setBusy(true);
-    try {
-      const result = await api.admin.station.setOverride({ playlistId, scope });
-      reload();
-      reloadControl();
-      notifyDataChanged();
-      onClose();
-      if (isFailedSync(result)) {
-        toast.notify('error', 'Временное переключение сохранено, но движок не подтвердил применение');
-      } else if (isPendingSync(result)) {
-        toast.notify('info', 'Временное переключение сохранено, применяется движком…');
-      } else {
-        toast.notify('success', 'Временное переключение включено');
-      }
-    } catch (caught) {
-      if (isStaleStateError(caught)) {
-        reload();
-        reloadControl();
-        toast.notify(
-          'error',
-          `${errorMessage(caught)} Состояние источника обновлено — повторите переключение.`,
-        );
-      } else {
-        toast.notify('error', errorMessage(caught));
-      }
-    } finally {
-      setBusy(false);
-    }
+    const ok = await lifecycle.setOverride(playlistId, scope);
+    if (ok) onClose();
   };
+
+  const error = lifecycle.error?.scope === 'source' ? lifecycle.error : null;
 
   return (
     <Modal
@@ -117,62 +92,33 @@ export function TemporarySwitchDialog({
             До отмены
           </button>
         </div>
+        {error && (
+          <p className="form-error" role="alert">
+            {error.message}
+          </p>
+        )}
       </div>
     </Modal>
   );
 }
 
 export function SourceControl({ compact = false }: { compact?: boolean }) {
-  const toast = useToast();
-  const { now, control, reload, reloadControl, controlError } = useLive();
+  const { controlError } = useLive();
+  const lifecycle = useStationLifecycle();
   const settings = usePlaylistSettings();
-  const state = effectiveControl(control, now);
-  const [busy, setBusy] = useState<PlaybackMode | null>(null);
+  const state = lifecycle.state;
   const [tempOpen, setTempOpen] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const targetId =
     state?.mode === 'auto'
       ? state.programPlaylistId ?? ''
       : state?.selectedPlaylistId ?? state?.programPlaylistId ?? '';
   const options = settings.playlists ?? [];
-  const pending = state?.pendingSource ?? null;
-  const pendingPlaylist = pending
-    ? options.find((playlist) => playlist.id === pending.playlistId) ?? null
-    : null;
   const effectiveName = effectiveSourceName(state?.effectiveSource);
   const effectiveWhy = effectiveSourceWhy(state?.effectiveSource, state?.mode);
 
   const setMode = async (mode: PlaybackMode, playlistId?: string) => {
-    setBusy(mode);
-    setSyncNotice(null);
-    try {
-      const result = await api.admin.station.setMode(mode, playlistId);
-      reload();
-      reloadControl();
-      notifyDataChanged();
-      if (isFailedSync(result)) {
-        const message = 'Источник сохранён, но движок не подтвердил применение';
-        setSyncNotice(message);
-        toast.notify('error', message);
-      } else if (isPendingSync(result)) {
-        const message = 'Источник сохранён, применяется движком…';
-        setSyncNotice(message);
-        toast.notify('info', message);
-      }
-    } catch (caught) {
-      if (isStaleStateError(caught)) {
-        reload();
-        reloadControl();
-        const message = `${errorMessage(caught)} Состояние источника обновлено — повторите выбор.`;
-        setSyncNotice(message);
-        toast.notify('error', message);
-      } else {
-        toast.notify('error', errorMessage(caught));
-      }
-    } finally {
-      setBusy(null);
-    }
+    await lifecycle.setSourceMode(mode, playlistId);
   };
 
   const choosePlaylist = (id: string) => {
@@ -180,10 +126,24 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
     void setMode('playlist', id);
   };
 
-  const disabled = !state || settings.loading || busy !== null;
+  const blocked = lifecycle.forbidden || lifecycle.missing;
+  const pendingBusy = lifecycle.pending !== null;
+  const disabled =
+    !state ||
+    settings.loading ||
+    lifecycle.commandBusy('source-mode') ||
+    lifecycle.commandBusy('override') ||
+    pendingBusy ||
+    blocked;
+  const sourceError = lifecycle.error?.scope === 'source' ? lifecycle.error : null;
+  const stoppedHint =
+    lifecycle.control.kind === 'stopped' || lifecycle.control.kind === 'empty_source';
 
   return (
-    <div className={`source-control ${compact ? 'source-control--compact' : ''}`.trim()}>
+    <div
+      id="source-control"
+      className={`source-control ${compact ? 'source-control--compact' : ''}`.trim()}
+    >
       <div className="source-control__row">
         <span className="source-control__label">
           <Radio size={14} aria-hidden="true" /> Источник эфира:
@@ -234,28 +194,41 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
           variant="ghost"
           size="sm"
           icon={Hand}
-          disabled={!state || options.length === 0}
+          disabled={!state || options.length === 0 || blocked || pendingBusy}
           onClick={() => setTempOpen(true)}
         >
           Временное переключение
         </Button>
       </div>
 
+      {stoppedHint && (
+        <p className="source-control__stopped-hint">
+          Эфир остановлен. Выбор источника сохранится, но не запустит эфир. Запустите его
+          кнопкой запуска на странице плейлиста или в Обзоре.
+        </p>
+      )}
       {state?.mode === 'auto' && effectiveName && (
         <p className="source-control__effective">
           Сейчас: <strong>{effectiveName}</strong>
           {effectiveWhy ? ` · ${effectiveWhy}` : ''}
         </p>
       )}
-      {pending && (
-        <p className="source-control__pending">
-          <Wand2 size={13} aria-hidden="true" />
-          После текущего трека: {pendingPlaylist?.name ?? 'выбранный плейлист'}
-        </p>
-      )}
+      <PendingSwitchPanel compact={compact} />
       {state?.notice && <p className="source-control__notice">{state.notice}</p>}
-      {syncNotice && <p className="source-control__notice" role="status">{syncNotice}</p>}
+      {lifecycle.notice && <p className="source-control__notice" role="status">{lifecycle.notice}</p>}
       {controlError && <p className="source-control__error">{controlError}</p>}
+      {sourceError && (
+        <div className="source-control__error" role="alert">
+          <span>{sourceError.message}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void lifecycle.refresh()}
+          >
+            {sourceError.actionLabel}
+          </Button>
+        </div>
+      )}
 
       <TemporarySwitchDialog
         open={tempOpen}
