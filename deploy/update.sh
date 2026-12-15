@@ -1172,6 +1172,15 @@ for sid in "${STATION_IDS[@]}"; do
     ENGINE_RESTART_IDS+=("$sid")
   fi
 done
+# Normalize every ready station's existing data tree in place (owned by the
+# station user, group vdradio, dirs 2770/setgid, files 0660 including app.db and
+# WAL/SHM sidecars). This does not replace/open databases or restart services,
+# so running broadcasts are not interrupted; it also repairs trees whose
+# per-station config directory is missing so gateway preview/backup stays
+# readable after the backend permission fix.
+"$RELEASE_VENV/bin/python" -IB "$REL/deploy/station_provision.py" normalize-existing \
+  --station-root "$STATION_ROOT" --platform-db "$PLATFORM_DB" \
+  || rollback_and_die "station data permission normalization failed"
 AFTER_MIGRATION_ICE_SHA="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
 if ! reload_icecast_if_active; then
   rollback_and_die "Icecast reload failed"

@@ -188,10 +188,12 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   current track safely or reaches silence (including a single-track repeat),
   and responses distinguish `deleted`/`pending`/`pending_reason`/`file_removed`.
   Station delete preview separates active tracks, pending files/bytes, music,
-  covers, database, preserved backups and real occupied bytes, reports
-  `null`/unknown on read errors and rejects stale targets or active backups
-  with 409; delete-dialog, library, playlist, queue, overview, station counts
-  and cache refresh from the server outcome.
+  covers, database, preserved backups and real occupied bytes, reads the
+  station DB read-only through the shared `vdradio` group modes (`2770` dirs,
+  `0660` DB/WAL/SHM, other=0), reports `null`/unknown on read errors (never
+  `0`) and rejects stale targets or active backups with 409;
+  delete-dialog, library, playlist, queue, overview, station counts and cache
+  refresh from the server outcome.
 - **Editing, replacement, downloads and exports.** Display metadata and custom
   covers live in SQLite without touching source audio; replacement validates
   audio before switching and retains the old version while in use. Single
@@ -308,7 +310,11 @@ and station `desired_state` stay synchronized and readiness is confirmed by
 engine socket, queue ACK, mount and real audio. Each
 station runs the existing FastAPI station runtime with one worker on a loopback
 port, its own SQLite database, directories, Unix user, systemd units and
-Liquidsoap config. The backend owns programming: library membership, playlists,
+Liquidsoap config. Station data directories are `2770` (setgid)
+station-user:`vdradio` and station files/databases are `0660` with other=0, so
+the gateway group can read previews/backups while stations remain isolated;
+platform DB/secret stay `0750`/`0600`. Existing station trees are normalized in
+place by update/migration without stopping the broadcast. The backend owns programming: library membership, playlists,
 pass cycles, shuffle/repeat, rotation, schedule, overrides, queue and history
 live in the station's SQLite and Python; Liquidsoap only decodes/encodes prepared
 requests and reports actual starts. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

@@ -772,6 +772,18 @@ def migrate(
                 create_user=paths.prefix is None and os.geteuid() == 0,
                 run_systemctl=False,
             )
+        normalized_stations = 0
+        if not dry_run:
+            # Repair station data tree modes (2770 dirs / 0660 files including
+            # app.db and WAL/SHM) for every ready station after an idempotent
+            # re-run, without touching platform DB/secret or replacing DBs.
+            normalized_stations = len(
+                station_provision.normalize_existing_stations(
+                    station_root=paths.station_root,
+                    platform_db=paths.platform_db,
+                    create_user=paths.prefix is None and os.geteuid() == 0,
+                )
+            )
         stored_manifest = ""
         try:
             read_conn = sqlite3.connect(f"file:{paths.platform_db}?mode=ro", uri=True)
@@ -796,6 +808,7 @@ def migrate(
             "data_dir": str(station["data_dir"]),
             "desired_state": "preserved",
             "manifest": stored_manifest,
+            "normalized_stations": normalized_stations,
         }
 
     if info is None:
@@ -1196,6 +1209,13 @@ def migrate(
             run_systemctl=False,
             platform_secret=paths.platform_db.parent / "platform.secret",
         )
+        normalized_stations = len(
+            station_provision.normalize_existing_stations(
+                station_root=paths.station_root,
+                platform_db=paths.platform_db,
+                create_user=paths.prefix is None and os.geteuid() == 0,
+            )
+        )
         manifest.update(
             {
                 "status": "complete",
@@ -1208,6 +1228,7 @@ def migrate(
                 },
                 "manifest_path": str(manifest_path),
                 "desired_state": desired_state,
+                "normalized_stations": normalized_stations,
             }
         )
         _write_json(manifest_path, manifest)
@@ -1246,6 +1267,7 @@ def migrate(
         "counts": info["counts"],
         "anu_configured": bool(anu_key),
         "public_primary_url": _effective_public_primary(settings, env),
+        "normalized_stations": normalized_stations,
     }
 
 

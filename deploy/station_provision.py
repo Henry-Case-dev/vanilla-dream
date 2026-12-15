@@ -294,6 +294,114 @@ def fix_station_ownership(
     }
 
 
+def _valid_station_dirs(station_root: Path) -> list[str]:
+    """Return direct, non-symlinked ``st_<hex>`` directories under the root."""
+
+    root = Path(station_root)
+    if not root.exists():
+        return []
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"station root is missing or unsafe: {root}")
+    ids: list[str] = []
+    for entry in sorted(root.iterdir(), key=lambda item: item.name):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            validate_station_id(entry.name)
+        except ValueError:
+            continue
+        ids.append(entry.name)
+    return ids
+
+
+def _ready_station_ids(platform_db: Path) -> list[str] | None:
+    """Read ready station ids from platform.db without writing to it.
+
+    Returns ``None`` when the database does not exist (caller falls back to a
+    validated directory scan); a present but unreadable registry fails safely.
+    """
+
+    path = Path(platform_db)
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"platform database is missing or unsafe: {path}")
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id FROM stations WHERE provision_state = 'ready'"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise ValueError(f"could not read station ids from platform database: {exc}") from exc
+    ids: list[str] = []
+    for row in rows:
+        sid = str(row[0] or "")
+        try:
+            validate_station_id(sid)
+        except ValueError:
+            continue
+        if sid not in ids:
+            ids.append(sid)
+    return ids
+
+
+def normalize_existing_stations(
+    *,
+    station_root: Path,
+    platform_db: Path | None = None,
+    station_ids: list[str] | None = None,
+    create_user: bool | None = None,
+) -> list[dict]:
+    """Idempotently normalize existing station data trees without downtime.
+
+    Only direct valid ``st_<hex>`` directories inside ``station_root`` are
+    touched: owner station-user, group vdradio, dirs 2770, files 0660 (app.db
+    and -wal/-shm included), symlinks never followed. Platform state/secrets
+    live outside this tree and are untouched. With ``platform_db`` present only
+    ready registry stations are selected; otherwise valid directories are
+    scanned. SQLite files are only chmod/chown'ed in place, never replaced, so
+    a running station backend/engine is not interrupted.
+    """
+
+    root = Path(station_root)
+    if root.is_symlink():
+        raise ValueError("refusing symlinked station root")
+    if root.exists() and not root.is_dir():
+        raise ValueError(f"station root is not a directory: {root}")
+    if station_ids is None:
+        selected: list[str] | None = None
+        if platform_db is not None:
+            selected = _ready_station_ids(Path(platform_db))
+        if selected is None:
+            selected = _valid_station_dirs(root)
+    else:
+        selected = []
+        for sid in station_ids:
+            validate_station_id(sid)
+            if sid not in selected:
+                selected.append(sid)
+    results: list[dict] = []
+    for sid in selected:
+        station_dir = root / sid
+        if station_dir.is_symlink() or not station_dir.is_dir():
+            continue
+        resolved_root = root.resolve()
+        resolved_dir = station_dir.resolve()
+        if resolved_root not in resolved_dir.parents:
+            continue
+        results.append(
+            fix_station_ownership(
+                station_id=sid,
+                station_root=root,
+                create_user=create_user,
+            )
+        )
+    return results
+
+
 def _write_atomic(path: Path, text: str, mode: int) -> None:
     if path.is_symlink():
         raise ValueError(f"refusing to write through symlink: {path}")
@@ -1043,6 +1151,10 @@ def main(argv: list[str] | None = None) -> int:
     fix.add_argument("--id", required=True)
     fix.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
     fix.add_argument("--no-create-user", action="store_true")
+    normalize = sub.add_parser("normalize-existing")
+    normalize.add_argument("--station-root", default="/srv/vanilla-dream-radio/stations")
+    normalize.add_argument("--platform-db")
+    normalize.add_argument("--no-create-user", action="store_true")
     remove = sub.add_parser("remove")
     remove.add_argument("--id", required=True)
     remove.add_argument("--etc-dir", default="/etc/vanilla-dream-radio")
@@ -1060,6 +1172,13 @@ def main(argv: list[str] | None = None) -> int:
                 create_user=False if args.no_create_user else None,
             )
             print(f"station {result['station_id']} ownership fixed ({result['mode']})")
+        elif args.command == "normalize-existing":
+            normalized = normalize_existing_stations(
+                station_root=Path(args.station_root),
+                platform_db=Path(args.platform_db) if args.platform_db else None,
+                create_user=False if args.no_create_user else None,
+            )
+            print(f"normalized {len(normalized)} station data trees")
         elif args.command == "ensure-from-platform":
             result = ensure_from_platform(
                 station_id=args.id,

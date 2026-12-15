@@ -1254,6 +1254,234 @@ def test_migration_preserves_data_owner_anu_quota_and_is_idempotent(tmp_path):
         conn.close()
 
 
+def test_migration_rerun_normalizes_station_db_modes_and_preserves_platform_state(tmp_path):
+    legacy = _make_legacy_installation(tmp_path)
+    result = _migrate(tmp_path)
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    station_id = summary["station_id"]
+    data_dir = Path(summary["data_dir"])
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    platform_db = state / "platform.db"
+    platform_secret = state / "platform.secret"
+    # Simulate the production defect: the station backend had tightened the
+    # data dir/DB to 0750/0600 and sidecars predated the fix.
+    (data_dir / "app.db-wal").write_bytes(b"")
+    (data_dir / "app.db-shm").write_bytes(b"")
+    for directory in (data_dir, data_dir / "music", data_dir / "covers"):
+        os.chmod(directory, 0o750)
+    for path in (
+        data_dir / "app.db",
+        data_dir / "app.db-wal",
+        data_dir / "app.db-shm",
+        data_dir / "station.json",
+        data_dir / "music" / "track-1.mp3",
+    ):
+        os.chmod(path, 0o600)
+    os.chmod(state, 0o750)
+    os.chmod(platform_db, 0o600)
+    os.chmod(platform_secret, 0o600)
+    platform_db_before = platform_db.read_bytes()
+    platform_secret_before = platform_secret.read_bytes()
+    outside_backup = tmp_path / "var" / "backups" / "root-backup.db"
+    outside_backup.parent.mkdir(parents=True, exist_ok=True)
+    outside_backup.write_bytes(b"root-backup")
+    os.chmod(outside_backup, 0o600)
+
+    rerun = _migrate(tmp_path)
+    assert rerun.returncode == 0, rerun.stderr
+    again = json.loads(rerun.stdout)
+    assert again["status"] == "already-migrated"
+    assert again["station_id"] == station_id
+    assert again["normalized_stations"] >= 1
+    expected_gid = _expected_vdradio_gid()
+    for directory in (
+        data_dir,
+        data_dir / "music",
+        data_dir / "covers",
+        data_dir / "runtime",
+        data_dir / "exports",
+        data_dir / "logs",
+    ):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o2770, directory
+        assert directory.stat().st_gid == expected_gid
+        assert (directory.stat().st_mode & 0o007) == 0
+    for path in (
+        data_dir / "app.db",
+        data_dir / "app.db-wal",
+        data_dir / "app.db-shm",
+        data_dir / "station.json",
+        data_dir / "music" / "track-1.mp3",
+    ):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert mode == 0o660, (path, oct(mode))
+        assert path.stat().st_gid == expected_gid
+        assert (mode & 0o007) == 0
+    # Platform DB/secret and unrelated root backups keep their private modes
+    # and contents; the normalizer only touches the station data tree.
+    assert stat.S_IMODE(state.stat().st_mode) == 0o750
+    assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    assert stat.S_IMODE(platform_secret.stat().st_mode) == 0o600
+    assert platform_db.read_bytes() == platform_db_before
+    assert platform_secret.read_bytes() == platform_secret_before
+    assert stat.S_IMODE(outside_backup.stat().st_mode) == 0o600
+    assert outside_backup.read_bytes() == b"root-backup"
+
+
+def test_normalize_existing_stations_repairs_only_valid_ready_trees(tmp_path):
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    ready_id = "st_0123456789ab"
+    not_ready_id = "st_ba9876543210"
+    ready_dir = station_root / ready_id
+    not_ready_dir = station_root / not_ready_id
+    (ready_dir / "music" / "nested").mkdir(parents=True)
+    (ready_dir / "covers").mkdir()
+    (ready_dir / "station.json").write_text('{"id": "%s"}\n' % ready_id, encoding="utf-8")
+    db_file = ready_dir / "app.db"
+    db_file.write_bytes(b"sqlite-placeholder")
+    wal = ready_dir / "app.db-wal"
+    shm = ready_dir / "app.db-shm"
+    wal.write_bytes(b"wal")
+    shm.write_bytes(b"shm")
+    track = ready_dir / "music" / "nested" / "track.mp3"
+    track.write_bytes(b"audio")
+    not_ready_dir.mkdir(parents=True)
+    (not_ready_dir / "app.db").write_bytes(b"keep")
+    foreign = station_root / "notes"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    invalid = station_root / "st_XYZ"
+    invalid.mkdir()
+    (invalid / "keep.txt").write_text("keep", encoding="utf-8")
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("outside", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    link = ready_dir / "music" / "link.mp3"
+    link.symlink_to(outside)
+    for directory in (
+        ready_dir,
+        ready_dir / "music",
+        ready_dir / "music" / "nested",
+        ready_dir / "covers",
+        not_ready_dir,
+        foreign,
+        invalid,
+    ):
+        os.chmod(directory, 0o750)
+    for path in (
+        db_file,
+        wal,
+        shm,
+        track,
+        ready_dir / "station.json",
+        not_ready_dir / "app.db",
+    ):
+        os.chmod(path, 0o600)
+    os.chmod(outside, 0o644)
+
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    os.chmod(state, 0o750)
+    platform_db = state / "platform.db"
+    platform_secret = state / "platform.secret"
+    conn = sqlite3.connect(platform_db)
+    try:
+        conn.execute(
+            "CREATE TABLE stations(id TEXT PRIMARY KEY, provision_state TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO stations(id, provision_state) VALUES(?, 'ready')",
+            (ready_id,),
+        )
+        conn.execute(
+            "INSERT INTO stations(id, provision_state) VALUES(?, 'provisioning')",
+            (not_ready_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    platform_secret.write_bytes(b"s" * 40)
+    os.chmod(platform_db, 0o600)
+    os.chmod(platform_secret, 0o600)
+    platform_db_before = platform_db.read_bytes()
+    platform_secret_before = platform_secret.read_bytes()
+
+    module = _load_module("station_provision_normalize_test", STATION_PROVISION)
+    results = module.normalize_existing_stations(
+        station_root=station_root,
+        platform_db=platform_db,
+        create_user=False,
+    )
+    assert [item["station_id"] for item in results] == [ready_id]
+    expected_gid = _expected_vdradio_gid()
+    for directory in (
+        ready_dir,
+        ready_dir / "music",
+        ready_dir / "music" / "nested",
+        ready_dir / "covers",
+    ):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o2770, directory
+        assert directory.stat().st_uid == os.getuid()
+        assert directory.stat().st_gid == expected_gid
+        assert (directory.stat().st_mode & 0o007) == 0
+    for path in (db_file, wal, shm, track, ready_dir / "station.json"):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert mode == 0o660, (path, oct(mode))
+        assert path.stat().st_uid == os.getuid()
+        assert path.stat().st_gid == expected_gid
+        assert (mode & 0o007) == 0
+        assert (mode & 0o060) == 0o060
+    # Only ready registry trees are touched: pending/foreign/invalid paths,
+    # symlink target, platform DB/secret stay unchanged.
+    assert stat.S_IMODE(not_ready_dir.stat().st_mode) == 0o750
+    assert stat.S_IMODE((not_ready_dir / "app.db").stat().st_mode) == 0o600
+    assert stat.S_IMODE(foreign.stat().st_mode) == 0o750
+    assert stat.S_IMODE((foreign / "keep.txt").stat().st_mode) == 0o644
+    assert stat.S_IMODE(invalid.stat().st_mode) == 0o750
+    assert stat.S_IMODE((invalid / "keep.txt").stat().st_mode) == 0o644
+    assert link.is_symlink()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert outside.read_text() == "outside"
+    assert stat.S_IMODE(state.stat().st_mode) == 0o750
+    assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    assert stat.S_IMODE(platform_secret.stat().st_mode) == 0o600
+    assert platform_db.read_bytes() == platform_db_before
+    assert platform_secret.read_bytes() == platform_secret_before
+
+    # CLI path is idempotent and still ignores non-ready/foreign dirs.
+    os.chmod(ready_dir, 0o750)
+    os.chmod(db_file, 0o600)
+    os.chmod(wal, 0o600)
+    os.chmod(shm, 0o600)
+    cli = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "normalize-existing",
+            "--station-root", station_root,
+            "--platform-db", platform_db,
+            "--no-create-user",
+        ]
+    )
+    assert cli.returncode == 0, cli.stderr
+    assert "normalized 1 station data trees" in cli.stdout
+    assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o2770
+    for path in (db_file, wal, shm):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o660
+    assert stat.S_IMODE(not_ready_dir.stat().st_mode) == 0o750
+
+
+def test_update_script_normalizes_station_data_permissions():
+    text = (DEPLOY / "update.sh").read_text(encoding="utf-8")
+    assert 'station_provision.py" normalize-existing' in text
+    assert '--station-root "$STATION_ROOT" --platform-db "$PLATFORM_DB"' in text
+    assert 'rollback_and_die "station data permission normalization failed"' in text
+    # Normalization runs after per-station refresh/restart handling and before
+    # the gateway starts, without stopping engines.
+    assert text.index("normalize-existing") < text.index('log "Starting API"')
+    assert text.index("normalize-existing") > text.index("station_provision.py\" refresh")
+
+
 def test_migration_refuses_unsafe_states(tmp_path):
     legacy = _make_legacy_installation(tmp_path)
     # Missing admin credentials: refuse without creating platform DB/moving data.

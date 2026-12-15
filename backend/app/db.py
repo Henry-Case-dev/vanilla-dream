@@ -51,11 +51,20 @@ DEFAULT_SETTINGS: dict[str, str] = {
 # through the admin settings API.
 INTERNAL_PREFIX = "_"
 
-# At-rest permissions for the settings store. The ANU API key lives in the
-# ``settings`` table, so the database, its WAL/SHM sidecars and the containing
-# state directory must not be readable by other local accounts.
+# At-rest permissions for the platform/settings store. The ANU API key,
+# sessions and account data live in this database, so the directory, database
+# and its WAL/SHM sidecars must not be readable by other local accounts.
 STATE_DIR_MODE = 0o750
 DB_FILE_MODE = 0o600
+
+# Provisioned station backends store only that station's data under a
+# dedicated Unix user. Directory 2770 (setgid + group vdradio) and files 0660
+# (owner station user, group vdradio, other=0) let the trusted gateway group
+# read the database read-only for delete preview/backups while keeping other
+# stations and ordinary local accounts out. New WAL/SHM files inherit group
+# vdradio and 0660 from the setgid directory plus the station unit's UMask=0007.
+STATION_DIR_MODE = 0o2770
+STATION_DB_FILE_MODE = 0o660
 
 
 def _restrict_mode(path: Path, mode: int) -> None:
@@ -71,20 +80,36 @@ def _restrict_mode(path: Path, mode: int) -> None:
         return
 
 
-def enforce_db_permissions(settings: Settings) -> None:
-    """Keep the settings database and its WAL/SHM sidecars private at rest.
+def db_permission_modes(settings: Settings) -> tuple[int, int]:
+    """Return ``(directory_mode, file_mode)`` for this backend's database.
 
-    The service normally runs as ``vdradio`` and owns these paths; ``root``
-    still has read access for backups. Called on every :func:`open_db`, the
-    function is idempotent and never raises for a permission the process is
-    not allowed to change.
+    A provisioned station backend has a non-empty ``station_id`` (from
+    ``VD_STATION_ID``) and uses the shared-group station schema. The platform
+    gateway uses ``PlatformSettings`` and never calls this module; a legacy or
+    test ``Settings`` without ``station_id`` keeps the private platform modes.
+    """
+
+    if str(getattr(settings, "station_id", "") or "").strip():
+        return STATION_DIR_MODE, STATION_DB_FILE_MODE
+    return STATE_DIR_MODE, DB_FILE_MODE
+
+
+def enforce_db_permissions(settings: Settings) -> None:
+    """Keep the database directory and WAL/SHM sidecars at their contract mode.
+
+    Platform/gateway state stays private (``0750``/``0600``). Station backends
+    keep ``2770``/``0660`` so the gateway group can read previews and backups
+    without cross-station access; ownership/group are managed by the root
+    provisioner/update normalizer, this only chmods what the service owns.
+    Called on every :func:`open_db`; idempotent and best-effort.
     """
 
     if os.name != "posix":
         return
-    _restrict_mode(settings.db_path.parent, STATE_DIR_MODE)
+    dir_mode, file_mode = db_permission_modes(settings)
+    _restrict_mode(settings.db_path.parent, dir_mode)
     for suffix in ("", "-wal", "-shm"):
-        _restrict_mode(Path(f"{settings.db_path}{suffix}"), DB_FILE_MODE)
+        _restrict_mode(Path(f"{settings.db_path}{suffix}"), file_mode)
 
 
 def open_db(settings: Settings) -> sqlite3.Connection:
@@ -98,6 +123,10 @@ def open_db(settings: Settings) -> sqlite3.Connection:
     conn.create_function(
         "py_lower", 1, lambda value: str(value).lower() if value is not None else ""
     )
+    # Opening a WAL database creates -wal/-shm lazily on the first read/write.
+    # Touch the schema before enforcing modes so fresh sidecars receive the
+    # exact platform/station file mode even if the process umask is broader.
+    conn.execute("PRAGMA user_version").fetchone()
     enforce_db_permissions(settings)
     return conn
 

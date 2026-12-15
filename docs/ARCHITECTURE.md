@@ -84,10 +84,10 @@ hardcoding or automatic fallback target. The platform works with zero stations.
 
 ## Isolation and data ownership
 
-- **Platform DB** (`platform.db`, WAL, `user_version=1`, `0600`) stores
-  accounts/sessions/invitations/resets, station registry and ACL,
-  defaults/overrides, encrypted ANU keys, quota ledger, backup records,
-  idempotency keys and audit log. It never stores tracks or media. See
+- **Platform DB** (`platform.db`, WAL, `user_version=1`, `0600`; state
+  directory `0750`) stores accounts/sessions/invitations/resets, station
+  registry and ACL, defaults/overrides, encrypted ANU keys, quota ledger, backup
+  records, idempotency keys and audit log. It never stores tracks or media. See
   [Platform](PLATFORM.md#platform-database).
 - **Station data** lives under `/srv/vanilla-dream-radio/stations/<station_id>/`:
   `app.db` (station schema 6), `music/`, `covers/` (+ `playlists/`), `runtime/`,
@@ -99,8 +99,15 @@ hardcoding or automatic fallback target. The platform works with zero stations.
 - **Per-station OS isolation:** each station runs under its own Unix user/group
   `vdradio-<station_id>` (not a member of the gateway group `vdradio`), with
   data directories mode `2770` (setgid, owner station-user, group `vdradio`,
-  other=0) and files `0660`, so the gateway group can read/write for owner
-  backups/restore without granting cross-station runtime access. `/etc/vanilla-dream-radio/stations/<id>`
+  other=0) and files `0660` (including `app.db`, `app.db-wal` and `app.db-shm`),
+  so the gateway group can read/write for owner backups/restore and read-only
+  delete previews without granting cross-station runtime access or leaking
+  other local accounts. The station backend enforces station `2770`/`0660` in
+  `db.enforce_db_permissions` only when `Settings.station_id` is set; platform
+  state keeps `0750`/`0600`. Existing station trees are normalized in place by
+  update/migration without replacing open DBs or restarting services, and new
+  WAL/SHM sidecars inherit group `vdradio`/`0660` via setgid + `UMask=0007`.
+  `/etc/vanilla-dream-radio/stations/<id>`
   holds the station env and rendered Liquidsoap files; stations cannot write
   the application tree or other stations' directories. systemd units use
   `ProtectSystem=strict`, `NoNewPrivileges=yes`, loopback binds and only the

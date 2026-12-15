@@ -459,11 +459,19 @@ ffmpeg -v error -xerror -i /srv/vanilla-dream-radio/stations/<station_id>/music/
 per station so uploads cannot starve the encoder.
 
 State permissions: `/var/lib/vanilla-dream-radio` is `0750`; `platform.db`,
-`platform.db-wal`, `platform.db-shm`, `platform.secret` and station DBs are
-`0600`. The gateway (and the compact backup service as root) manage them. Station
-directories are `2770` owner `vdradio-<id>`, group `vdradio`, files `0660`,
-other=0, so the gateway can read/write for owner backups/restore while station
-users cannot read each other's trees. Verify after a deploy:
+`platform.db-wal`, `platform.db-shm` and `platform.secret` are `0600`
+(private platform gateway state/secrets). Station data directories
+`/srv/vanilla-dream-radio/stations/<id>` are `2770` (setgid) owner
+`vdradio-<id>`, group `vdradio`, and all station files including `app.db`,
+`app.db-wal` and `app.db-shm` are `0660`, other=0. The station backend applies
+these station modes (not the platform `0750`/`0600`) on every SQLite open; new
+WAL/SHM sidecars inherit group `vdradio`/`0660` from the setgid directory and
+`UMask=0007`. The gateway `vdradio` reads the station DB read-only through the
+shared group for delete preview and backups without cross-station access.
+`deploy/update.sh` and idempotent `deploy/migrate_v2.py` re-normalize existing
+ready station trees in place (chmod/chown only, no DB replacement or service
+restart) so preview works without interrupting a broadcast; an unreadable
+station DB still reports `null`/«Неизвестно», never `0`. Verify after a deploy:
 
 ```bash
 stat -c '%a %U:%G %n' /var/lib/vanilla-dream-radio \
@@ -602,7 +610,10 @@ the reported state and rerun `systemctl start vanilla-dream-radio-backup.service
 Source files for a manual database restore
 are these copies; stop the affected service before replacing a DB, keep WAL/SHM
 handling consistent (remove old `-wal`/`-shm` only after stopping), restore
-ownership/mode (`0600 vdradio:vdradio` for platform/station DBs) and verify
+ownership/mode (`0600 vdradio:vdradio` for platform DB/secret/WAL/SHM;
+`2770` station-user:vdradio dirs and `0660` station-user:vdradio files
+including station `app.db`/`-wal`/`-shm`, e.g. through `vd-stationctl
+fix-ownership`/update normalization) and verify
 `PRAGMA user_version` matches the release you start. Keep backup files `0600`;
 delete temporary copies afterwards. Backups contain settings/provider keys, so
 they are never public and are never committed.
@@ -1046,8 +1057,12 @@ Check «Настройки» → «Платформа» resources or `GET /api/p
   expose the HMAC token.
 - Never log or paste the ANU key, raw QRNG bytes, session/invitation tokens,
   platform secret or station env secrets. The platform DB, `platform.secret`
-  and station DBs must stay `0600`; platform/backup directories stay `0750`
-  owned by the service user. `/etc/vanilla-dream-radio/env` and per-station env
+  and their WAL/SHM sidecars must stay `0600` (platform state directory `0750`);
+  station data dirs stay `2770` (setgid) station-user:`vdradio` and station
+  DB/`-wal`/`-shm` plus other station files stay `0660`, other=0 (shared gateway
+  group for read-only preview/backups without cross-station access);
+  platform/backup directories stay `0750` owned by the service user.
+  `/etc/vanilla-dream-radio/env` and per-station env
   files are `0640 root:vdradio` (station env root:station-group where applicable).
   Do not relax permissions to “make a script work”.
 - `/opt/vanilla-dream-radio` and everything below it is `root:root`, never

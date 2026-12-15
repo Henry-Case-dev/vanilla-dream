@@ -615,9 +615,19 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   station env/Liquidsoap config; legacy shared station credentials are rotated
   on refresh/update. Station directories are: `app.db`, `music/`,
   `covers/` (+ `playlists/`), `runtime/`, `exports/`, `logs/`, `station.json`.
-  The station runtime initializes its own SQLite database. The gateway runs as
-  `vdradio` (shared group `vdradio`) so it can read/write station files for
-  owner backups/restore without cross-station runtime access.
+  The station runtime initializes its own SQLite database and keeps the
+  station modes (`2770` setgid dirs, `0660` files including `app.db`,
+  `app.db-wal` and `app.db-shm`; the platform DB/secret remain `0750`/`0600`).
+  The station backend's `enforce_db_permissions` applies the station scheme
+  for a non-empty `station_id`; new WAL/SHM files inherit group `vdradio` and
+  `0660` from the setgid directory and station unit `UMask=0007`. The gateway
+  runs as `vdradio` (shared group `vdradio`) so it can read/write station files
+  for owner backups/restore and read the delete preview counts read-only
+  without cross-station runtime access. `deploy/update.sh` and idempotent
+  `deploy/migrate_v2.py` normalize every ready station's existing data tree
+  in place (chmod/chown only, no open-file replacement or service restart), so
+  an older `0750`/`0600` station directory is repaired without interrupting a
+  broadcast; if the DB is still unreadable the preview stays `null`, not `0`.
 - Lifecycle (`start|stop|restart|start_backend|stop_backend|start_engine|
   stop_engine|restart_engine|fix_ownership|sync_icecast|status|platform_restart`)
   goes through the worker's fixed allowlist to root `vd-stationctl`/fixed

@@ -168,9 +168,98 @@ def test_update_hardens_state_database_and_backups():
     assert "stat -c '%a %U:%G' /var/lib/vanilla-dream-radio/app.db" in text
 
 
+@POSIX_ONLY
+def test_station_db_uses_shared_group_modes_instead_of_platform_private_modes(tmp_path):
+    platform = _settings(tmp_path / "platform")
+    station = replace(
+        platform,
+        db_path=tmp_path / "station" / "app.db",
+        station_id="st_0123456789ab",
+        station_slug="station-a",
+        station_dir=tmp_path / "station",
+        platform_mode=True,
+    )
+    assert db.db_permission_modes(platform) == (0o750, 0o600)
+    assert db.db_permission_modes(station) == (0o2770, 0o660)
+
+    state = station.db_path.parent
+    state.mkdir(parents=True)
+    station.db_path.write_bytes(b"")
+    for suffix in ("-wal", "-shm"):
+        Path(f"{station.db_path}{suffix}").write_bytes(b"")
+    os.chmod(state, 0o750)
+    for path in (
+        station.db_path,
+        Path(f"{station.db_path}-wal"),
+        Path(f"{station.db_path}-shm"),
+    ):
+        os.chmod(path, 0o600)
+
+    db.enforce_db_permissions(station)
+    assert _mode(state) == 0o2770
+    assert _mode(state) & 0o007 == 0
+    for path in (
+        station.db_path,
+        Path(f"{station.db_path}-wal"),
+        Path(f"{station.db_path}-shm"),
+    ):
+        assert _mode(path) == 0o660
+        assert _mode(path) & 0o007 == 0
+        assert _mode(path) & 0o060 == 0o060
+    # Idempotent and still does not touch a platform-style database elsewhere.
+    db.enforce_db_permissions(station)
+    platform_state = platform.db_path.parent
+    platform_state.mkdir(parents=True, exist_ok=True)
+    platform.db_path.write_bytes(b"")
+    os.chmod(platform_state, 0o755)
+    os.chmod(platform.db_path, 0o644)
+    db.enforce_db_permissions(platform)
+    assert _mode(platform_state) == 0o750
+    assert _mode(platform.db_path) == 0o600
+    # platform_mode=True alone (no station_id) keeps the private platform mode.
+    platform_mode_only = replace(platform, platform_mode=True)
+    assert db.db_permission_modes(platform_mode_only) == (0o750, 0o600)
+
+
+@POSIX_ONLY
+def test_open_db_station_applies_station_modes_to_wal_and_shm(tmp_path):
+    base = _settings(tmp_path / "platform")
+    station = replace(
+        base,
+        db_path=tmp_path / "station" / "app.db",
+        station_id="st_0123456789ab",
+        station_slug="station-a",
+        station_dir=tmp_path / "station",
+        platform_mode=True,
+    )
+    station.db_path.parent.mkdir(parents=True)
+    os.chmod(station.db_path.parent, 0o750)
+    conn = db.open_db(station)
+    try:
+        assert _mode(station.db_path.parent) == 0o2770
+        assert _mode(station.db_path) == 0o660
+        # Sidecars exist and are already 0660 right after open_db, before the
+        # first caller write, even under a broader process umask.
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{station.db_path}{suffix}")
+            assert sidecar.exists(), suffix
+            assert _mode(sidecar) == 0o660, (suffix, oct(_mode(sidecar)))
+        conn.execute("CREATE TABLE t (x INTEGER)")
+        conn.execute("INSERT INTO t VALUES (1)")
+        conn.commit()
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{station.db_path}{suffix}")
+            if sidecar.exists():
+                assert _mode(sidecar) == 0o660
+    finally:
+        conn.close()
+
+
 def test_open_db_calls_permission_enforcement():
     text = (ROOT / "backend/app/db.py").read_text(encoding="utf-8")
     assert "def enforce_db_permissions(" in text
     assert "enforce_db_permissions(settings)" in text
     assert "STATE_DIR_MODE = 0o750" in text
     assert "DB_FILE_MODE = 0o600" in text
+    assert "STATION_DIR_MODE = 0o2770" in text
+    assert "STATION_DB_FILE_MODE = 0o660" in text
