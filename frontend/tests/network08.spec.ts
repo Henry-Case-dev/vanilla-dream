@@ -693,7 +693,10 @@ test('station about settings: draft logo, metadata, slug warning, visibility and
   await about.getByRole('button', { name: 'Отмена' }).click();
   await expect(logo).toHaveAttribute('data-icon', initialIcon);
   await expect(logo).toHaveAttribute('data-color', initialColor);
-  await expect(about.locator('.save-state')).toHaveText('Нет изменений');
+  // Чистое состояние: одна спокойная недоступная «Сохранить», без «Нет изменений» и «Отмены».
+  await expect(about.locator('.save-state')).toHaveCount(0);
+  await expect(about.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled();
+  await expect(about.getByRole('button', { name: 'Отмена' })).toHaveCount(0);
 
   await about.getByRole('button', { name: 'Другой значок' }).click();
   await expect.poll(async () => logo.getAttribute('data-icon')).not.toBe(initialIcon);
@@ -706,7 +709,9 @@ test('station about settings: draft logo, metadata, slug warning, visibility and
   await page.getByLabel('Описание').fill('Новое описание станции');
   await page.getByLabel('Жанр').fill('Dream pop');
   await page.getByRole('checkbox', { name: 'Показывать в списке радио' }).uncheck();
-  await expect(page.getByText('Доступно по прямой ссылке')).toBeVisible();
+  await expect(
+    page.getByText('Скрывает из списка, прямая ссылка остаётся доступной'),
+  ).toBeVisible();
   await page.getByLabel('Адрес станции').fill('new-wave');
   const slugWarning = page.locator('.banner--warning');
   await expect(slugWarning).toContainText('Старые ссылки перестанут работать');
@@ -717,7 +722,10 @@ test('station about settings: draft logo, metadata, slug warning, visibility and
   await expect(page.getByText('Изменения сохранены').first()).toBeVisible();
   await expect(page).toHaveURL(/\/admin\/stations\/new-wave\/settings$/);
   await expect(page.getByLabel('Название станции')).toHaveValue('Сиреневый берег');
-  await expect(panel(page, 'О станции').locator('.save-state')).toHaveText('Нет изменений');
+  await expect(panel(page, 'О станции').locator('.save-state')).toHaveCount(0);
+  await expect(
+    panel(page, 'О станции').getByRole('button', { name: 'Сохранить', exact: true }),
+  ).toBeDisabled();
 
   const saved = await stationConfig(page, 'new-wave');
   expect(saved.name).toBe('Сиреневый берег');
@@ -959,7 +967,10 @@ test('station settings 409 conflict keeps the draft and explicit reapply preserv
   await conflict2.getByRole('button', { name: 'Загрузить актуальные' }).click();
   await expect(nameField).toHaveValue('Мой черновик имени');
   await expect(page.getByLabel('Описание')).toHaveValue('Вторая чужая правка');
-  await expect(panel(page, 'О станции').locator('.save-state')).toHaveText('Нет изменений');
+  await expect(panel(page, 'О станции').locator('.save-state')).toHaveCount(0);
+  await expect(
+    panel(page, 'О станции').getByRole('button', { name: 'Сохранить', exact: true }),
+  ).toBeDisabled();
 });
 
 test('background config refresh preserves focus, draft, open details and scroll', async ({

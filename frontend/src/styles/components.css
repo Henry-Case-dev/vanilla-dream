@@ -2378,3 +2378,142 @@ input[type='checkbox'] {
     justify-content: center;
   }
 }
+
+
+/* ------------------------------------------------------------------ */
+/* 2.1.3 calm visual pass: shared controls and surfaces                 */
+/* ------------------------------------------------------------------ */
+
+.btn {
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease, transform 120ms ease;
+}
+
+.btn--primary:disabled:not([aria-busy='true']) {
+  opacity: 1;
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.icon-btn--sm {
+  width: 28px;
+  height: 28px;
+}
+
+.copy-btn {
+  min-height: 28px;
+}
+
+.copy-btn:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  color: var(--text-primary);
+}
+
+.tab {
+  height: 32px;
+}
+
+.panel-subtitle {
+  font-size: 12.5px;
+}
+
+.panel-head {
+  margin-bottom: 16px;
+}
+
+.state__title {
+  font-size: 15px;
+}
+
+.state__desc {
+  font-size: 13px;
+}
+
+.overview-grid > .panel + .panel,
+.settings-grid > .panel + .panel,
+.settings-grid > .panel:first-child {
+  margin-top: 0;
+}
+
+/* Links: one primary surface, the rest are readable rows with dividers. */
+.link-row {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+  padding: 11px 2px;
+}
+
+.link-row:last-child {
+  border-bottom: 0;
+}
+
+.link-row--primary {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+}
+
+.link-row--primary + .link-row,
+.link-row + .link-row--primary {
+  margin-top: 4px;
+}
+
+.link-row__hint {
+  font-size: 12px;
+}
+
+.link-row__url {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.link-row__actions {
+  gap: 6px;
+}
+
+.link-groups__details > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.link-groups__details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Focus and touch helpers. */
+.icon-btn:focus-visible,
+.copy-btn:focus-visible,
+.btn:focus-visible,
+.tab:focus-visible,
+.nav__item:focus-visible,
+.sidebar__playlist:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .icon-btn--sm {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (max-width: 560px) {
+  .link-row {
+    padding: 11px 2px;
+  }
+
+  .link-row--primary {
+    padding: 11px 12px;
+  }
+
+  .link-row__actions {
+    gap: 8px;
+  }
+}

@@ -72,41 +72,43 @@ export function SettingsLayout({
   return (
     <div className="page page--settings">
       <PageHeader title="Настройки" subtitle={subtitle} actions={actions} />
-      <div className="tabs settings-tabs" role="tablist" aria-label="Настройки">
-        {tabs.map((tab) => {
-          const active = tab.key === activeTab;
-          return (
-            <Link
-              key={tab.key}
-              to={tab.to}
-              role="tab"
-              aria-selected={active}
-              className={`tab ${active ? 'is-active' : ''}`.trim()}
-              onClick={(event) => {
-                if (
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey ||
-                  event.button !== 0
-                ) {
-                  return;
-                }
-                if (active) {
-                  event.preventDefault();
-                  return;
-                }
-                if (guard?.hasDirty) {
-                  event.preventDefault();
-                  guard.requestNavigation(() => navigate(tab.to));
-                }
-              }}
-            >
-              {tab.label}
-            </Link>
-          );
-        })}
-      </div>
+      {tabs.length > 1 && (
+        <div className="tabs settings-tabs" role="tablist" aria-label="Настройки">
+          {tabs.map((tab) => {
+            const active = tab.key === activeTab;
+            return (
+              <Link
+                key={tab.key}
+                to={tab.to}
+                role="tab"
+                aria-selected={active}
+                className={`tab ${active ? 'is-active' : ''}`.trim()}
+                onClick={(event) => {
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey ||
+                    event.button !== 0
+                  ) {
+                    return;
+                  }
+                  if (active) {
+                    event.preventDefault();
+                    return;
+                  }
+                  if (guard?.hasDirty) {
+                    event.preventDefault();
+                    guard.requestNavigation(() => navigate(tab.to));
+                  }
+                }}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </div>
+      )}
       {children}
     </div>
   );

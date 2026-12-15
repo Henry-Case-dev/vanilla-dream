@@ -724,7 +724,7 @@ export function PlaylistDetailPage() {
         <div className="playlist-head__info">
           <div className="playlist-head__eyebrow">
             <span className="eyebrow">Плейлист</span>
-            {isSystem && <span className="playlist-system-label">Системный плейлист</span>}
+            {isSystem && <span className="playlist-system-label">Системный</span>}
             {markerText && <span className={markerClass}>{markerText}</span>}
           </div>
           <h1 className="playlist-head__name">{playlist.name}</h1>

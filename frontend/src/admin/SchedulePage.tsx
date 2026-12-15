@@ -490,9 +490,11 @@ export function SchedulePage() {
                 void rotation.reload();
               }}
             />
-            <Button variant="primary" icon={Plus} onClick={openCreate}>
-              Новое правило
-            </Button>
+            {(!scheduleEnabled || rules.length > 0) && (
+              <Button variant="primary" icon={Plus} onClick={openCreate}>
+                Новое правило
+              </Button>
+            )}
           </>
         }
       />
@@ -506,7 +508,9 @@ export function SchedulePage() {
           disabled={scheduleToggleBusy}
         />
         <div className="schedule-toolbar__status">
-          {activeRule ? (
+          {!scheduleEnabled ? (
+            <Chip tone="neutral">Расписание выключено</Chip>
+          ) : activeRule ? (
             <Chip tone="accent">
               Активно: {activeRule.name} · {activeRule.start}–{activeRule.end}
             </Chip>
@@ -527,17 +531,32 @@ export function SchedulePage() {
       </Panel>
 
       {!scheduleEnabled && (
-        <div className="banner banner--warning" role="status">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <div>
-            <strong>Расписание отключено</strong>
-            <p>
-              Эфир идёт по источнику по умолчанию: {defaultSource}.{' '}
-              <Link to={stationPath('/playlists?tab=rotation')}>Настроить ротацию</Link> ·{' '}
-              <Link to={stationPath('/settings')}>Изменить в настройках</Link>
-            </p>
-          </div>
-        </div>
+        <Panel className="schedule-off-state">
+          <EmptyState
+            icon={CalendarClock}
+            title="Расписание выключено"
+            description={
+              <>
+                Эфир идёт по источнику по умолчанию: {defaultSource}.{' '}
+                {rules.length > 0
+                  ? 'Сохранённые правила не применяются.'
+                  : 'Правил пока нет.'}{' '}
+                <Link to={stationPath('/playlists?tab=rotation')}>Настроить ротацию</Link> ·{' '}
+                <Link to={stationPath('/settings')}>Изменить в настройках</Link>
+              </>
+            }
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={scheduleToggleBusy}
+                onClick={() => void toggleSchedule(true)}
+              >
+                Включить расписание
+              </Button>
+            }
+          />
+        </Panel>
       )}
 
       {conflicts.length > 0 && (
@@ -555,6 +574,9 @@ export function SchedulePage() {
         </div>
       )}
 
+      {scheduleEnabled && (
+        <>
+      {rules.length > 0 && (
       <Panel className="week-panel">
         <div className="panel-head">
           <div>
@@ -566,7 +588,8 @@ export function SchedulePage() {
           <CalendarClock size={18} className="muted" aria-hidden="true" />
         </div>
 
-        <div className={`week ${scheduleEnabled ? '' : 'is-disabled'}`.trim()}>
+        {rules.length > 0 && (
+        <div className="week">
           <div className="week__head">
             <div className="week__head-axis">Время</div>
             {Array.from({ length: 7 }).map((_, day) => (
@@ -618,22 +641,12 @@ export function SchedulePage() {
             </div>
           </div>
         </div>
-
-        {rules.length === 0 && (
-          <EmptyState
-            compact
-            icon={CalendarClock}
-            title="Правил пока нет"
-            description="Создайте правило, чтобы задать программу по дням и часам."
-            action={
-              <Button variant="primary" size="sm" icon={Plus} onClick={openCreate}>
-                Новое правило
-              </Button>
-            }
-          />
         )}
-      </Panel>
 
+      </Panel>
+      )}
+
+      {rules.length > 0 && (
       <Panel className="day-panel">
         <div className="panel-head">
           <div>
@@ -692,6 +705,7 @@ export function SchedulePage() {
           )}
         </div>
       </Panel>
+      )}
 
       <Panel className="rules-panel">
         <div className="panel-head">
@@ -705,7 +719,17 @@ export function SchedulePage() {
         </div>
 
         {rules.length === 0 ? (
-          <EmptyState compact title="Список правил пуст" description="Пока действует источник по умолчанию." />
+          <EmptyState
+            compact
+            icon={CalendarClock}
+            title="Нет правил"
+            description="Добавьте правило, чтобы задать программу по дням и часам. Пока действует источник по умолчанию."
+            action={
+              <Button variant="primary" size="sm" icon={Plus} onClick={openCreate}>
+                Новое правило
+              </Button>
+            }
+          />
         ) : (
           <div className="table-scroll">
             <table className="table rules-table">
@@ -771,6 +795,8 @@ export function SchedulePage() {
           </div>
         )}
       </Panel>
+        </>
+      )}
 
       <Modal
         open={modalOpen}

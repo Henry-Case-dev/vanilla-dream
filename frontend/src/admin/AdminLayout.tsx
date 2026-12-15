@@ -412,6 +412,7 @@ function AdminShell() {
                 <li key={playlist.id}>
                   <NavLink
                     to={stationUrl(activeSlug, `/playlists/${playlist.id}`)}
+                    title={playlist.name}
                     onClick={(event) => {
                       if (guard?.hasDirty) {
                         event.preventDefault();
@@ -421,7 +422,7 @@ function AdminShell() {
                     className={({ isActive }) => `sidebar__playlist ${isActive ? 'is-active' : ''}`.trim()}
                   >
                     <span className="sidebar__playlist-name">{playlist.name}</span>
-                    {playlist.system && <span className="sidebar__playlist-system">системный</span>}
+                    {playlist.system && <span className="sidebar__playlist-system">Системный</span>}
                   </NavLink>
                 </li>
               ))}

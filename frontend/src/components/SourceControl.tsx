@@ -145,55 +145,63 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
       className={`source-control ${compact ? 'source-control--compact' : ''}`.trim()}
     >
       <div className="source-control__row">
-        <span className="source-control__label">
-          <Radio size={14} aria-hidden="true" /> Источник эфира:
-        </span>
-        <SelectField
-          label="Источник эфира"
-          hideLabel
-          className="source-control__select"
-          value={targetId}
-          onChange={(event) => choosePlaylist(event.target.value)}
-          disabled={disabled || options.length === 0}
-        >
-          {!state ? (
-            <option value="">Загрузка состояния…</option>
-          ) : options.length === 0 ? (
-            <option value="">{settings.loading ? 'Загрузка плейлистов…' : 'Плейлисты недоступны'}</option>
-          ) : (
-            options.map((playlist) => (
-              <option key={playlist.id} value={playlist.id}>
-                {playlist.name}
-              </option>
-            ))
-          )}
-        </SelectField>
+        <div className="source-control__field">
+          <span className="source-control__label">
+            <Radio size={14} aria-hidden="true" /> Плейлист
+          </span>
+          <SelectField
+            label="Источник эфира"
+            hideLabel
+            className="source-control__select"
+            value={targetId}
+            onChange={(event) => choosePlaylist(event.target.value)}
+            disabled={disabled || options.length === 0}
+          >
+            {!state ? (
+              <option value="">Загрузка состояния…</option>
+            ) : options.length === 0 ? (
+              <option value="">{settings.loading ? 'Загрузка плейлистов…' : 'Плейлисты недоступны'}</option>
+            ) : (
+              options.map((playlist) => (
+                <option key={playlist.id} value={playlist.id}>
+                  {playlist.name}
+                </option>
+              ))
+            )}
+          </SelectField>
+        </div>
 
-        <div className="segmented" role="group" aria-label="Режим источника">
-          <button
-            type="button"
-            className={`segmented__item ${state?.mode === 'playlist' ? 'is-active' : ''}`.trim()}
-            aria-pressed={state?.mode === 'playlist'}
-            disabled={disabled || !targetId}
-            onClick={() => void setMode('playlist', targetId || undefined)}
-          >
-            Плейлист
-          </button>
-          <button
-            type="button"
-            className={`segmented__item ${state?.mode === 'auto' ? 'is-active' : ''}`.trim()}
-            aria-pressed={state?.mode === 'auto'}
-            disabled={disabled}
-            onClick={() => void setMode('auto')}
-          >
-            Автоматически
-          </button>
+        <div className="source-control__field">
+          <span className="source-control__label" aria-hidden="true">
+            Режим
+          </span>
+          <div className="segmented" role="group" aria-label="Режим источника">
+            <button
+              type="button"
+              className={`segmented__item ${state?.mode === 'playlist' ? 'is-active' : ''}`.trim()}
+              aria-pressed={state?.mode === 'playlist'}
+              disabled={disabled || !targetId}
+              onClick={() => void setMode('playlist', targetId || undefined)}
+            >
+              Плейлист
+            </button>
+            <button
+              type="button"
+              className={`segmented__item ${state?.mode === 'auto' ? 'is-active' : ''}`.trim()}
+              aria-pressed={state?.mode === 'auto'}
+              disabled={disabled}
+              onClick={() => void setMode('auto')}
+            >
+              Автоматически
+            </button>
+          </div>
         </div>
 
         <Button
           variant="ghost"
           size="sm"
           icon={Hand}
+          className="source-control__temp"
           disabled={!state || options.length === 0 || blocked || pendingBusy}
           onClick={() => setTempOpen(true)}
         >

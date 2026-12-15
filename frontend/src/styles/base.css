@@ -215,3 +215,16 @@ svg {
   background: #e0be83;
   box-shadow: 0 0 0 3px rgba(224, 190, 131, 0.14);
 }
+
+
+/* Calm motion: only functional, disabled when the user prefers reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

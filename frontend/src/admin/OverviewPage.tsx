@@ -4,16 +4,12 @@ import {
   ArrowUpToLine,
   ChevronDown,
   ChevronUp,
-  Clock,
-  Disc3,
   GripVertical,
   Link2,
   ListMusic,
   Shuffle,
   Trash2,
-  Users,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
 import { PageHeader, Panel, ProgressBar, Button, IconButton, Chip, MetaRow } from '../components/ui';
 import { Cover } from '../components/Cover';
 import { StatusPill } from '../components/StatusPill';
@@ -21,6 +17,7 @@ import { LinkList } from '../components/LinkList';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { ConfirmDialog } from '../components/Modal';
 import { SourceControl } from '../components/SourceControl';
+import { effectiveSourceName } from '../lib/format';
 import { BroadcastAction } from '../components/BroadcastAction';
 import { OverviewOnboarding } from '../components/OverviewOnboarding';
 import { useToast } from '../components/Toasts';
@@ -46,21 +43,16 @@ import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
 import type { HistoryEntry, PassRemainderItem, PublicOrigin, QueueItem } from '../lib/types';
 
 function Metric({
-  icon: Icon,
   label,
   value,
   hint,
 }: {
-  icon: LucideIcon;
   label: string;
   value: string;
   hint?: string;
 }) {
   return (
     <div className="metric">
-      <span className="metric__icon" aria-hidden="true">
-        <Icon size={16} />
-      </span>
       <div className="metric__text">
         <span className="metric__label">{label}</span>
         <span className="metric__value">{value}</span>
@@ -328,6 +320,14 @@ export function OverviewPage() {
   const state = lifecycle.state;
   const program = settingsStore.get(state?.programPlaylistId ?? null);
   const repeatOne = program?.repeatMode === 'one';
+  const activeSource = state?.effectiveSource ?? station?.effectiveSource ?? null;
+  const overrideActive = Boolean(state?.override?.active ?? station?.override?.active);
+  const asideSource =
+    !overrideActive && state?.mode !== 'auto' ? effectiveSourceName(activeSource) : null;
+  const statusMode = unknownState || statusError || maintenance || starting || stationStopped;
+  const trackActive = Boolean(track) && !statusMode;
+  const heroIcon = stationInfo?.icon ?? station?.icon ?? null;
+  const heroColor = stationInfo?.color ?? station?.color ?? null;
 
   const snapshotRemainder = queue.data?.remainder ?? null;
   const collapsedRemainderTotal = snapshotRemainder?.total ?? 0;
@@ -717,90 +717,124 @@ export function OverviewPage() {
       <Panel className="np-hero">
         <div className="np-hero__cover">
           <Cover
-            src={track?.coverUrl}
-            alt={track ? `Обложка: ${track.title}` : 'Нет текущего трека'}
+            src={trackActive ? track?.coverUrl : null}
+            alt={
+              trackActive && track
+                ? `Обложка: ${track.title}`
+                : `Логотип станции ${pageTitle}`
+            }
             size="hero"
             rounded="lg"
+            fallbackIcon={heroIcon}
+            fallbackColor={heroColor}
           />
         </div>
         <div className="np-hero__info">
-          <span className="eyebrow">
-            {unknownState
-              ? 'Состояние эфира'
-              : maintenance
-                ? 'Обслуживание'
-                : stationStopped
+          <div className="np-hero__body">
+            <div className="np-hero__main">
+              <span className="eyebrow">
+                {unknownState
                   ? 'Состояние эфира'
-                  : statusError
-                    ? 'Ошибка эфира'
-                    : starting
-                      ? 'Запуск эфира'
-                      : displayReason === 'audio_silent'
-                        ? 'Тишина в эфире'
-                        : 'Сейчас в эфире'}
-          </span>
-          <h2 className="np-hero__title">
-            {unknownState
-              ? controlKind === 'forbidden'
-                ? 'Доступ отозван'
-                : controlKind === 'missing'
-                  ? 'Станция не найдена'
-                  : 'Состояние уточняется'
-              : statusError || maintenance || starting
-                ? statusView.label
-                : track?.title ?? statusView.label}
-          </h2>
-          <p className="np-hero__artist">
-            {unknownState
-              ? 'Нет подтверждённых данных об эфире. Обновите состояние.'
-              : statusError || maintenance || starting
-                ? statusView.detail
-                : track?.artist ?? statusView.detail}
-          </p>
-          {track?.album && !statusError && !unknownState && !maintenance && !starting && (
-            <p className="np-hero__album">{track.album}</p>
-          )}
-
-          {track && !statusError && !unknownState && !maintenance && !starting && (
-            <div className="np-hero__progress">
-              <ProgressBar value={progress ?? 0} label="Прогресс трека" />
-              <div className="np-hero__times">
-                <span>{formatDuration(track.elapsed)}</span>
-                <span>{formatDuration(track.duration)}</span>
-              </div>
-            </div>
-          )}
-
-          {statusError && (errorLastError || errorIds) && (
-            <div className="np-hero__error" role="status">
-              {errorLastError && (
-                <span className="np-hero__error-text">Ошибка: {errorLastError}</span>
-              )}
-              {errorIds && <span className="np-hero__error-id">ID ошибки: {errorIds}</span>}
-            </div>
-          )}
-
-          <MetaRow>
-            <Chip tone={displayReason === 'audio_silent' || statusError || unknownState ? 'warning' : 'accent'}>
-              {unknownState
-                ? 'Нет данных'
-                : statusError
-                  ? 'Эфир недоступен'
                   : maintenance
                     ? 'Обслуживание'
-                    : displayReason === 'audio_silent'
-                      ? 'Звук не подтверждён'
-                      : track
-                        ? 'Трек в эфире'
-                        : 'Нет трека'}
-            </Chip>
-            {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
-            {track?.startedAt && (
-              <span className="meta-item">Начало: {formatTime(track.startedAt)}</span>
-            )}
-          </MetaRow>
+                    : stationStopped
+                      ? 'Состояние эфира'
+                      : statusError
+                        ? 'Ошибка эфира'
+                        : starting
+                          ? 'Запуск эфира'
+                          : displayReason === 'audio_silent'
+                            ? 'Тишина в эфире'
+                            : 'Сейчас в эфире'}
+              </span>
+              <h2 className="np-hero__title">
+                {unknownState
+                  ? controlKind === 'forbidden'
+                    ? 'Доступ отозван'
+                    : controlKind === 'missing'
+                      ? 'Станция не найдена'
+                      : 'Состояние уточняется'
+                  : statusMode
+                    ? statusView.label
+                    : track?.title ?? statusView.label}
+              </h2>
+              <p className="np-hero__artist">
+                {unknownState
+                  ? 'Нет подтверждённых данных об эфире. Обновите состояние.'
+                  : statusMode
+                    ? statusView.detail
+                    : track?.artist ?? statusView.detail}
+              </p>
+              {trackActive && track?.album && (
+                <p className="np-hero__album">{track.album}</p>
+              )}
 
-          {now?.nextTrack && (
+              {trackActive && track && (
+                <div className="np-hero__progress">
+                  <ProgressBar value={progress ?? 0} label="Прогресс трека" />
+                  <div className="np-hero__times">
+                    <span>{formatDuration(track.elapsed)}</span>
+                    <span>{formatDuration(track.duration)}</span>
+                  </div>
+                </div>
+              )}
+
+              {statusError && (errorLastError || errorIds) && (
+                <div className="np-hero__error" role="status">
+                  {errorLastError && (
+                    <span className="np-hero__error-text">Ошибка: {errorLastError}</span>
+                  )}
+                  {errorIds && <span className="np-hero__error-id">ID ошибки: {errorIds}</span>}
+                </div>
+              )}
+
+              <MetaRow>
+                <Chip
+                  tone={
+                    displayReason === 'audio_silent' || statusError || unknownState
+                      ? 'warning'
+                      : 'accent'
+                  }
+                >
+                  {unknownState
+                    ? 'Нет данных'
+                    : statusError
+                      ? 'Эфир недоступен'
+                      : maintenance
+                        ? 'Обслуживание'
+                        : starting
+                          ? 'Запуск эфира'
+                          : stationStopped
+                            ? controlKind === 'empty_source'
+                              ? 'Нет музыки'
+                              : 'Эфир остановлен'
+                            : displayReason === 'audio_silent'
+                              ? 'Звук не подтверждён'
+                              : track
+                                ? 'Трек в эфире'
+                                : 'Нет трека'}
+                </Chip>
+                {station?.bitrate ? (
+                  <span className="meta-item">{station.bitrate} кбит/с</span>
+                ) : null}
+              </MetaRow>
+            </div>
+
+            {!statusMode && (asideSource || track?.startedAt) && (
+              <div className="np-hero__aside" aria-label="Параметры текущего эфира">
+                {asideSource && (
+                  <span className="meta-item np-hero__aside-item" title={asideSource}>
+                    Источник: {asideSource}
+                  </span>
+                )}
+                {track?.startedAt && (
+                  <span className="meta-item">Начало: {formatTime(track.startedAt)}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!statusMode && now?.nextTrack && (
             <div className="np-hero__next">
               <span className="np-hero__next-label">Далее</span>
               <span className="np-hero__next-title">{now.nextTrack.title}</span>
@@ -813,40 +847,46 @@ export function OverviewPage() {
 
       <div className="metrics">
         <Metric
-          icon={Users}
           label="Слушатели"
           value={
             now
               ? now.listeners.available
                 ? formatCount(now.listeners.count ?? 0)
-                : '—'
+                : 'Нет данных'
               : '—'
           }
-          hint={now?.listeners.available ? 'Icecast, текущее соединение' : 'Статистика Icecast недоступна'}
+          hint={
+            now?.listeners.available
+              ? 'Icecast, текущее подключение'
+              : 'Статистика Icecast недоступна'
+          }
         />
         <Metric
-          icon={Disc3}
           label="Треков в медиатеке"
-          value={library.loading && !library.data ? '…' : library.data ? formatCount(library.data.total) : '—'}
+          value={
+            library.loading && !library.data
+              ? '…'
+              : library.data
+                ? formatCount(library.data.total)
+                : 'Нет данных'
+          }
           hint={library.data ? formatBytes(library.data.library.bytes) : 'Данные недоступны'}
         />
         <Metric
-          icon={Clock}
           label="Следующее переключение"
           value={
             settings.data && !settings.data.scheduleEnabled
-              ? 'Расписание выкл.'
+              ? 'Расписание выключено'
               : now?.nextScheduleChange
                 ? formatRelativeMoment(now.nextScheduleChange.at, timeZone)
                 : now?.track
                   ? 'После текущего трека'
-                  : '—'
+                  : 'Нет переключений'
           }
           hint={
-            now?.nextScheduleChange?.ruleName ??
-            (settings.data && !settings.data.scheduleEnabled
+            settings.data && !settings.data.scheduleEnabled
               ? 'Эфир идёт по ротации или плейлисту по умолчанию'
-              : 'Нет ближайших границ расписания')
+              : now?.nextScheduleChange?.ruleName ?? 'Ближайших границ расписания нет'
           }
         />
       </div>
@@ -883,7 +923,7 @@ export function OverviewPage() {
             <ErrorState message={queue.error} onRetry={() => void queue.reload()} />
           ) : queue.data && (queue.data.current || queueItems.length > 0) ? (
             <div className="queue-list">
-              {queue.data.current && station?.status !== 'off' && (
+              {queue.data.current && !stationStopped && station?.status !== 'off' && (
                 <QueueRow
                   item={queue.data.current}
                   index={0}

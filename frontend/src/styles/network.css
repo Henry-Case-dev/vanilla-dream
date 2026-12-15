@@ -1583,3 +1583,204 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+
+
+/* ------------------------------------------------------------------ */
+/* 2.1.3 calm visual pass: sidebar, mobile bar, dock, cover fallback   */
+/* ------------------------------------------------------------------ */
+
+.sidebar__section {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sidebar__footer {
+  flex: none;
+}
+
+.sidebar__section-head {
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+}
+
+.sidebar__playlist {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 30px;
+  padding: 7px 8px;
+  font-size: 13px;
+}
+
+.sidebar__playlist-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sidebar__playlist-system {
+  display: inline;
+  flex: none;
+  margin-top: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-muted);
+}
+
+.nav__item {
+  min-height: 40px;
+  font-size: 13.5px;
+}
+
+.sidebar__footer-link,
+.sidebar__all {
+  min-height: 30px;
+}
+
+.sidebar__footer-link {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.sidebar__all {
+  padding: 4px 2px;
+  color: var(--text-secondary);
+}
+
+.mobile-bar__selector {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.mobile-bar__selector .station-selector {
+  width: 100%;
+}
+
+.nav__item--mobile {
+  min-height: 48px;
+  font-size: 10.5px;
+  padding: 6px 2px;
+}
+
+.station-selector__name {
+  font-size: 13px;
+}
+
+.station-selector__status {
+  color: var(--text-secondary);
+}
+
+/* Hero/cover fallback: saved station logo and colour stay a square. */
+.cover__station-logo {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+}
+
+.cover__station-logo svg {
+  width: 46% !important;
+  height: 46% !important;
+}
+
+/* Bottom dock typography and separation. */
+.pb-track__title {
+  font-size: 13px;
+}
+
+.pb-track__artist {
+  font-size: 12px;
+}
+
+.pb-local {
+  border-left-color: var(--border-soft);
+}
+
+.pb-local__label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pb-air {
+  border-left-color: var(--border-soft);
+}
+
+.pb-air__label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+  .mobile-bar {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .mobile-bar__selector .station-selector__trigger {
+    gap: 8px;
+    padding: 5px 6px;
+  }
+
+  .nav__item--mobile {
+    min-height: 48px;
+    font-size: 10.5px;
+    padding: 6px 2px;
+  }
+
+  .nav__item--mobile svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+@media (max-width: 420px) {
+  .nav__item,
+  .nav__item--mobile {
+    min-height: 48px;
+    font-size: 10.5px;
+    padding: 6px 1px;
+  }
+
+  .main__inner {
+    padding: 14px 12px 20px;
+  }
+
+  .page-header__title {
+    font-size: 23px;
+  }
+
+  .mobile-bar {
+    padding: 8px;
+  }
+}
+
+@media (pointer: coarse) {
+  .sidebar__playlist,
+  .sidebar__footer-link,
+  .sidebar__all,
+  .nav__item {
+    min-height: 40px;
+  }
+
+  .mobile-bar__selector .station-selector__trigger {
+    min-height: 44px;
+  }
+}
+
+
+@media (max-width: 360px) {
+  .mobile-bar__brand .logo__text {
+    display: none;
+  }
+
+  .nav__item,
+  .nav__item--mobile {
+    font-size: 10px;
+    padding: 6px 0;
+    letter-spacing: -0.015em;
+  }
+}

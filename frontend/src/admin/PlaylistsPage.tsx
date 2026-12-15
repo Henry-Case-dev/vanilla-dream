@@ -143,7 +143,7 @@ export function PlaylistsPage() {
                 <div className="playlist-card__title-row">
                   <h3 className="playlist-card__name">{playlist.name}</h3>
                   {playlist.system && (
-                    <span className="playlist-system-label">Системный плейлист</span>
+                    <span className="playlist-system-label">Системный</span>
                   )}
                 </div>
                 <p className="playlist-card__desc">{playlist.description || 'Без описания'}</p>

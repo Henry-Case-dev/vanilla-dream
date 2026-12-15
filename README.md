@@ -123,7 +123,8 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   transition, ANU key mode and deletion), **Администраторы** (accounts,
   permissions, invitations, password resets) and **Платформа** (owner defaults,
   ANU, domains, resources, disk reserve, backups, services). Owners see all
-  three tabs; ordinary admins see only «Станция» (`/admin/settings/*`; legacy
+  three tabs; ordinary admins see only «Станция» without a redundant single-tab
+  strip (`/admin/settings/*`; legacy
   `/admin/platform` and `/admin/admins` redirect there). The station switcher
   lists accessible stations with logos and live statuses, supports search for
   larger lists, long names and mobile layouts, and hosts «Все станции» and

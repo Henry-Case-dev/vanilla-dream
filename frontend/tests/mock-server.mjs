@@ -2259,7 +2259,7 @@ function checkRequiredRevision(res, body, current, options = {}) {
 function schedulePayload() {
   return {
     timezone: 'Asia/Magadan',
-    schedule_enabled: true,
+    schedule_enabled: state.settings.schedule_enabled !== false,
     rules: state.scheduleRules,
     state_revision: state.scheduleRevision,
   };

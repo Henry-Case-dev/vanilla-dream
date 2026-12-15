@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import {
   Button,
-  Chip,
   IconButton,
   Panel,
   SelectField,
@@ -49,6 +48,7 @@ import { DeleteStationDialog } from './DeleteStationDialog';
 import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
 import { ApplyOutcomeNotice, applyErrorText } from '../components/ApplyOutcomeNotice';
+import { CopyButton } from '../components/CopyButton';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -189,7 +189,7 @@ function SaveState({
       </span>
     );
   }
-  return <span className="save-state save-state--clean">Нет изменений</span>;
+  return null;
 }
 
 const serviceStateTone: Record<string, string> = {
@@ -899,7 +899,6 @@ export function SettingsPage() {
               <StationLogo icon={aboutDraft.icon} color={aboutDraft.color} size={60} />
               <div className="station-logo-picker__text">
                 <span className="station-logo-picker__label">Значок станции</span>
-                <span className="station-logo-picker__hint">Меняется в черновике до сохранения</span>
                 <div className="station-logo-picker__actions">
                   <Button
                     variant="secondary"
@@ -942,12 +941,14 @@ export function SettingsPage() {
                 autoCapitalize="none"
                 disabled={aboutState.state === 'saving'}
                 error={slugValidation}
-                hint={`Полный адрес: ${slugPreview}`}
               />
               <div className="slug-preview" aria-label="Предпросмотр адреса станции">
-                <span className="slug-preview__origin">{baseUrl}/</span>
-                <strong>{aboutDraft.slug.trim() || '…'}</strong>
-                <span>/</span>
+                <span className="slug-preview__url" title={slugPreview}>
+                  <span className="slug-preview__origin">{baseUrl}/</span>
+                  <strong>{aboutDraft.slug.trim() || '…'}</strong>
+                  <span>/</span>
+                </span>
+                <CopyButton value={slugPreview} label="Копировать адрес" showLabel={false} />
               </div>
             </div>
             {slugChanged && !slugValidation && (
@@ -997,11 +998,7 @@ export function SettingsPage() {
                 checked={aboutDraft.visible}
                 onChange={(checked) => setAboutDraft({ ...aboutDraft, visible: checked })}
                 label="Показывать в списке радио"
-                description={
-                  aboutDraft.visible
-                    ? 'Станция видна в публичном списке радиостанций'
-                    : 'Доступно по прямой ссылке'
-                }
+                description="Скрывает из списка, прямая ссылка остаётся доступной"
                 disabled={aboutState.state === 'saving'}
               />
             </div>
@@ -1015,23 +1012,25 @@ export function SettingsPage() {
               >
                 Сохранить
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  if (aboutState.state === 'saving') return;
-                  logoTicket.current += 1;
-                  logoBusyRef.current = false;
-                  setLogoBusy(false);
-                  setLogoError(null);
-                  const actual = aboutFromConfig(config);
-                  aboutBaseRef.current = actual;
-                  setAboutDraft(actual);
-                  setAboutState(IDLE_CARD);
-                }}
-                disabled={!aboutDirty || aboutState.state === 'saving'}
-              >
-                Отмена
-              </Button>
+              {aboutDirty && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    if (aboutState.state === 'saving') return;
+                    logoTicket.current += 1;
+                    logoBusyRef.current = false;
+                    setLogoBusy(false);
+                    setLogoError(null);
+                    const actual = aboutFromConfig(config);
+                    aboutBaseRef.current = actual;
+                    setAboutDraft(actual);
+                    setAboutState(IDLE_CARD);
+                  }}
+                  disabled={aboutState.state === 'saving'}
+                >
+                  Отмена
+                </Button>
+              )}
               <SaveState
                 card={aboutState}
                 dirty={aboutDirty}
@@ -1054,7 +1053,7 @@ export function SettingsPage() {
           </div>
         </Panel>
 
-        <Panel className="settings-panel">
+        <Panel className="settings-panel settings-panel--broadcast">
           <div className="panel-head">
             <div>
               <h2 className="panel-title">
@@ -1062,8 +1061,12 @@ export function SettingsPage() {
               </h2>
               <p className="panel-subtitle">Битрейт и переход по умолчанию</p>
             </div>
-            {now?.station.bitrate ? (
-              <Chip tone="neutral">Фактический битрейт: {now.station.bitrate} кбит/с</Chip>
+            {now?.station.bitrate &&
+            (config.overrides.bitrate !== null ||
+              now.station.bitrate !== config.effective.bitrate) ? (
+              <span className="settings-actual-bitrate">
+                Фактический битрейт: {now.station.bitrate} кбит/с
+              </span>
             ) : null}
           </div>
           <div className="form-grid">
@@ -1080,7 +1083,12 @@ export function SettingsPage() {
                 })
               }
               disabled={broadcastState.state === 'saving'}
-              hint="Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются"
+              hint={
+                broadcastOnlyDirty &&
+                broadcastDraft.bitrate !== broadcastFromConfig(config).bitrate
+                  ? 'Изменение применится после короткого перезапуска движка этой станции'
+                  : undefined
+              }
             >
               <option value={DEFAULT_SENTINEL}>
                 {effectiveDefaultBitrate !== null
@@ -1168,18 +1176,20 @@ export function SettingsPage() {
               >
                 Сохранить вещание
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setBroadcastDraft(broadcastFromConfig(config));
-                  if (oldSettings.data) setDefaultPlaylistId(oldSettings.data.defaultPlaylistId);
-                  setDefaultPlaylistTouched(false);
-                  setBroadcastState(IDLE_CARD);
-                }}
-                disabled={!broadcastDirty || broadcastState.state === 'saving'}
-              >
-                Отмена
-              </Button>
+              {broadcastDirty && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setBroadcastDraft(broadcastFromConfig(config));
+                    if (oldSettings.data) setDefaultPlaylistId(oldSettings.data.defaultPlaylistId);
+                    setDefaultPlaylistTouched(false);
+                    setBroadcastState(IDLE_CARD);
+                  }}
+                  disabled={broadcastState.state === 'saving'}
+                >
+                  Отмена
+                </Button>
+              )}
               <SaveState
                 card={broadcastState}
                 dirty={broadcastDirty}
@@ -1218,7 +1228,7 @@ export function SettingsPage() {
           </div>
         </Panel>
 
-        <Panel className="settings-panel">
+        <Panel className="settings-panel settings-panel--schedule">
           <div className="panel-head">
             <div>
               <h2 className="panel-title">
@@ -1254,16 +1264,18 @@ export function SettingsPage() {
               >
                 Сохранить расписание
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setScheduleDraft(scheduleFromConfig(config));
-                  setScheduleState(IDLE_CARD);
-                }}
-                disabled={!scheduleDirty || scheduleState.state === 'saving'}
-              >
-                Отмена
-              </Button>
+              {scheduleDirty && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setScheduleDraft(scheduleFromConfig(config));
+                    setScheduleState(IDLE_CARD);
+                  }}
+                  disabled={scheduleState.state === 'saving'}
+                >
+                  Отмена
+                </Button>
+              )}
               <SaveState
                 card={scheduleState}
                 dirty={scheduleDirty}

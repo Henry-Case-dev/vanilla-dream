@@ -216,8 +216,9 @@ test('ordinary admin gets only Station tab, no owner content or owner API, and e
 
   await page.goto('/admin/stations/vanilla-dream/settings');
   await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
-  await expect(settingsTablist(page).getByRole('tab')).toHaveText(['Станция']);
-  await expect(settingsTab(page, 'Станция')).toHaveAttribute('aria-selected', 'true');
+  // Обычному администратору не рисуем лишний tab-strip с одной вкладкой.
+  await expect(settingsTablist(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\/stations\/vanilla-dream\/settings$/);
   await expect(panel(page, 'О станции')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Опасные действия' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Системный резерв диска' })).toHaveCount(0);
@@ -254,13 +255,14 @@ test('ordinary admin gets only Station tab, no owner content or owner API, and e
   // Корневой вход обычного администратора с доступной станцией ведёт на станционную вкладку.
   await page.goto('/admin/settings');
   await expect(page).toHaveURL(/\/admin\/stations\/vanilla-dream\/settings$/);
-  await expect(settingsTablist(page).getByRole('tab')).toHaveText(['Станция']);
+  await expect(settingsTablist(page)).toHaveCount(0);
+  await expect(panel(page, 'О станции')).toBeVisible();
 
   // Обычный администратор без станций не получает глобальные вкладки.
   await request.get(`${BASE}/api/mock/set-user?username=noadmin&role=admin&stations=`);
   await page.goto('/admin/settings');
   await expect(page).toHaveURL(/\/admin\/settings\/station$/);
-  await expect(settingsTablist(page).getByRole('tab')).toHaveText(['Станция']);
+  await expect(settingsTablist(page)).toHaveCount(0);
   await expect(page.getByText('Нет доступных радиостанций')).toBeVisible();
   await expect(page.getByText('Владелец может предоставить доступ к радиостанциям.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Создать радио' })).toHaveCount(0);

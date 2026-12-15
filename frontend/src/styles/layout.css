@@ -1056,3 +1056,10 @@
     font-size: 23px;
   }
 }
+
+
+/* 2.1.3: readable owner engine label in the dock. */
+.pb-engine__label {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}

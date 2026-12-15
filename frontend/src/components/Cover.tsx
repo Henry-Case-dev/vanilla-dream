@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
+import { StationLogo } from './StationLogo';
 
 interface CoverProps {
   src?: string | null;
@@ -9,6 +10,9 @@ interface CoverProps {
   rounded?: 'sm' | 'md' | 'lg' | 'full';
   /** Заглушка без обложки: например, логотип станции в публичном плеере. */
   placeholderLogo?: ReactNode;
+  /** Сохранённый логотип/цвет станции как квадратный fallback без обложки. */
+  fallbackIcon?: string | null;
+  fallbackColor?: string | null;
 }
 
 const sizeClass: Record<NonNullable<CoverProps['size']>, string> = {
@@ -21,7 +25,16 @@ const sizeClass: Record<NonNullable<CoverProps['size']>, string> = {
 };
 
 /** Обложка трека с локальной SVG-заглушкой, если обложки нет или она не загрузилась. */
-export function Cover({ src, alt, className = '', size = 'md', rounded = 'md', placeholderLogo }: CoverProps) {
+export function Cover({
+  src,
+  alt,
+  className = '',
+  size = 'md',
+  rounded = 'md',
+  placeholderLogo,
+  fallbackIcon,
+  fallbackColor,
+}: CoverProps) {
   const [failed, setFailed] = useState(false);
   const gradientId = `cover-grad-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const classes = ['cover', sizeClass[size], `cover--r-${rounded}`, className].filter(Boolean).join(' ');
@@ -38,10 +51,19 @@ export function Cover({ src, alt, className = '', size = 'md', rounded = 'md', p
           key={src ?? 'empty'}
           src={src ?? undefined}
           alt={alt}
-          loading="lazy"
+          loading={size === 'hero' ? 'eager' : 'lazy'}
           decoding="async"
           onError={() => setFailed(true)}
         />
+      ) : (fallbackIcon || fallbackColor) && !placeholderLogo ? (
+        <span className="cover__placeholder cover__placeholder--logo" aria-hidden="true">
+          <StationLogo
+            icon={fallbackIcon}
+            color={fallbackColor}
+            size={size === 'hero' || size === 'fill' ? 120 : 32}
+            className="cover__station-logo"
+          />
+        </span>
       ) : placeholderLogo ? (
         <span className="cover__placeholder cover__placeholder--logo" aria-hidden="true">
           {placeholderLogo}

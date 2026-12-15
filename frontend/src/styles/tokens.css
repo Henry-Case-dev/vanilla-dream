@@ -47,4 +47,8 @@
   --shadow-pop: 0 22px 48px rgba(5, 4, 10, 0.5);
   --shadow-cover: 0 24px 60px rgba(5, 4, 10, 0.48);
   --focus-ring: 0 0 0 3px rgba(188, 161, 244, 0.22);
+
+  --motion-fast: 140ms;
+  --motion-mid: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
