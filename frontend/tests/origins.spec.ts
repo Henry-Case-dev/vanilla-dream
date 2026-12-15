@@ -157,17 +157,40 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
             detail: observed
               ? {
                   A: { status: index === 1 ? 'offline' : 'online', addresses: index === 1 ? [] : ['192.0.2.15'] },
+                  AAAA: { status: index === 2 ? 'unknown' : 'offline', addresses: [] },
+                  dns: {
+                    status: index === 1 || index === 2 ? 'mismatch' : 'ok',
+                    mismatch: index === 1 || index === 2,
+                    expected_ipv4: '192.0.2.15',
+                  },
                   https: index === 1 ? undefined : {
                     http_status: 200,
+                    page_status: 200,
+                    connection_status: 'ok',
                     certificate_status: index === 2 ? 'expiring' : 'valid',
                     certificate_expires_at: '2027-06-01T00:00:00.000Z',
+                    error: null,
                   },
-                  AAAA: { status: index === 2 ? 'unknown' : 'offline', addresses: [] },
+                  page: index === 1
+                    ? { status: 'unknown', http_status: null }
+                    : { status: 'ok', http_status: 200 },
+                  api: index === 1
+                    ? { status: 'unknown', http_status: null }
+                    : { status: 'ok', http_status: 200 },
                   broadcast: index === 0
-                    ? { state: 'on_air', desired: 'playing', status: 'on_air', stream_ok: true }
+                    ? {
+                        state: 'on_air', desired: null, status: null, stream_ok: null,
+                        stations_total: 1, on_air: 1, stopped: 0, unavailable: 0, unknown: 0,
+                      }
                     : index === 2
-                      ? { state: 'degraded', desired: 'playing', status: 'on_air', stream_ok: false }
-                      : { state: 'unknown', desired: null, status: null, stream_ok: null },
+                      ? {
+                          state: 'degraded', desired: null, status: null, stream_ok: null,
+                          stations_total: 2, on_air: 1, stopped: 0, unavailable: 1, unknown: 0,
+                        }
+                      : {
+                          state: 'unknown', desired: null, status: null, stream_ok: null,
+                          stations_total: 0, on_air: 0, stopped: 0, unavailable: 0, unknown: 0,
+                        },
                   observers: index === 2
                     ? [
                         {
@@ -259,14 +282,19 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     await expect(card).toContainText('Наблюдатель 1.1.1.1: A: 192.0.2.15, AAAA: нет записи');
     await expect(card.locator('span[data-tone="danger"]').filter({ hasText: 'Наблюдатель 8.8.8.8: Ошибка DNS' }))
       .toHaveText('Наблюдатель 8.8.8.8: Ошибка DNS');
-    await expect(card).toContainText('HTTPS: 200');
+    await expect(card).toContainText('DNS: OK');
+    await expect(card).toContainText('HTTPS: OK');
+    await expect(card).toContainText('Страница: 200');
+    await expect(card).toContainText('API: 200');
+    await expect(card).toContainText('DNS: Не совпадает');
     await expect(card).toContainText('SOA serial: 42');
     await expect(card).toContainText('Проверено:');
     await expect(card).toContainText('Регистрация домена');
     await expect(card).toContainText('Автопродление не поддерживается.');
     // Broadcast is observed separately: the domain stays reachable while the stream is broken.
     await expect(card).toContainText('Эфир: В эфире');
-    await expect(card).toContainText('Эфир: Поток не отвечает');
+    await expect(card).toContainText('Эфир: Часть станций недоступна');
+    await expect(card).toContainText('Станций: 2, в эфире: 1, остановлено: 0, недоступно: 1');
     await expect(card).toContainText('Сертификат: Действителен');
     await expect(card).toContainText('Сертификат: Истекает');
     await expect(card).toContainText('HTTPS проверяется с сервера платформы.');
@@ -329,18 +357,29 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
       const failed = primary || state === 'error';
       return {
         id: host, label: host, origin: `https://${host}`, primary,
-        status: healthy ? 'online' : failed ? 'https_error' : 'unknown',
+        status: healthy ? 'online' : failed ? 'page_error' : 'unknown',
         checked_at: healthy || failed ? stamp : null,
         detail: healthy || failed ? {
           A: { status: 'online', addresses: ['192.0.2.10'] },
           AAAA: { status: 'offline', addresses: [] },
+          dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.10' },
           https: {
             http_status: 200,
             page_status: healthy ? 200 : 503,
+            connection_status: 'ok',
             certificate_status: 'valid',
             certificate_expires_at: '2027-12-14T00:00:00.000Z',
+            error: null,
           },
-          broadcast: { state: 'stopped', desired: 'stopped', status: 'off', stream_ok: null },
+          page: {
+            status: healthy ? 'ok' : 'http_error',
+            http_status: healthy ? 200 : 503,
+          },
+          api: { status: 'ok', http_status: 200 },
+          broadcast: {
+            state: 'stopped', desired: null, status: null, stream_ok: null,
+            stations_total: 1, on_air: 0, stopped: 1, unavailable: 0, unknown: 0,
+          },
         } : {},
       };
     };
@@ -384,10 +423,14 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     reserveState = 'error';
     await refresh.click();
     await expect(promote).toHaveCount(0);
-    await expect(details).toContainText('HTTPS: Ошибка страницы (503)');
-    await expect(details).toContainText('Ответы HTTPS: API 200, страница 503');
-    await expect(details.locator('p[data-tone="warning"]').filter({ hasText: 'Сертификат: Действителен' }))
+    await expect(details).toContainText('Страница: Ошибка (503)');
+    await expect(details).toContainText('API: 200');
+    await expect(details).toContainText('Ответы: API 200, страница 503');
+    await expect(details).not.toContainText('Ошибка HTTPS');
+    await expect(details.locator('p[data-tone="success"]').filter({ hasText: 'Сертификат: Действителен' }).first())
       .toBeVisible();
+    await expect(card.locator('.domain-row').nth(1).locator('.domain-row__status'))
+      .toHaveText('Ошибка страницы');
     await expect(card.locator('.domain-row').first()).toContainText('radio.example');
     if (shots) await card.screenshot({ path: `${shots}/primary-page-error-${width}.png` });
 
@@ -408,6 +451,121 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('API and certificate failures stay distinct and broadcast is independent', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const stamp = new Date().toISOString();
+  type State = 'api_error' | 'cert_error' | 'no_stations' | 'stopped' | 'on_air';
+  let state: State = 'api_error';
+  const baseDetail = {
+    A: { status: 'online', addresses: ['192.0.2.10'] },
+    AAAA: { status: 'offline', addresses: [] },
+    dns: { status: 'ok', mismatch: false, expected_ipv4: '192.0.2.10' },
+  };
+  const payload = () => {
+    const certValid = state !== 'cert_error';
+    const apiOk = state !== 'api_error' && certValid;
+    const broadcast = state === 'no_stations'
+      ? { state: 'no_stations', stations_total: 0, on_air: 0, stopped: 0, unavailable: 0, unknown: 0 }
+      : state === 'stopped'
+        ? { state: 'stopped', stations_total: 1, on_air: 0, stopped: 1, unavailable: 0, unknown: 0 }
+        : state === 'on_air'
+          ? { state: 'on_air', stations_total: 1, on_air: 1, stopped: 0, unavailable: 0, unknown: 0 }
+          : { state: 'unknown', stations_total: 0, on_air: 0, stopped: 0, unavailable: 0, unknown: 0 };
+    const status = state === 'api_error' ? 'api_error'
+      : state === 'cert_error' ? 'https_error' : 'online';
+    const https = certValid
+      ? {
+          http_status: apiOk ? 200 : 500,
+          page_status: 200,
+          connection_status: 'ok',
+          certificate_status: 'valid',
+          certificate_expires_at: '2027-12-14T00:00:00.000Z',
+          error: null,
+        }
+      : {
+          http_status: null,
+          page_status: null,
+          connection_status: 'error',
+          certificate_status: 'invalid',
+          certificate_expires_at: null,
+          error: 'certificate_invalid',
+        };
+    return {
+      config_only: true,
+      primary_id: 'radio.example',
+      origins: [{
+        id: 'radio.example', label: 'radio.example', origin: 'https://radio.example', primary: true,
+        status, checked_at: stamp,
+        detail: {
+          ...baseDetail,
+          https,
+          page: certValid ? { status: 'ok', http_status: 200 } : { status: 'unavailable', http_status: null },
+          api: apiOk
+            ? { status: 'ok', http_status: 200 }
+            : certValid
+              ? { status: 'http_error', http_status: 500 }
+              : { status: 'unavailable', http_status: null },
+          broadcast: { ...broadcast, desired: null, status: null, stream_ok: null },
+        },
+      }],
+      registration: { domain: 'radio.example', auto_renew: true, checked_at: stamp },
+      hidden_primary: null,
+      providers: [],
+      delegation: null,
+    };
+  };
+  await page.route('**/api/platform/domains', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({ json: payload() });
+  });
+  await page.route('**/api/platform/domains/check', (route) => {
+    expect(route.request().method()).toBe('POST');
+    return route.fulfill({ json: payload() });
+  });
+  await page.goto('/admin/platform');
+  const card = page.locator('.domains-card');
+  const row = card.locator('.domain-row').first();
+  const details = card.locator('.domain-card__details');
+  await details.locator('summary').press('Enter');
+
+  // API 500 is an API fault; certificate and HTTPS stay valid.
+  await expect(row.locator('.domain-row__status')).toHaveText('Ошибка API');
+  await expect(row).toContainText('HTTPS: OK');
+  await expect(row).toContainText('Сертификат: Действителен');
+  await expect(row).toContainText('Страница: 200');
+  await expect(row).toContainText('API: Ошибка (500)');
+  await expect(row).not.toContainText('Ошибка HTTPS');
+  await expect(row).not.toContainText('Недействителен');
+  await expect(details).not.toContainText('Ошибка сертификата');
+
+  // Invalid certificate is an HTTPS/certificate fault, not a normal API 500.
+  state = 'cert_error';
+  await card.getByRole('button', { name: 'Проверить' }).click();
+  await expect(row.locator('.domain-row__status')).toHaveText('Ошибка HTTPS');
+  await expect(row).toContainText('HTTPS: Ошибка сертификата');
+  await expect(row).toContainText('Сертификат: Недействителен');
+  await expect(row).toContainText('Страница: Недоступна');
+  await expect(row).toContainText('API: Недоступен');
+
+  // Broadcasting is independent: zero, stopped and on-air stations leave the domain online.
+  for (const next of ['no_stations', 'stopped', 'on_air'] as const) {
+    state = next;
+    await card.getByRole('button', { name: 'Проверить' }).click();
+    await expect(row.locator('.domain-row__status')).toHaveText('Доступен');
+    if (next === 'no_stations') await expect(row).toContainText('Эфир: Станций нет');
+    if (next === 'stopped') await expect(row).toContainText('Эфир: Остановлено намеренно');
+    if (next === 'on_air') await expect(row).toContainText('Эфир: В эфире');
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});
 
 test('expanded link groups remain open when live metadata advances in public player and admin overview', async ({ page }) => {
   await page.request.get(`${local}/api/mock/origins`);

@@ -488,11 +488,15 @@ station UID can read it via the shared group.
   (`stop_backend`/`start_backend`), and `fix_ownership` →
   `vd-stationctl fix-ownership <station_id>`; only validated `st_<hex>` ids are
   accepted.
-- `GET /api/platform/domains` returns the existing sanitized DNS/topology DTO
-  plus configured origins (`requires_station:false`); `POST
-  /api/platform/domains/check` performs the platform-safe probe (`/` + SPA root
-  and `/api/public/stations` on the pinned IP, plus reused topology probes) and
-  works with zero stations and no old single-station routes.
+- `GET /api/platform/domains` returns the sanitized DNS/topology DTO plus
+  configured origins (`requires_station:false`); the periodic
+  `python -m app.platform.dns_monitor` service and owner `POST
+  /api/platform/domains/check` share the same `domains.collect` collector
+  (`/` + SPA root and `/api/public/stations` on the pinned IP, plus reused
+  topology probes), never old single-station routes. The snapshot separates
+  DNS, HTTPS connection/certificate, page, public API and aggregate broadcast
+  state; zero stations and stopped/faulty stations keep the domain available,
+  while page/API errors are distinct from HTTPS/certificate errors.
 - `GET /api/platform/services` lists gateway, shared Icecast and per-station
   backend/engine unit states via a read-only injectable inspector; zero
   stations is a normal state.

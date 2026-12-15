@@ -43,6 +43,13 @@ def _historical_timestamp(value, now) -> str | None:
     return to_iso(parsed) if parsed is not None and parsed <= now else None
 
 
+def _is_ipv4(value: str) -> bool:
+    try:
+        return isinstance(ipaddress.ip_address(value), ipaddress.IPv4Address)
+    except ValueError:
+        return False
+
+
 def _safe_detail(value) -> dict:
     if not isinstance(value, dict):
         return {}
@@ -77,6 +84,46 @@ def _safe_detail(value) -> dict:
         result["https"]["certificate_status"] = (
             state if state in {"valid", "expiring", "expired", "invalid", "unknown"} else None
         )
+        if "connection_status" in https:
+            connection = https.get("connection_status")
+            result["https"]["connection_status"] = (
+                connection if connection in {"ok", "error", "timeout", "unknown"} else "unknown"
+            )
+        if "error" in https:
+            error = https.get("error")
+            result["https"]["error"] = (
+                error if error in {
+                    "certificate_expired", "certificate_invalid",
+                    "connection_failed", "connection_timeout",
+                } else None
+            )
+    dns = value.get("dns")
+    if isinstance(dns, dict):
+        state = dns.get("status")
+        expected_ipv4 = dns.get("expected_ipv4")
+        result["dns"] = {
+            "status": state if state in {"ok", "mismatch", "unconfigured", "unknown"} else "unknown",
+            "mismatch": dns.get("mismatch") is True,
+            "expected_ipv4": (
+                expected_ipv4
+                if isinstance(expected_ipv4, str) and _is_ipv4(expected_ipv4)
+                else None
+            ),
+        }
+    for field in ("page", "api"):
+        check = value.get(field)
+        if not isinstance(check, dict):
+            continue
+        state = check.get("status")
+        code = check.get("http_status")
+        result[field] = {
+            "status": (
+                state
+                if state in {"ok", "http_error", "invalid", "unavailable", "unknown"}
+                else "unknown"
+            ),
+            "http_status": code if isinstance(code, int) and 100 <= code <= 599 else None,
+        }
     broadcast = value.get("broadcast")
     if isinstance(broadcast, dict):
         state = broadcast.get("state")
@@ -84,11 +131,24 @@ def _safe_detail(value) -> dict:
         status = broadcast.get("status")
         stream = broadcast.get("stream_ok")
         result["broadcast"] = {
-            "state": state if state in {"on_air", "stopped", "unavailable", "degraded", "unknown"} else "unknown",
+            "state": state if state in {
+                "no_stations", "on_air", "stopped", "unavailable", "degraded", "unknown",
+            } else "unknown",
             "desired": desired if desired in {"playing", "stopped"} else None,
             "status": status if status in dns_probes.BROADCAST_STATUSES else None,
             "stream_ok": stream if isinstance(stream, bool) else None,
         }
+        if any(
+            key in broadcast
+            for key in ("stations_total", "on_air", "stopped", "unavailable", "unknown")
+        ):
+            for field in ("stations_total", "on_air", "stopped", "unavailable", "unknown"):
+                count = broadcast.get(field)
+                result["broadcast"][field] = (
+                    count
+                    if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 1_000_000
+                    else 0
+                )
     observers = value.get("observers")
     if isinstance(observers, list):
         result["observers"] = [_safe_observer(item) for item in observers]
@@ -316,11 +376,24 @@ def primary_verified(settings, origin: str, now) -> bool | None:
         return False
     detail = _safe_detail(observation.get("detail", {}))
     https = detail.get("https") or {}
-    return (
+    if not (
         https.get("http_status") == 200
         and https.get("page_status") == 200
         and https.get("certificate_status") in {"valid", "expiring"}
-    )
+    ):
+        return False
+    if https.get("connection_status") not in {None, "ok"}:
+        return False
+    if https.get("error") not in {None}:
+        return False
+    for field in ("page", "api"):
+        check = detail.get(field)
+        if isinstance(check, dict) and check.get("status") != "ok":
+            return False
+    dns = detail.get("dns")
+    if isinstance(dns, dict) and dns.get("status") != "ok":
+        return False
+    return True
 
 
 def snapshot(settings, entries, now) -> dict:
@@ -338,7 +411,10 @@ def snapshot(settings, entries, now) -> dict:
         status = observation.get("status", "unknown") if checked_at else "unknown"
         if checked_at and not _is_fresh(checked_at, now):
             status = "stale"
-        if status not in {"online", "dns_error", "https_error", "degraded", "offline", "unknown", "stale"}:
+        if status not in {
+            "online", "dns_error", "https_error", "page_error", "api_error",
+            "degraded", "offline", "unknown", "stale",
+        }:
             status = "unknown"
         origins.append({**entry, "status": status, "checked_at": checked_at,
                         "last_success_at": _historical_timestamp(observation.get("last_success_at"), now),

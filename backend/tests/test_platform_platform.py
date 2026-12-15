@@ -132,7 +132,15 @@ def test_domains_monitor_works_with_zero_stations_and_no_old_station_routes(
             "https://reserve.example.test": "online",
         }
         assert all(
-            item["detail"]["broadcast"]["state"] == "unknown"
+            item["detail"]["broadcast"]["state"] == "no_stations"
+            and item["detail"]["broadcast"]["stations_total"] == 0
+            for item in cdata["origins"]
+        )
+        assert all(
+            item["detail"]["dns"]["status"] == "ok"
+            and item["detail"]["https"]["connection_status"] == "ok"
+            and item["detail"]["page"]["status"] == "ok"
+            and item["detail"]["api"]["status"] == "ok"
             for item in cdata["origins"]
         )
         paths = {path for _host, path in fetched_paths}

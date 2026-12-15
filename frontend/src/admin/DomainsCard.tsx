@@ -18,7 +18,8 @@ function tone(status: string | null | undefined, stale = false) {
   if (stale) return 'warning';
   switch (status) {
     case 'online': case 'synchronized': return 'success';
-    case 'offline': case 'dns_error': case 'https_error': case 'undelegated': return 'danger';
+    case 'offline': case 'dns_error': case 'https_error': case 'page_error': case 'api_error':
+    case 'undelegated': return 'danger';
     case 'partial': case 'lagging': case 'pending': case 'degraded': case 'stale': return 'warning';
     default: return 'neutral';
   }
@@ -57,6 +58,8 @@ export function domainStatus(origin: PublicOrigin, stale: boolean): string {
   if (origin.status === 'online') return 'Доступен';
   if (origin.status === 'dns_error') return 'Ошибка DNS';
   if (origin.status === 'https_error') return 'Ошибка HTTPS';
+  if (origin.status === 'page_error') return 'Ошибка страницы';
+  if (origin.status === 'api_error') return 'Ошибка API';
   if (origin.status === 'offline') return 'Недоступен';
   if (origin.status === 'degraded') return 'Доступность различается';
   return 'Не проверено';
@@ -155,6 +158,12 @@ export function primaryEligible(origin: PublicOrigin, stale: boolean): boolean {
     && origin.httpsChecked
     && origin.httpsStatusCode === 200
     && origin.pageStatusCode === 200
+    && origin.pageState === 'ok'
+    && origin.apiState === 'ok'
+    && origin.dnsStatus === 'ok'
+    && origin.httpsError === null
+    && origin.connectionStatus !== 'error'
+    && origin.connectionStatus !== 'timeout'
     && (origin.certificateStatus === 'valid' || origin.certificateStatus === 'expiring');
 }
 
@@ -167,10 +176,30 @@ function broadcastCopy(broadcast: OriginBroadcast | null, stale: boolean): Broad
   if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
   if (!broadcast) return { label: 'Нет данных', tone: 'neutral' };
   switch (broadcast.state) {
+    case 'no_stations': return { label: 'Станций нет', tone: 'neutral' };
     case 'on_air': return { label: 'В эфире', tone: 'success' };
     case 'stopped': return { label: 'Остановлено намеренно', tone: 'neutral' };
     case 'unavailable': return { label: 'Вещание не идёт', tone: 'danger' };
-    case 'degraded': return { label: 'Поток не отвечает', tone: 'warning' };
+    case 'degraded': return { label: 'Часть станций недоступна', tone: 'warning' };
+    default: return { label: 'Нет данных', tone: 'neutral' };
+  }
+}
+
+function broadcastCounts(broadcast: OriginBroadcast | null): string | null {
+  if (!broadcast || broadcast.stationsTotal === undefined || broadcast.stationsTotal === null) {
+    return null;
+  }
+  return `Станций: ${broadcast.stationsTotal}, в эфире: ${broadcast.onAir ?? 0}, `
+    + `остановлено: ${broadcast.stopped ?? 0}, недоступно: ${broadcast.unavailable ?? 0}`;
+}
+
+function dnsCopy(origin: PublicOrigin, stale: boolean): BroadcastCopy {
+  if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
+  if (!origin.checkedAt) return { label: 'Не проверено', tone: 'neutral' };
+  switch (origin.dnsStatus) {
+    case 'ok': return { label: 'OK', tone: 'success' };
+    case 'mismatch': return { label: 'Не совпадает', tone: 'danger' };
+    case 'unconfigured': return { label: 'Не настроено', tone: 'neutral' };
     default: return { label: 'Нет данных', tone: 'neutral' };
   }
 }
@@ -178,30 +207,45 @@ function broadcastCopy(broadcast: OriginBroadcast | null, stale: boolean): Broad
 function httpsCopy(origin: PublicOrigin, stale: boolean): BroadcastCopy {
   if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
   if (!origin.httpsChecked) return { label: 'Не проверено', tone: 'neutral' };
-  if (origin.status === 'https_error') {
-    if (origin.pageStatusCode !== null && origin.pageStatusCode !== 200) {
-      return { label: `Ошибка страницы (${origin.pageStatusCode})`, tone: 'danger' };
-    }
-    if (origin.httpsStatusCode !== null && origin.httpsStatusCode !== 200) {
-      return { label: `Ошибка API (${origin.httpsStatusCode})`, tone: 'danger' };
-    }
+  if (origin.httpsError === 'certificate_expired' || origin.httpsError === 'certificate_invalid') {
+    return { label: 'Ошибка сертификата', tone: 'danger' };
+  }
+  if (origin.httpsError === 'connection_timeout' || origin.connectionStatus === 'timeout') {
+    return { label: 'Тайм-аут подключения', tone: 'danger' };
+  }
+  if (origin.httpsError === 'connection_failed' || origin.connectionStatus === 'error') {
     return { label: 'Ошибка HTTPS', tone: 'danger' };
   }
-  if (origin.httpsStatusCode === null) return { label: 'Нет ответа', tone: 'danger' };
-  if (origin.httpsStatusCode !== 200) {
-    return { label: `API: ${origin.httpsStatusCode}`, tone: 'danger' };
+  if (origin.connectionStatus === 'ok') return { label: 'OK', tone: 'success' };
+  if (origin.certificateStatus === 'expired' || origin.certificateStatus === 'invalid') {
+    return { label: 'Ошибка сертификата', tone: 'danger' };
   }
-  if (origin.pageStatusCode !== null && origin.pageStatusCode !== 200) {
-    return { label: `Страница: ${origin.pageStatusCode}`, tone: 'danger' };
+  if (origin.status === 'https_error') return { label: 'Ошибка HTTPS', tone: 'danger' };
+  return { label: 'Нет данных', tone: 'neutral' };
+}
+
+function checkCopy(
+  origin: PublicOrigin,
+  stale: boolean,
+  kind: 'page' | 'api',
+): BroadcastCopy {
+  if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
+  if (!origin.checkedAt) return { label: 'Не проверено', tone: 'neutral' };
+  const state = kind === 'page' ? origin.pageState : origin.apiState;
+  const code = kind === 'page' ? origin.pageStatusCode : origin.httpsStatusCode;
+  switch (state) {
+    case 'ok': return { label: code === null ? 'OK' : String(code), tone: 'success' };
+    case 'http_error': return { label: code === null ? 'Ошибка' : `Ошибка (${code})`, tone: 'danger' };
+    case 'invalid': return { label: 'Некорректный ответ', tone: 'danger' };
+    case 'unavailable': return { label: kind === 'page' ? 'Недоступна' : 'Недоступен', tone: 'danger' };
+    default: return { label: 'Не проверено', tone: 'neutral' };
   }
-  return { label: '200', tone: 'success' };
 }
 
 function certificateCopy(
   status: OriginCertificateStatus | null,
   expiresAt: string | null,
   stale: boolean,
-  siteError: boolean,
 ): BroadcastCopy {
   if (stale) return { label: 'Нет свежих данных', tone: 'warning' };
   if (!status) return { label: 'Не проверено', tone: 'neutral' };
@@ -209,11 +253,7 @@ function certificateCopy(
     ? `, до ${formatDateTime(expiresAt)}`
     : '';
   switch (status) {
-    case 'valid':
-      return {
-        label: `Действителен${suffix}`,
-        tone: siteError ? 'warning' : 'success',
-      };
+    case 'valid': return { label: `Действителен${suffix}`, tone: 'success' };
     case 'expiring': return { label: `Истекает${suffix}`, tone: 'warning' };
     case 'expired': return { label: 'Истёк', tone: 'danger' };
     case 'invalid': return { label: 'Недействителен', tone: 'danger' };
@@ -347,15 +387,29 @@ function OriginRow({
   stale: boolean;
 }) {
   const toast = useToast();
+  const dns = dnsCopy(origin, stale);
+  const https = httpsCopy(origin, stale);
+  const page = checkCopy(origin, stale, 'page');
+  const api = checkCopy(origin, stale, 'api');
+  const certificate = certificateCopy(origin.certificateStatus, origin.certificateExpiresAt, stale);
   const broadcast = broadcastCopy(origin.broadcast, stale);
   return (
     <div className="domain-row">
       <div className="domain-row__name">
         <strong>{origin.label}</strong>
         <span>{origin.primary ? 'Основной адрес' : 'Резервный адрес'}</span>
-        <span className="domain-row__broadcast" data-tone={broadcast.tone}>
-          Эфир: {broadcast.label}
-        </span>
+        <div className="domain-row__statuses">
+          <span data-part="dns" data-tone={dns.tone}>DNS: {dns.label}</span>
+          <span data-part="https" data-tone={https.tone}>HTTPS: {https.label}</span>
+          <span data-part="certificate" data-tone={certificate.tone}>
+            Сертификат: {certificate.label}
+          </span>
+          <span data-part="page" data-tone={page.tone}>Страница: {page.label}</span>
+          <span data-part="api" data-tone={api.tone}>API: {api.label}</span>
+          <span className="domain-row__broadcast" data-part="broadcast" data-tone={broadcast.tone}>
+            Эфир: {broadcast.label}
+          </span>
+        </div>
       </div>
       <span className="domain-row__status" role="status"
         data-tone={tone(origin.checkedAt ? origin.status : null, stale)}>{domainStatus(origin, stale)}</span>
@@ -589,19 +643,23 @@ export function DomainsCard({ refreshToken = 0 }: { refreshToken?: number }) {
             </div>
             {origins.map((origin) => {
               const stale = originStale(origin);
+              const dns = dnsCopy(origin, stale);
               const https = httpsCopy(origin, stale);
+              const page = checkCopy(origin, stale, 'page');
+              const api = checkCopy(origin, stale, 'api');
               const certificate = certificateCopy(
                 origin.certificateStatus,
                 origin.certificateExpiresAt,
                 stale,
-                origin.status === 'https_error' || https.tone === 'danger',
               );
               const broadcast = broadcastCopy(origin.broadcast, stale);
+              const counts = broadcastCounts(origin.broadcast);
               return (
                 <div className="domain-detail" key={origin.origin}>
                   <strong>{origin.label}{origin.primary ? ' (основной адрес)' : ''}</strong>
                   {stale && <p>Нет свежих данных, показаны последние ответы.</p>}
                   <p data-tone={broadcast.tone}>Эфир: {broadcast.label}</p>
+                  {counts && <p>{counts}</p>}
                   {origin.records.map((record) => (
                     <p key={record.name}>
                       <span data-tone={tone(
@@ -614,6 +672,8 @@ export function DomainsCard({ refreshToken = 0 }: { refreshToken?: number }) {
                       </span>
                     </p>
                   ))}
+                  <p data-tone={dns.tone}>DNS: {dns.label}</p>
+                  {origin.dnsExpectedIpv4 && <p>Ожидаемый IPv4: {origin.dnsExpectedIpv4}</p>}
                   {origin.observers.map((observer, index) => {
                     const server = observerServer(observer);
                     return (
@@ -625,9 +685,11 @@ export function DomainsCard({ refreshToken = 0 }: { refreshToken?: number }) {
                     );
                   })}
                   <p data-tone={https.tone}>HTTPS: {https.label}</p>
+                  <p data-tone={page.tone}>Страница: {page.label}</p>
+                  <p data-tone={api.tone}>API: {api.label}</p>
                   {(origin.httpsStatusCode !== null || origin.pageStatusCode !== null) && (
                     <p>
-                      Ответы HTTPS: API {origin.httpsStatusCode ?? 'нет ответа'}, страница{' '}
+                      Ответы: API {origin.httpsStatusCode ?? 'нет ответа'}, страница{' '}
                       {origin.pageStatusCode ?? 'нет ответа'}
                     </p>
                   )}

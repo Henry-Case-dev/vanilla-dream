@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app import dns_status
 from app.config import SUPPORTED_BITRATES
 from app.models import TRANSITIONS
 from app.util import ApiError, Clock, to_iso
@@ -518,7 +519,15 @@ async def _change_primary_origin(
             "Выберите основной адрес из настроенных доменов.",
             {"primary_url": "Адрес не входит в список доменов платформы."},
         ) from None
-    stamp = to_iso(clock.now()) or ""
+    now = clock.now()
+    if dns_status.primary_verified(settings, primary, now) is False:
+        raise ApiError(
+            409,
+            "primary_not_verified",
+            "Основным можно сделать только проверенный HTTPS-адрес. "
+            "Запустите проверку адресов и повторите.",
+        )
+    stamp = to_iso(now) or ""
     with db.transaction(conn):
         db.set_setting(conn, origins.PREFERENCE_KEY, primary, stamp)
         db.set_setting(conn, "public_primary_owner_set", "1", stamp)

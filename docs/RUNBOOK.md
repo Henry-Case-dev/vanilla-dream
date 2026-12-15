@@ -569,15 +569,17 @@ does not block the next period.
 
 ### Domain monitor with the platform
 
-`vanilla-dream-radio-dns-monitor.timer` runs `python -m app.dns_status` every
-five minutes. In 2.0 it uses the platform-safe probe: `/` SPA and
-`/api/public/stations` (plus the existing DNS/topology/certificate checks),
-never the removed `/api/public/now-playing`/`/radio.mp3`. Zero stations (or only
-hidden/stopped stations) is a normal platform state, not a DNS failure; each
-broadcasting station is checked separately by its canonical route and exact
-mount, and one station's error does not mark others offline. DNSHE/DuckDNS
-policy, renewal state and BIND are shared infrastructure and are not
-duplicated per station.
+`vanilla-dream-radio-dns-monitor.timer` runs
+`python -m app.platform.dns_monitor` every five minutes. It calls the same
+platform collector as the owner's manual check (`POST
+/api/platform/domains/check`): `/` SPA and `/api/public/stations` on the pinned
+IPv4, plus the existing DNS/topology/certificate checks, never the removed
+`/api/public/now-playing`/`/radio.mp3`. The snapshot reports DNS, HTTPS
+connection/certificate, page, public API and aggregate broadcast state
+separately. Zero stations is normal (`no_stations`), and stopped or faulty
+stations do not mark the domain itself unavailable; a page/API error is not
+reported as an HTTPS/certificate error. DNSHE/DuckDNS policy, renewal state and
+BIND are shared infrastructure and are not duplicated per station.
 
 ## Deploy / rollback (2.1.0)
 
