@@ -602,6 +602,11 @@
 
 .upload-item--error .upload-item__meta {
   color: var(--danger);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 
 .upload-item__progress {

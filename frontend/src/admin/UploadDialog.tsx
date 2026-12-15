@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -113,6 +113,7 @@ export function UploadDialog({
     clearBatch,
   } = useUploads();
   const [filter, setFilter] = useState<UploadFilter>('all');
+  const listRef = useRef<HTMLUListElement | null>(null);
 
   const pending = batch?.items.filter((item) => item.state === 'pending' && !item.decision) ?? [];
 
@@ -172,6 +173,22 @@ export function UploadDialog({
   const settledFiles =
     (batch?.items.filter((item) => item.state !== 'queued' && item.state !== 'uploading').length ??
       0) + localItems.filter((item) => item.status === 'error').length;
+
+  const errorSignature = rows
+    .filter((row) => row.state === 'error')
+    .map((row) => `${row.key}:${row.error ?? ''}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!open || !errorSignature) return;
+    const frame = window.requestAnimationFrame(() => {
+      const container = listRef.current;
+      const errorRow = container?.querySelector<HTMLElement>('.upload-item--error');
+      if (!errorRow) return;
+      errorRow.scrollIntoView({ block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [errorSignature, open]);
 
   const added = batch?.counts.added ?? 0;
   const replaced = batch?.counts.replaced ?? 0;
@@ -431,7 +448,7 @@ export function UploadDialog({
             : 'В этом фильтре пока нет файлов.'}
         </p>
       ) : (
-        <ul className="upload-list upload-list--dialog">
+        <ul className="upload-list upload-list--dialog" ref={listRef}>
           {rows.map((row) => (
             <li key={row.key} className={`upload-item upload-item--${row.state}`}>
               <span className={`upload-item__icon ${statusTone(row.state)}`.trim()} aria-hidden="true">
@@ -441,7 +458,10 @@ export function UploadDialog({
                 <span className="upload-item__name" title={row.filename}>
                   {row.filename}
                 </span>
-                <span className="upload-item__meta">
+                <span
+                  className="upload-item__meta"
+                  title={row.error ? `${formatBytes(row.size)} · ${row.error}` : undefined}
+                >
                   {formatBytes(row.size)}
                   {row.reason && row.state === 'pending' ? ` · ${duplicateReasonLabel(row.reason)}` : ''}
                   {row.error ? ` · ${row.error}` : ''}

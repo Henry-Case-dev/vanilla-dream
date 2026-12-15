@@ -593,3 +593,58 @@ test('upload preflight warning and confirmation fit 390 and 320 widths without c
   }
   expect(errors).toEqual([]);
 });
+
+test('mobile 507 error text with available volume is fully visible without clipping', async ({
+  page,
+  request,
+}) => {
+  for (const [width, height] of [[390, 844], [320, 568]]) {
+    await request.get(`${BASE}/api/mock/reset`);
+    await page.setViewportSize({ width, height });
+    await setDisk(request, {
+      reset: 1,
+      total: 40 * GIB,
+      used: 20 * GIB,
+      free: 20 * GIB,
+      reserved: 0,
+      system_reserve: 1000,
+      available: 1000,
+      upload_507: 1,
+      upload_507_middleware: 0,
+      upload_delay_ms: 200,
+    });
+    const dialog = await openUploadDialog(page);
+    await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+      name: 'too-big.mp3',
+      mimeType: 'audio/mpeg',
+      buffer: Buffer.alloc(2048, 1),
+    });
+    await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
+    const meta = dialog.locator('.upload-item--error .upload-item__meta');
+    await expect(meta).toContainText('Недостаточно свободного места на диске');
+    await expect(meta).toContainText('Доступно для загрузки: 1000 Б');
+    const metrics = await meta.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const style = window.getComputedStyle(element);
+      return {
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        whiteSpace: style.whiteSpace,
+        overflow: style.overflow,
+        top: rect.top,
+        bottom: rect.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    expect(metrics.whiteSpace, `${width}x${height}`).not.toBe('nowrap');
+    expect(metrics.scrollWidth, `${width}x${height}`).toBeLessThanOrEqual(metrics.clientWidth + 1);
+    expect(metrics.top, `${width}x${height}`).toBeGreaterThanOrEqual(0);
+    expect(metrics.bottom, `${width}x${height}`).toBeLessThanOrEqual(metrics.viewportHeight + 1);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow, `${width}x${height}`).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+});
