@@ -89,6 +89,7 @@ variables:
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | One-time seed for the encrypted global ANU key |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` requests/month per key identity |
 | `VD_PLATFORM_BACKUP_TICK` / `VD_PLATFORM_BACKUP_SCHEDULER` | `60` s / `1` — in-process auto-backup scheduler |
+| `VD_PLATFORM_OPERATION_STALE_TIMEOUT` | `300` s — active recovery status heartbeat timeout before reconciliation marks the operation `failed` (systemd unit `TimeoutStartSec=240` + `TimeoutStopSec=30` terminates the hung oneshot first) |
 | `VD_PLATFORM_STATION_GROUP` | `vdradio` — shared group for station dirs/files |
 | `VD_MIN_FREE_BYTES` | `3221225472` — operational disk reserve |
 | `VD_DNS_*` | Reused by the gateway monitor without copying credentials |
@@ -125,7 +126,7 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `backups(id, station_id, type settings_data|full, trigger_type manual|auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
-- `platform_operations(id PK, scope all_radio|station, action, station_id?, status queued|running|completed|failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at, dispatch_attempts, last_dispatch_at)` — durable station-service and global recovery operation status; root recovery writes atomic status JSON under `<platform db dir>/operations/` and the gateway reconciles it. A queued/running global recovery without a status file is claimed and re-queued with the same `operation_id` after a 30 s grace interval (or immediately when it was never dispatched), at most 3 attempts; exhausted attempts mark it `failed` with a sanitized `error_id` instead of leaving it active forever.
+- `platform_operations(id PK, scope all_radio|station, action, station_id?, status queued|running|completed|failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at, dispatch_attempts, last_dispatch_at)` — durable station-service and global recovery operation status; root recovery writes atomic status JSON under `<platform db dir>/operations/` with `updated_at`/`heartbeat_at` refreshed at each stage and during long waits, and the gateway reconciles it. A queued/running global recovery without a status file is claimed and re-queued with the same `operation_id` after a 30 s grace interval (or immediately when it was never dispatched), at most 3 attempts; exhausted attempts mark it `failed` with a sanitized `error_id` instead of leaving it active forever. A `queued`/`running` status file whose heartbeat/mtime is older than `VD_PLATFORM_OPERATION_STALE_TIMEOUT` (default 300 s, with the oneshot hard-killed at 240 s + 30 s stop) is marked `failed` with `error_id`/`platform_recovery_status_timeout`, unblocking a new request without overlapping the dead oneshot; fresh running files and terminal legacy operations are untouched.
 - `audit_log(id, at, actor_id, action, station_id, details)` — no tokens, passwords or ANU keys.
 
 All additive columns/tables are applied idempotently on startup and by
@@ -506,16 +507,23 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   (`desired_state`, `maintenance`, presence/deleting) from the platform DB
   instead of trusting the operation snapshot, so stops, maintenance entries or
   deletions made while an operation is queued/running are honored. It writes
-  atomic status JSON under
-  `<platform db dir>/operations/`; the gateway reconciles it and serves
+  atomic status JSON under `<platform db dir>/operations/`, refreshing
+  `updated_at`/`heartbeat_at` on every step and during gateway/unit waits while
+  alive; the gateway reconciles it and serves
   `GET /api/platform/services/operations/{operation_id}` (owner) with
   `{operation_id, scope, status, started_at, finished_at, current_step,
   error_id, error, stations}`. Repeated restart while queued/running returns
   the existing operation (`reused:true`) without starting a parallel one; if
-  the background dispatch or oneshot never produced a status file, startup/read
-  reconciliation re-queues the same operation id after a grace interval (max
-  3 attempts, then `failed` with a sanitized `error_id`) so the operation
-  cannot block recovery forever.
+  the background dispatch or oneshot never produced a status file,
+  startup/read reconciliation re-queues the same operation id after a grace
+  interval (max 3 attempts, then `failed` with a sanitized `error_id`) so the
+  operation cannot block recovery forever. If the oneshot died after writing a
+  `running` status file, its heartbeat/mtime becomes stale after the configured
+  timeout (300 s default; the systemd unit is hard-killed at 240 s + 30 s
+  before that) and reconciliation marks the operation `failed` with
+  `error_id`/`platform_recovery_status_timeout`, allowing a fresh request;
+  stale status files are not blindly re-dispatched and terminal or fresh
+  operations are untouched.
   `GET /api/platform/services` keeps `services`/`stations`/`station_count` and
   adds per-station `maintenance` fields, top-level `maintenance` summary and
   `platform_operation` (latest all_radio operation). The executor never exposes

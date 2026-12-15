@@ -77,6 +77,7 @@ class PlatformSettings:
     anu_monthly_quota: int = 100
     backup_tick_seconds: float = 60.0
     backup_scheduler_enabled: bool = True
+    operations_stale_status_timeout_seconds: float | None = None
     platform_unit: str = "vanilla-dream-radio-api.service"
     icecast_unit: str = "vanilla-dream-radio-icecast.service"
     station_group: str = "vdradio"
@@ -268,6 +269,9 @@ class PlatformSettings:
             ),
             backup_tick_seconds=_env_float("VD_PLATFORM_BACKUP_TICK", 60.0),
             backup_scheduler_enabled=_env_bool("VD_PLATFORM_BACKUP_SCHEDULER", True),
+            operations_stale_status_timeout_seconds=_env_float(
+                "VD_PLATFORM_OPERATION_STALE_TIMEOUT", 300.0
+            ),
             platform_unit=_env("VD_PLATFORM_UNIT", "vanilla-dream-radio-api.service")
             or "vanilla-dream-radio-api.service",
             icecast_unit=_env("VD_ICECAST_UNIT", "vanilla-dream-radio-icecast.service")

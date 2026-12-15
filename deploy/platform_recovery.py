@@ -37,6 +37,10 @@ API_UNIT = "vanilla-dream-radio-api.service"
 PROVISION_UNIT = "vanilla-dream-radio-provision.service"
 ICECAST_UNIT = "vanilla-dream-radio-icecast.service"
 RECOVERY_UNIT_PREFIX = "vanilla-dream-radio-platform-recovery@"
+# While a status file is active, refresh heartbeat_at/updated_at at least this
+# often during long waits; the gateway treats a status file older than its
+# stale timeout (default 300 s) as an abandoned oneshot.
+HEARTBEAT_INTERVAL_SECONDS = 5.0
 
 
 class RecoveryError(RuntimeError):
@@ -120,6 +124,14 @@ def write_status(cfg: RecoveryConfig, payload: dict) -> None:
             os.chown(temp, 0, gid)
         os.chmod(temp, 0o640)
         os.replace(temp, path)
+        try:
+            dir_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except BaseException:
         try:
             temp.unlink(missing_ok=True)
@@ -317,13 +329,26 @@ def _station_library_count(data_dir: str) -> tuple[int | None, str | None]:
         return None, "station_db_unavailable"
 
 
-def _wait_active(cfg: RecoveryConfig, active_fn, unit: str, timeout: float) -> bool:
+def _wait_active(
+    cfg: RecoveryConfig,
+    active_fn,
+    unit: str,
+    timeout: float,
+    heartbeat=None,
+) -> bool:
     deadline = time.monotonic() + max(0.0, timeout)
+    last_heartbeat = time.monotonic()
     while True:
         if active_fn(unit):
             return True
-        if time.monotonic() >= deadline:
+        now_monotonic = time.monotonic()
+        if now_monotonic >= deadline:
             return False
+        if heartbeat is not None and (
+            now_monotonic - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS
+        ):
+            heartbeat()
+            last_heartbeat = time.monotonic()
         time.sleep(max(0.01, cfg.poll_interval))
 
 
@@ -349,6 +374,8 @@ def run_recovery(
         "scope": "all_radio",
         "status": "running",
         "started_at": started_at,
+        "updated_at": started_at,
+        "heartbeat_at": started_at,
         "finished_at": None,
         "current_step": "starting",
         "error_id": None,
@@ -357,8 +384,14 @@ def run_recovery(
     }
 
     def flush(**changes) -> None:
+        stamp = now_iso()
         status.update(changes)
+        status["updated_at"] = stamp
+        status["heartbeat_at"] = stamp
         write_status(cfg, status)
+
+    def touch() -> None:
+        flush()
 
     try:
         flush(current_step="loading_operation")
@@ -376,6 +409,7 @@ def run_recovery(
 
         flush(current_step="stopping_station_services")
         for station in stations:
+            touch()
             if not station["present"]:
                 station_results.append(
                     {
@@ -386,7 +420,9 @@ def run_recovery(
                 continue
             backend_unit, engine_unit = _station_units(station["id"])
             ok_backend, _ = systemctl("stop", backend_unit)
+            touch()
             ok_engine, _ = systemctl("stop", engine_unit)
+            touch()
             if not ok_backend:
                 fail(RecoveryError("station_stop_failed"))
             if not ok_engine:
@@ -411,6 +447,7 @@ def run_recovery(
         gateway_ok = False
         if cfg.gateway_timeout > 0:
             deadline = time.monotonic() + cfg.gateway_timeout
+            last_heartbeat = time.monotonic()
             while True:
                 try:
                     if gateway_healthy():
@@ -418,7 +455,11 @@ def run_recovery(
                         break
                 except Exception:  # noqa: BLE001
                     gateway_ok = False
-                if time.monotonic() >= deadline:
+                now_monotonic = time.monotonic()
+                if now_monotonic - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                    touch()
+                    last_heartbeat = time.monotonic()
+                if now_monotonic >= deadline:
                     break
                 time.sleep(max(0.01, cfg.poll_interval))
         else:
@@ -428,6 +469,7 @@ def run_recovery(
 
         flush(current_step="starting_station_services")
         for station in stations:
+            touch()
             if not station["present"]:
                 continue
             current = _read_station_state(cfg, station["id"], station)
@@ -442,9 +484,15 @@ def run_recovery(
                 station_results.append({**base_result, "status": "maintenance_kept"})
                 continue
             backend_unit, engine_unit = _station_units(station["id"])
+            touch()
             ok_backend, _ = systemctl("start", backend_unit)
+            touch()
             if not ok_backend or not _wait_active(
-                cfg, active_fn, backend_unit, cfg.service_timeout
+                cfg,
+                active_fn,
+                backend_unit,
+                cfg.service_timeout,
+                heartbeat=touch,
             ):
                 station_results.append(
                     {
@@ -457,6 +505,7 @@ def run_recovery(
                 continue
             # Re-read after the backend start: an administrator may have
             # stopped/maintained/deleted the station while the operation ran.
+            touch()
             current = _read_station_state(cfg, station["id"], current)
             base_result = {
                 k: current[k]
@@ -473,7 +522,9 @@ def run_recovery(
                     {**base_result, "status": "backend_started_stopped"}
                 )
                 continue
+            touch()
             count, error = library_count(current["data_dir"])
+            touch()
             if error is not None:
                 station_results.append(
                     {**base_result, "status": "failed", "error": error}
@@ -503,9 +554,15 @@ def run_recovery(
                     {**base_result, "status": "backend_started_stopped"}
                 )
                 continue
+            touch()
             ok_engine, _ = systemctl("start", engine_unit)
+            touch()
             if not ok_engine or not _wait_active(
-                cfg, active_fn, engine_unit, cfg.service_timeout
+                cfg,
+                active_fn,
+                engine_unit,
+                cfg.service_timeout,
+                heartbeat=touch,
             ):
                 station_results.append(
                     {

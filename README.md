@@ -100,8 +100,9 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   only Vanilla Dream Radio components, re-reads current station desired/
   maintenance state before starting services, and restores desired intent
   without starting empty, stopped or maintenance stations; missing recovery
-  status files are reconciled/retried with the same operation id and
-  ultimately reported as failed rather than hanging. Failed engine starts roll
+  status files are reconciled/retried with the same operation id, active status
+  files carry heartbeats, and a hung/killed oneshot is reported failed after a
+  bounded timeout instead of hanging forever. Failed engine starts roll
   the station intent back to its previous state. The admin UI exposes broadcast control as
   a prominent contextual start/stop action in «Обзор» and playlist/source
   actions backed by one server-confirmed lifecycle store, including pending

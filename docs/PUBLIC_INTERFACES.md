@@ -323,7 +323,10 @@ of different stations are never shared.
   `current_step`, `error_id`, `error`, `stations`; a queued/running operation
   without a status file is idempotently re-queued with the same id after the
   grace interval and ultimately fails with a sanitized `error_id` if attempts
-  are exhausted), `/api/platform/backups/
+  are exhausted; a running/queued status file with a stale heartbeat/mtime
+  past the safe timeout is marked `failed` with
+  `error_id`/`platform_recovery_status_timeout` so a new recovery request is
+  not blocked forever), `/api/platform/backups/
   policy|estimate|...` (`DELETE` of an active backup returns 202 `cancelling`;
   restore returns 200 with `runtime`/`effective_settings_push`; defaults/ANU/
   primary report per-station `apply_results`), `/api/platform/admins`,

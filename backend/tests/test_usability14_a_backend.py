@@ -13,9 +13,12 @@ import dataclasses
 import importlib.util
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +37,7 @@ from app.platform import operations
 from app.platform.config import PlatformSettings
 from app.platform.runtime import RuntimeRunner
 from app.station import StationController
+from app.util import to_iso
 from tests.conftest import FakeEngine, FakeIcecast, FakeRunner as StationFakeRunner
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 from tests.test_platform_support import (
@@ -1246,6 +1250,189 @@ def test_global_recovery_missing_status_file_redispatches_same_operation_then_fa
         assert runner.platform_calls[-1][0] == new_id
 
 
+def test_global_recovery_stale_running_status_fails_and_unblocks_new_request(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        owner = owner_headers(env)
+        path = "/api/platform/services/radio/restart"
+        first = env.client.post(path, headers=owner)
+        assert first.status_code == 202, first.text
+        op_id = first.json()["operation_id"]
+        assert len(runner.platform_calls) == 1
+
+        old_dt = env.clock.now() - timedelta(
+            seconds=operations.STALE_STATUS_TIMEOUT_SECONDS + 60
+        )
+        old_iso = to_iso(old_dt)
+        status_path = _write_operation_status(
+            env,
+            op_id,
+            {
+                "scope": "all_radio",
+                "status": "running",
+                "started_at": old_iso,
+                "updated_at": old_iso,
+                "heartbeat_at": old_iso,
+                "finished_at": None,
+                "current_step": "restarting_gateway",
+                "error_id": None,
+                "error": None,
+                "stations": [],
+            },
+        )
+        os.utime(status_path, (old_dt.timestamp(), old_dt.timestamp()))
+
+        got = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert got.status_code == 200, got.text
+        payload = got.json()
+        assert payload["status"] == "failed"
+        assert payload["finished_at"]
+        assert payload["error_id"].startswith("err_")
+        assert payload["error"] == operations.STALE_STATUS_CODE
+        assert "secret" not in json.dumps(payload).lower()
+        # The abandoned oneshot is not re-dispatched in parallel.
+        assert len(runner.platform_calls) == 1
+
+        conn = platform_db.open_db(env.settings)
+        try:
+            row = dict(
+                conn.execute(
+                    "SELECT * FROM platform_operations WHERE id = ?", (op_id,)
+                ).fetchone()
+            )
+            assert row["status"] == "failed"
+            assert row["error_id"] == payload["error_id"]
+            assert row["error"] == operations.STALE_STATUS_CODE
+        finally:
+            conn.close()
+
+        # A new recovery request is no longer blocked by the stale operation.
+        retried = env.client.post(path, headers=owner)
+        assert retried.status_code == 202, retried.text
+        new_id = retried.json()["operation_id"]
+        assert new_id != op_id
+        assert len(runner.platform_calls) == 2
+        assert runner.platform_calls[-1][0] == new_id
+
+
+def test_global_recovery_fresh_status_heartbeat_and_legacy_handling(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        owner = owner_headers(env)
+        path = "/api/platform/services/radio/restart"
+        first = env.client.post(path, headers=owner)
+        assert first.status_code == 202, first.text
+        op_id = first.json()["operation_id"]
+        assert len(runner.platform_calls) == 1
+
+        now = env.clock.now()
+        fresh_iso = to_iso(now)
+        status_path = _write_operation_status(
+            env,
+            op_id,
+            {
+                "scope": "all_radio",
+                "status": "running",
+                "started_at": fresh_iso,
+                "updated_at": fresh_iso,
+                "heartbeat_at": fresh_iso,
+                "finished_at": None,
+                "current_step": "waiting_gateway",
+                "error_id": None,
+                "error": None,
+                "stations": [],
+            },
+        )
+        # Even with an old file mtime, the explicit heartbeat keeps it fresh.
+        old_mtime = (now - timedelta(seconds=1200)).timestamp()
+        os.utime(status_path, (old_mtime, old_mtime))
+        running = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert running.status_code == 200, running.text
+        assert running.json()["status"] == "running"
+        assert running.json()["current_step"] == "waiting_gateway"
+        reused = env.client.post(path, headers=owner)
+        assert reused.status_code == 202
+        assert reused.json()["operation_id"] == op_id
+        assert reused.json()["reused"] is True
+        assert len(runner.platform_calls) == 1
+
+        # Legacy status file without heartbeat fields uses file mtime: fresh
+        # mtime stays running, while an old mtime is treated as abandoned.
+        legacy_payload = {
+            "scope": "all_radio",
+            "status": "running",
+            "started_at": fresh_iso,
+            "finished_at": None,
+            "current_step": "starting_station_services",
+            "error_id": None,
+            "error": None,
+            "stations": [],
+        }
+        status_path = _write_operation_status(env, op_id, legacy_payload)
+        now_epoch = now.timestamp()
+        os.utime(status_path, (now_epoch, now_epoch))
+        legacy_fresh = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert legacy_fresh.status_code == 200
+        assert legacy_fresh.json()["status"] == "running"
+        stale_epoch = (
+            now - timedelta(seconds=operations.STALE_STATUS_TIMEOUT_SECONDS + 60)
+        ).timestamp()
+        os.utime(status_path, (stale_epoch, stale_epoch))
+        legacy_stale = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert legacy_stale.status_code == 200
+        assert legacy_stale.json()["status"] == "failed"
+        assert legacy_stale.json()["error"] == operations.STALE_STATUS_CODE
+        assert legacy_stale.json()["error_id"].startswith("err_")
+
+
+def test_global_recovery_terminal_status_file_is_not_marked_stale(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        owner = owner_headers(env)
+        path = "/api/platform/services/radio/restart"
+        first = env.client.post(path, headers=owner)
+        assert first.status_code == 202, first.text
+        op_id = first.json()["operation_id"]
+        old_dt = env.clock.now() - timedelta(seconds=3600)
+        old_iso = to_iso(old_dt)
+        status_path = _write_operation_status(
+            env,
+            op_id,
+            {
+                "scope": "all_radio",
+                "status": "completed",
+                "started_at": old_iso,
+                "updated_at": old_iso,
+                "heartbeat_at": old_iso,
+                "finished_at": old_iso,
+                "current_step": "completed",
+                "error_id": None,
+                "error": None,
+                "stations": [],
+            },
+        )
+        os.utime(status_path, (old_dt.timestamp(), old_dt.timestamp()))
+        terminal = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert terminal.status_code == 200, terminal.text
+        assert terminal.json()["status"] == "completed"
+        assert terminal.json()["error_id"] is None
+        # A terminal operation is never overwritten by stale-status failure.
+        assert terminal.json()["status"] != "failed"
+
+
 def test_global_recovery_existing_completed_operation_is_not_redispatched(tmp_path):
     with platform_env(tmp_path) as env:
         runner = RecoveryRunner()
@@ -1704,6 +1891,164 @@ def test_platform_recovery_executor_failure_is_reported(tmp_path):
     assert status["status"] == "failed"
     assert status["error_id"]
     assert status["error"] == "icecast_restart_failed"
+
+
+def test_platform_recovery_executor_writes_heartbeat_on_steps_and_waits(
+    tmp_path, monkeypatch
+):
+    module = _load_deploy_module("platform_recovery_hb_u14", "platform_recovery.py")
+    db_path, op_id = _recovery_fixture_db(tmp_path, [])
+    writes: list[dict] = []
+    original_write = module.write_status
+
+    def recording_write(cfg, payload):
+        writes.append(dict(payload))
+        original_write(cfg, payload)
+
+    monkeypatch.setattr(module, "write_status", recording_write)
+    monkeypatch.setattr(module, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    base = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+    ticks = {"value": 0}
+
+    def fake_now_iso():
+        ticks["value"] += 1
+        stamp = base + timedelta(seconds=ticks["value"])
+        return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    monkeypatch.setattr(module, "now_iso", fake_now_iso)
+    wait_started = time.monotonic()
+
+    def gateway_healthy():
+        return time.monotonic() - wait_started >= 0.05
+
+    class FakeSystemctl:
+        def __call__(self, verb: str, unit: str):
+            return True, "ok"
+
+        def active(self, unit: str) -> bool:
+            return True
+
+    cfg = module.RecoveryConfig(
+        operation_id=op_id,
+        platform_db=db_path,
+        status_dir=tmp_path / "operations",
+        platform_secret=tmp_path / "platform.secret",
+        systemctl=tmp_path / "fake-systemctl",
+        gateway_url="http://127.0.0.1:8100/api/public/stations",
+        gateway_timeout=0.2,
+        service_timeout=0.1,
+        poll_interval=0.01,
+    )
+    rc = module.run_recovery(
+        cfg, systemctl=FakeSystemctl(), gateway_healthy=gateway_healthy
+    )
+    assert rc == 0
+    assert writes
+    assert all(item.get("heartbeat_at") for item in writes)
+    assert all(item.get("updated_at") for item in writes)
+    steps = {item.get("current_step") for item in writes}
+    assert {
+        "loading_operation",
+        "stopping_station_services",
+        "restarting_provision_worker",
+        "restarting_icecast",
+        "restarting_gateway",
+        "waiting_gateway",
+        "starting_station_services",
+        "completed",
+    } <= steps
+    waiting_heartbeats = [
+        item for item in writes if item.get("current_step") == "waiting_gateway"
+    ]
+    assert len(waiting_heartbeats) >= 2
+    assert len({item["heartbeat_at"] for item in waiting_heartbeats}) >= 2
+    final = json.loads(
+        (cfg.status_dir / f"{op_id}.json").read_text(encoding="utf-8")
+    )
+    assert final["status"] == "completed"
+    assert final["heartbeat_at"]
+    assert final["updated_at"]
+    assert final["finished_at"]
+
+
+def test_platform_recovery_executor_killed_after_running_status_leaves_heartbeat(
+    tmp_path,
+):
+    module_path = Path(__file__).resolve().parents[2] / "deploy" / "platform_recovery.py"
+    db_path, op_id = _recovery_fixture_db(tmp_path, [])
+    fake = tmp_path / "fake-systemctl"
+    fake.write_text("#!/usr/bin/env bash\nsleep 10\nexit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    status_dir = tmp_path / "operations"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(module_path),
+            "--operation-id",
+            op_id,
+            "--platform-db",
+            str(db_path),
+            "--status-dir",
+            str(status_dir),
+            "--platform-secret",
+            str(tmp_path / "platform.secret"),
+            "--systemctl",
+            str(fake),
+            "--gateway-timeout",
+            "0",
+            "--command-timeout",
+            "5",
+            "--service-timeout",
+            "0.1",
+            "--poll-interval",
+            "0.01",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    status_path = status_dir / f"{op_id}.json"
+    try:
+        deadline = time.monotonic() + 5.0
+        while not status_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert status_path.exists(), "executor did not write its running status"
+        payload = json.loads(status_path.read_text(encoding="utf-8"))
+        assert payload["status"] == "running"
+        assert payload["heartbeat_at"]
+        assert payload["updated_at"]
+        assert payload["current_step"]
+    finally:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        proc.wait(timeout=5.0)
+    # The killed executor leaves a running status with heartbeat metadata; the
+    # gateway treats it as stale only after the heartbeat timeout expires.
+    body = json.loads(status_path.read_text(encoding="utf-8"))
+    assert body["status"] == "running"
+    assert body["heartbeat_at"]
+
+
+def test_platform_recovery_unit_timeout_is_finite_and_below_stale_timeout():
+    unit = (
+        Path(__file__).resolve().parents[2]
+        / "deploy"
+        / "systemd"
+        / "vanilla-dream-radio-platform-recovery@.service"
+    ).read_text(encoding="utf-8")
+    lines = [line.strip() for line in unit.splitlines()]
+    timeout_lines = [line for line in lines if line.startswith("TimeoutStartSec=")]
+    assert len(timeout_lines) == 1
+    raw = timeout_lines[0].split("=", 1)[1].strip()
+    assert raw.isdigit()
+    unit_timeout = int(raw)
+    stop_lines = [line for line in lines if line.startswith("TimeoutStopSec=")]
+    assert len(stop_lines) == 1 and stop_lines[0].split("=", 1)[1].strip().isdigit()
+    stop_timeout = int(stop_lines[0].split("=", 1)[1].strip())
+    assert 0 < unit_timeout + stop_timeout < operations.STALE_STATUS_TIMEOUT_SECONDS
+    assert "heartbeat_at" in unit
 
 
 def test_provision_worker_platform_restart_allowlist_and_runner_validation(tmp_path):

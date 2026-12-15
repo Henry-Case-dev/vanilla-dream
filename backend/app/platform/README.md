@@ -36,6 +36,7 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | `VD_ANU_API_URL`, `VD_LFDR_API_URL` | upstream ANU/LfDR URLs | Provider endpoints |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` | Monthly ANU request budget per key identity |
 | `VD_PLATFORM_BACKUP_TICK` | `60` | Backup scheduler tick (seconds) |
+| `VD_PLATFORM_OPERATION_STALE_TIMEOUT` | `300` | Seconds without a recovery status heartbeat before a `running`/`queued` status file is treated as abandoned and reconciled to `failed`; the systemd recovery unit has `TimeoutStartSec=240` + `TimeoutStopSec=30` so it is terminated first |
 | `VD_PLATFORM_BACKUP_SCHEDULER` | `1` | Enable in-process backup scheduler |
 | `VD_PLATFORM_STATION_GROUP` | `vdradio` | Shared group for station dirs/files (2770/0660) |
 
@@ -300,8 +301,12 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `POST /api/platform/services/radio/restart` +
   `GET /api/platform/services/operations/{operation_id}` executed by the fixed
   `vanilla-dream-radio-platform-recovery@<op>.service` root oneshot
-  (`deploy/platform_recovery.py`, worker action `platform_restart`) with status
-  files under `<platform db dir>/operations/`.
+  (`deploy/platform_recovery.py`, worker action `platform_restart`) with atomic
+  status files under `<platform db dir>/operations/` containing
+  `updated_at`/`heartbeat_at`; a `running`/`queued` file without a fresh
+  heartbeat for `VD_PLATFORM_OPERATION_STALE_TIMEOUT` (default 300 s) is
+  failed with a sanitized `error_id`, unblocking a new recovery request while
+  the systemd unit timeout guarantees the old oneshot is gone first.
   Station-originated engine mutations use the internal lifecycle endpoint
   (see below) which performs the same worker call/state sync. Station backend
   storage status is proxied at `GET /api/admin/stations/{slug}/storage/disk`

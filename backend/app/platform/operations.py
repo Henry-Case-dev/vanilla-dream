@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.util import parse_iso, to_iso
@@ -33,6 +34,12 @@ MAX_STATUS_FILE_BYTES = 256 * 1024
 RECONCILE_GRACE_SECONDS = 30.0
 MAX_DISPATCH_ATTEMPTS = 3
 DISPATCH_EXHAUSTED_CODE = "platform_recovery_dispatch_exhausted"
+# A running/queued status file whose heartbeat is older than this is treated as
+# an abandoned oneshot. The systemd unit has TimeoutStartSec=240 (killed before
+# this threshold), so failing the operation here cannot overlap a new oneshot.
+STALE_STATUS_TIMEOUT_SECONDS = 300.0
+STALE_STATUS_TIMEOUT_ENV = "VD_PLATFORM_OPERATION_STALE_TIMEOUT"
+STALE_STATUS_CODE = "platform_recovery_status_timeout"
 
 
 def new_operation_id() -> str:
@@ -56,27 +63,35 @@ def _status_path(settings, operation_id: str) -> Path | None:
     return status_dir(settings) / f"{operation_id}.json"
 
 
-def read_status_file(settings, operation_id: str) -> dict | None:
+def _read_status_file_snapshot(
+    settings, operation_id: str
+) -> tuple[dict | None, datetime | None]:
     path = _status_path(settings, operation_id)
     if path is None:
-        return None
+        return None, None
     try:
         st = os.lstat(path)
     except OSError:
-        return None
+        return None, None
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        return None
+        return None, None
     if st.st_size > MAX_STATUS_FILE_BYTES:
-        return None
+        return None, None
+    mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
     try:
         raw = path.read_bytes()
     except OSError:
-        return None
+        return None, None
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
+        return None, None
+    return (data if isinstance(data, dict) else None), mtime
+
+
+def read_status_file(settings, operation_id: str) -> dict | None:
+    data, _mtime = _read_status_file_snapshot(settings, operation_id)
+    return data
 
 
 def _safe_text(value: object, limit: int = 300) -> str | None:
@@ -238,6 +253,51 @@ def _operation_stale(settings, row: dict, now) -> bool:
     return (now - reference).total_seconds() >= _reconcile_grace_seconds(settings)
 
 
+def _stale_status_timeout_seconds(settings) -> float:
+    for raw in (
+        getattr(settings, "operations_stale_status_timeout_seconds", None),
+        os.environ.get(STALE_STATUS_TIMEOUT_ENV),
+    ):
+        if raw is None:
+            continue
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            continue
+    return STALE_STATUS_TIMEOUT_SECONDS
+
+
+def _status_progress_at(
+    file_data: dict, mtime: datetime | None
+) -> datetime | None:
+    stamps = []
+    for key in ("heartbeat_at", "updated_at"):
+        parsed = parse_iso(file_data.get(key))
+        if parsed is not None:
+            stamps.append(parsed)
+    if stamps:
+        return max(stamps)
+    return mtime
+
+
+def _is_global_recovery(row: dict) -> bool:
+    return str(row.get("scope") or "") == "all_radio" and str(
+        row.get("action") or ""
+    ) == "restart"
+
+
+def _status_file_stale(
+    settings,
+    file_data: dict,
+    mtime: datetime | None,
+    now: datetime,
+) -> bool:
+    progress = _status_progress_at(file_data, mtime)
+    if progress is None:
+        return True
+    return (now - progress).total_seconds() > _stale_status_timeout_seconds(settings)
+
+
 def _resolve_runner(settings, runner):
     if runner is not None:
         return runner
@@ -256,9 +316,7 @@ def _reconcile_missing_status(
     # Only durable global recovery operations are executed by the root oneshot
     # and therefore can be safely re-queued by the gateway. Station service
     # operations are synchronous and have no status file.
-    if str(row.get("scope") or "") != "all_radio" or str(
-        row.get("action") or ""
-    ) != "restart":
+    if not _is_global_recovery(row):
         return row
     if not allow_dispatch:
         return row
@@ -363,9 +421,10 @@ def reconcile_operation(
 ) -> dict:
     row = dict(row)
     operation_id = str(row.get("id") or "")
-    file_data = read_status_file(settings, operation_id)
+    file_data, file_mtime = _read_status_file_snapshot(settings, operation_id)
     if file_data is None or str(file_data.get("operation_id") or "") != operation_id:
         file_data = None
+        file_mtime = None
     status_rank = {"queued": 0, "running": 1, "completed": 2, "failed": 2}
     if file_data is not None:
         file_status = str(file_data.get("status") or "").strip().lower()
@@ -373,8 +432,37 @@ def reconcile_operation(
             current_status = str(row.get("status") or "queued")
             # A terminal DB state is final; otherwise accept an honest newer
             # executor status. Never downgrade completed/failed to queued.
-            if status_rank[current_status] < 2 and (
-                file_status != current_status or file_data.get("finished_at") or file_data.get("current_step")
+            if status_rank[current_status] >= 2:
+                return row
+            if (
+                file_status in ("queued", "running")
+                and _is_global_recovery(row)
+                and _status_file_stale(
+                    settings, file_data, file_mtime, clock.now()
+                )
+            ):
+                # The oneshot stopped updating its heartbeat after it had
+                # already reported an active status (killed/OOM/systemd
+                # timeout). Its unit has a shorter TimeoutStartSec, so it is
+                # safe to fail the durable operation and unblock a new request
+                # without starting a parallel recovery.
+                mark_operation_failed(
+                    conn,
+                    clock,
+                    operation_id,
+                    code=STALE_STATUS_CODE,
+                )
+                fresh = _reload_operation(conn, operation_id)
+                LOGGER.warning(
+                    "platform recovery status became stale operation_id=%s error_id=%s",
+                    operation_id,
+                    fresh.get("error_id"),
+                )
+                return fresh
+            if (
+                file_status != current_status
+                or file_data.get("finished_at")
+                or file_data.get("current_step")
             ):
                 updates = {
                     "status": file_status,

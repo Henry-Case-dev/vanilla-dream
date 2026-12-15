@@ -17,7 +17,13 @@ UMask=0027
 # The fixed operation id is validated by both the provision worker and the
 # script (^op_[a-f0-9]{16}$); no caller-provided shell or unit names exist.
 ExecStart=/usr/bin/python3 -I /opt/vanilla-dream-radio/current/deploy/platform_recovery.py --operation-id %i
-TimeoutStartSec=600
+# Hard wall-clock cap for a hung oneshot. It is intentionally below the
+# gateway stale-heartbeat timeout (default 300 s), so systemd terminates the
+# hung unit before reconciliation marks the operation failed and unblocks a
+# new recovery request. The executor refreshes heartbeat_at/updated_at during
+# every stage and long wait while it is alive.
+TimeoutStartSec=240
+TimeoutStopSec=30
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes

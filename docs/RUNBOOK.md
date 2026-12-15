@@ -160,12 +160,20 @@ call them):
   `GET /api/platform/services` includes the latest `platform_operation` plus
   maintenance fields. Status is stored in `platform_operations` and atomic
   JSON files under `/var/lib/vanilla-dream-radio/operations/`
-  (root:vdradio 0640), reconciled after a gateway restart. If the dispatch
-  never happened or the oneshot never wrote a status file, the gateway
-  re-queues the same `operation_id` after a 30 s grace interval (max 3
-  attempts) and then marks the operation `failed` with a sanitized `error_id`
-  instead of leaving it active forever; a duplicate owner request cannot start
-  a second parallel recovery.
+  (root:vdradio 0640) with `updated_at`/`heartbeat_at` refreshed on every
+  stage and during gateway/service waits while the executor is alive,
+  reconciled after a gateway restart. If the dispatch never happened or the
+  oneshot never wrote a status file, the gateway re-queues the same
+  `operation_id` after a 30 s grace interval (max 3 attempts) and then marks
+  the operation `failed` with a sanitized `error_id` instead of leaving it
+  active forever; a duplicate owner request cannot start a second parallel
+  recovery. The systemd unit has `TimeoutStartSec=240` and `TimeoutStopSec=30`,
+  so a hung/killed oneshot is gone before the gateway heartbeat timeout
+  (`VD_PLATFORM_OPERATION_STALE_TIMEOUT`, default 300 s); a `running` status
+  file with a stale heartbeat/mtime is marked `failed`
+  (`platform_recovery_status_timeout`, sanitized `error_id`), unblocking a new
+  owner request. Fresh running status files and terminal operations are not
+  changed.
 
 Diagnostics:
 
