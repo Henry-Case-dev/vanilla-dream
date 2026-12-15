@@ -48,6 +48,39 @@ async function stationState(request: APIRequestContext): Promise<Record<string, 
   return (await response.json()) as Record<string, unknown>;
 }
 
+async function stationRevision(request: APIRequestContext): Promise<number> {
+  return Number((await stationState(request)).state_revision);
+}
+
+interface PlaylistDetailPayload {
+  playlist: {
+    id: string;
+    name: string;
+    track_count: number;
+    repeat_mode: string;
+    tracks: Array<{ id: string; title: string }>;
+  };
+}
+
+async function playlistDetail(
+  request: APIRequestContext,
+  id: string,
+): Promise<PlaylistDetailPayload> {
+  const response = await request.get(`${BASE}${STATION}/playlists/${id}`, { headers: COOKIE });
+  expect(response.ok()).toBe(true);
+  return (await response.json()) as PlaylistDetailPayload;
+}
+
+async function createPlaylist(request: APIRequestContext, name: string): Promise<string> {
+  const response = await request.post(`${BASE}${STATION}/playlists`, {
+    headers: COOKIE,
+    data: { name },
+  });
+  expect(response.status()).toBe(201);
+  const body = (await response.json()) as { playlist: { id: string } };
+  return body.playlist.id;
+}
+
 async function rotationState(request: APIRequestContext): Promise<{
   mode: string;
   items: Array<{ playlist_id: string }>;
@@ -515,8 +548,8 @@ test('C-2 disk reserve minimum and Settings storage warning use server values', 
   await expect(page.locator('.toast--success').filter({ hasText: 'Системный резерв диска сохранён' })).toBeVisible();
 
   // Ошибка сервера при устаревшем минимуме показывается без фиктивного успеха.
-  await page.goto('/admin/stations/vanilla-dream/settings');
   await request.get(`${BASE}/api/mock/disk?free=100000&system_reserve=200000`);
+  await page.goto('/admin/stations/vanilla-dream/settings');
   const storage = page.locator('.settings-panel').filter({ has: page.getByRole('heading', { name: 'Хранилище' }) });
   await expect(storage.getByText('Мало свободного места')).toBeVisible({ timeout: 15_000 });
   await expect(storage).toContainText('меньше системного резерва');
@@ -1126,6 +1159,511 @@ test('C-1/F2 mutations require state_revision and reject stale or missing revisi
   const playBody = JSON.parse(playRequest.postData() ?? '{}') as { state_revision?: number };
   expect(typeof playBody.state_revision).toBe('number');
   expect(playBody.state_revision).toBeGreaterThanOrEqual(rs1);
+});
+
+test('F2 playlist CRUD requires state_revision and stale conflicts preserve data', async ({
+  request,
+}) => {
+  const playlistId = await createPlaylist(request, 'API CRUD');
+  const rev0 = await stationRevision(request);
+  const tracksUrl = `${BASE}${STATION}/playlists/${playlistId}/tracks`;
+  const playlistUrl = `${BASE}${STATION}/playlists/${playlistId}`;
+
+  // add tracks: missing/null -> state_revision_required with fields, bad type -> invalid_revision
+  let response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t6'] },
+  });
+  expect(response.status()).toBe(422);
+  let errorBody = (await response.json()) as {
+    detail: { code: string; fields?: Record<string, string> };
+  };
+  expect(errorBody.detail.code).toBe('state_revision_required');
+  expect(errorBody.detail.fields?.state_revision).toBeTruthy();
+  response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t6'], state_revision: null },
+  });
+  expect(response.status()).toBe(422);
+  expect(((await response.json()) as { detail: { code: string } }).detail.code).toBe(
+    'state_revision_required',
+  );
+  response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t6'], state_revision: 'bad' },
+  });
+  expect(response.status()).toBe(422);
+  expect(((await response.json()) as { detail: { code: string } }).detail.code).toBe(
+    'invalid_revision',
+  );
+  response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t6'], state_revision: rev0 - 1 },
+  });
+  expect(response.status()).toBe(409);
+  const staleAdd = (await response.json()) as {
+    detail: { code: string; state_revision: number; state: unknown; current: { id?: string } | null };
+  };
+  expect(staleAdd.detail.code).toBe('stale_state');
+  expect(staleAdd.detail.state_revision).toBe(rev0);
+  expect(staleAdd.detail.state).toBeTruthy();
+  expect(staleAdd.detail.current?.id).toBe(playlistId);
+  expect((await playlistDetail(request, playlistId)).playlist.track_count).toBe(0);
+
+  response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t6'], state_revision: rev0 },
+  });
+  expect(response.ok()).toBe(true);
+  const added = (await response.json()) as { added: number; state_revision: number };
+  expect(added.added).toBe(1);
+  const rev1 = added.state_revision;
+  expect(rev1).toBeGreaterThan(rev0);
+
+  // PATCH: missing rejected, stale does not rename, valid rename succeeds.
+  response = await request.patch(playlistUrl, {
+    headers: COOKIE,
+    data: { name: 'No revision' },
+  });
+  expect(response.status()).toBe(422);
+  expect(((await response.json()) as { detail: { code: string } }).detail.code).toBe(
+    'state_revision_required',
+  );
+  response = await request.patch(playlistUrl, {
+    headers: COOKIE,
+    data: { name: 'Stale rename', state_revision: rev0 },
+  });
+  expect(response.status()).toBe(409);
+  const stalePatch = (await response.json()) as {
+    detail: { code: string; state_revision: number; state: unknown; current: { name?: string } };
+  };
+  expect(stalePatch.detail.code).toBe('stale_state');
+  expect(stalePatch.detail.state_revision).toBe(rev1);
+  expect(stalePatch.detail.current.name).toBe('API CRUD');
+  expect((await playlistDetail(request, playlistId)).playlist.name).toBe('API CRUD');
+  response = await request.patch(playlistUrl, {
+    headers: COOKIE,
+    data: { name: 'API CRUD обновлён', state_revision: rev1 },
+  });
+  expect(response.ok()).toBe(true);
+  expect((await playlistDetail(request, playlistId)).playlist.name).toBe('API CRUD обновлён');
+
+  // Add second track for order/remove checks.
+  response = await request.post(tracksUrl, {
+    headers: COOKIE,
+    data: { track_ids: ['t7'], state_revision: rev1 },
+  });
+  expect(response.ok()).toBe(true);
+  const rev2 = ((await response.json()) as { state_revision: number }).state_revision;
+  expect(rev2).toBeGreaterThan(rev1);
+  const orderBefore = (await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id);
+  expect(orderBefore).toHaveLength(2);
+
+  // PUT order: stale keeps order, valid changes it.
+  const orderUrl = `${BASE}${STATION}/playlists/${playlistId}/order`;
+  response = await request.put(orderUrl, {
+    headers: COOKIE,
+    data: { track_ids: [...orderBefore].reverse() },
+  });
+  expect(response.status()).toBe(422);
+  response = await request.put(orderUrl, {
+    headers: COOKIE,
+    data: { track_ids: [...orderBefore].reverse(), state_revision: rev1 },
+  });
+  expect(response.status()).toBe(409);
+  expect((await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id)).toEqual(
+    orderBefore,
+  );
+  response = await request.put(orderUrl, {
+    headers: COOKIE,
+    data: { track_ids: [...orderBefore].reverse(), state_revision: rev2 },
+  });
+  expect(response.ok()).toBe(true);
+  const rev3 = ((await response.json()) as { state_revision: number }).state_revision;
+  expect(rev3).toBeGreaterThan(rev2);
+  expect((await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id)).toEqual(
+    [...orderBefore].reverse(),
+  );
+
+  // DELETE track: missing rejected, stale keeps track, valid removes it.
+  const removeUrl = `${BASE}${STATION}/playlists/${playlistId}/tracks/${orderBefore[1]}`;
+  response = await request.delete(removeUrl, { headers: COOKIE, data: {} });
+  expect(response.status()).toBe(422);
+  response = await request.delete(removeUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev2 },
+  });
+  expect(response.status()).toBe(409);
+  expect((await playlistDetail(request, playlistId)).playlist.track_count).toBe(2);
+  response = await request.delete(removeUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev3 },
+  });
+  expect(response.ok()).toBe(true);
+  const rev4 = ((await response.json()) as { state_revision: number }).state_revision;
+  expect(rev4).toBeGreaterThan(rev3);
+  expect((await playlistDetail(request, playlistId)).playlist.track_count).toBe(1);
+
+  // POST rotation: missing/stale rejected without adding, valid adds.
+  const toRotationUrl = `${BASE}${STATION}/playlists/${playlistId}/rotation`;
+  response = await request.post(toRotationUrl, { headers: COOKIE, data: {} });
+  expect(response.status()).toBe(422);
+  response = await request.post(toRotationUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev3 },
+  });
+  expect(response.status()).toBe(409);
+  expect((await rotationState(request)).items.map((i) => i.playlist_id)).not.toContain(playlistId);
+  response = await request.post(toRotationUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev4 },
+  });
+  expect(response.ok()).toBe(true);
+  const rev5 = ((await response.json()) as { state_revision: number }).state_revision;
+  expect(rev5).toBeGreaterThan(rev4);
+  expect((await rotationState(request)).items.map((i) => i.playlist_id)).toContain(playlistId);
+
+  // DELETE playlist: missing rejected, stale keeps playlist, valid deletes it.
+  response = await request.delete(playlistUrl, { headers: COOKIE, data: {} });
+  expect(response.status()).toBe(422);
+  response = await request.delete(playlistUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev4 },
+  });
+  expect(response.status()).toBe(409);
+  const listBefore = (await (
+    await request.get(`${BASE}${STATION}/playlists`, { headers: COOKIE })
+  ).json()) as { items: Array<{ id: string }> };
+  expect(listBefore.items.map((item) => item.id)).toContain(playlistId);
+  response = await request.delete(playlistUrl, {
+    headers: COOKIE,
+    data: { state_revision: rev5 },
+  });
+  expect(response.ok()).toBe(true);
+  const listAfter = (await (
+    await request.get(`${BASE}${STATION}/playlists`, { headers: COOKIE })
+  ).json()) as { items: Array<{ id: string }> };
+  expect(listAfter.items.map((item) => item.id)).not.toContain(playlistId);
+});
+
+test('F2 playlist CRUD UI sends state_revision and reconciles real stale 409 without losing input', async ({
+  page,
+  request,
+}) => {
+  const playlistId = await createPlaylist(request, 'UI CRUD');
+  const detailUrl = `${BASE}${STATION}/playlists/${playlistId}`;
+  await page.goto(`/admin/stations/vanilla-dream/playlists/${playlistId}`);
+  await expect(page.getByRole('heading', { name: 'UI CRUD' })).toBeVisible();
+  const mutationBodies: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
+  page.on('request', (req) => {
+    if (req.method() === 'GET' || req.method() === 'HEAD') return;
+    const path = new URL(req.url()).pathname;
+    if (!path.includes(`/playlists/${playlistId}`)) return;
+    const raw = req.postData();
+    if (!raw) return;
+    try {
+      mutationBodies.push({
+        method: req.method(),
+        path,
+        body: JSON.parse(raw) as Record<string, unknown>,
+      });
+    } catch {
+      /* ignore non-json */
+    }
+  });
+
+  // Add tracks: stale 409 keeps the dialog, selection and empty playlist; retry succeeds.
+  const addRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}/tracks`;
+  let addBumped = false;
+  await page.route(addRoute, async (route) => {
+    if (route.request().method() === 'POST' && !addBumped) {
+      addBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Добавить треки' }).first().click();
+  const addDialog = page.getByRole('dialog', { name: 'Добавить треки в плейлист' });
+  await addDialog.getByLabel('Поиск треков').fill('Стеклянный берег');
+  const pickRow = addDialog.locator('.pick-row').filter({ hasText: 'Стеклянный берег' }).first();
+  await pickRow.click();
+  await addDialog.getByRole('button', { name: /^Добавить/ }).click();
+  await expect(addDialog).toBeVisible();
+  await expect(addDialog.getByRole('alert')).toContainText('Данные обновлены');
+  await expect(addDialog.getByRole('button', { name: /^Добавить/ })).toBeEnabled();
+  expect((await playlistDetail(request, playlistId)).playlist.track_count).toBe(0);
+  await page.unroute(addRoute);
+  await addDialog.getByRole('button', { name: /^Добавить/ }).click();
+  await expect(addDialog).toBeHidden();
+  await expect(page.locator('.playlist-row:not(.playlist-row--head)')).toHaveCount(1);
+
+  // Add a second track through API with the current revision so reorder/remove have two rows.
+  const addSecond = await request.post(
+    `${BASE}${STATION}/playlists/${playlistId}/tracks`,
+    {
+      headers: COOKIE,
+      data: { track_ids: ['t7'], state_revision: await stationRevision(request) },
+    },
+  );
+  expect(addSecond.ok()).toBe(true);
+  await page.reload();
+  await expect(page.locator('.playlist-row:not(.playlist-row--head)')).toHaveCount(2);
+
+  // PATCH edit: stale keeps dialog and text, server unchanged; retry saves.
+  const patchRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}`;
+  let editBumped = false;
+  await page.route(patchRoute, async (route) => {
+    if (route.request().method() === 'PATCH' && !editBumped) {
+      editBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  await page.locator('.playlist-head__cover-button').click();
+  const editDialog = page.getByRole('dialog', { name: 'Изменить плейлист' });
+  await editDialog.getByLabel('Название').fill('UI CRUD новое имя');
+  await editDialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(editDialog).toBeVisible();
+  await expect(editDialog.getByRole('alert')).toContainText('Данные обновлены');
+  await expect(editDialog.getByLabel('Название')).toHaveValue('UI CRUD новое имя');
+  expect((await playlistDetail(request, playlistId)).playlist.name).toBe('UI CRUD');
+  await page.unroute(patchRoute);
+  await editDialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(editDialog).toBeHidden();
+  await expect.poll(async () => (await playlistDetail(request, playlistId)).playlist.name).toBe(
+    'UI CRUD новое имя',
+  );
+
+  // Reorder: stale keeps server order; retry succeeds.
+  const orderRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}/order`;
+  let orderBumped = false;
+  await page.route(orderRoute, async (route) => {
+    if (route.request().method() === 'PUT' && !orderBumped) {
+      orderBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  const orderBefore = (await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id);
+  const moveDown = page.locator('.playlist-row:not(.playlist-row--head)').first().getByRole('button', {
+    name: 'Переместить ниже',
+  });
+  await moveDown.click();
+  await expect(
+    page.locator('.toast--error').filter({ hasText: 'Данные обновлены' }).last(),
+  ).toBeVisible();
+  expect((await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id)).toEqual(
+    orderBefore,
+  );
+  await page.unroute(orderRoute);
+  await expect(moveDown).toBeEnabled();
+  await moveDown.click();
+  await expect(
+    page.locator('.toast--success').filter({ hasText: 'Порядок треков сохранён' }).last(),
+  ).toBeVisible();
+  await expect
+    .poll(async () => (await playlistDetail(request, playlistId)).playlist.tracks.map((t) => t.id))
+    .toEqual([...orderBefore].reverse());
+
+  // Remove track: stale keeps track; retry removes it.
+  const currentTracks = (await playlistDetail(request, playlistId)).playlist.tracks;
+  const removeTarget = currentTracks[0];
+  const removeRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}/tracks/*`;
+  let removeBumped = false;
+  await page.route(removeRoute, async (route) => {
+    if (route.request().method() === 'DELETE' && !removeBumped) {
+      removeBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  const removeButton = page.getByRole('button', {
+    name: `Убрать «${removeTarget.title}» из плейлиста`,
+  });
+  await removeButton.first().click();
+  await expect(
+    page.locator('.toast--error').filter({ hasText: 'Данные обновлены' }).last(),
+  ).toBeVisible();
+  expect((await playlistDetail(request, playlistId)).playlist.track_count).toBe(2);
+  await page.unroute(removeRoute);
+  await page
+    .getByRole('button', { name: `Убрать «${removeTarget.title}» из плейлиста` })
+    .first()
+    .click();
+  await expect(
+    page.locator('.toast--success').filter({ hasText: 'Трек убран из плейлиста' }).last(),
+  ).toBeVisible();
+  await expect.poll(async () => (await playlistDetail(request, playlistId)).playlist.track_count).toBe(1);
+
+  // To rotation: stale does not add; retry adds.
+  const rotationRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}/rotation`;
+  let rotationBumped = false;
+  await page.route(rotationRoute, async (route) => {
+    if (route.request().method() === 'POST' && !rotationBumped) {
+      rotationBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Другие действия с плейлистом' }).click();
+  await page.getByRole('menuitem', { name: 'Добавить в ротацию' }).click();
+  await expect(
+    page.locator('.toast--error').filter({ hasText: 'Данные обновлены' }).last(),
+  ).toBeVisible();
+  expect((await rotationState(request)).items.map((item) => item.playlist_id)).not.toContain(playlistId);
+  await page.unroute(rotationRoute);
+  await expect(page.getByRole('button', { name: 'Другие действия с плейлистом' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Другие действия с плейлистом' }).click();
+  await page.getByRole('menuitem', { name: 'Добавить в ротацию' }).click();
+  await expect(
+    page.locator('.toast--success').filter({ hasText: 'Плейлист добавлен в ротацию' }).last(),
+  ).toBeVisible();
+  await expect
+    .poll(async () => (await rotationState(request)).items.map((item) => item.playlist_id))
+    .toContain(playlistId);
+
+  // Delete playlist: stale keeps dialog and playlist; retry deletes.
+  const deleteRoute = `**/api/admin/stations/vanilla-dream/playlists/${playlistId}`;
+  let deleteBumped = false;
+  await page.route(deleteRoute, async (route) => {
+    if (route.request().method() === 'DELETE' && !deleteBumped) {
+      deleteBumped = true;
+      await request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Другие действия с плейлистом' }).click();
+  await page.getByRole('menuitem', { name: 'Удалить плейлист' }).click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Удалить плейлист?' });
+  await deleteDialog.getByRole('button', { name: 'Удалить', exact: true }).click();
+  await expect(deleteDialog).toBeVisible();
+  await expect(deleteDialog.getByRole('alert')).toContainText('Данные обновлены');
+  const listStill = (await (
+    await request.get(`${BASE}${STATION}/playlists`, { headers: COOKIE })
+  ).json()) as { items: Array<{ id: string }> };
+  expect(listStill.items.map((item) => item.id)).toContain(playlistId);
+  await page.unroute(deleteRoute);
+  await deleteDialog.getByRole('button', { name: 'Удалить', exact: true }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(page).toHaveURL(/\/admin\/stations\/vanilla-dream\/playlists$/);
+  const listGone = (await (
+    await request.get(`${BASE}${STATION}/playlists`, { headers: COOKIE })
+  ).json()) as { items: Array<{ id: string }> };
+  expect(listGone.items.map((item) => item.id)).not.toContain(playlistId);
+
+  // Все реальные запросы CRUD содержат числовую state_revision.
+  const methods = new Set(mutationBodies.map((entry) => entry.method));
+  expect(methods.has('PATCH')).toBe(true);
+  expect(methods.has('POST')).toBe(true);
+  expect(methods.has('PUT')).toBe(true);
+  expect(methods.has('DELETE')).toBe(true);
+  expect(mutationBodies.every((entry) => typeof entry.body.state_revision === 'number')).toBe(true);
+  expect(
+    mutationBodies.some(
+      (entry) => entry.path === `${STATION}/playlists/${playlistId}/tracks` && entry.method === 'POST',
+    ),
+  ).toBe(true);
+  expect(
+    mutationBodies.some(
+      (entry) => entry.path === `${STATION}/playlists/${playlistId}/order` && entry.method === 'PUT',
+    ),
+  ).toBe(true);
+  expect(
+    mutationBodies.some(
+      (entry) =>
+        entry.path === `${STATION}/playlists/${playlistId}/rotation` && entry.method === 'POST',
+    ),
+  ).toBe(true);
+  void detailUrl;
+});
+
+test('F2 playlist settings recovers from stale revision and server rollback without eternal 409', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/revision?value=10`);
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  const repeatButton = page.locator('.player-bar .pb-controls .icon-btn').nth(1);
+  await expect(repeatButton).toBeVisible();
+  await expect(repeatButton).toHaveAttribute('aria-label', /Без повтора|Повтор|Повторить/);
+  const patchBodies: Array<Record<string, unknown>> = [];
+  page.on('request', (req) => {
+    if (
+      req.method() === 'PATCH' &&
+      new URL(req.url()).pathname === `${STATION}/playlists/p1`
+    ) {
+      patchBodies.push(JSON.parse(req.postData() ?? '{}') as Record<string, unknown>);
+    }
+  });
+  let rolledBack = false;
+  const routePattern = `**/api/admin/stations/vanilla-dream/playlists/p1`;
+  await page.route(routePattern, async (route) => {
+    if (route.request().method() === 'PATCH' && !rolledBack) {
+      rolledBack = true;
+      await request.get(`${BASE}/api/mock/revision?value=3`);
+    }
+    await route.continue();
+  });
+  await repeatButton.click();
+  await expect
+    .poll(async () => (await playlistDetail(request, 'p1')).playlist.repeat_mode)
+    .toBe('one');
+  await expect.poll(() => patchBodies.length).toBeGreaterThanOrEqual(2);
+  expect(patchBodies[0]?.state_revision).toBe(10);
+  expect(patchBodies[1]?.state_revision).toBe(3);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await page.unroute(routePattern);
+});
+
+test('F2 lifecycle accepts lower server revision after rollback and reconciles stale without eternal 409', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/revision?value=10`);
+  await page.goto('/admin/stations/vanilla-dream');
+  await expect(page.locator('.source-control')).toBeVisible();
+  await expect(page.locator('.segmented').getByRole('button', { name: 'Автоматически' })).toBeEnabled();
+
+  const modeBodies: Array<Record<string, unknown>> = [];
+  page.on('request', (req) => {
+    if (
+      req.method() === 'PUT' &&
+      new URL(req.url()).pathname === `${STATION}/station/mode`
+    ) {
+      modeBodies.push(JSON.parse(req.postData() ?? '{}') as Record<string, unknown>);
+    }
+  });
+
+  // Сервер вернул меньшее поколение revision; live/reconciliation принимает его.
+  await request.get(`${BASE}/api/mock/revision?value=2`);
+  await page.waitForTimeout(2200);
+  await page.locator('.segmented').getByRole('button', { name: 'Автоматически' }).click();
+  await expect.poll(async () => (await stationState(request)).mode).toBe('auto');
+  expect(modeBodies).toHaveLength(1);
+  expect(modeBodies[0]?.state_revision).toBe(2);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+
+  // Конкурентное понижение ревизии во время запроса даёт 409, но baseline не застревает на старом числе.
+  let lowered = false;
+  const modeRoute = `**/api/admin/stations/vanilla-dream/station/mode`;
+  await page.route(modeRoute, async (route) => {
+    if (route.request().method() === 'PUT' && !lowered) {
+      lowered = true;
+      await request.get(`${BASE}/api/mock/revision?value=1`);
+    }
+    await route.continue();
+  });
+  await page.locator('.segmented').getByRole('button', { name: 'Плейлист' }).click();
+  await expect(
+    page.locator('.toast--error').filter({ hasText: 'Состояние источника обновлено — повторите выбор' }),
+  ).toBeVisible();
+  expect((await stationState(request)).mode).toBe('auto');
+  await page.unroute(modeRoute);
+  await expect(page.locator('.segmented').getByRole('button', { name: 'Плейлист' })).toBeEnabled();
+  await page.locator('.segmented').getByRole('button', { name: 'Плейлист' }).click();
+  await expect.poll(async () => (await stationState(request)).mode).toBe('playlist');
+  await expect.poll(() => modeBodies.length).toBeGreaterThanOrEqual(3);
+  expect(modeBodies[modeBodies.length - 1]?.state_revision).toBe(1);
 });
 
 test('C UI notices fit desktop and narrow viewports without horizontal overflow or console errors', async ({

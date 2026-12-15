@@ -170,7 +170,13 @@ test('the remainder viewport is keyboard focusable and scrollable', async ({ pag
 
 test('repeat one marks the ordinary remainder as after the repeat', async ({ page }) => {
   await reset(page);
-  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, { data: { repeat_mode: 'one' } });
+  const remainderRevision = await page.request.get(
+    `${BASE}/api/admin/stations/vanilla-dream/station/state`,
+  );
+  const remainderState = (await remainderRevision.json()) as { state_revision: number };
+  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, {
+    data: { repeat_mode: 'one', state_revision: remainderState.state_revision },
+  });
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   await page.goto('/admin');
 

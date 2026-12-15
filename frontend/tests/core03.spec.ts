@@ -8,6 +8,11 @@ async function state(page: Page): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }
 
+async function stateRevision(page: Page): Promise<number> {
+  const current = await state(page);
+  return Number(current.state_revision);
+}
+
 async function playlists(page: Page): Promise<Array<Record<string, unknown>>> {
   const response = await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/playlists`);
   const body = (await response.json()) as { items: Array<Record<string, unknown>> };
@@ -77,7 +82,7 @@ test('overview source control, real override, queue editing and one-shot shuffle
 test('playlist page distinguishes active, pending, selected and in-flight without false success', async ({ page }) => {
   await reset(page);
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/playlists/p2/tracks`, {
-    data: { track_ids: ['t6', 't7'] },
+    data: { track_ids: ['t6', 't7'], state_revision: await stateRevision(page) },
   });
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await expect(page.locator('.playlist-live-marker')).toContainText('В эфире');
@@ -255,7 +260,7 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
   await reset(page);
   const other = await context.newPage();
   await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, {
-    data: { shuffle: true, repeat_mode: 'all' },
+    data: { shuffle: true, repeat_mode: 'all', state_revision: await stateRevision(page) },
   });
   await page.request.get(`${BASE}/api/mock/delay?ms=0`);
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
@@ -327,7 +332,9 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
   await expect(pageRepeat).toBeEnabled();
 
   // Repeat One: разовое перемешивание очереди недоступно и не выключает Repeat One.
-  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, { data: { repeat_mode: 'one' } });
+  await page.request.patch(`${BASE}/api/admin/stations/vanilla-dream/playlists/p1`, {
+    data: { repeat_mode: 'one', state_revision: await stateRevision(page) },
+  });
   await page.request.get(`${BASE}/api/mock/program?playlist=p1&mode=playlist`);
   await page.goto('/admin');
   const shuffleQueue = page.getByRole('button', { name: 'Перемешать' });

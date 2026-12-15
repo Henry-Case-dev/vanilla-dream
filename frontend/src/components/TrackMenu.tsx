@@ -14,9 +14,10 @@ import { MenuButton } from './Menu';
 import { Modal } from './Modal';
 import { useToast } from './Toasts';
 import { useLive } from '../lib/live';
-import { useStationLifecycle } from '../lib/station-lifecycle';
+import { useStationLifecycle, useStationRevisionBaseline } from '../lib/station-lifecycle';
 import { useResource } from '../lib/hooks';
 import { api, errorMessage, trackDownloadUrl } from '../lib/api';
+import { isStaleStateError } from '../lib/apply-result';
 import { triggerDownload } from '../lib/download';
 import { notifyDataChanged } from '../lib/refresh';
 import type { Track } from '../lib/types';
@@ -40,26 +41,50 @@ function AddToPlaylistDialog({
   onClose: () => void;
 }) {
   const toast = useToast();
+  const revisionBaseline = useStationRevisionBaseline();
   const playlists = useResource(() => api.admin.playlists.list(), []);
   const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open) setTarget('');
+    if (open) {
+      setTarget('');
+      setSubmitError(null);
+    }
   }, [open]);
 
   const submit = async () => {
     if (!track || !target) return;
     setBusy(true);
+    setSubmitError(null);
     try {
-      const result = await api.admin.playlists.addTracks(target, [track.id]);
+      const result = await api.admin.playlists.addTracks(target, [track.id], {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
       if (result.added > 0) toast.notify('success', 'Трек добавлен в плейлист');
       else if (result.skipped > 0) toast.notify('info', 'Трек уже есть в этом плейлисте');
       else toast.notify('info', 'Трек недоступен для добавления');
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Трек добавлен, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      }
       notifyDataChanged();
       onClose();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      const message = errorMessage(caught);
+      if (isStaleStateError(caught)) {
+        await revisionBaseline.refresh();
+        const conflict = `${message} Данные обновлены — проверьте выбор и повторите действие.`;
+        setSubmitError(conflict);
+        toast.notify('error', conflict);
+      } else {
+        setSubmitError(message);
+        toast.notify('error', message);
+      }
     } finally {
       setBusy(false);
     }
@@ -95,6 +120,11 @@ function AddToPlaylistDialog({
           ))}
         </SelectField>
       )}
+      {submitError && (
+        <p className="form-error" role="alert">
+          {submitError}
+        </p>
+      )}
     </Modal>
   );
 }
@@ -111,6 +141,7 @@ export function TrackMenu({
   const toast = useToast();
   const { now } = useLive();
   const lifecycle = useStationLifecycle();
+  const revisionBaseline = useStationRevisionBaseline();
   const desired = lifecycle.state?.desired ?? now?.station.desired ?? 'stopped';
   const airBlocked =
     lifecycle.forbidden ||
@@ -138,12 +169,30 @@ export function TrackMenu({
     if (!playlistId || systemPlaylist) return;
     setBusy(true);
     try {
-      await api.admin.playlists.removeTrack(playlistId, track.id);
-      toast.notify('success', 'Трек убран из плейлиста');
+      const result = await api.admin.playlists.removeTrack(playlistId, track.id, {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Трек убран из плейлиста, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Трек убран из плейлиста');
+      }
       notifyDataChanged();
       onRemoved?.();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      const message = errorMessage(caught);
+      if (isStaleStateError(caught)) {
+        await revisionBaseline.refresh();
+        const conflict = `${message} Данные обновлены — проверьте состояние и повторите действие.`;
+        toast.notify('error', conflict);
+        notifyDataChanged();
+      } else {
+        toast.notify('error', message);
+      }
     } finally {
       setBusy(false);
     }

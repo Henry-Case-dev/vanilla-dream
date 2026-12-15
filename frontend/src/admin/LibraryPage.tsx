@@ -37,6 +37,8 @@ import { useToast } from '../components/Toasts';
 import { useDebounced, useResource } from '../lib/hooks';
 import { useAudio } from '../lib/audio';
 import { useLive } from '../lib/live';
+import { useStationRevisionBaseline } from '../lib/station-lifecycle';
+import { isStaleStateError } from '../lib/apply-result';
 import { ApiError, api, errorMessage, stationAdminPath } from '../lib/api';
 import { formatBytes, formatCount, formatDuration, tracksLabel } from '../lib/format';
 import { isAcceptedAudioFile } from '../lib/upload';
@@ -84,6 +86,7 @@ export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const audio = useAudio();
   const { now } = useLive();
+  const revisionBaseline = useStationRevisionBaseline();
 
   const [searchInput, setSearchInput] = useState('');
   const query = useDebounced(searchInput, 350);
@@ -131,6 +134,7 @@ export function LibraryPage() {
   const mounted = useRef(true);
   const [addToPlaylistOpen, setAddToPlaylistOpen] = useState(false);
   const [addTargetPlaylist, setAddTargetPlaylist] = useState('');
+  const [addToPlaylistError, setAddToPlaylistError] = useState<string | null>(null);
 
   const [previewTrack, setPreviewTrack] = useState<Track | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -380,8 +384,12 @@ export function LibraryPage() {
   const addSelectionToPlaylist = async () => {
     if (!addTargetPlaylist || selectedIds.length === 0) return;
     setBulkBusy(true);
+    setAddToPlaylistError(null);
     try {
-      const result = await api.admin.playlists.addTracks(addTargetPlaylist, selectedIds);
+      const result = await api.admin.playlists.addTracks(addTargetPlaylist, selectedIds, {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
       if (result.added > 0) {
         toast.notify('success', `Добавлено треков: ${result.added}`);
       } else if (result.skipped > 0 && result.unavailable === 0) {
@@ -392,12 +400,28 @@ export function LibraryPage() {
           `Добавлено: ${result.added} · пропущено: ${result.skipped} · недоступно: ${result.unavailable}`,
         );
       }
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Треки добавлены, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      }
       setAddToPlaylistOpen(false);
+      setAddToPlaylistError(null);
       setSelected(new Set());
       void playlists.reload(true);
       notifyDataChanged();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      const message = errorMessage(caught);
+      if (isStaleStateError(caught)) {
+        await revisionBaseline.refresh();
+        const conflict = `${message} Данные обновлены — проверьте выбор и повторите добавление.`;
+        setAddToPlaylistError(conflict);
+        toast.notify('error', conflict);
+      } else {
+        setAddToPlaylistError(message);
+        toast.notify('error', message);
+      }
     } finally {
       setBulkBusy(false);
     }
@@ -576,6 +600,7 @@ export function LibraryPage() {
               icon={ListPlus}
               onClick={() => {
                 setAddTargetPlaylist(playlists.data?.[0]?.id ?? '');
+                setAddToPlaylistError(null);
                 setAddToPlaylistOpen(true);
               }}
             >
@@ -1038,12 +1063,23 @@ export function LibraryPage() {
 
       <Modal
         open={addToPlaylistOpen}
-        onClose={() => (bulkBusy ? undefined : setAddToPlaylistOpen(false))}
+        onClose={() => {
+          if (bulkBusy) return;
+          setAddToPlaylistError(null);
+          setAddToPlaylistOpen(false);
+        }}
         title="Добавить в плейлист"
         description={`Выбрано треков: ${selectedIds.length}`}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setAddToPlaylistOpen(false)} disabled={bulkBusy}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setAddToPlaylistError(null);
+                setAddToPlaylistOpen(false);
+              }}
+              disabled={bulkBusy}
+            >
               Отмена
             </Button>
             <Button
@@ -1074,6 +1110,11 @@ export function LibraryPage() {
           </SelectField>
         ) : (
           <EmptyState compact title="Плейлистов нет" description="Создайте плейлист в разделе «Плейлисты»." />
+        )}
+        {addToPlaylistError && (
+          <p className="form-error" role="alert">
+            {addToPlaylistError}
+          </p>
         )}
       </Modal>
     </div>

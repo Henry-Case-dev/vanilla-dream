@@ -346,7 +346,7 @@ test('playlist page starts exactly the chosen playlist, stops the station, and s
   // Selecting a source in SourceControl while stopped saves choice but does not start air.
   await mock(page, '/api/mock/reset');
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/playlists/p2/tracks`, {
-    data: { track_ids: ['t6', 't7'] },
+    data: { track_ids: ['t6', 't7'], state_revision: Number((await stationState(page)).state_revision) },
   });
   await mock(page, '/api/mock/station?desired=stopped');
   await page.goto('/admin/stations/vanilla-dream');
@@ -416,7 +416,7 @@ test('pending source switch shows current/target/moment, cancels only switch and
     }
   });
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/playlists/p2/tracks`, {
-    data: { track_ids: ['t6', 't7'] },
+    data: { track_ids: ['t6', 't7'], state_revision: Number((await stationState(page)).state_revision) },
   });
   const requests: Array<{ method: string; path: string; body?: string }> = [];
   page.on('request', (request) => {
@@ -1109,7 +1109,7 @@ test('mobile and desktop layouts, touch target, keyboard focus, contrast and ove
   await mock(page, '/api/mock/reset');
   await page.request.get(`${BASE}/api/mock/set-user?username=owner&role=owner`);
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/playlists/p2/tracks`, {
-    data: { track_ids: ['t6', 't7'] },
+    data: { track_ids: ['t6', 't7'], state_revision: Number((await stationState(page)).state_revision) },
   });
   for (const viewport of [
     { width: 390, height: 844 },
