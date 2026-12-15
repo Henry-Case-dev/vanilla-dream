@@ -15,6 +15,12 @@ screenshots, dumps and raw transcripts stay private.
   engineering contract fixing shared runtime/API/ops boundaries for the
   NETWORK-08 implementation; source of truth remains `VD-RADIO-NETWORK-08.md`.
 - [`current_task.md`](current_task.md) — canonical VD-RADIO-DNS-FAILOVER-09 mandate.
+- [`VD-RADIO-USABILITY-14.md`](VD-RADIO-USABILITY-14.md) — approved owner
+  mandate for understandable broadcast controls, owner-only infrastructure
+  rights and deletion/state integrity (release 2.1.2).
+- [`VD-RADIO-ONBOARDING-15.md`](VD-RADIO-ONBOARDING-15.md) — approved owner
+  mandate for the first-broadcast onboarding path and calm admin ergonomics
+  (next patch after USABILITY-14).
   The public copy differs from the protected original only by replacing the known
   VPS IPv4 with `<VPS_IPV4>`.
 - [`owner_inputs/README.md`](owner_inputs/README.md) — surviving owner inputs and a
