@@ -227,10 +227,29 @@ of different stations are never shared.
   `POST /api/admin/logo/random`; ANU validation via `POST .../anu/check`;
   lifecycle via `POST .../start|stop|restart|skip` (desired/observed state
   synchronized with the privileged worker; failures return `error_id`/
-  `correlation_id`); storage status via `GET .../storage/disk` (shared
-  ledger aggregates only); owner-only `GET .../delete-preview` and `DELETE ...`
-  (`confirm_name`). Full request/response contracts are in
+  `correlation_id`; stop responses also report `station_state_sync`/
+  `station_state_synced` for station DB reconciliation); storage status via
+  `GET .../storage/disk` (shared ledger aggregates only); owner-only
+  `GET .../delete-preview` and `DELETE ...` (`confirm_name`, optional
+  `station_id`/`revision`). Full request/response contracts are in
   [`PLATFORM.md`](PLATFORM.md).
+- Deletion response fields (station admin):
+  `DELETE .../tracks/{id}` keeps `deleted/pending/playlists_count/mode/current/
+  skipped` and adds `pending_reason` (human-readable Russian reason or `null`),
+  `pending_reason_code`, `file_removed` (physical file confirmed absent) and
+  `shared_file`; `deleted` is true only when the track record is gone.
+  `POST .../tracks/bulk-delete` keeps `marked/deleted/purged/pending/not_found/
+  current/mode/skipped` and adds `pending_reasons` (`{track_id: reason}`) and
+  `file_removed` (`{track_id: bool}`). Track listings expose
+  `library.pending_delete_count`/`pending_delete_bytes`; playlist payloads add
+  `pending_delete_bytes`; `GET .../storage` adds `pending_delete_count`/
+  `pending_delete_bytes`. Station delete preview returns `tracks`/
+  `active_tracks`, `pending_delete_tracks`, `pending_delete_bytes`,
+  `music_bytes`, `cover_bytes`, `db_bytes`, `total_bytes`/`bytes`,
+  `backup_bytes`, `backup_files`, `total_with_backups_bytes` (nullable on read
+  error) and tombstone fields `deleting`, `delete_status`, `deleting_error_id`,
+  `can_retry`; DELETE result adds `backups_preserved`, `backup_files`,
+  `backup_bytes`, `station_dir_removed`.
 - Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
   `/check`), `/api/platform/domains` (+ `/check`, separated DNS/HTTPS/
   certificate/page/API/broadcast states sharing `domains.collect` with the
@@ -246,7 +265,8 @@ of different stations are never shared.
   returned by admin/public responses.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
-  `/api/internal/platform/health`, `/internal/platform/qrng/bytes`,
+  `/api/internal/station/stopped`, `/api/internal/platform/health`,
+  `/internal/platform/qrng/bytes`,
   `/internal/platform/disk/{reserve,release,status,reset}` (aliases under
   `/api/internal/platform/...`) and `/internal/platform/engine/lifecycle`
   (alias `/api/internal/platform/engine/lifecycle`) are loopback/service-token

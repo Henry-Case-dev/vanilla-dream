@@ -164,23 +164,59 @@ touched by playlist operations.
 
 `DELETE /api/admin/stations/<slug>/tracks/{track_id}` accepts `mode=after`
 (default) or `mode=now`; `POST .../tracks/bulk-delete` accepts up to 500 ids
-with the same modes.
+with the same modes. Removing a track from a user playlist
+(`DELETE .../playlists/{id}/tracks/{track_id}`) only removes the membership
+relation; the source file and library track stay untouched.
 
 - Deleting marks the track unavailable immediately and removes it from the
   station's playlists and future/prepared queue positions; «Вся медиатека» of
-  that station updates membership automatically.
+  that station updates membership automatically. A pending-delete row is
+  excluded from active lists, track ids, playlist/system-playlist counts,
+  queue, exports, counters and the storage page. It keeps `playback_state`
+  history as a historical record only.
 - `mode=after` lets the current instance finish; physical removal is deferred
-  until the engine has released it and queue sync is confirmed.
-- `mode=now` on a playing current track skips to the next available track after
-  the new queue is confirmed, then purges when safe.
-- Physical purge never removes files referenced by active download/preview
-  leases, export snapshots, unresolved queue sync, current playback or future
-  prepared positions. Failed unlinks keep the record so a later cleanup pass
-  can retry. The action is irreversible once the file is purged.
+  until the engine has released it and queue sync is confirmed. `mode=now` on a
+  playing current track switches to the next available track after the new
+  queue is confirmed, or goes to silence when nothing follows, then purges when
+  safe. `pending_delete_reason`/`pending_delete_at`/`pending_delete_mode` are
+  stored durably in the station DB; the reason is refreshed on every cleanup
+  pass (current track, future queue position, unresolved queue sync, file
+  lease, export snapshot, retained version, unlink/cover cleanup failure,
+  outside-library path).
+- If a single-track repeat source is deleted it never loops/re-queues the same
+  deleted track: the source is empty and the engine reaches silence, where the
+  pending purge completes. A failed `mode=now` skip is retried automatically
+  once the queue sync succeeds (at most once per current position id).
+- Pending cleanup runs after track-start callbacks, station stop, engine
+  restart/startup, scheduler ticks and explicit DELETE retries. `stop` through
+  the platform gateway sends the station backend an internal stopped
+  reconciliation after the root worker stops the engine, so `desired_state`,
+  current playback/queue and deferred deletions converge even if the SQLite
+  helper write failed; startup also clears stale stopped playback and sync
+  state.
+- Physical purge checks every owned object before unlinking: original audio,
+  track-only extracted/custom covers, retained replaced versions, queue links,
+  active download/preview leases (`file_holds`), export snapshots, unresolved
+  queue sync, current playback and future prepared positions. Shared
+  audio/cover references are preserved (bookkeeping/row removed, shared file
+  kept). Failed unlinks keep the row pending with a durable reason and retry
+  on later passes; the action is irreversible once the file is purged.
+- Response contract keeps the existing fields and adds `pending_reason`
+  (human-readable Russian reason or `null`) and `file_removed` (physical file
+  confirmed absent) for a single DELETE, plus additive `pending_reason_code` /
+  `shared_file`; `deleted` is `true` only when the track row is gone.
+  `bulk-delete` keeps `marked/deleted/purged/pending/not_found/current` and adds
+  `pending_reasons` (object `{track_id: reason}`) and `file_removed` (object
+  `{track_id: bool}`). Active and pending counts are separated in track
+  page `library`, playlist payloads (`pending_delete_count`,
+  `pending_delete_bytes`) and `GET /api/admin/storage`.
 - Deleting a whole station is a separate owner-only action managed by the
   platform gateway (`DELETE /api/admin/stations/<slug>` with confirm-name; see
-  [`PLATFORM.md`](PLATFORM.md)); it removes only that station's directory/DB
-  after stopping its services and creates no automatic full backup.
+  [`PLATFORM.md`](PLATFORM.md)); its preview separates active tracks, pending
+  deletion files/bytes and real occupied bytes, and names preserved backups
+  explicitly. Deletion stops/removes only that station's services, mount,
+  directory/DB and ledger claims, keeps agreed backups/slug history/audit, and
+  creates no automatic full backup.
 
 ## Direct downloads and exports
 

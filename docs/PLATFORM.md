@@ -202,18 +202,37 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   order); the root player uses the first visible station. No global selected
   station state exists; selection is local to the URL/tab.
 - Deletion is owner-only and always identical: lookup by slug, optional
-  `GET .../delete-preview` (data bytes, file count, active stream, tracks,
-  `confirm_name`), then `DELETE /api/admin/stations/{slug} {confirm_name}`.
-  Mismatched name → 422. The station is marked `deleting`, stopped through the
-  root provisioning worker, its directories removed, then registry/ACL rows
-  deleted. A cleanup
-  failure is never swallowed: the hidden tombstone stays `deleting=1` with
-  `deleting_error_id`/`last_lifecycle_error`, the API returns
+  `GET .../delete-preview`, then
+  `DELETE /api/admin/stations/{slug} {confirm_name}`. The preview returns
+  `tracks`/`active_tracks` (only non-pending rows), `pending_delete_tracks`,
+  `pending_delete_bytes` (real bytes of pending files), `music_bytes`,
+  `cover_bytes`, `db_bytes`, `file_count`, `total_bytes`/`bytes` (real station
+  tree bytes, including pending files), plus preserved gateway archives as
+  `backup_bytes`/`backup_files`/`total_with_backups_bytes`; unreadable or
+  unavailable measurements are `null`, never `0`. `confirm_name` is the exact
+  current station name; optional `station_id`/`revision`/`preview_revision`
+  reject a stale target with 409 `station_changed`, and a queued/running backup
+  rejects deletion with 409 `backup_in_progress`. Mismatched name → 422.
+  The station is marked `deleting`, stopped through the root provisioning
+  worker (and the station backend reconciles its stopped state/pending
+  deletions), its ledger claims and directory removed, then registry/ACL rows
+  deleted. A cleanup failure is never swallowed: the hidden tombstone stays
+  `deleting=1` with `deleting_error_id`/`last_lifecycle_error`, the API returns
   `delete_incomplete` with `error_id`/`correlation_id`/`stage` and
-  `repairable:true`; a repeated owner DELETE (including by the same slug) or
-  startup recovery retries cleanup idempotently. Data is not removed before
-  cleanup is confirmed. No automatic full backup is created. Other stations and
-  accounts remain intact after deleting the first/last one.
+  `repairable:true`, and `GET .../delete-preview` by the tombstone slug reports
+  `deleting:true`, `delete_status:"incomplete"`, `can_retry:true` and the error
+  id; a repeated owner DELETE or startup recovery retries cleanup idempotently.
+  Agreed backup archives, slug history and audit stay preserved and are
+  reported in the DELETE result (`backups_preserved`, `backup_files`,
+  `backup_bytes`, `station_dir_removed`). Data is not removed before cleanup is
+  confirmed. No automatic full backup is created. Other stations and accounts
+  remain intact after deleting the first/last one.
+- Lifecycle `stop` (including the legacy `.../station/stop` alias) both stops
+  the engine through the fixed worker action and reconciles the station
+  backend's local state (`desired_state=stopped`, closes current playback,
+  clears queue sync error, purges deferred track deletions); the response adds
+  `station_state_sync`/`station_state_synced` so an unreachable/legacy backend
+  is reported honestly rather than claiming full convergence.
 
 ## Settings inheritance and runtime apply
 
