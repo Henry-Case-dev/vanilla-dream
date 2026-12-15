@@ -1471,6 +1471,227 @@ def test_normalize_existing_stations_repairs_only_valid_ready_trees(tmp_path):
     assert stat.S_IMODE(not_ready_dir.stat().st_mode) == 0o750
 
 
+def test_normalize_existing_stations_reads_closed_wal_platform_db_without_sidecars(tmp_path):
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    ready_id = "st_0123456789ab"
+    ready_dir = station_root / ready_id
+    ready_dir.mkdir(parents=True)
+    (ready_dir / "app.db").write_bytes(b"station-placeholder")
+    os.chmod(ready_dir, 0o750)
+    os.chmod(ready_dir / "app.db", 0o600)
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    os.chmod(state, 0o750)
+    platform_db = state / "platform.db"
+    platform_secret = state / "platform.secret"
+    conn = sqlite3.connect(platform_db)
+    try:
+        assert conn.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+        conn.execute(
+            "CREATE TABLE stations(id TEXT PRIMARY KEY, provision_state TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO stations(id, provision_state) VALUES(?, 'ready')",
+            (ready_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    wal = Path(f"{platform_db}-wal")
+    shm = Path(f"{platform_db}-shm")
+    assert not wal.exists() and not shm.exists()
+    platform_secret.write_bytes(b"s" * 40)
+    os.chmod(platform_db, 0o600)
+    os.chmod(platform_secret, 0o600)
+    platform_db_before = platform_db.read_bytes()
+    platform_secret_before = platform_secret.read_bytes()
+
+    module = _load_module("station_provision_wal_normalize", STATION_PROVISION)
+    results = module.normalize_existing_stations(
+        station_root=station_root,
+        platform_db=platform_db,
+        create_user=False,
+    )
+    assert [item["station_id"] for item in results] == [ready_id]
+    assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o2770
+    assert stat.S_IMODE((ready_dir / "app.db").stat().st_mode) == 0o660
+    # Closed WAL platform DB is read via immutable=1: no sidecars created and
+    # platform DB/secret contents/modes stay untouched.
+    assert not wal.exists() and not shm.exists()
+    assert platform_db.read_bytes() == platform_db_before
+    assert platform_secret.read_bytes() == platform_secret_before
+    assert stat.S_IMODE(state.stat().st_mode) == 0o750
+    assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    assert stat.S_IMODE(platform_secret.stat().st_mode) == 0o600
+
+    # CLI path also reads the closed WAL database without touching sidecars.
+    os.chmod(ready_dir, 0o750)
+    os.chmod(ready_dir / "app.db", 0o600)
+    cli = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "normalize-existing",
+            "--station-root", station_root,
+            "--platform-db", platform_db,
+            "--no-create-user",
+        ]
+    )
+    assert cli.returncode == 0, cli.stderr
+    assert "normalized 1 station data trees" in cli.stdout
+    assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o2770
+    assert stat.S_IMODE((ready_dir / "app.db").stat().st_mode) == 0o660
+    assert not wal.exists() and not shm.exists()
+    assert platform_db.read_bytes() == platform_db_before
+    assert platform_secret.read_bytes() == platform_secret_before
+
+
+def test_normalize_existing_stations_reads_active_wal_platform_db_with_sidecars(tmp_path):
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    ready_id = "st_0123456789ab"
+    ready_dir = station_root / ready_id
+    ready_dir.mkdir(parents=True)
+    (ready_dir / "app.db").write_bytes(b"station-placeholder")
+    os.chmod(ready_dir, 0o750)
+    os.chmod(ready_dir / "app.db", 0o600)
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    os.chmod(state, 0o750)
+    platform_db = state / "platform.db"
+    platform_secret = state / "platform.secret"
+    conn = sqlite3.connect(platform_db)
+    try:
+        assert conn.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+        conn.execute(
+            "CREATE TABLE stations(id TEXT PRIMARY KEY, provision_state TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO stations(id, provision_state) VALUES(?, 'ready')",
+            (ready_id,),
+        )
+        conn.commit()
+        wal = Path(f"{platform_db}-wal")
+        shm = Path(f"{platform_db}-shm")
+        assert wal.is_file() and shm.is_file()
+        os.chmod(platform_db, 0o600)
+        os.chmod(wal, 0o600)
+        os.chmod(shm, 0o600)
+        platform_secret.write_bytes(b"s" * 40)
+        os.chmod(platform_secret, 0o600)
+        platform_db_before = platform_db.read_bytes()
+        platform_secret_before = platform_secret.read_bytes()
+
+        module = _load_module("station_provision_wal_active", STATION_PROVISION)
+        results = module.normalize_existing_stations(
+            station_root=station_root,
+            platform_db=platform_db,
+            create_user=False,
+        )
+        assert [item["station_id"] for item in results] == [ready_id]
+        assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o2770
+        assert stat.S_IMODE((ready_dir / "app.db").stat().st_mode) == 0o660
+        assert wal.is_file() and shm.is_file()
+        assert platform_db.read_bytes() == platform_db_before
+        assert platform_secret.read_bytes() == platform_secret_before
+        assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+        assert stat.S_IMODE(wal.stat().st_mode) == 0o600
+        assert stat.S_IMODE(shm.stat().st_mode) == 0o600
+        # The existing writer remains usable and observes its data.
+        conn.execute("INSERT INTO stations(id, provision_state) VALUES('st_other', 'ready')")
+        conn.commit()
+        rows = conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0]
+        assert rows == 2
+    finally:
+        conn.close()
+
+
+def test_normalize_existing_stations_unsafe_platform_sidecars_fail_closed(tmp_path):
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    ready_dir = station_root / "st_0123456789ab"
+    ready_dir.mkdir(parents=True)
+    (ready_dir / "app.db").write_bytes(b"station-placeholder")
+    os.chmod(ready_dir, 0o750)
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    os.chmod(state, 0o750)
+    platform_db = state / "platform.db"
+    platform_secret = state / "platform.secret"
+    conn = sqlite3.connect(platform_db)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute(
+            "CREATE TABLE stations(id TEXT PRIMARY KEY, provision_state TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO stations(id, provision_state) VALUES('st_0123456789ab', 'ready')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    platform_secret.write_bytes(b"s" * 40)
+    os.chmod(platform_db, 0o600)
+    os.chmod(platform_secret, 0o600)
+    wal = Path(f"{platform_db}-wal")
+    shm = Path(f"{platform_db}-shm")
+    journal = Path(f"{platform_db}-journal")
+    assert not wal.exists() and not shm.exists()
+    platform_db_before = platform_db.read_bytes()
+    platform_secret_before = platform_secret.read_bytes()
+    module = _load_module("station_provision_wal_unsafe", STATION_PROVISION)
+
+    # Partial sidecar state.
+    wal.write_bytes(b"partial")
+    os.chmod(wal, 0o600)
+    with pytest.raises(ValueError, match="incomplete WAL sidecar state"):
+        module.normalize_existing_stations(
+            station_root=station_root,
+            platform_db=platform_db,
+            create_user=False,
+        )
+    assert not shm.exists()
+    assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o750
+    wal.unlink()
+
+    # Symlinked sidecar (plus missing pair).
+    outside = tmp_path / "outside.db-shm"
+    outside.write_bytes(b"outside")
+    os.chmod(outside, 0o644)
+    shm.symlink_to(outside)
+    with pytest.raises(ValueError, match="incomplete WAL sidecar state"):
+        module.normalize_existing_stations(
+            station_root=station_root,
+            platform_db=platform_db,
+            create_user=False,
+        )
+    assert not wal.exists()
+    assert shm.is_symlink()
+    assert outside.read_bytes() == b"outside"
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    shm.unlink()
+
+    # Rollback journal present without WAL sidecars also fails closed.
+    journal.write_bytes(b"journal")
+    os.chmod(journal, 0o600)
+    cli = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "normalize-existing",
+            "--station-root", station_root,
+            "--platform-db", platform_db,
+            "--no-create-user",
+        ]
+    )
+    assert cli.returncode != 0
+    assert "rollback journal is present" in cli.stderr
+    assert not wal.exists() and not shm.exists()
+    assert platform_db.read_bytes() == platform_db_before
+    assert platform_secret.read_bytes() == platform_secret_before
+    assert stat.S_IMODE(platform_db.stat().st_mode) == 0o600
+    assert stat.S_IMODE(platform_secret.stat().st_mode) == 0o600
+    assert stat.S_IMODE(ready_dir.stat().st_mode) == 0o750
+
+
 def test_update_script_normalizes_station_data_permissions():
     text = (DEPLOY / "update.sh").read_text(encoding="utf-8")
     assert 'station_provision.py" normalize-existing' in text

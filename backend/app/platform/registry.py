@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import threading
 import time
@@ -2061,9 +2062,7 @@ def _station_track_usage(directory: Path) -> dict:
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         return result
     try:
-        import sqlite3
-
-        read_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+        read_conn = db.read_only_connection(db_path, timeout=2.0)
         try:
             active = read_conn.execute(
                 "SELECT COUNT(*) FROM tracks WHERE pending_delete = 0"

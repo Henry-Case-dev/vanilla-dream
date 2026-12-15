@@ -10,6 +10,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote
 
 from .constants import DEFAULT_BACKUP_POLICY, DEFAULT_DEFINITIONS
 
@@ -239,6 +240,42 @@ def enforce_permissions(settings) -> None:
     _restrict_mode(Path(settings.db_path).parent, 0o750)
     for suffix in ("", "-wal", "-shm"):
         _restrict_mode(Path(f"{settings.db_path}{suffix}"), 0o600)
+
+
+def read_only_connection(source: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
+    """Open a read-only SQLite source without creating WAL/SHM sidecars.
+
+    Existing WAL/SHM sidecar pair (an active writer) is opened with
+    ``mode=ro``. A checkpointed/closed WAL database has no sidecars and is
+    opened with ``mode=ro&immutable=1`` so read-only previews never create
+    gateway/root-owned files in the station directory or next to platform.db.
+    Partial, symlinked, non-regular or rollback-journal states fail closed.
+    """
+
+    path = Path(source)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"database is missing or unsafe: {path}")
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    journal = path.with_name(path.name + "-journal")
+    wal_present = wal.exists() or wal.is_symlink()
+    shm_present = shm.exists() or shm.is_symlink()
+    encoded = quote(str(path), safe="/")
+    if wal_present or shm_present:
+        if (
+            not (wal_present and shm_present)
+            or wal.is_symlink()
+            or shm.is_symlink()
+            or not wal.is_file()
+            or not shm.is_file()
+        ):
+            raise ValueError(f"incomplete WAL sidecar state for {path}")
+        return sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=timeout)
+    if journal.exists() or journal.is_symlink():
+        raise ValueError(f"rollback journal is present for {path}")
+    return sqlite3.connect(
+        f"file:{encoded}?mode=ro&immutable=1", uri=True, timeout=timeout
+    )
 
 
 def open_db(settings) -> sqlite3.Connection:

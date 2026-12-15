@@ -623,7 +623,12 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   `0660` from the setgid directory and station unit `UMask=0007`. The gateway
   runs as `vdradio` (shared group `vdradio`) so it can read/write station files
   for owner backups/restore and read the delete preview counts read-only
-  without cross-station runtime access. `deploy/update.sh` and idempotent
+  without cross-station runtime access. Read-only SQLite opens use
+  `mode=ro` when both WAL/SHM sidecars exist and
+  `mode=ro&immutable=1` for a closed/checkpointed WAL DB without sidecars, so
+  preview/update reads never create `-wal`/`-shm`; partial, symlinked or
+  rollback-journal states fail closed (`null` preview, or a clear normalization
+  error before touching files). `deploy/update.sh` and idempotent
   `deploy/migrate_v2.py` normalize every ready station's existing data tree
   in place (chmod/chown only, no open-file replacement or service restart), so
   an older `0750`/`0600` station directory is repaired without interrupting a

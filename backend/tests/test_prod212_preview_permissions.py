@@ -63,6 +63,113 @@ def _assert_group_mode(path, *, directory=False):
 
 
 @POSIX_ONLY
+def test_gateway_delete_preview_reads_closed_wal_station_without_creating_sidecars(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Closed WAL Radio",
+            slug="closed-wal",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        directory = env.settings.data_dir / station["id"]
+        writer = _write_wal_station_db(
+            directory,
+            active=[("active1", 120)],
+            pending=[("pending1", 250)],
+        )
+        writer.close()
+        # A cleanly closed WAL database has no sidecar files.
+        wal = directory / "app.db-wal"
+        shm = directory / "app.db-shm"
+        assert not wal.exists() and not shm.exists()
+        db_before = (directory / "app.db").read_bytes()
+
+        usage = registry._station_track_usage(directory)
+        assert usage == {
+            "active_tracks": 1,
+            "pending_delete_tracks": 1,
+            "pending_delete_bytes": 250,
+        }
+        preview = env.client.get(
+            f"/api/admin/stations/{station['slug']}/delete-preview",
+            headers=env.owner_headers,
+        )
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["tracks"] == 1
+        assert data["active_tracks"] == 1
+        assert data["pending_delete_tracks"] == 1
+        assert data["pending_delete_bytes"] == 250
+        # Read-only immutable access must never create gateway-owned sidecars
+        # in the station directory or alter the database file.
+        assert not wal.exists() and not shm.exists()
+        assert (directory / "app.db").read_bytes() == db_before
+
+
+def test_gateway_delete_preview_partial_or_symlink_sidecars_fail_closed_null(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Unsafe WAL Radio",
+            slug="unsafe-wal",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        directory = env.settings.data_dir / station["id"]
+        writer = _write_wal_station_db(
+            directory,
+            active=[("active1", 120)],
+            pending=[("pending1", 250)],
+        )
+        writer.close()
+        wal = directory / "app.db-wal"
+        shm = directory / "app.db-shm"
+        assert not wal.exists() and not shm.exists()
+        outside = tmp_path / "outside.shm"
+        outside.write_bytes(b"outside")
+        os.chmod(outside, 0o644)
+        db_before = (directory / "app.db").read_bytes()
+
+        # Only one WAL sidecar present -> fail closed, never create the other.
+        wal.write_bytes(b"partial")
+        os.chmod(wal, 0o660)
+        usage = registry._station_track_usage(directory)
+        assert usage == {
+            "active_tracks": None,
+            "pending_delete_tracks": None,
+            "pending_delete_bytes": None,
+        }
+        assert not shm.exists()
+        preview = env.client.get(
+            f"/api/admin/stations/{station['slug']}/delete-preview",
+            headers=env.owner_headers,
+        )
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["tracks"] is None and data["active_tracks"] is None
+        assert data["pending_delete_tracks"] is None
+        assert data["pending_delete_bytes"] is None
+        assert not shm.exists()
+
+        # Symlinked/mismatched sidecar -> fail closed, never create the pair
+        # or touch the symlink target.
+        wal.unlink()
+        shm.symlink_to(outside)
+        usage = registry._station_track_usage(directory)
+        assert usage == {
+            "active_tracks": None,
+            "pending_delete_tracks": None,
+            "pending_delete_bytes": None,
+        }
+        assert not wal.exists()
+        assert shm.is_symlink()
+        assert outside.read_bytes() == b"outside"
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+        assert (directory / "app.db").read_bytes() == db_before
+
+
+@POSIX_ONLY
 def test_gateway_delete_preview_reads_group_mode_wal_station_db(tmp_path):
     with platform_env(tmp_path) as env:
         station = create_station(

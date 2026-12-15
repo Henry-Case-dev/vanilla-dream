@@ -107,6 +107,9 @@ hardcoding or automatic fallback target. The platform works with zero stations.
   state keeps `0750`/`0600`. Existing station trees are normalized in place by
   update/migration without replacing open DBs or restarting services, and new
   WAL/SHM sidecars inherit group `vdradio`/`0660` via setgid + `UMask=0007`.
+  Read-only gateway preview/update reads use `mode=ro` with existing sidecars
+  and `mode=ro&immutable=1` for closed WAL databases with no sidecars, never
+  creating sidecars; partial/symlinked/journal sidecar states fail closed.
   `/etc/vanilla-dream-radio/stations/<id>`
   holds the station env and rendered Liquidsoap files; stations cannot write
   the application tree or other stations' directories. systemd units use

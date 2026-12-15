@@ -467,7 +467,13 @@ State permissions: `/var/lib/vanilla-dream-radio` is `0750`; `platform.db`,
 these station modes (not the platform `0750`/`0600`) on every SQLite open; new
 WAL/SHM sidecars inherit group `vdradio`/`0660` from the setgid directory and
 `UMask=0007`. The gateway `vdradio` reads the station DB read-only through the
-shared group for delete preview and backups without cross-station access.
+shared group for delete preview and backups without cross-station access:
+active WAL sidecars use `mode=ro`, a closed/checkpointed WAL database without
+sidecars uses `mode=ro&immutable=1` (never creates gateway `-wal`/`-shm`), and
+partial/symlinked/rollback-journal states fail closed. The same safe connector
+is used by update normalization for `platform.db` (a closed WAL platform DB
+without sidecars reads via immutable; unsafe sidecars stop normalization with
+a clear error without creating files).
 `deploy/update.sh` and idempotent `deploy/migrate_v2.py` re-normalize existing
 ready station trees in place (chmod/chown only, no DB replacement or service
 restart) so preview works without interrupting a broadcast; an unreadable
