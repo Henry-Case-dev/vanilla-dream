@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from app import db, media, uploads, exports, upload_space
 from app.platform import backups, db as platform_db
 from app.platform.app import create_platform_app
-from app.platform.disk import DiskLedger
+from app.platform.disk import DiskLedger, MIN_SYSTEM_RESERVE_BYTES
 from app.upload_space import UploadSpaceMiddleware
 from app.util import ApiError
 from tests.helpers import (
@@ -54,7 +54,8 @@ from tests.test_network08_runtime import (
 
 
 def test_owner_disk_reserve_setting_validation_persistence_and_all_stations(tmp_path):
-    with platform_env(tmp_path, min_free_bytes=2048, disk_reserve_bytes=None) as env:
+    minimum = MIN_SYSTEM_RESERVE_BYTES
+    with platform_env(tmp_path, min_free_bytes=minimum, disk_reserve_bytes=None) as env:
         st_a = create_station(
             env, name="Reserve A", slug="reserve-a", icon="Orbit", color="#B9A5E8"
         )["station"]
@@ -63,20 +64,23 @@ def test_owner_disk_reserve_setting_validation_persistence_and_all_stations(tmp_
         )["station"]
         adjust_settings(
             env,
-            disk_usage=lambda path: SimpleNamespace(total=50000, free=10000, used=40000),
-            min_free_bytes=2048,
+            disk_usage=lambda path: SimpleNamespace(
+                total=minimum + 50000, free=minimum + 10000, used=40000
+            ),
+            min_free_bytes=minimum,
             disk_reserve_bytes=None,
         )
 
         initial = env.client.get("/api/platform/disk")
         assert initial.status_code == 200, initial.text
         data = initial.json()
-        assert data["reserve_bytes"] == 2048
-        assert data["system_reserve_bytes"] == 2048
-        assert data["default_reserve_bytes"] == 2048
+        assert data["reserve_bytes"] == minimum
+        assert data["system_reserve_bytes"] == minimum
+        assert data["min_reserve_bytes"] == minimum
+        assert data["default_reserve_bytes"] == minimum
         assert data["persisted"] is False
-        assert data["disk"]["system_reserve_bytes"] == 2048
-        assert data["disk"]["available_bytes"] == 10000 - 2048
+        assert data["disk"]["system_reserve_bytes"] == minimum
+        assert data["disk"]["available_bytes"] == 10000
 
         # Ordinary station admin cannot read or change platform disk settings.
         create_admin(env, "resadmin", "res-pass-1", station_ids=[st_a["id"]])
@@ -86,7 +90,7 @@ def test_owner_disk_reserve_setting_validation_persistence_and_all_stations(tmp_
             env.client.put(
                 "/api/platform/disk/reserve",
                 headers={"X-CSRF-Token": login(env, "resadmin", "res-pass-1")},
-                json={"reserve_bytes": 0},
+                json={"reserve_bytes": minimum},
             ).status_code
             == 403
         )
@@ -102,53 +106,69 @@ def test_owner_disk_reserve_setting_validation_persistence_and_all_stations(tmp_
                 json={"reserve_bytes": invalid},
             )
             assert response.status_code == 422, (invalid, response.text)
+        for too_low in (0, 1000, minimum - 1):
+            low = env.client.put(
+                "/api/platform/disk/reserve",
+                headers=owner_headers,
+                json={"reserve_bytes": too_low},
+            )
+            assert low.status_code == 422, (too_low, low.text)
+            detail = low.json()["detail"]
+            assert detail["code"] == "invalid_reserve_bytes"
+            assert detail["min_reserve_bytes"] == minimum
+            assert detail["reserve_bytes"] == too_low
+            assert str(minimum) in detail["fields"]["reserve_bytes"]
+            assert "512 МиБ" in detail["message"]
         missing = env.client.put(
             "/api/platform/disk/reserve", headers=owner_headers, json={}
         )
         assert missing.status_code == 422
         # CSRF is enforced on the owner write.
         no_csrf = env.client.put(
-            "/api/platform/disk/reserve", json={"reserve_bytes": 1000}
+            "/api/platform/disk/reserve", json={"reserve_bytes": minimum}
         )
         assert no_csrf.status_code == 403
 
+        saved_value = minimum + 5000
         saved = env.client.put(
             "/api/platform/disk/reserve",
             headers=owner_headers,
-            json={"reserve_bytes": 5000},
+            json={"reserve_bytes": saved_value},
         )
         assert saved.status_code == 200, saved.text
         body = saved.json()
         assert body["ok"] is True
-        assert body["reserve_bytes"] == 5000
-        assert body["system_reserve_bytes"] == 5000
+        assert body["reserve_bytes"] == saved_value
+        assert body["system_reserve_bytes"] == saved_value
+        assert body["min_reserve_bytes"] == minimum
         assert body["persisted"] is True
         assert body["disk"]["reserved_bytes"] == 0
         assert body["disk"]["available_bytes"] == 5000
         stored = db_conn(env)["settings"]
-        assert stored["disk_reserve_bytes"] == "5000"
+        assert stored["disk_reserve_bytes"] == str(saved_value)
 
         # Stale env floor must not override the persisted setting.
-        adjust_settings(env, disk_reserve_bytes=123, min_free_bytes=2048)
+        adjust_settings(env, disk_reserve_bytes=123, min_free_bytes=minimum)
         ledger = env.app.state.disk_ledger
-        assert ledger.floor_bytes(env.settings) == 5000
+        assert ledger.floor_bytes(env.settings) == saved_value
         ledger.reserve(env.settings, st_a["id"], 5000)
         denied_b = ledger.reserve(env.settings, st_b["id"], 1)
         assert denied_b["ok"] is False
-        assert denied_b["floor_bytes"] == 5000
+        assert denied_b["floor_bytes"] == saved_value
         assert denied_b["available_bytes"] == 0
         assert ledger.reserved_bytes(st_a["id"]) == 5000
         assert ledger.reserved_bytes(st_b["id"]) == 0
         ledger.release_owner(st_a["id"], settings=env.settings)
 
         # The alias updates immediately for both stations with no restart.
+        alias_value = minimum + 1000
         alias = env.client.put(
             "/api/platform/settings/disk",
             headers=owner_headers,
-            json={"system_reserve_bytes": 1000},
+            json={"system_reserve_bytes": alias_value},
         )
         assert alias.status_code == 200, alias.text
-        assert alias.json()["reserve_bytes"] == 1000
+        assert alias.json()["reserve_bytes"] == alias_value
         ok_b = env.client.post(
             "/api/internal/platform/disk/reserve",
             headers={
@@ -158,32 +178,39 @@ def test_owner_disk_reserve_setting_validation_persistence_and_all_stations(tmp_
             json={"station_id": st_b["id"], "bytes": 9000},
         )
         assert ok_b.status_code == 200, ok_b.text
-        assert ok_b.json()["floor_bytes"] == 1000
-        # Explicit zero reserve is valid (no artificial minimum).
-        zero = env.client.put(
-            "/api/platform/disk/reserve",
-            headers=owner_headers,
-            json={"reserve_bytes": 0},
-        )
-        assert zero.status_code == 200
-        assert zero.json()["reserve_bytes"] == 0
+        assert ok_b.json()["floor_bytes"] == alias_value
         env.client.post(
             "/api/internal/platform/disk/release",
             headers={"X-VD-Platform-Token": station_token(env, st_b["id"])},
             json={"station_id": st_b["id"], "bytes": 9000},
         )
-        assert db_conn(env)["settings"]["disk_reserve_bytes"] == "0"
+        # Zero and below-minimum values are rejected and do not change storage.
+        zero = env.client.put(
+            "/api/platform/disk/reserve",
+            headers=owner_headers,
+            json={"reserve_bytes": 0},
+        )
+        assert zero.status_code == 422
+        assert db_conn(env)["settings"]["disk_reserve_bytes"] == str(alias_value)
+        boundary = env.client.put(
+            "/api/platform/disk/reserve",
+            headers=owner_headers,
+            json={"reserve_bytes": minimum},
+        )
+        assert boundary.status_code == 200, boundary.text
+        assert boundary.json()["reserve_bytes"] == minimum
+        assert db_conn(env)["settings"]["disk_reserve_bytes"] == str(minimum)
         conn = platform_db.open_db(env.settings)
         try:
             audit = conn.execute(
                 "SELECT action, details FROM audit_log WHERE action = 'platform.disk.reserve.update' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             assert audit is not None
-            assert json.loads(audit["details"])["reserve_bytes"] == 0
+            assert json.loads(audit["details"])["reserve_bytes"] == minimum
         finally:
             conn.close()
         resources = env.client.get("/api/platform/resources").json()
-        assert resources["disk"]["system_reserve_bytes"] == 0
+        assert resources["disk"]["system_reserve_bytes"] == minimum
         assert resources["disk"]["reserved_bytes"] == 0
         assert resources["disk"]["available_bytes"] == 10000
 

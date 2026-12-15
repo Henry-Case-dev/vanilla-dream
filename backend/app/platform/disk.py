@@ -23,6 +23,25 @@ STATION_CREATE_RESERVE_BYTES = 64 * 1024
 GATEWAY_CLAIM_KINDS = ("backup", "restore", "create")
 DISK_RESERVE_SETTING_KEY = "disk_reserve_bytes"
 
+# Lower bound for the owner-configured system reserve (512 MiB).
+#
+# The VPS is shared with Adminbot and normal OS services. Even a short burst of
+# journal/apt logs, SQLite WAL/checkpoint work for the platform and station
+# databases, temporary upload/export spool files and service restarts needs
+# headroom; disallowing 0 (or a few KiB) prevents an accidental one-click
+# removal of that protection while leaving the default 3 GiB and larger values
+# untouched. It is not a percentage or a media quota and deliberately small
+# enough for modest disks; operations that free space are never blocked by it.
+MIN_SYSTEM_RESERVE_BYTES = 512 * 1024 * 1024
+
+
+def effective_reserve_bytes(value: int | None) -> int | None:
+    """Apply the fail-safe minimum to a persisted owner reserve value."""
+
+    if value is None:
+        return None
+    return max(MIN_SYSTEM_RESERVE_BYTES, int(value))
+
 
 def parse_reserve_bytes(raw) -> int | None:
     """Parse a persisted reserve value; invalid/negative values are ignored."""
@@ -170,7 +189,10 @@ class DiskLedger:
         settings = self._resolve_settings(settings)
         persisted = persisted_reserve_bytes(settings, conn)
         if persisted is not None:
-            return persisted
+            # Legacy/hand-edited values below the safe minimum fail safe to the
+            # minimum instead of silently disabling the reserve. The stored
+            # value is not rewritten until the owner saves a new setting.
+            return effective_reserve_bytes(persisted)
         return default_floor_bytes(settings)
 
     def probe(self, settings=None, target=None) -> tuple[int, int]:

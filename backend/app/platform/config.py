@@ -216,9 +216,15 @@ class PlatformSettings:
             or _env("VD_INTERNAL_TOKEN", "")
             or ""
         )
-        min_free_bytes = _env_int("VD_MIN_FREE_BYTES", 3 * 1024 * 1024 * 1024)
-        disk_reserve_bytes = _env_int(
-            "VD_PLATFORM_DISK_RESERVE_BYTES", min_free_bytes
+        from .disk import MIN_SYSTEM_RESERVE_BYTES
+
+        min_free_bytes = max(
+            MIN_SYSTEM_RESERVE_BYTES,
+            _env_int("VD_MIN_FREE_BYTES", 3 * 1024 * 1024 * 1024),
+        )
+        disk_reserve_bytes = max(
+            MIN_SYSTEM_RESERVE_BYTES,
+            _env_int("VD_PLATFORM_DISK_RESERVE_BYTES", min_free_bytes),
         )
         return cls(
             db_path=db_path,

@@ -130,6 +130,7 @@ def _disk_settings_payload(request: Request, conn: sqlite3.Connection, ledger=No
         "ok": True,
         "reserve_bytes": current,
         "system_reserve_bytes": current,
+        "min_reserve_bytes": disk.MIN_SYSTEM_RESERVE_BYTES,
         "default_reserve_bytes": disk.default_floor_bytes(settings),
         "persisted": persisted is not None,
         "disk": _disk_summary(settings, effective_ledger),
@@ -141,8 +142,18 @@ def _validate_reserve_bytes(value) -> int:
         raise ApiError(
             422,
             "invalid_reserve_bytes",
-            "Системный резерв должен быть неотрицательным целым числом байт.",
+            "Системный резерв должен быть целым числом байт.",
             {"reserve_bytes": "Укажите целое число байт не меньше нуля."},
+        )
+    if value < disk.MIN_SYSTEM_RESERVE_BYTES:
+        minimum = disk.MIN_SYSTEM_RESERVE_BYTES
+        raise ApiError(
+            422,
+            "invalid_reserve_bytes",
+            "Системный резерв не может быть меньше 512 МиБ: это защищает "
+            "ОС, базы SQLite/WAL, журналы и Adminbot от заполнения диска.",
+            {"reserve_bytes": f"Минимальное значение — {minimum} байт."},
+            extra={"min_reserve_bytes": minimum, "reserve_bytes": int(value)},
         )
     return int(value)
 
@@ -404,6 +415,7 @@ async def put_defaults(
         item["slug"]
         for item in apply_results
         if ("bitrate" in changed_fields)
+        and item.get("applied")
         and item.get("restart_required", True)
         and any(row["id"] == item["station_id"] and row["bitrate_override"] is None for row in affected)
     ]
