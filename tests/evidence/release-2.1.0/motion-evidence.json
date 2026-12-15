@@ -1,0 +1,2999 @@
+{
+  "base": "http://127.0.0.1:4212",
+  "candidate": "d93943f9f55d14e84633b57ae7ae9f160f0331e9",
+  "sections": {
+    "matrix": {
+      "1920x1080": {
+        "sw": 1920,
+        "sh": 1080,
+        "iw": 1920,
+        "ih": 1080,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 418,
+          "y": 270,
+          "w": 560,
+          "h": 560
+        },
+        "play": {
+          "x": 1042,
+          "y": 638,
+          "w": 60,
+          "h": 60
+        },
+        "handle": {
+          "x": 894,
+          "y": 1024,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      },
+      "1366x768": {
+        "sw": 1366,
+        "sh": 768,
+        "iw": 1366,
+        "ih": 768,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 211,
+          "y": 171,
+          "w": 445,
+          "h": 445
+        },
+        "play": {
+          "x": 718,
+          "y": 478,
+          "w": 60,
+          "h": 60
+        },
+        "handle": {
+          "x": 617,
+          "y": 712,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      },
+      "390x844": {
+        "sw": 390,
+        "sh": 844,
+        "iw": 390,
+        "ih": 844,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 31,
+          "y": 148,
+          "w": 328,
+          "h": 328
+        },
+        "play": {
+          "x": 85,
+          "y": 648,
+          "w": 60,
+          "h": 60
+        },
+        "handle": {
+          "x": 129,
+          "y": 788,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      },
+      "320x568": {
+        "sw": 320,
+        "sh": 568,
+        "iw": 320,
+        "ih": 568,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 46,
+          "y": 98,
+          "w": 227,
+          "h": 227
+        },
+        "play": {
+          "x": 50,
+          "y": 420,
+          "w": 60,
+          "h": 60
+        },
+        "handle": {
+          "x": 94,
+          "y": 512,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      },
+      "landscape-844x390": {
+        "sw": 844,
+        "sh": 390,
+        "iw": 844,
+        "ih": 390,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 178,
+          "y": 73,
+          "w": 257,
+          "h": 257
+        },
+        "play": {
+          "x": 461,
+          "y": 212,
+          "w": 44,
+          "h": 44
+        },
+        "handle": {
+          "x": 356,
+          "y": 334,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      },
+      "desktop-200pct-683x384": {
+        "sw": 683,
+        "sh": 384,
+        "iw": 683,
+        "ih": 384,
+        "hero": "Ночной трамвай",
+        "cover": {
+          "x": 113,
+          "y": 83,
+          "w": 232,
+          "h": 232
+        },
+        "play": {
+          "x": 365,
+          "y": 208,
+          "w": 44,
+          "h": 44
+        },
+        "handle": {
+          "x": 276,
+          "y": 328,
+          "w": 132,
+          "h": 56
+        },
+        "playVisible": true,
+        "handleVisible": true,
+        "previews": 2,
+        "snap": "collapsed"
+      }
+    },
+    "artwork": {
+      "whiteLong": {
+        "title": "Очень длинное русское и English название трека, которое обязано переноситься и не ломать сетку управления",
+        "titleAttr": "Очень длинное русское и English название трека, которое обязано переноситься и не ломать сетку управления",
+        "titleBox": {
+          "x": 718,
+          "y": 246,
+          "w": 437,
+          "h": 142
+        },
+        "cover": {
+          "x": 211,
+          "y": 171,
+          "w": 445,
+          "h": 445
+        },
+        "controls": {
+          "x": 718,
+          "y": 478,
+          "w": 437,
+          "h": 60
+        },
+        "state": "valid",
+        "objectFit": "contain",
+        "imgCount": 1,
+        "bgLayers": 2,
+        "scrim": 2,
+        "sw": 1366,
+        "iw": 1366
+      },
+      "black": {
+        "state": "valid",
+        "title": "Ночной трамвай",
+        "coverImg": true
+      },
+      "small": {
+        "state": "valid",
+        "objectFit": "contain",
+        "cover": {
+          "w": 445,
+          "h": 445
+        }
+      },
+      "broken": {
+        "state": "unavailable",
+        "fallback": true,
+        "glyph": true,
+        "imgCount": 0,
+        "requests": 1
+      },
+      "missing404": {
+        "state": "unavailable",
+        "fallback": true,
+        "imgCount": 0,
+        "requests": 1
+      },
+      "noCover": {
+        "immediate": {
+          "state": "no-art",
+          "glyph": true,
+          "imgCount": 0
+        },
+        "settled": {
+          "state": "no-art",
+          "glyph": true,
+          "imgCount": 0,
+          "bgLayers": 2,
+          "title": "Ночной трамвай",
+          "play": true,
+          "sw": 1366,
+          "iw": 1366
+        }
+      },
+      "lateDecode": {
+        "url": "/second-radio/",
+        "state": "no-art",
+        "imgs": [],
+        "staleTitle": "В эфире",
+        "bgLayers": 1,
+        "slowRequests": 1
+      }
+    },
+    "motion": {
+      "audioInitial": {
+        "count": 1,
+        "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3",
+        "paused": false,
+        "ended": false,
+        "t": 0.31663,
+        "volume": 0.8,
+        "error": null,
+        "label": "Прекратить прослушивание",
+        "ctitle": "Слушаете эфир"
+      },
+      "drag10": {
+        "transform": "matrix(1, 0, 0, 1, -127.859, 0)",
+        "url": "/",
+        "station": "Vanilla Dream Radio"
+      },
+      "cancelFrames": [
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -127.859, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1682
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -82.9576, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1708
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -62.245, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1733
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -31.6097, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1757
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -21.1073, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1782
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -7.55674, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1807
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -3.82664, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1832
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -0.448174, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1857
+        },
+        {
+          "url": "/",
+          "cur": "matrix(1, 0, 0, 1, -0.0484847, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1881
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1906
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1931
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1956
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 1980
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2004
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2028
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2052
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2075
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2099
+        },
+        {
+          "url": "/",
+          "cur": "none",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2123
+        }
+      ],
+      "cancelResult": {
+        "afterCancel": {
+          "count": 1,
+          "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3",
+          "paused": false,
+          "ended": false,
+          "t": 1.427204,
+          "volume": 0.8,
+          "error": null,
+          "label": "Прекратить прослушивание",
+          "ctitle": "Слушаете эфир"
+        },
+        "afterCancelMisc": {
+          "transform": "none",
+          "url": "/",
+          "station": "Vanilla Dream Radio",
+          "snap": "collapsed"
+        }
+      },
+      "commitLeftFrames": [
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 865.969, 0)",
+          "out": "matrix(1, 0, 0, 1, -413.031, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2417
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 728.791, 0)",
+          "out": "matrix(1, 0, 0, 1, -550.209, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2443
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 497.934, 0)",
+          "out": "matrix(1, 0, 0, 1, -781.066, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2467
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 404.03, 0)",
+          "out": "matrix(1, 0, 0, 1, -874.97, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2491
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 252.778, 0)",
+          "out": "matrix(1, 0, 0, 1, -1026.22, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2513
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 193.734, 0)",
+          "out": "matrix(1, 0, 0, 1, -1085.27, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2535
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 104.916, 0)",
+          "out": "matrix(1, 0, 0, 1, -1174.08, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2558
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 73.0291, 0)",
+          "out": "matrix(1, 0, 0, 1, -1205.97, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2580
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 48.3619, 0)",
+          "out": "matrix(1, 0, 0, 1, -1230.64, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2604
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 17.0436, 0)",
+          "out": "matrix(1, 0, 0, 1, -1261.96, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2626
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 8.45146, 0)",
+          "out": "matrix(1, 0, 0, 1, -1270.55, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2649
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0.904406, 0)",
+          "out": "matrix(1, 0, 0, 1, -1278.1, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2673
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0.0815953, 0)",
+          "out": "matrix(1, 0, 0, 1, -1278.92, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2695
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2717
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2740
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2762
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2784
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2807
+        },
+        {
+          "url": "/second-radio/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 2830
+        }
+      ],
+      "swipeLeft": {
+        "commitBefore": {
+          "tr": "matrix(1, 0, 0, 1, -383.578, 0)",
+          "url": "/"
+        },
+        "afterLeft": {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "out": 0,
+          "slides": 1
+        },
+        "audioLeft": {
+          "count": 1,
+          "src": "http://127.0.0.1:4212/second-radio/radio.mp3?t=1797315325596",
+          "paused": false,
+          "ended": false,
+          "t": 0.618981,
+          "volume": 0.8,
+          "error": null,
+          "label": "Прекратить прослушивание",
+          "ctitle": "Слушаете эфир"
+        }
+      },
+      "flickRightFrames": [
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -1207, 0)",
+          "out": "matrix(1, 0, 0, 1, 72, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3232
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -1068.99, 0)",
+          "out": "matrix(1, 0, 0, 1, 210.011, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3256
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -893.661, 0)",
+          "out": "matrix(1, 0, 0, 1, 385.339, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3283
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -602.663, 0)",
+          "out": "matrix(1, 0, 0, 1, 676.337, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3308
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -485.15, 0)",
+          "out": "matrix(1, 0, 0, 1, 793.85, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3330
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -297.041, 0)",
+          "out": "matrix(1, 0, 0, 1, 981.959, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3352
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -225.1, 0)",
+          "out": "matrix(1, 0, 0, 1, 1053.9, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3374
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -165.506, 0)",
+          "out": "matrix(1, 0, 0, 1, 1113.49, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3396
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -79.9833, 0)",
+          "out": "matrix(1, 0, 0, 1, 1199.02, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3417
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -51.3078, 0)",
+          "out": "matrix(1, 0, 0, 1, 1227.69, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3441
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -30.4643, 0)",
+          "out": "matrix(1, 0, 0, 1, 1248.54, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3464
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -16.2719, 0)",
+          "out": "matrix(1, 0, 0, 1, 1262.73, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3486
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -2.4724, 0)",
+          "out": "matrix(1, 0, 0, 1, 1276.53, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3509
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -0.438112, 0)",
+          "out": "matrix(1, 0, 0, 1, 1278.56, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3531
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, -0.0049438, 0)",
+          "out": "matrix(1, 0, 0, 1, 1278.99, 0)",
+          "outPresent": true,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3552
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3575
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "collapsed",
+          "now": 3598
+        }
+      ],
+      "flickRight": {
+        "afterFlick": {
+          "url": "/vanilla-dream/",
+          "station": "Vanilla Dream Radio",
+          "out": 0
+        },
+        "audioFlick": {
+          "count": 1,
+          "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3?t=1797315326426",
+          "paused": false,
+          "ended": false,
+          "t": 0.508779,
+          "volume": 0.8,
+          "error": null,
+          "label": "Прекратить прослушивание",
+          "ctitle": "Слушаете эфир"
+        }
+      },
+      "arrowKeyboard": {
+        "url": "/second-radio/",
+        "station": "Второе радио"
+      },
+      "rapidABC": {
+        "rapidMid": {
+          "url": "/third-radio/",
+          "outPresent": true,
+          "cur": "matrix(1, 0, 0, 1, 644.198, 0)",
+          "out": "matrix(1, 0, 0, 1, -634.802, 0)"
+        },
+        "rapidFinal": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "outgoing": 0,
+          "slides": 1,
+          "hero": "В эфире"
+        },
+        "rapidAudio": {
+          "count": 1,
+          "src": "",
+          "paused": true,
+          "ended": false,
+          "t": 0,
+          "volume": 0.8,
+          "error": null,
+          "label": "Слушать эфир",
+          "ctitle": "Слушать эфир"
+        }
+      },
+      "halfOpenFrames": [
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 712,
+          "offset": "712px",
+          "snap": "half",
+          "now": 916
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 680,
+          "offset": "680px",
+          "snap": "half",
+          "now": 941
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 601,
+          "offset": "601px",
+          "snap": "half",
+          "now": 965
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 540,
+          "offset": "540px",
+          "snap": "half",
+          "now": 993
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 515,
+          "offset": "515px",
+          "snap": "half",
+          "now": 1019
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 494,
+          "offset": "494px",
+          "snap": "half",
+          "now": 1043
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 462,
+          "offset": "462px",
+          "snap": "half",
+          "now": 1067
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 442,
+          "offset": "442px",
+          "snap": "half",
+          "now": 1092
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 435,
+          "offset": "435px",
+          "snap": "half",
+          "now": 1120
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 426,
+          "offset": "426px",
+          "snap": "half",
+          "now": 1148
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 423,
+          "offset": "423px",
+          "snap": "half",
+          "now": 1175
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 422,
+          "offset": "422px",
+          "snap": "half",
+          "now": 1202
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 422,
+          "offset": "422px",
+          "snap": "half",
+          "now": 1229
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 422,
+          "offset": "422px",
+          "snap": "half",
+          "now": 1254
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 422,
+          "offset": "422px",
+          "snap": "half",
+          "now": 1278
+        }
+      ],
+      "half": {
+        "halfState": {
+          "snap": "half",
+          "top": 422,
+          "h": 768,
+          "inert": false,
+          "ariaHidden": null,
+          "tabs": [
+            "Ссылки",
+            "Очередь",
+            "История",
+            "О станции"
+          ]
+        },
+        "halfAudio": {
+          "count": 1,
+          "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3",
+          "paused": false,
+          "ended": false,
+          "t": 0.846934,
+          "volume": 0.8,
+          "error": null,
+          "label": "Прекратить прослушивание",
+          "ctitle": "Слушаете эфир",
+          "url": "http://127.0.0.1:4212/vanilla-dream/"
+        }
+      },
+      "sheetDragFollow": [
+        {
+          "dy": -40,
+          "top": 382,
+          "delta": -40
+        },
+        {
+          "dy": -90,
+          "top": 332,
+          "delta": -90
+        },
+        {
+          "dy": -150,
+          "top": 272,
+          "delta": -150
+        },
+        {
+          "dy": -220,
+          "top": 202,
+          "delta": -220
+        },
+        {
+          "dy": -300,
+          "top": 122,
+          "delta": -300
+        }
+      ],
+      "fullOpenFrames": [
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 122,
+          "offset": "122px",
+          "snap": "full",
+          "now": 2287
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 118,
+          "offset": "118px",
+          "snap": "full",
+          "now": 2312
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 101,
+          "offset": "101px",
+          "snap": "full",
+          "now": 2336
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 101,
+          "offset": "101px",
+          "snap": "full",
+          "now": 2361
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 101,
+          "offset": "101px",
+          "snap": "full",
+          "now": 2385
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 73,
+          "offset": "73px",
+          "snap": "full",
+          "now": 2412
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 73,
+          "offset": "73px",
+          "snap": "full",
+          "now": 2438
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 66,
+          "offset": "66px",
+          "snap": "full",
+          "now": 2463
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 66,
+          "offset": "66px",
+          "snap": "full",
+          "now": 2488
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 62,
+          "offset": "62px",
+          "snap": "full",
+          "now": 2513
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 62,
+          "offset": "62px",
+          "snap": "full",
+          "now": 2538
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 61,
+          "offset": "61px",
+          "snap": "full",
+          "now": 2562
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 61,
+          "offset": "61px",
+          "snap": "full",
+          "now": 2587
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 61,
+          "offset": "61px",
+          "snap": "full",
+          "now": 2613
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 61,
+          "offset": "61px",
+          "snap": "full",
+          "now": 2639
+        },
+        {
+          "url": "/vanilla-dream/",
+          "cur": "matrix(1, 0, 0, 1, 0, 0)",
+          "out": null,
+          "outPresent": false,
+          "sheetTop": 61,
+          "offset": "61px",
+          "snap": "full",
+          "now": 2664
+        }
+      ],
+      "full": {
+        "snap": "full",
+        "top": 61,
+        "h": 768,
+        "role": "dialog",
+        "modal": "true",
+        "mainInert": true,
+        "headerPlay": true
+      },
+      "focusTrapTabs": [
+        {
+          "tag": "BUTTON",
+          "cls": "player-sheet__handle",
+          "inSheet": true
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "icon-btn icon-btn--sm player-sheet__expand",
+          "inSheet": true
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "play-fab is-playing play-fab--compact",
+          "inSheet": true
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "icon-btn icon-btn--md player-volume__toggle",
+          "inSheet": true
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "player-sheet__tab is-active",
+          "inSheet": true
+        },
+        {
+          "tag": "DIV",
+          "cls": "player-sheet__body",
+          "inSheet": true
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "copy-btn",
+          "inSheet": true
+        },
+        {
+          "tag": "A",
+          "cls": "icon-btn icon-btn--sm",
+          "inSheet": true
+        }
+      ],
+      "afterEscape": {
+        "snap": "collapsed",
+        "focusCls": "player-sheet__handle",
+        "focusLabel": "Открыть подробности",
+        "contentInert": true,
+        "mainInert": false
+      },
+      "captureDuringSettle": {
+        "midSettle": {
+          "top": 540,
+          "snap": "half",
+          "h": 768
+        },
+        "topAtGrab": 463,
+        "topAfterGrab": 422,
+        "jump": 79,
+        "final": {
+          "snap": "half",
+          "top": 422,
+          "handleVisible": true
+        }
+      },
+      "handleClickInHalf": {
+        "snap": "collapsed",
+        "top": 712
+      },
+      "mouseSnapSequence": {
+        "seqFull": "full",
+        "seqHalf": "half"
+      },
+      "rapidABCCorrected": {
+        "before": {
+          "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3",
+          "paused": false,
+          "count": 1
+        },
+        "mid": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "outgoing": 1,
+          "curTr": "matrix(1, 0, 0, 1, 504.891, 0)"
+        },
+        "after": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "hero": "В эфире",
+          "slides": 1,
+          "outgoing": 0,
+          "count": 1,
+          "src": "http://127.0.0.1:4212/third-radio/radio.mp3?t=1797315461278",
+          "paused": false,
+          "t": 0.678832,
+          "ready": 4
+        },
+        "errors": []
+      },
+      "captureDuringSettleCorrected": {
+        "geom": {
+          "x": 683,
+          "y": 569,
+          "top": 541,
+          "snap": "half"
+        },
+        "topGrab": {
+          "top": 516,
+          "offset": "516px",
+          "dragging": false,
+          "grab": "player-sheet__grab"
+        },
+        "topMoved": {
+          "top": 376,
+          "offset": "376px",
+          "snap": "half"
+        },
+        "delta": 140,
+        "finalState": {
+          "snap": "full",
+          "top": 61,
+          "handle": true,
+          "overflow": false
+        }
+      }
+    },
+    "mobile": {
+      "swipeLeft": {
+        "mDragMid": {
+          "tr": "matrix(1, 0, 0, 1, -53.7, 0)",
+          "url": "/"
+        },
+        "mCommitFrames": [
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 232.7, 0)",
+            "out": "matrix(1, 0, 0, 1, -125.3, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 890
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 207.383, 0)",
+            "out": "matrix(1, 0, 0, 1, -150.617, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 912
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 143.58, 0)",
+            "out": "matrix(1, 0, 0, 1, -214.42, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 933
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 117.217, 0)",
+            "out": "matrix(1, 0, 0, 1, -240.783, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 956
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 94.2956, 0)",
+            "out": "matrix(1, 0, 0, 1, -263.704, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 978
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 57.9093, 0)",
+            "out": "matrix(1, 0, 0, 1, -300.091, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1001
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 43.9314, 0)",
+            "out": "matrix(1, 0, 0, 1, -314.069, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1024
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 32.281, 0)",
+            "out": "matrix(1, 0, 0, 1, -325.719, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1046
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 15.6884, 0)",
+            "out": "matrix(1, 0, 0, 1, -342.312, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1067
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 10.0628, 0)",
+            "out": "matrix(1, 0, 0, 1, -347.937, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1090
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 6.01455, 0)",
+            "out": "matrix(1, 0, 0, 1, -351.985, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1112
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 1.46542, 0)",
+            "out": "matrix(1, 0, 0, 1, -356.535, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1133
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0.499534, 0)",
+            "out": "matrix(1, 0, 0, 1, -357.5, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1157
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0.093027, 0)",
+            "out": "matrix(1, 0, 0, 1, -357.907, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1179
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1201
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1224
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1246
+          },
+          {
+            "url": "/second-radio/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1269
+          }
+        ],
+        "mAfterLeft": {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "out": 0
+        }
+      },
+      "swipeRight": {
+        "mRightFrames": [
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -232.7, 0)",
+            "out": "matrix(1, 0, 0, 1, 125.3, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1639
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -206.307, 0)",
+            "out": "matrix(1, 0, 0, 1, 151.693, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1661
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -142.739, 0)",
+            "out": "matrix(1, 0, 0, 1, 215.261, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1685
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -116.482, 0)",
+            "out": "matrix(1, 0, 0, 1, 241.518, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1707
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -93.6599, 0)",
+            "out": "matrix(1, 0, 0, 1, 264.34, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1730
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -57.5418, 0)",
+            "out": "matrix(1, 0, 0, 1, 300.458, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1752
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -43.5496, 0)",
+            "out": "matrix(1, 0, 0, 1, 314.45, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1774
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -22.7487, 0)",
+            "out": "matrix(1, 0, 0, 1, 335.251, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1798
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -15.4965, 0)",
+            "out": "matrix(1, 0, 0, 1, 342.504, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1821
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -9.94853, 0)",
+            "out": "matrix(1, 0, 0, 1, 348.051, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1843
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -3.15029, 0)",
+            "out": "matrix(1, 0, 0, 1, 354.85, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1865
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -1.4261, 0)",
+            "out": "matrix(1, 0, 0, 1, 356.574, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1887
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -0.480422, 0)",
+            "out": "matrix(1, 0, 0, 1, 357.52, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1910
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, -0.0010139, 0)",
+            "out": "matrix(1, 0, 0, 1, 357.999, 0)",
+            "outPresent": true,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1932
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1955
+          },
+          {
+            "url": "/vanilla-dream/",
+            "cur": "matrix(1, 0, 0, 1, 0, 0)",
+            "out": null,
+            "outPresent": false,
+            "sheetTop": 788,
+            "offset": "788px",
+            "snap": "collapsed",
+            "now": 1976
+          }
+        ],
+        "mAfterRight": {
+          "url": "/vanilla-dream/",
+          "station": "Vanilla Dream Radio"
+        }
+      },
+      "touchCancel10": {
+        "url": "/vanilla-dream/",
+        "tr": "none"
+      },
+      "mobileHalf": {
+        "snap": "half",
+        "top": 464,
+        "h": 844
+      },
+      "mobileDragSheet": {
+        "topHalfM": 464,
+        "topDragM": 124,
+        "expected": 124
+      },
+      "mobileFull": {
+        "snap": "full",
+        "top": 68,
+        "h": 844,
+        "role": "dialog"
+      },
+      "pointerCancel": {
+        "midCancelM": {
+          "top": 238,
+          "snap": "full"
+        },
+        "afterCancelM": {
+          "snap": "full",
+          "top": 68,
+          "handle": true,
+          "url": "/vanilla-dream/"
+        }
+      },
+      "mobileHalf2": {
+        "snap": "half",
+        "top": 464
+      },
+      "tabsHorizontal": {
+        "url": "/vanilla-dream/",
+        "station": "Vanilla Dream Radio",
+        "snap": "half"
+      },
+      "historyScroll": {
+        "topBeforeScroll": 464,
+        "top": 464,
+        "bodyScroll": 160,
+        "rows": 30,
+        "url": "/vanilla-dream/",
+        "station": "Vanilla Dream Radio"
+      },
+      "orientation": {
+        "snap": "full",
+        "top": 31,
+        "bottom": 421,
+        "h": 390,
+        "handleBottom": 87,
+        "sw": 844,
+        "iw": 844,
+        "inner": {
+          "top": 31,
+          "bottom": 390,
+          "h": 359
+        },
+        "innerOnScreen": true
+      },
+      "orientationBack": {
+        "snap": "full",
+        "h": 844,
+        "sw": 390,
+        "iw": 390,
+        "top": 68
+      }
+    },
+    "reducedMotion": {
+      "rmBefore": {
+        "rm": "1",
+        "url": "/"
+      },
+      "rmAfter": {
+        "rm": "1",
+        "url": "/second-radio/",
+        "station": "Второе радио",
+        "out": 0,
+        "tr": "matrix(1, 0, 0, 1, 0, 0)"
+      },
+      "rmSheet": {
+        "snap": "half",
+        "top": 422,
+        "h": 768
+      }
+    },
+    "tabs": {
+      "links": {
+        "activeTab": "Ссылки",
+        "groups": [
+          {
+            "role": "primary",
+            "origin": "radio.example",
+            "urls": [
+              "https://radio.example/vanilla-dream/radio.mp3",
+              "https://radio.example/vanilla-dream/radio.m3u",
+              "https://radio.example/vanilla-dream/radio.pls",
+              "https://radio.example/vanilla-dream/"
+            ]
+          },
+          {
+            "role": "reserve",
+            "origin": "reserve.example",
+            "urls": [
+              "https://reserve.example/vanilla-dream/radio.mp3",
+              "https://reserve.example/vanilla-dream/radio.m3u",
+              "https://reserve.example/vanilla-dream/radio.pls",
+              "https://reserve.example/vanilla-dream/"
+            ]
+          }
+        ],
+        "detailsOpen": false,
+        "primaryRole": "primary",
+        "primaryUrls": [
+          "https://radio.example/vanilla-dream/radio.mp3",
+          "https://radio.example/vanilla-dream/radio.m3u",
+          "https://radio.example/vanilla-dream/radio.pls",
+          "https://radio.example/vanilla-dream/"
+        ],
+        "bodyText": "vanilla dreamRADIOVanilla Dream RadioКруглосуточный сиреневый эфирВ эфиреНочной трамвайVanilla DreamСлушать эфирТретье радиоВ эфиреВторое радиоВ эфиреVanilla Dream RadioНочной трамвай — Vanilla DreamСсылкиОчередьИсторияО станцииОсновной адресradio.exampleПрямой MP3https://radio.example/vanilla-dream/radio.mp3Скопировать Прямой MP3M3U-плейлистhttps://radio.example/vanilla-dream/radio.m3uPLS-плейлистhttps://radio.example/vanilla-dream/radio.plsВеб-плеерhttps://radio.example/vanilla-dream/Резервные ссылкиРезервный адресreserve.exampleПрямой MP3https://reserve.example/vanilla-dream/radio.mp3Скопировать Прямой MP3M3U-плейлистhttps://reserve.example/vanilla-dream/radio.m3uPLS-плейлистhttps://reserve.example/vanilla-dream/radio.plsВеб-плеерhttps://reserve.example/vanilla-dream/Vanilla Dream RadioПанель управления"
+      },
+      "reserveLinks": [
+        "https://reserve.example/vanilla-dream/radio.mp3",
+        "https://reserve.example/vanilla-dream/radio.m3u",
+        "https://reserve.example/vanilla-dream/radio.pls",
+        "https://reserve.example/vanilla-dream/"
+      ],
+      "copy": {
+        "label": "Скопировано",
+        "clip": "https://radio.example/vanilla-dream/radio.mp3"
+      },
+      "forbiddenChecks": {
+        "invite": false,
+        "reset": false,
+        "qrng": false,
+        "dns": false
+      },
+      "footer": {
+        "text": "Vanilla Dream RadioПанель управления",
+        "href": "/admin"
+      },
+      "queue": {
+        "active": "Очередь",
+        "current": "Сейчас в эфиреНочной трамвайVanilla Dream3:00",
+        "rows": [
+          "1Тихий сигналLumen3:17",
+          "2Полночь на кухнеМедленные письма3:34",
+          "3Стеклянный берегVanilla Dream3:51",
+          "4Белый шум моряLumen4:08"
+        ],
+        "footnote": [
+          "Порядок может измениться"
+        ],
+        "buttons": 0,
+        "requestedQueue": true
+      },
+      "history": {
+        "active": "История",
+        "heading": "Недавно в эфире",
+        "rows": [
+          {
+            "time": "07:00",
+            "title": "Ночной трамвай"
+          },
+          {
+            "time": "06:00",
+            "title": "Полночь на кухне"
+          }
+        ]
+      },
+      "about": {
+        "active": "О станции",
+        "text": "Vanilla Dream RadioEclecticКруглосуточный сиреневый эфирСостояние эфираВ эфиреТекущий источникНочной сиреневыйБитрейт128 кбит/сСлушатели3 слушателяАдрес подключения127.0.0.1:4212Адрес станции: /vanilla-dream/",
+        "facts": [
+          "Состояние эфираВ эфире",
+          "Текущий источникНочной сиреневый",
+          "Битрейт128 кбит/с",
+          "Слушатели3 слушателя",
+          "Адрес подключения127.0.0.1:4212"
+        ],
+        "logo": true
+      },
+      "states": {
+        "queueError": {
+          "title": "Очередь временно недоступна",
+          "retry": true
+        },
+        "queueRetry": {
+          "rows": 4,
+          "error": false
+        },
+        "historyInitial": {
+          "rows": 12,
+          "more": true
+        },
+        "historyAfterMore": {
+          "rows": 12,
+          "more": false
+        },
+        "historyError": {
+          "error": "История временно недоступна",
+          "retry": true
+        },
+        "historyRetry": {
+          "rows": 12,
+          "error": false
+        },
+        "historyEmpty": {
+          "active": "История",
+          "body": "Недавно в эфиреИстория пока пуста",
+          "rows": 0
+        },
+        "unknownListeners": "Vanilla Dream RadioEclecticКруглосуточный сиреневый эфирСостояние эфираВ эфиреТекущий источникНочной сиреневыйБитрейт128 кбит/сСлушатели3 слушателяАдрес подключения127.0.0.1:4212Адрес станции: /vanilla-dream/",
+        "stopped": {
+          "stopped": {
+            "title": "Не в эфире",
+            "pill": "Не в эфире",
+            "playDisabled": true,
+            "playLabel": "Не в эфире"
+          },
+          "stoppedLinks": {
+            "notice": "Эфир остановлен — ссылки остаются доступны.",
+            "urls": [
+              "https://radio.example/vanilla-dream/radio.mp3",
+              "https://radio.example/vanilla-dream/radio.m3u",
+              "https://radio.example/vanilla-dream/radio.pls",
+              "https://radio.example/vanilla-dream/",
+              "https://reserve.example/vanilla-dream/radio.mp3",
+              "https://reserve.example/vanilla-dream/radio.m3u",
+              "https://reserve.example/vanilla-dream/radio.pls",
+              "https://reserve.example/vanilla-dream/"
+            ]
+          },
+          "stoppedQueue": "Эфир остановленСледующие треки появятся после запуска эфира."
+        },
+        "emptyQueue": {
+          "text": "Сейчас в эфиреНочной трамвайVanilla Dream3:00Следующие треки пока не запланированы.",
+          "rows": 0
+        },
+        "historyLoadMore": {
+          "initial": {
+            "rows": 6,
+            "more": true
+          },
+          "after": {
+            "rows": 12,
+            "more": false
+          }
+        },
+        "unknownListenersFact": [
+          "Состояние эфираВ эфире",
+          "Текущий источникНочной сиреневый",
+          "Битрейт128 кбит/с",
+          "Слушателинет данных",
+          "Адрес подключения127.0.0.1:4212"
+        ]
+      }
+    },
+    "catalog": {
+      "one": {
+        "previews": 0,
+        "arrows": 0,
+        "title": "Ночной трамвай"
+      },
+      "two": {
+        "previews": [
+          "second-radio"
+        ],
+        "arrows": 2
+      },
+      "three": {
+        "previews": [
+          "third-radio",
+          "second-radio"
+        ]
+      },
+      "hidden": {
+        "station": "Скрытое радио",
+        "note": "Станция открыта по прямой ссылке и не показывается в общем списке.",
+        "options": [
+          "Vanilla Dream RadioВ эфире",
+          "Второе радиоВ эфире",
+          "Третье радиоВ эфире"
+        ]
+      },
+      "notFound": {
+        "heading": "Станция не найдена",
+        "link": "К общему плееру",
+        "play": false,
+        "sheet": false
+      },
+      "zero": {
+        "heading": "Пока нет радиостанций",
+        "adminLink": "/admin",
+        "arrows": 0,
+        "sheet": false
+      }
+    },
+    "cycles": {
+      "cycleSnaps": [
+        {
+          "url": "/",
+          "station": "Vanilla Dream Radio",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 2,
+          "nodes": 227,
+          "bgLayers": 1,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        },
+        {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 1,
+          "nodes": 230,
+          "bgLayers": 2,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        },
+        {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 0,
+          "nodes": 227,
+          "bgLayers": 2,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        },
+        {
+          "url": "/vanilla-dream/",
+          "station": "Vanilla Dream Radio",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 2,
+          "nodes": 238,
+          "bgLayers": 2,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        },
+        {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 1,
+          "nodes": 230,
+          "bgLayers": 2,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        },
+        {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "audios": 1,
+          "audiosWithSrc": 1,
+          "imgs": 0,
+          "nodes": 227,
+          "bgLayers": 2,
+          "outgoing": 0,
+          "slides": 1,
+          "snap": "collapsed",
+          "sw": 1366,
+          "iw": 1366,
+          "sh": 768,
+          "ih": 768,
+          "activeTab": "Ссылки"
+        }
+      ],
+      "cycleFinal": {
+        "url": "/third-radio/",
+        "station": "Третье радио",
+        "audios": 1,
+        "audiosWithSrc": 1,
+        "imgs": 0,
+        "nodes": 218,
+        "bgLayers": 1,
+        "outgoing": 0,
+        "slides": 1,
+        "snap": "collapsed",
+        "sw": 1366,
+        "iw": 1366,
+        "sh": 768,
+        "ih": 768,
+        "activeTab": "Ссылки"
+      },
+      "requests": 93,
+      "stateBefore": {
+        "desired": "playing",
+        "status": "on_air"
+      },
+      "stateAfter": {
+        "desired": "playing",
+        "status": "on_air"
+      }
+    },
+    "serverState": {
+      "before": {
+        "desired": "playing",
+        "status": "on_air",
+        "queueCount": 4,
+        "queueRevision": 3
+      },
+      "after": {
+        "desired": "playing",
+        "status": "on_air",
+        "queueCount": 4,
+        "queueRevision": 3
+      }
+    },
+    "recheck": {
+      "screenshot": [
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/no-cover.png",
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-capture-settle.png",
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-open-clipped.png"
+      ],
+      "noCover": {
+        "immediate": {
+          "state": "no-art",
+          "glyph": true,
+          "imgCount": 0
+        },
+        "settled": {
+          "state": "no-art",
+          "glyph": true,
+          "imgCount": 0,
+          "bgLayers": 2,
+          "title": "Ночной трамвай",
+          "play": true,
+          "sw": 1366,
+          "iw": 1366
+        }
+      },
+      "rapidABC": {
+        "before": {
+          "src": "http://127.0.0.1:4212/vanilla-dream/radio.mp3",
+          "paused": false,
+          "count": 1
+        },
+        "mid": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "outgoing": 1,
+          "curTr": "matrix(1, 0, 0, 1, 504.891, 0)"
+        },
+        "after": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "hero": "В эфире",
+          "slides": 1,
+          "outgoing": 0,
+          "count": 1,
+          "src": "http://127.0.0.1:4212/third-radio/radio.mp3?t=1797315461278",
+          "paused": false,
+          "t": 0.678832,
+          "ready": 4
+        },
+        "errors": []
+      },
+      "captureSettle": {
+        "geom": {
+          "x": 683,
+          "y": 569,
+          "top": 541,
+          "snap": "half"
+        },
+        "topGrab": {
+          "top": 516,
+          "offset": "516px",
+          "dragging": false,
+          "grab": "player-sheet__grab"
+        },
+        "topMoved": {
+          "top": 376,
+          "offset": "376px",
+          "snap": "half"
+        },
+        "delta": 140,
+        "finalState": {
+          "snap": "full",
+          "top": 61,
+          "handle": true,
+          "overflow": false
+        }
+      },
+      "selector": {
+        "collapsed": {
+          "menuOpen": true,
+          "menuRect": {
+            "x": 166,
+            "y": 74,
+            "w": 360,
+            "h": 178
+          },
+          "optionRect": {
+            "x": 175,
+            "y": 137,
+            "w": 342,
+            "h": 52
+          },
+          "hitTag": "ARTICLE",
+          "hitCls": "player-card public-hero",
+          "identityOverflow": "hidden"
+        },
+        "afterClickCollapsed": {
+          "url": "/",
+          "menuOpen": false
+        },
+        "half": {
+          "menuOpen": true,
+          "optionRect": {
+            "x": 175,
+            "y": 137,
+            "w": 342,
+            "h": 52
+          },
+          "hitTag": "IMG",
+          "hitCls": "artwork__image"
+        },
+        "afterClickHalf": {
+          "url": "/",
+          "menuOpen": false
+        }
+      },
+      "orientation": {
+        "snap": "full",
+        "sheet": {
+          "top": 31,
+          "bottom": 421
+        },
+        "inner": {
+          "top": 31,
+          "bottom": 390,
+          "h": 359
+        },
+        "content": {
+          "top": 87,
+          "bottom": 390
+        },
+        "handle": {
+          "top": 31,
+          "bottom": 87
+        },
+        "h": 390,
+        "sw": 844,
+        "iw": 844,
+        "bodyOverflowY": "auto",
+        "scrollable": true
+      },
+      "historyLoadMore": {
+        "initial": {
+          "rows": 6,
+          "more": true
+        },
+        "after": {
+          "rows": 12,
+          "more": false
+        }
+      },
+      "historyEmpty": {
+        "active": "История",
+        "body": "Недавно в эфиреИстория пока пуста",
+        "rows": 0
+      },
+      "unknownListeners": {
+        "about": "Vanilla Dream RadioEclecticКруглосуточный сиреневый эфирСостояние эфираВ эфиреТекущий источникНочной сиреневыйБитрейт128 кбит/сСлушателинет данныхАдрес подключения127.0.0.1:4212Адрес станции: /vanilla-dream/",
+        "facts": [
+          "Состояние эфираВ эфире",
+          "Текущий источникНочной сиреневый",
+          "Битрейт128 кбит/с",
+          "Слушателинет данных",
+          "Адрес подключения127.0.0.1:4212"
+        ]
+      }
+    },
+    "expectedNegativeHttpConsoleErrors": "404 for intentional missing cover/unknown station and 503 for intentional queue/history error states appear as browser resource console messages; no pageerror/unexpected console errors occurred.",
+    "retestD939": {
+      "candidate": "d93943f9f55d14e84633b57ae7ae9f160f0331e9",
+      "baseVerificationCandidate": "5e0ccc361f4cb3cca831ed8bc242168954bade97",
+      "status": "PASS",
+      "date": "2026-12-15",
+      "d1": "CLOSED - station selector rendered in portal, visible/clickable real pointer on desktop/mobile/320, over half sheet, full closes; see motion-evidence.retestD939.selectorBrowserUse",
+      "d2": "CLOSED - 1809a28 restores file-only station ReadWritePaths; targeted test_corrective_07_permissions.py 15 passed; full backend branch log 961 passed/20 skipped",
+      "d3": "CLOSED - README/docs/version 2.1.0; residual cosmetic: deploy/provision_worker.py:2 and deploy/station_provision.py:1 docstrings still say 2.0.1",
+      "targeted": {
+        "typecheck": "exit 0",
+        "unit": "16 files, 182 passed (929 ms, exit 0)",
+        "playwright": "65 passed (3.7 m, exit 0) port 4199; files: experience12-player.spec.ts, experience12-motion.spec.ts, network08.spec.ts, origins.spec.ts, public04.spec.ts",
+        "targetedD2": "tests/test_corrective_07_permissions.py 15 passed (1.72 s, exit 0)",
+        "backendFullBranchLog": "961 passed, 20 skipped, 2 warnings, 284.30 s (exit 0; /tmp/opencode/vd-exp12/backend-pytest-final.log)",
+        "logs": [
+          "/tmp/opencode/vd-exp12/typecheck-d939.log",
+          "/tmp/opencode/vd-exp12/unit-d939.log",
+          "/tmp/opencode/vd-exp12/targeted-e2e-d939.log",
+          "/tmp/opencode/vd-exp12/d2-targeted-d939.log",
+          "/tmp/opencode/vd-exp12/backend-pytest-final.log"
+        ]
+      },
+      "selectorBrowserUse": {
+        "tool": "Browser Use local Chromium, real mouse-click coordinates, active tab",
+        "stand": "frontend/dist built from d93943f + local mock-server-audio.mjs on 127.0.0.1:4212",
+        "desktop1366": {
+          "menuRect": {
+            "x": 203,
+            "y": 74,
+            "w": 380,
+            "h": 430,
+            "right": 583,
+            "bottom": 504
+          },
+          "viewport": {
+            "w": 1366,
+            "h": 768
+          },
+          "options": 7,
+          "secretPresent": false,
+          "portalParent": "BODY",
+          "elementFromPointOption": "SPAN inside [role=option] text \"Второе радиоВ эфире\"",
+          "clickResult": {
+            "url": "/second-radio/",
+            "station": "Второе радио",
+            "menuClosed": true,
+            "audioSrc": "http://127.0.0.1:4212/second-radio/radio.mp3",
+            "paused": false,
+            "ready": 4,
+            "audioCount": 1
+          },
+          "escape": {
+            "menuClosed": true,
+            "urlUnchanged": true,
+            "focusClass": "public-switcher__trigger"
+          },
+          "outsideClick": {
+            "menuClosed": true,
+            "stationUnchanged": true
+          },
+          "layoutDelta": {}
+        },
+        "halfDesktop": {
+          "sheetTop": 422,
+          "menuRect": {
+            "x": 203,
+            "y": 74,
+            "w": 380,
+            "h": 430
+          },
+          "zMenu": 100,
+          "zSheet": 20,
+          "option": "Седьмое радио",
+          "optionCenterY": 477,
+          "aboveSheet": true,
+          "hitRole": "option",
+          "clickResult": {
+            "url": "/seventh-radio/",
+            "station": "Седьмое радио",
+            "snap": "half",
+            "menuClosed": true,
+            "audioSrc": "http://127.0.0.1:4212/seventh-radio/radio.mp3",
+            "paused": false,
+            "ready": 4,
+            "audioCount": 1
+          }
+        },
+        "full": {
+          "snap": "full",
+          "menuClosed": true,
+          "role": "dialog",
+          "mainInert": true,
+          "headerVisibility": "hidden"
+        },
+        "mobile390": {
+          "menuRect": {
+            "x": 12,
+            "y": 64,
+            "w": 366,
+            "h": 430,
+            "right": 378,
+            "bottom": 494
+          },
+          "viewport": {
+            "w": 390,
+            "h": 844
+          },
+          "options": 7,
+          "secretPresent": false,
+          "hitRole": "option",
+          "visibleOptionCount": 7,
+          "clickResult": {
+            "url": "/third-radio/",
+            "station": "Третье радио",
+            "menuClosed": true,
+            "audioSrc": "http://127.0.0.1:4212/third-radio/radio.mp3",
+            "paused": false,
+            "ready": 4,
+            "audioCount": 1,
+            "overflow": false
+          },
+          "half": {
+            "sheetTop": 464,
+            "option": "Седьмое радио",
+            "optionCenterY": 467,
+            "aboveSheet": true,
+            "hitRole": "option",
+            "clickResult": {
+              "url": "/seventh-radio/",
+              "station": "Седьмое радио",
+              "snap": "half",
+              "menuClosed": true
+            }
+          }
+        },
+        "viewport320x568": {
+          "menuRect": {
+            "x": 12,
+            "y": 62,
+            "w": 296,
+            "h": 430,
+            "right": 308,
+            "bottom": 492
+          },
+          "viewport": {
+            "w": 320,
+            "h": 568
+          },
+          "options": 7,
+          "secretPresent": false,
+          "hitRole": "option",
+          "clickResult": {
+            "url": "/seventh-radio/",
+            "station": "Седьмое радио",
+            "menuClosed": true,
+            "audioSrc": "http://127.0.0.1:4212/seventh-radio/radio.mp3",
+            "paused": false,
+            "ready": 4,
+            "audioCount": 1,
+            "scrollWidth": 320,
+            "innerWidth": 320
+          }
+        },
+        "resizeOrientation": {
+          "from": {
+            "w": 390,
+            "h": 844
+          },
+          "to": {
+            "w": 844,
+            "h": 390
+          },
+          "menuRect": {
+            "x": 165,
+            "y": 68,
+            "w": 380,
+            "h": 311,
+            "right": 545,
+            "bottom": 379
+          },
+          "hitRole": "option",
+          "clickResult": {
+            "url": "/sixth-radio/",
+            "station": "Шестое радио",
+            "menuClosed": true,
+            "audioSrc": "http://127.0.0.1:4212/sixth-radio/radio.mp3",
+            "paused": false,
+            "ready": 4,
+            "overflow": false
+          }
+        },
+        "hiddenDirect": {
+          "url": "/secret-radio/",
+          "menuOpen": true,
+          "note": "Станция открыта по прямой ссылке и не показывается в общем списке.",
+          "options": 7,
+          "secretInOptions": false,
+          "hitRole": "option",
+          "escape": {
+            "menuClosed": true,
+            "urlUnchanged": true,
+            "focusClass": "public-switcher__trigger"
+          }
+        },
+        "regressions": {
+          "heroVolumePopover": true,
+          "heroVolumeSliderRect": {
+            "x": 873,
+            "y": 440,
+            "w": 112,
+            "h": 18
+          },
+          "sheetHeaderVolumePopover": true,
+          "sheetHeaderVolumeSliderRect": {
+            "x": 236,
+            "y": 485,
+            "w": 112,
+            "h": 18
+          },
+          "deckArrowAfterMenu": {
+            "url": "/second-radio/",
+            "station": "Второе радио",
+            "menuClosed": true,
+            "snap": "collapsed"
+          },
+          "consolePageErrors": [],
+          "overflow": false
+        },
+        "screenshots": [
+          "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed.png",
+          "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-half.png",
+          "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-mobile.png",
+          "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-320.png"
+        ]
+      },
+      "remainingChecksBase": "Other checks (motion/artwork/tabs/20 cycles, traces/videos) were executed on 5e0ccc3 plus fixes; logs and trace/video paths remain under /tmp/opencode/vd-exp12.",
+      "limitations": [
+        "Local mock-server/build + Chromium (Playwright and Browser Use), not production live streams.",
+        "Production remains 2.0.1; live smoke on both domains and real MP3 is separate at actual 2.1.0 deployment.",
+        "Stock mock-server /radio.mp3 returns empty body; local patched copy in /tmp/opencode/vd-exp12 adds valid MPEG frames only."
+      ]
+    }
+  },
+  "failures": [],
+  "consoleErrors": [],
+  "screenshots": [
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/bu-about-tab.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/bu-commit-intermediate.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/bu-queue-tab.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/bu-sheet-switch-next.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/bu-switcher-open.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/cover-black.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/cover-white.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-capture-settle.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-drag-intermediate.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-full.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-half.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-main-1366.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-main-1920.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-main.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-sheet-drag-intermediate.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/desktop-zoom200-main.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-320-main.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-drag-intermediate.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-full.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-half.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-landscape-full.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-landscape-main.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-main-390.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-main.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/mobile-sheet-drag-intermediate.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/no-cover.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/reduced-motion.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-320.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-half.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-mobile.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed.png",
+    "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-open-clipped.png"
+  ],
+  "traces": [
+    "/tmp/opencode/vd-exp12/traces/trace-motion-desktop.zip",
+    "/tmp/opencode/vd-exp12/traces/trace-motion-mobile.zip"
+  ],
+  "videos": [
+    "/tmp/opencode/vd-exp12/videos/motion-desktop.webm",
+    "/tmp/opencode/vd-exp12/videos/motion-mobile.webm"
+  ],
+  "summary": {
+    "result": "PASS",
+    "candidate": "d93943f9f55d14e84633b57ae7ae9f160f0331e9",
+    "failures": 0,
+    "historicalFailuresResolved": [
+      "D1",
+      "D2",
+      "D3"
+    ],
+    "note": "D1/D2/D3 closed; remaining checks executed on 5e0ccc3+fixes; D1 recheck and targeted suites on d93943f."
+  },
+  "correctedHarnessArtifacts": [
+    "Initial no-cover assertion evaluated before reload finished; corrected in recheck (no-art immediate, glyph visible, no img, no overflow).",
+    "Initial rapid A->B->C check had reloaded the page and therefore lost playback intent; corrected recheck started audio before the two rapid clicks and confirmed one audio with /third-radio/radio.mp3 playing.",
+    "Initial settle-capture check missed the moving handle; corrected recheck used CDP mouse at live handle rect and confirmed 140px follow from top 516 to 376 and full snap.",
+    "Mobile landscape orientation check measured the full 100dvh sheet container extending 31px below viewport; corrected check measured .player-sheet__inner top/bottom 31/390 inside 390px viewport.",
+    "Initial history load-more mock ignored limit/offset; corrected route respected limit/offset and confirmed 6->12 rows. Empty-state selector also corrected.",
+    "Initial unknown-listeners route was overwritten by SSE snapshot; corrected recheck blocked SSE and confirmed \"Слушатели нет данных\"."
+  ],
+  "historicalCandidate": "5e0ccc361f4cb3cca831ed8bc242168954bade97",
+  "historicalFailures": [
+    {
+      "section": "tabs",
+      "msg": "station selector menu is clipped by .player__station-identity overflow:hidden and cannot be clicked by pointer",
+      "detail": {
+        "collapsed": {
+          "menuOpen": true,
+          "menuRect": {
+            "x": 166,
+            "y": 74,
+            "w": 360,
+            "h": 178
+          },
+          "optionRect": {
+            "x": 175,
+            "y": 137,
+            "w": 342,
+            "h": 52
+          },
+          "hitTag": "ARTICLE",
+          "hitCls": "player-card public-hero",
+          "identityOverflow": "hidden"
+        },
+        "afterClickCollapsed": {
+          "url": "/",
+          "menuOpen": false
+        },
+        "half": {
+          "menuOpen": true,
+          "optionRect": {
+            "x": 175,
+            "y": 137,
+            "w": 342,
+            "h": 52
+          },
+          "hitTag": "IMG",
+          "hitCls": "artwork__image"
+        },
+        "afterClickHalf": {
+          "url": "/",
+          "menuOpen": false
+        }
+      }
+    }
+  ],
+  "baseVerificationCandidate": "5e0ccc361f4cb3cca831ed8bc242168954bade97",
+  "retestD939": {
+    "candidate": "d93943f9f55d14e84633b57ae7ae9f160f0331e9",
+    "baseVerificationCandidate": "5e0ccc361f4cb3cca831ed8bc242168954bade97",
+    "status": "PASS",
+    "date": "2026-12-15",
+    "d1": "CLOSED - station selector rendered in portal, visible/clickable real pointer on desktop/mobile/320, over half sheet, full closes; see motion-evidence.retestD939.selectorBrowserUse",
+    "d2": "CLOSED - 1809a28 restores file-only station ReadWritePaths; targeted test_corrective_07_permissions.py 15 passed; full backend branch log 961 passed/20 skipped",
+    "d3": "CLOSED - README/docs/version 2.1.0; residual cosmetic: deploy/provision_worker.py:2 and deploy/station_provision.py:1 docstrings still say 2.0.1",
+    "targeted": {
+      "typecheck": "exit 0",
+      "unit": "16 files, 182 passed (929 ms, exit 0)",
+      "playwright": "65 passed (3.7 m, exit 0) port 4199; files: experience12-player.spec.ts, experience12-motion.spec.ts, network08.spec.ts, origins.spec.ts, public04.spec.ts",
+      "targetedD2": "tests/test_corrective_07_permissions.py 15 passed (1.72 s, exit 0)",
+      "backendFullBranchLog": "961 passed, 20 skipped, 2 warnings, 284.30 s (exit 0; /tmp/opencode/vd-exp12/backend-pytest-final.log)",
+      "logs": [
+        "/tmp/opencode/vd-exp12/typecheck-d939.log",
+        "/tmp/opencode/vd-exp12/unit-d939.log",
+        "/tmp/opencode/vd-exp12/targeted-e2e-d939.log",
+        "/tmp/opencode/vd-exp12/d2-targeted-d939.log",
+        "/tmp/opencode/vd-exp12/backend-pytest-final.log"
+      ]
+    },
+    "selectorBrowserUse": {
+      "tool": "Browser Use local Chromium, real mouse-click coordinates, active tab",
+      "stand": "frontend/dist built from d93943f + local mock-server-audio.mjs on 127.0.0.1:4212",
+      "desktop1366": {
+        "menuRect": {
+          "x": 203,
+          "y": 74,
+          "w": 380,
+          "h": 430,
+          "right": 583,
+          "bottom": 504
+        },
+        "viewport": {
+          "w": 1366,
+          "h": 768
+        },
+        "options": 7,
+        "secretPresent": false,
+        "portalParent": "BODY",
+        "elementFromPointOption": "SPAN inside [role=option] text \"Второе радиоВ эфире\"",
+        "clickResult": {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "menuClosed": true,
+          "audioSrc": "http://127.0.0.1:4212/second-radio/radio.mp3",
+          "paused": false,
+          "ready": 4,
+          "audioCount": 1
+        },
+        "escape": {
+          "menuClosed": true,
+          "urlUnchanged": true,
+          "focusClass": "public-switcher__trigger"
+        },
+        "outsideClick": {
+          "menuClosed": true,
+          "stationUnchanged": true
+        },
+        "layoutDelta": {}
+      },
+      "halfDesktop": {
+        "sheetTop": 422,
+        "menuRect": {
+          "x": 203,
+          "y": 74,
+          "w": 380,
+          "h": 430
+        },
+        "zMenu": 100,
+        "zSheet": 20,
+        "option": "Седьмое радио",
+        "optionCenterY": 477,
+        "aboveSheet": true,
+        "hitRole": "option",
+        "clickResult": {
+          "url": "/seventh-radio/",
+          "station": "Седьмое радио",
+          "snap": "half",
+          "menuClosed": true,
+          "audioSrc": "http://127.0.0.1:4212/seventh-radio/radio.mp3",
+          "paused": false,
+          "ready": 4,
+          "audioCount": 1
+        }
+      },
+      "full": {
+        "snap": "full",
+        "menuClosed": true,
+        "role": "dialog",
+        "mainInert": true,
+        "headerVisibility": "hidden"
+      },
+      "mobile390": {
+        "menuRect": {
+          "x": 12,
+          "y": 64,
+          "w": 366,
+          "h": 430,
+          "right": 378,
+          "bottom": 494
+        },
+        "viewport": {
+          "w": 390,
+          "h": 844
+        },
+        "options": 7,
+        "secretPresent": false,
+        "hitRole": "option",
+        "visibleOptionCount": 7,
+        "clickResult": {
+          "url": "/third-radio/",
+          "station": "Третье радио",
+          "menuClosed": true,
+          "audioSrc": "http://127.0.0.1:4212/third-radio/radio.mp3",
+          "paused": false,
+          "ready": 4,
+          "audioCount": 1,
+          "overflow": false
+        },
+        "half": {
+          "sheetTop": 464,
+          "option": "Седьмое радио",
+          "optionCenterY": 467,
+          "aboveSheet": true,
+          "hitRole": "option",
+          "clickResult": {
+            "url": "/seventh-radio/",
+            "station": "Седьмое радио",
+            "snap": "half",
+            "menuClosed": true
+          }
+        }
+      },
+      "viewport320x568": {
+        "menuRect": {
+          "x": 12,
+          "y": 62,
+          "w": 296,
+          "h": 430,
+          "right": 308,
+          "bottom": 492
+        },
+        "viewport": {
+          "w": 320,
+          "h": 568
+        },
+        "options": 7,
+        "secretPresent": false,
+        "hitRole": "option",
+        "clickResult": {
+          "url": "/seventh-radio/",
+          "station": "Седьмое радио",
+          "menuClosed": true,
+          "audioSrc": "http://127.0.0.1:4212/seventh-radio/radio.mp3",
+          "paused": false,
+          "ready": 4,
+          "audioCount": 1,
+          "scrollWidth": 320,
+          "innerWidth": 320
+        }
+      },
+      "resizeOrientation": {
+        "from": {
+          "w": 390,
+          "h": 844
+        },
+        "to": {
+          "w": 844,
+          "h": 390
+        },
+        "menuRect": {
+          "x": 165,
+          "y": 68,
+          "w": 380,
+          "h": 311,
+          "right": 545,
+          "bottom": 379
+        },
+        "hitRole": "option",
+        "clickResult": {
+          "url": "/sixth-radio/",
+          "station": "Шестое радио",
+          "menuClosed": true,
+          "audioSrc": "http://127.0.0.1:4212/sixth-radio/radio.mp3",
+          "paused": false,
+          "ready": 4,
+          "overflow": false
+        }
+      },
+      "hiddenDirect": {
+        "url": "/secret-radio/",
+        "menuOpen": true,
+        "note": "Станция открыта по прямой ссылке и не показывается в общем списке.",
+        "options": 7,
+        "secretInOptions": false,
+        "hitRole": "option",
+        "escape": {
+          "menuClosed": true,
+          "urlUnchanged": true,
+          "focusClass": "public-switcher__trigger"
+        }
+      },
+      "regressions": {
+        "heroVolumePopover": true,
+        "heroVolumeSliderRect": {
+          "x": 873,
+          "y": 440,
+          "w": 112,
+          "h": 18
+        },
+        "sheetHeaderVolumePopover": true,
+        "sheetHeaderVolumeSliderRect": {
+          "x": 236,
+          "y": 485,
+          "w": 112,
+          "h": 18
+        },
+        "deckArrowAfterMenu": {
+          "url": "/second-radio/",
+          "station": "Второе радио",
+          "menuClosed": true,
+          "snap": "collapsed"
+        },
+        "consolePageErrors": [],
+        "overflow": false
+      },
+      "screenshots": [
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed.png",
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-half.png",
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-mobile.png",
+        "/workspace/vanilla-dream/tests/evidence/release-2.1.0/selector-fixed-320.png"
+      ]
+    },
+    "remainingChecksBase": "Other checks (motion/artwork/tabs/20 cycles, traces/videos) were executed on 5e0ccc3 plus fixes; logs and trace/video paths remain under /tmp/opencode/vd-exp12.",
+    "limitations": [
+      "Local mock-server/build + Chromium (Playwright and Browser Use), not production live streams.",
+      "Production remains 2.0.1; live smoke on both domains and real MP3 is separate at actual 2.1.0 deployment.",
+      "Stock mock-server /radio.mp3 returns empty body; local patched copy in /tmp/opencode/vd-exp12 adds valid MPEG frames only."
+    ]
+  }
+}
