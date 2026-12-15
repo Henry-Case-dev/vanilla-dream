@@ -36,6 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import icecast_config  # noqa: E402
 import radio_env  # noqa: E402
+import system_accounts  # noqa: E402
 
 STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")
@@ -89,28 +90,23 @@ def _ensure_user(station_id: str, home: Path, create_user: bool) -> tuple[int | 
         return None, None
     try:
         entry = pwd.getpwnam(name)
+        group = grp.getgrnam(name)
+        return entry.pw_uid, group.gr_gid
     except KeyError:
-        subprocess.run(
-            [
-                "useradd",
-                "--system",
-                "--user-group",
-                "--no-create-home",
-                "--home-dir",
-                str(home),
-                "--shell",
-                "/usr/sbin/nologin",
-                name,
-            ],
-            check=True,
-            stdin=subprocess.DEVNULL,
-        )
+        pass
+    # The provisioning worker runs with a read-only /etc directory and only
+    # the account database files writable; system_accounts updates those files
+    # in place under /etc/.pwd.lock instead of invoking shadow-utils (which
+    # creates sibling temp/lock files in /etc).
+    uid, gid = system_accounts.ensure_user_group(name, home)
+    try:
         entry = pwd.getpwnam(name)
+    except KeyError:
+        return uid, gid
     try:
         group = grp.getgrnam(name)
     except KeyError:
-        subprocess.run(["groupadd", "--system", name], check=True)
-        group = grp.getgrnam(name)
+        return entry.pw_uid, gid
     return entry.pw_uid, group.gr_gid
 
 
@@ -133,12 +129,11 @@ def platform_group_gid(*, create_missing: bool = False) -> int:
         return grp.getgrnam("vdradio").gr_gid
     except KeyError:
         if create_missing and os.geteuid() == 0:
-            subprocess.run(
-                ["groupadd", "--system", "vdradio"],
-                check=True,
-                stdin=subprocess.DEVNULL,
-            )
-            return grp.getgrnam("vdradio").gr_gid
+            gid = system_accounts.ensure_system_group("vdradio")
+            try:
+                return grp.getgrnam("vdradio").gr_gid
+            except KeyError:
+                return gid
         return os.getegid()
 
 
@@ -431,6 +426,26 @@ def _valid_source_password(value: str) -> bool:
     return bool(SOURCE_PASSWORD_RE.fullmatch(value or ""))
 
 
+
+def _resolve_run_systemctl(env_file: Path, run_systemctl: bool | None) -> bool:
+    """Whether Icecast/systemd reload actions should be attempted.
+
+    Production root operations target the real deployment (env under /etc).
+    Isolated verification uses an explicit VDR_SYSTEMCTL fake; in that mode we
+    must still be able to verify SIGHUP reloads without touching the host
+    service manager. An explicit ``--no-systemctl`` (False) always wins.
+    """
+
+    if run_systemctl is not None:
+        return bool(run_systemctl)
+    if (
+        env_file.resolve().parent == Path("/etc/vanilla-dream-radio")
+        and os.geteuid() == 0
+    ):
+        return True
+    return bool(os.environ.get("VDR_SYSTEMCTL"))
+
+
 def ensure_station(
     *,
     station_id: str,
@@ -455,8 +470,7 @@ def ensure_station(
     port = validate_port(port)
     if create_user is None:
         create_user = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
-    if run_systemctl is None:
-        run_systemctl = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    run_systemctl = _resolve_run_systemctl(env_file, run_systemctl)
     platform = _platform_env_values(env_file)
     if not platform:
         raise ValueError("platform environment is empty")
@@ -758,6 +772,7 @@ def _refresh_icecast(
     stations_dir: Path,
     template_path: Path,
     run_systemctl: bool,
+    force_hup: bool = False,
 ) -> None:
     if not template_path.exists() or env_path.resolve().parent != etc_dir.resolve():
         return
@@ -778,29 +793,37 @@ def _refresh_icecast(
             return
         raise
     changed = before != text.encode("utf-8")
-    if changed and run_systemctl:
+    if (changed or force_hup) and run_systemctl:
         _hup_icecast()
 
 
+def _systemctl_binary() -> str:
+    override = str(os.environ.get("VDR_SYSTEMCTL") or "").strip()
+    if override:
+        return override
+    return "/usr/bin/systemctl"
+
+
 def _hup_icecast() -> None:
-    systemctl = "/usr/bin/systemctl"
+    """Reload the shared Icecast config with SIGHUP; never restart it."""
+
+    systemctl = _systemctl_binary()
     if not Path(systemctl).exists():
-        return
-    try:
-        active = subprocess.run(
-            [systemctl, "is-active", "--quiet", "vanilla-dream-radio-icecast.service"],
+        raise FileNotFoundError(f"systemctl is unavailable: {systemctl}")
+    active = subprocess.run(
+        [systemctl, "is-active", "--quiet", "vanilla-dream-radio-icecast.service"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if active:
+        subprocess.run(
+            [systemctl, "kill", "-s", "HUP", "vanilla-dream-radio-icecast.service"],
+            check=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        if active:
-            subprocess.run(
-                [systemctl, "kill", "-s", "HUP", "vanilla-dream-radio-icecast.service"],
-                check=True,
-                stdin=subprocess.DEVNULL,
-            )
-    except OSError:
-        return
+        )
 
 
 def ensure_from_platform(
@@ -863,8 +886,7 @@ def remove_station(
     validate_station_id(station_id)
     if create_user is None:
         create_user = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
-    if run_systemctl is None:
-        run_systemctl = env_file.resolve().parent == Path("/etc/vanilla-dream-radio") and os.geteuid() == 0
+    run_systemctl = _resolve_run_systemctl(env_file, run_systemctl)
     if template_path is None:
         template_path = SCRIPT_DIR / "icecast.xml.template"
     station_dir = station_root / station_id
@@ -887,17 +909,18 @@ def remove_station(
         except KeyError:
             pass
         else:
-            subprocess.run(
-                ["userdel", name],
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
+            # Remove only this station's account/group entries through the
+            # narrow in-place helper; no shadow-utils temp files in /etc.
+            system_accounts.remove_user_group(name)
     _refresh_icecast(
         etc_dir=etc_dir,
         env_path=env_file,
         stations_dir=etc_dir / "stations",
         template_path=template_path,
         run_systemctl=bool(run_systemctl),
+        # Always reload after removal so a retry after a failed HUP still
+        # applies the removed mount even if icecast.xml was already rendered.
+        force_hup=True,
     )
 
 

@@ -204,9 +204,11 @@ case "$action" in
       if station_deleting "$id"; then
         run_systemctl stop "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
         run_systemctl disable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
+        # Removal failure must propagate so the platform keeps the tombstone
+        # repairable instead of claiming deletion success.
         provision_python remove \
           --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
-          --env-file "$ETC_DIR/env" >>/dev/null 2>&1 || true
+          --env-file "$ETC_DIR/env"
         exit 0
       fi
       station_mark_desired "$id" stopped
@@ -255,9 +257,12 @@ case "$action" in
     run_systemctl stop "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
     run_systemctl disable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
     run_systemctl disable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+    # The root deprovision path must refresh icecast.xml and SIGHUP the
+    # active shared Icecast (never restart it), so do not pass
+    # --no-systemctl here.
     provision_python remove \
       --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
-      --env-file "$ETC_DIR/env" --no-systemctl
+      --env-file "$ETC_DIR/env"
     ;;
   fix-ownership)
     (($# == 1)) || die "usage: vd-stationctl fix-ownership <station_id>"

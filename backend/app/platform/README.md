@@ -49,7 +49,7 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)`
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, provision_state ready/pending/failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready/pending/failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)`
 - `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed, and a failed new station rollback restores the prior owner/release state instead of deleting history
 - `station_anu_state(station_id PK FK, last_used_source, last_used_at)` — per-station last source of music-shuffle byte requests (logo picks do not update it)
@@ -250,9 +250,14 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `DELETE /api/admin/stations/{slug} {confirm_name}` are owner-only. Preview
   returns `data_bytes`, `file_count`, `active_stream`, `confirm_name`.
   Mismatched confirm name → 422. Deletion marks `deleting=1`, stops the station
-  via the helper, removes its directories, then deletes the registry row (and
-  ACL rows). Interrupted deletions are resumed on startup/recovery; no backup
-  is created automatically.
+  via the helper, calls `deprovision` (which removes the Icecast mount, rewrites
+  `icecast.xml` and SIGHUPs the active shared Icecast without restarting it),
+  removes local directories, and only then deletes the registry row/ACL. Cleanup
+  failures are never swallowed: the tombstone remains hidden with
+  `deleting=1`, `deleting_error_id` and `last_lifecycle_error`, returns
+  `delete_incomplete` with `error_id`/`correlation_id`, and is safely retried by
+  a repeated owner DELETE or startup recovery; data is not removed before
+  cleanup is confirmed. No backup is created automatically.
 - Catch-all proxy `ANY /api/admin/stations/{slug}/{rest}` → station backend
   `/api/admin/{rest}` preserving query string, JSON, multipart/streaming
   uploads, file downloads, Range headers and SSE. Every request rechecks

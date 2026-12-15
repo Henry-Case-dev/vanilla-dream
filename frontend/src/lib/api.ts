@@ -259,16 +259,55 @@ function notifyStationForbidden(path: string): void {
   }
 }
 
+export interface ApiErrorInit {
+  errorId?: string | null;
+  correlationId?: string | null;
+  detail?: Record<string, unknown> | null;
+  fields?: Record<string, string> | null;
+}
+
+function compactDiagnosticId(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const raw = String(value).trim().replace(/[\s\u0000-\u001f\u007f]+/g, '');
+  if (!raw) return null;
+  return raw.length > 64 ? `${raw.slice(0, 61)}...` : raw;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly errorId: string | null;
+  readonly correlationId: string | null;
+  readonly detail: Record<string, unknown> | null;
+  readonly fields: Record<string, string> | null;
 
-  constructor(status: number, message: string, code = 'http_error') {
+  constructor(status: number, message: string, code = 'http_error', init: ApiErrorInit = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.errorId = compactDiagnosticId(init.errorId);
+    this.correlationId = compactDiagnosticId(init.correlationId);
+    this.detail = init.detail ?? null;
+    this.fields = init.fields ?? null;
   }
+
+  /** Короткий идентификатор для диагностики: error_id, иначе correlation_id. */
+  get diagnosticId(): string | null {
+    return this.errorId ?? this.correlationId;
+  }
+}
+
+export function apiErrorDiagnosticIds(error: unknown): string[] {
+  if (error instanceof ApiError) {
+    const ids: string[] = [];
+    if (error.errorId) ids.push(error.errorId);
+    if (error.correlationId && error.correlationId !== error.errorId) {
+      ids.push(error.correlationId);
+    }
+    return ids;
+  }
+  return [];
 }
 
 /** Ответ сервера не соответствует зафиксированному контракту. */
@@ -284,7 +323,10 @@ export function contractError(what: string): PayloadError {
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    const ids = apiErrorDiagnosticIds(error);
+    return ids.length > 0 ? `${error.message} (ID: ${ids.join(', ')})` : error.message;
+  }
   if (error instanceof DOMException && error.name === 'AbortError') return 'Запрос отменён';
   if (error instanceof TypeError) return 'Нет связи с сервером. Проверьте подключение и повторите попытку.';
   if (error instanceof Error && error.message) return error.message;
@@ -323,19 +365,63 @@ function statusFallback(status: number): string {
 async function toApiError(response: Response): Promise<ApiError> {
   let message = statusFallback(response.status);
   let code = `http_${response.status}`;
+  let errorId: string | null = null;
+  let correlationId: string | null = null;
+  let detail: Record<string, unknown> | null = null;
+  let fields: Record<string, string> | null = null;
   try {
     const data: unknown = await response.json();
-    if (isObject(data) && isObject(data.detail)) {
-      const detail = data.detail;
-      if (typeof detail.message === 'string' && detail.message.trim()) message = detail.message;
-      if (typeof detail.code === 'string' && detail.code) code = detail.code;
-    } else if (isObject(data) && typeof data.detail === 'string') {
-      message = data.detail;
+    if (isObject(data)) {
+      const detailRaw = isObject(data.detail) ? data.detail : null;
+      if (detailRaw) {
+        detail = detailRaw;
+        if (typeof detailRaw.message === 'string' && detailRaw.message.trim()) {
+          message = detailRaw.message;
+        }
+        if (typeof detailRaw.code === 'string' && detailRaw.code) code = detailRaw.code;
+        errorId = asStringOrNull(detailRaw.error_id ?? detailRaw.errorId) ?? errorId;
+        correlationId =
+          asStringOrNull(detailRaw.correlation_id ?? detailRaw.correlationId) ?? correlationId;
+        const fieldsRaw = isObject(detailRaw.fields)
+          ? detailRaw.fields
+          : isObject(data.fields)
+            ? data.fields
+            : null;
+        if (fieldsRaw) {
+          const entries = Object.entries(fieldsRaw).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          );
+          if (entries.length > 0) fields = Object.fromEntries(entries);
+        }
+      } else if (typeof data.detail === 'string') {
+        message = data.detail;
+      }
+      errorId = asStringOrNull(data.error_id ?? data.errorId) ?? errorId;
+      correlationId = asStringOrNull(data.correlation_id ?? data.correlationId) ?? correlationId;
+      if (!detail && isObject(data.fields)) {
+        const entries = Object.entries(data.fields).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string',
+        );
+        if (entries.length > 0) fields = Object.fromEntries(entries);
+      }
     }
   } catch {
     /* тело не JSON — оставляем сообщение по коду */
   }
-  return new ApiError(response.status, message, code);
+  if (!errorId) {
+    errorId = asStringOrNull(response.headers.get('x-error-id'));
+  }
+  if (!correlationId) {
+    correlationId =
+      asStringOrNull(response.headers.get('x-correlation-id')) ??
+      asStringOrNull(response.headers.get('x-request-id'));
+  }
+  return new ApiError(response.status, message, code, {
+    errorId,
+    correlationId,
+    detail,
+    fields,
+  });
 }
 
 /* ------------------------------------------------------------------ */

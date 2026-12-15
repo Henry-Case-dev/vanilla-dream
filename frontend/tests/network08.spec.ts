@@ -392,6 +392,121 @@ test('creating a radio uses a draft logo, stays busy once and opens the empty st
   expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.hasAttribute('src'))).toBe(false);
 });
 
+test('station creation failure keeps the draft and logo, shows compact error_id and allows retry', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+
+  let createAttempts = 0;
+  await page.route('**/api/admin/stations', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    createAttempts += 1;
+    if (createAttempts === 1) {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: {
+            code: 'station_publication_conflict',
+            message: 'Состояние создания станции изменилось. Повторите попытку.',
+          },
+        }),
+      });
+      return;
+    }
+    if (createAttempts === 2) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: {
+            code: 'station_provision_failed',
+            message: 'Не удалось подготовить службы станции. stderr: worker trace secret',
+            error_id: 'err_ab12cd34',
+            correlation_id: 'req_1234abcd5678ef90',
+            cancelled: true,
+          },
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: 'Создать радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(dialog).toBeVisible();
+
+  const logo = dialog.locator('.station-logo-picker .station-logo');
+  const shuffle = dialog.getByRole('button', { name: 'Другой значок' });
+  await expect(shuffle).toBeEnabled();
+  const firstIcon = await logo.getAttribute('data-icon');
+  await shuffle.click();
+  await expect(shuffle).toBeEnabled();
+  await expect.poll(async () => logo.getAttribute('data-icon')).not.toBe(firstIcon);
+  const chosenIcon = await logo.getAttribute('data-icon');
+  const chosenColor = await logo.getAttribute('data-color');
+
+  const nameField = dialog.getByLabel('Название', { exact: true });
+  const slugField = dialog.getByLabel('Адрес станции');
+  const descriptionField = dialog.getByLabel('Описание');
+  await nameField.fill('Черновик после сбоя');
+  await slugField.fill('retry-radio');
+  await descriptionField.fill('Описание сохраняется после ошибки');
+  const createButton = dialog.getByRole('button', { name: 'Создать радио' });
+  await expect(createButton).toBeEnabled();
+  const failure = dialog.locator('.create-station-error');
+
+  // 409 conflict остаётся конкретным конфликтом, а не generic системной ошибкой.
+  await createButton.click();
+  await expect(failure).toContainText('Состояние создания станции изменилось. Повторите попытку.');
+  await expect(failure).not.toContainText('Не удалось создать радио. Повторите попытку.');
+  await expect(dialog.getByText('Адрес уже занят')).toHaveCount(0);
+  await expect(nameField).toHaveValue('Черновик после сбоя');
+  await expect(slugField).toHaveValue('retry-radio');
+  await expect(descriptionField).toHaveValue('Описание сохраняется после ошибки');
+  await expect(logo).toHaveAttribute('data-icon', chosenIcon ?? '');
+  await expect(logo).toHaveAttribute('data-color', chosenColor ?? '');
+  await expect(createButton).toBeEnabled();
+  expect(createAttempts).toBe(1);
+
+  // Системный сбой: короткая локализованная причина + компактный ID без stderr.
+  await createButton.click();
+  await expect(failure).toContainText('Не удалось создать радио. Повторите попытку.');
+  await expect(failure).toContainText('err_ab12cd34');
+  await expect(failure).toContainText('req_1234abcd5678ef90');
+  await expect(dialog).not.toContainText('Не удалось подготовить службы станции');
+  await expect(dialog).not.toContainText('worker trace secret');
+  await expect(nameField).toHaveValue('Черновик после сбоя');
+  await expect(slugField).toHaveValue('retry-radio');
+  await expect(descriptionField).toHaveValue('Описание сохраняется после ошибки');
+  await expect(logo).toHaveAttribute('data-icon', chosenIcon ?? '');
+  await expect(logo).toHaveAttribute('data-color', chosenColor ?? '');
+  await expect(createButton).toBeEnabled();
+  expect(createAttempts).toBe(2);
+
+  // Повторная попытка создаёт станцию с тем же черновиком и логотипом.
+  await createButton.click();
+  await expect(page).toHaveURL(/\/admin\/stations\/retry-radio$/, { timeout: 10_000 });
+  expect(createAttempts).toBe(3);
+  await expect(page.getByRole('heading', { name: 'Черновик после сбоя' })).toBeVisible();
+  const config = await stationConfig(page, 'retry-radio');
+  expect(config.name).toBe('Черновик после сбоя');
+  expect(config.slug).toBe('retry-radio');
+  expect(config.description).toBe('Описание сохраняется после ошибки');
+  expect(config.icon).toBe(chosenIcon);
+  expect(config.color).toBe(chosenColor);
+  const publicStations = (await (await request.get(`${BASE}/api/public/stations`)).json()) as {
+    stations: Array<{ slug: string }>;
+  };
+  expect(publicStations.stations.filter((station) => station.slug === 'retry-radio')).toHaveLength(1);
+});
+
 test('station about settings: draft logo, metadata, slug warning, visibility and canonical redirect', async ({
   page,
 }) => {
