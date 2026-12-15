@@ -64,6 +64,20 @@ def _is_guarded(scope) -> bool:
 is_guarded = _is_guarded
 
 
+class _UploadSpaceDenied(BaseException):
+    """Carry a ledger 507 past Starlette body parsers unchanged.
+
+    Raising an ordinary Exception from the ASGI ``receive`` callback is caught
+    by the downstream request-body parser and converted into a generic HTTP
+    400. A BaseException bypasses those handlers so this middleware can send
+    the structured 507 JSON response itself.
+    """
+
+    def __init__(self, error: ApiError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 class UploadSpaceMiddleware:
     def __init__(self, app) -> None:
         self.app = app
@@ -158,19 +172,30 @@ class UploadSpaceMiddleware:
                 if message.get("type") != "http.request":
                     return message
                 chunk = message.get("body") or b""
-                if chunk:
-                    length = len(chunk)
-                    await reserve_for(accepted + length)
-                    accepted += length
-                    if not message.get("more_body", False):
+                try:
+                    if chunk:
+                        length = len(chunk)
+                        await reserve_for(accepted + length)
+                        accepted += length
+                        if not message.get("more_body", False):
+                            await flush_written(force=True)
+                        else:
+                            await flush_written()
+                    elif not message.get("more_body", False):
                         await flush_written(force=True)
-                    else:
-                        await flush_written()
-                elif not message.get("more_body", False):
-                    await flush_written(force=True)
+                except ApiError as exc:
+                    raise _UploadSpaceDenied(exc) from None
                 return message
 
             await self.app(scope, tracked_receive, tracked_send)
+        except _UploadSpaceDenied as denied:
+            if not response_started:
+                response = JSONResponse(
+                    denied.error.payload(), status_code=denied.error.status_code
+                )
+                await response(scope, receive, send)
+            else:
+                raise
         except ApiError as exc:
             if not response_started:
                 response = JSONResponse(exc.payload(), status_code=exc.status_code)

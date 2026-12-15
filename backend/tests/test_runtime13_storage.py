@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -1391,3 +1392,183 @@ def test_parallel_platform_claims_across_two_stations_respect_shared_boundary(
     except RuntimeError:
         pass
     assert ledger.total() == 0
+
+
+def test_upload_middleware_chunked_denial_survives_downstream_exception_handlers(
+    settings, monkeypatch
+):
+    """A 507 raised while reading a chunked body must stay 507, not become 400.
+
+    Starlette/FastAPI body parsers catch ordinary exceptions raised from the
+    receive callback and turn them into a generic 400. The middleware carries
+    its structured 507 past those handlers using a BaseException transport.
+    """
+
+    state = _control_free(monkeypatch, 1500)
+    chunks = [b"a" * 1000, b"b" * 1000]
+    index = {"i": 0}
+
+    async def downstream_catching_exceptions(scope, receive, send):
+        try:
+            while True:
+                message = await receive()
+                if message["type"] != "http.request":
+                    break
+                body = message.get("body") or b""
+                if body:
+                    # Spooling the accepted multipart bytes consumes real disk.
+                    state["free"] = max(0, state["free"] - len(body))
+                if not message.get("more_body", False):
+                    break
+        except Exception:  # noqa: BLE001 - simulates FastAPI/Starlette parser
+            await JSONResponse(
+                {"detail": {"code": "bad_request", "message": "Некорректный запрос."}},
+                status_code=400,
+            )(scope, receive, send)
+            return
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    async def receive():
+        if index["i"] >= len(chunks):
+            return {"type": "http.request", "body": b"", "more_body": False}
+        chunk = chunks[index["i"]]
+        index["i"] += 1
+        return {
+            "type": "http.request",
+            "body": chunk,
+            "more_body": index["i"] < len(chunks),
+        }
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = UploadSpaceMiddleware(downstream_catching_exceptions)
+    asyncio.run(middleware(_scope(settings), receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 507
+    raw = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    detail = json.loads(raw)["detail"]
+    assert detail["code"] == "not_enough_space"
+    assert detail["available_bytes"] == 500
+    assert "Доступно для загрузки" in detail["message"]
+    assert media.reserved_bytes(settings.pending_dir) == 0
+
+
+def test_upload_middleware_chunked_507_through_real_fastapi_multipart_parser(
+    tmp_path, monkeypatch
+):
+    """Real FastAPI form parsing must return the middleware's structured 507."""
+
+    class _DenyAfterFirstChunk:
+        def __init__(self) -> None:
+            self.reserved = 0
+            self.noted = 0
+            self.released = False
+
+        def _available(self) -> int:
+            return max(0, 1500 - self.noted - self.reserved)
+
+        def ensure(self, total: int) -> None:
+            if self.reserved + total - self.noted > 1500:
+                raise ApiError(
+                    507,
+                    "not_enough_space",
+                    "Недостаточно свободного места на диске для загрузки файла. "
+                    f"Доступно для загрузки: {self._available()} Б.",
+                    extra={
+                        "available_bytes": self._available(),
+                        "requested_bytes": total,
+                    },
+                )
+            self.reserved = max(self.reserved, self.noted + total)
+
+        def note_written(self, amount: int) -> None:
+            self.noted += amount
+            self.reserved = max(0, self.noted + self.reserved - amount)
+
+        def release(self) -> None:
+            self.released = True
+
+    space = _DenyAfterFirstChunk()
+    monkeypatch.setattr(media, "reserve_space", lambda *a, **k: space)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(
+        pending_dir=tmp_path / "pending",
+        music_dir=tmp_path,
+        min_free_bytes=0,
+        platform_base_url=None,
+        platform_internal_token="",
+        station_id="",
+    )
+
+    async def _upload(request: Request):
+        await request.form()
+        return JSONResponse({"ok": True})
+
+    app.post("/api/admin/tracks/upload")(_upload)
+    boundary = "----runtime13"
+    prefix = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="chunked.mp3"\r\n'
+        "Content-Type: audio/mpeg\r\n\r\n"
+    ).encode()
+    suffix = f"\r\n--{boundary}--\r\n".encode()
+    chunks = [prefix + b"a" * 400, b"a" * 600 + b"b" * 1200 + suffix]
+    index = {"i": 0}
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/admin/tracks/upload",
+        "raw_path": b"/api/admin/tracks/upload",
+        "query_string": b"",
+        "root_path": "",
+        "server": ("test", 80),
+        "client": ("test", 80),
+        "headers": [
+            (
+                b"content-type",
+                f"multipart/form-data; boundary={boundary}".encode(),
+            ),
+            (b"transfer-encoding", b"chunked"),
+        ],
+        "app": app,
+    }
+
+    async def receive():
+        if index["i"] >= len(chunks):
+            return {"type": "http.request", "body": b"", "more_body": False}
+        chunk = chunks[index["i"]]
+        index["i"] += 1
+        return {
+            "type": "http.request",
+            "body": chunk,
+            "more_body": index["i"] < len(chunks),
+        }
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = UploadSpaceMiddleware(app)
+    asyncio.run(middleware(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 507
+    raw = b"".join(
+        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+    )
+    detail = json.loads(raw)["detail"]
+    assert detail["code"] == "not_enough_space"
+    assert isinstance(detail["available_bytes"], int)
+    assert detail["available_bytes"] >= 0
+    assert (
+        f"Доступно для загрузки: {detail['available_bytes']} Б"
+        in detail["message"]
+    )
+    assert space.released is True
