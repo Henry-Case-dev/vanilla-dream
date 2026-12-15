@@ -348,6 +348,15 @@ def test_systemd_units_topology_and_hardening():
     assert "backup_v2.py" in exec_line and "music" not in exec_line
     argv = exec_line.split()
     assert "tar" not in argv and not any("tar." in item for item in argv)
+    backup_rw = next(
+        line for line in backup.splitlines() if line.startswith("ReadWritePaths=")
+    )
+    assert "/var/backups/vanilla-dream-radio" in backup_rw
+    assert "/srv/vanilla-dream-radio/stations" in backup_rw
+    assert "-/var/lib/vanilla-dream-radio/platform.db-wal" in backup_rw
+    assert "-/var/lib/vanilla-dream-radio/platform.db-shm" in backup_rw
+    assert "/var/lib/vanilla-dream-radio " not in backup_rw
+    assert "/etc" not in backup_rw and "/opt" not in backup_rw
 
 
 def test_sudoers_only_allows_narrow_helper():
@@ -1469,6 +1478,85 @@ def test_init_fresh_platform_and_backup_v2(tmp_path):
         finally:
             check.close()
     assert not list(backups.rglob("*.mp3"))
+    # Closed/checkpointed databases must be read via immutable=1: the backup
+    # service must never create root-owned WAL/SHM sidecars in station dirs.
+    assert not platform_db.with_name("platform.db-wal").exists()
+    assert not platform_db.with_name("platform.db-shm").exists()
+    assert not station_db.with_name("app.db-wal").exists()
+    assert not station_db.with_name("app.db-shm").exists()
+
+    # An active WAL database (with existing sidecars, as in production) must
+    # include committed WAL rows in the backup without changing sidecar
+    # ownership/modes.
+    wal_id = "st_abcdef123456"
+    wal_dir = station_root / wal_id
+    wal_dir.mkdir(parents=True)
+    wal_db = wal_dir / "app.db"
+    live = sqlite3.connect(wal_db)
+    try:
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        live.execute("INSERT INTO settings VALUES ('commit', 'B')")
+        live.commit()
+        assert wal_db.with_name("app.db-wal").exists()
+        assert wal_db.with_name("app.db-shm").exists()
+        before_modes = {
+            name: stat.S_IMODE((wal_dir / name).stat().st_mode)
+            for name in ("app.db-wal", "app.db-shm")
+        }
+        backups_wal = tmp_path / "backups-wal"
+        result = _run(
+            [
+                sys.executable,
+                BACKUP_V2,
+                "--platform-db",
+                platform_db,
+                "--station-root",
+                station_root,
+                "--dest",
+                backups_wal,
+            ]
+        )
+        assert result.returncode == 0, result.stderr
+        wal_backups = list(backups_wal.glob(f"station-{wal_id}-*.db"))
+        assert len(wal_backups) == 1
+        check = sqlite3.connect(wal_backups[0])
+        try:
+            assert check.execute("SELECT value FROM settings WHERE key='commit'").fetchone()[0] == "B"
+            assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            check.close()
+        for name, mode in before_modes.items():
+            assert stat.S_IMODE((wal_dir / name).stat().st_mode) == mode
+    finally:
+        live.close()
+
+
+def test_backup_v2_rejects_incomplete_wal_sidecars(tmp_path):
+    station_root = tmp_path / "stations"
+    db = station_root / "st_abcdef123456" / "app.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.commit()
+    conn.close()
+    db.with_name("app.db-wal").write_bytes(b"orphan")
+    backups = tmp_path / "backups"
+    result = _run(
+        [
+            sys.executable,
+            BACKUP_V2,
+            "--platform-db",
+            tmp_path / "missing-platform.db",
+            "--station-root",
+            station_root,
+            "--dest",
+            backups,
+        ]
+    )
+    assert result.returncode != 0
+    assert "incomplete WAL sidecar state" in result.stderr
+    assert not list(backups.glob("station-*.db"))
 
 # ---------------------------------------------------------------------------
 # VD-RADIO-EXPERIENCE-12 FIX-01/FIX-03.2: provision worker + source isolation

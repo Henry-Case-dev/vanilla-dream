@@ -5,6 +5,10 @@ Description=Vanilla Dream Radio compact infrastructure backup (registry and stat
 Type=oneshot
 # Root is only used to read every isolated station database and write a small
 # 0600 backup; the script never follows symlinks and never archives music.
+# SQLite WAL read-only snapshots need writable existing sidecars: platform
+# sidecars are explicitly optional (only present while a writer is active),
+# and station directories allow the existing -wal/-shm files to be locked.
+# The script itself only writes inside /var/backups/vanilla-dream-radio.
 User=root
 Group=root
 UMask=0077
@@ -20,4 +24,4 @@ ProtectSystem=strict
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-ReadWritePaths=/var/backups/vanilla-dream-radio
+ReadWritePaths=/var/backups/vanilla-dream-radio /srv/vanilla-dream-radio/stations -/var/lib/vanilla-dream-radio/platform.db-wal -/var/lib/vanilla-dream-radio/platform.db-shm

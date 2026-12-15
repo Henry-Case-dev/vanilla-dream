@@ -486,8 +486,13 @@ configured origins; `POST .../domains/check` runs the platform-safe probe.
 `UMask=0077`) writes compact SQLite online backups of `platform.db` and every
 `stations/st_*/app.db` into `/var/backups/vanilla-dream-radio` (`0600`),
 verifies each with `PRAGMA integrity_check`, and keeps the 7 newest files per
-series. It never includes music/covers and never follows symlinks. This is an
-operational safety net, not a user-facing media archive.
+series. It never includes music/covers and never follows symlinks. For active
+WAL databases it reads the existing `-wal`/`-shm` sidecars (the unit grants
+write access only to station data directories and the optional platform
+sidecar files); checkpointed/closed databases are read with `immutable=1` so
+the service never creates root-owned sidecars, and incomplete WAL sidecar state
+fails closed. This is an operational safety net, not a user-facing media
+archive.
 
 ## Migration from 1.5.1
 

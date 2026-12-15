@@ -388,7 +388,13 @@ ls -la /var/backups/vanilla-dream-radio
 `deploy/backup_v2.py` writes compact consistent SQLite online copies
 `platform-<stamp>.db` and `station-<station_id>-<stamp>.db` (never music/covers),
 checks `PRAGMA integrity_check`, sets `0600` (`UMask=0077`) and keeps the newest 7
-per series. It never follows symlinks. Source files for a manual database restore
+per series. It never follows symlinks. Active WAL databases are opened using
+their existing `-wal`/`-shm` sidecars (narrow `ReadWritePaths` for station
+directories and optional platform sidecars); checkpointed databases use
+`immutable=1` so no root-owned sidecars are created; incomplete sidecar state
+fails the backup instead of producing a stale copy. If the service fails, fix
+the reported state and rerun `systemctl start vanilla-dream-radio-backup.service`.
+Source files for a manual database restore
 are these copies; stop the affected service before replacing a DB, keep WAL/SHM
 handling consistent (remove old `-wal`/`-shm` only after stopping), restore
 ownership/mode (`0600 vdradio:vdradio` for platform/station DBs) and verify

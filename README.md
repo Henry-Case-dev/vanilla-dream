@@ -363,7 +363,8 @@ runbook. There is no `deploy.sh`.
 
 The daily `vanilla-dream-radio-backup.timer` runs the compact infrastructure
 backup (`deploy/backup_v2.py`) of the platform database and every station
-database only (no music/covers), integrity-checked and permission-restricted.
+database only (no music/covers), WAL-aware and integrity-checked, with
+permission-restricted copies.
 User-facing station backups are configured in `/admin/platform` and are off by
 default. Caddy routes `/api/*`, `/origins.json` and `/<slug>/radio.{mp3,m3u,pls}`
 to the gateway, serves the SPA elsewhere, and returns 404 for legacy root audio

@@ -16,9 +16,43 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
 BACKUP_KEEP = 7
+
+
+def _source_connection(source: Path) -> sqlite3.Connection:
+    """Open a consistent read-only SQLite source without creating sidecars.
+
+    WAL databases need writable existing ``-wal``/``-shm`` sidecars for a
+    read-only connection; the backup service has a narrow writable path for
+    station data and platform sidecars. When no sidecars exist (checkpointed /
+    closed database), use ``immutable=1`` so the service never creates
+    root-owned WAL/SHM files in a read-only sandbox or station directory.
+    """
+
+    wal = source.with_name(source.name + "-wal")
+    shm = source.with_name(source.name + "-shm")
+    journal = source.with_name(source.name + "-journal")
+    encoded = quote(str(source), safe="/")
+    wal_present = wal.exists()
+    shm_present = shm.exists()
+    if wal_present or shm_present:
+        if (
+            not (wal_present and shm_present)
+            or wal.is_symlink()
+            or shm.is_symlink()
+            or not wal.is_file()
+            or not shm.is_file()
+        ):
+            raise ValueError(f"incomplete WAL sidecar state for {source}")
+        return sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=10)
+    if journal.exists() or journal.is_symlink():
+        raise ValueError(f"rollback journal is present for {source}")
+    return sqlite3.connect(
+        f"file:{encoded}?mode=ro&immutable=1", uri=True, timeout=10
+    )
 
 
 def _sqlite_backup(source: Path, target: Path) -> None:
@@ -29,7 +63,7 @@ def _sqlite_backup(source: Path, target: Path) -> None:
     os.fchmod(fd, 0o600)
     os.close(fd)
     try:
-        src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=10)
+        src = _source_connection(source)
         try:
             dst = sqlite3.connect(temp)
             try:

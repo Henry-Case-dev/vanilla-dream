@@ -433,7 +433,9 @@ Two distinct backup layers exist:
    `deploy/backup_v2.py` writes compact consistent SQLite backups of
    `platform.db` and each station `app.db` to `/var/backups/vanilla-dream-radio`
    (`0600`, integrity-checked, 7 newest per series), never music/covers. Systemd
-   `vanilla-dream-radio-backup.service` runs as root with `UMask=0077`.
+   `vanilla-dream-radio-backup.service` runs as root with `UMask=0077`; active
+   WAL snapshots use existing sidecars under narrow write paths, while
+   checkpointed databases are opened `immutable=1` without creating sidecars.
 
 `GET /api/platform/resources` reports real filesystem/RAM/CPU measurements and
 per-station usage without fake zeros; `GET /api/platform/services` reports
