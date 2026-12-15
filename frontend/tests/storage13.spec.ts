@@ -1,0 +1,241 @@
+import { expect, test } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
+
+const BASE = process.env.VD_TEST_BASE || 'http://127.0.0.1:4199';
+const GIB = 1024 ** 3;
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeEach(async ({ context, request }) => {
+  await request.get(`${BASE}/api/mock/reset`);
+  await context.clearCookies();
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+});
+
+async function openUploadDialog(page: Page): Promise<Locator> {
+  await page.goto('/admin/stations/vanilla-dream/library');
+  await page.getByRole('button', { name: 'Загрузить', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Загрузка музыки' });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function setDisk(
+  request: import('@playwright/test').APIRequestContext,
+  params: Record<string, string | number>,
+) {
+  const query = new URLSearchParams(Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])));
+  const response = await request.get(`${BASE}/api/mock/disk?${query.toString()}`);
+  expect(response.ok()).toBe(true);
+}
+
+test('upload dialog shows shared disk state above the progress bar, segments and refreshes', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    total: 40 * GIB,
+    used: 16 * GIB,
+    free: 24 * GIB,
+    reserved: 4 * GIB,
+    system_reserve: 6 * GIB,
+    available: 14 * GIB,
+  });
+  const dialog = await openUploadDialog(page);
+  const disk = dialog.locator('.upload-disk');
+  await expect(disk).toBeVisible();
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await expect(disk).toContainText('Всего 40,0 ГБ');
+  await expect(disk).toContainText('Занято 16,0 ГБ');
+  await expect(disk).toContainText('Доступно для загрузки 14,0 ГБ');
+  await expect(disk).toContainText('Системный резерв 6,00 ГБ');
+  await expect(disk).toContainText('Резервируется операциями 4,00 ГБ');
+  await expect(dialog.locator('.upload-disk__seg--used')).toHaveAttribute('style', /width:\s*40%/);
+  await expect(dialog.locator('.upload-disk__seg--available')).toHaveAttribute('style', /width:\s*35%/);
+  await expect(dialog.locator('.upload-disk__seg--reserve')).toHaveAttribute('style', /width:\s*15%/);
+  await expect(dialog.locator('.upload-disk__seg--reserved')).toHaveAttribute('style', /width:\s*10%/);
+  await expect(dialog.locator('.upload-disk__bar')).toHaveAttribute('aria-label', /Всего 40,0 ГБ/);
+  const order = await dialog.evaluate((element) => {
+    const meter = element.querySelector('.upload-disk');
+    const progress = element.querySelector('.upload-progress');
+    if (!meter || !progress) return false;
+    return Boolean(meter.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(order).toBe(true);
+
+  // Refresh button picks up new parallel state without reopening the dialog.
+  await setDisk(request, { reserved: 0, system_reserve: 2 * GIB, available: 22 * GIB });
+  await disk.getByRole('button', { name: 'Обновить данные о месте на диске' }).click();
+  await expect(disk).toContainText('Доступно для загрузки 22,0 ГБ');
+  await expect(disk).toContainText('Системный резерв 2,00 ГБ');
+  await expect(disk).not.toContainText('Резервируется операциями');
+});
+
+test('upload dialog warns before upload and shows concrete 507 available volume', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    total: 40 * GIB,
+    used: 20 * GIB,
+    free: 20 * GIB,
+    reserved: 0,
+    system_reserve: GIB,
+    available: 1000,
+    upload_507: 1,
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'too-big.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 1),
+  });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await expect(warning).toContainText('Сервер проверит место при загрузке');
+  await expect(dialog.locator('.upload-item--error')).toContainText('Доступно для загрузки: 1000 Б');
+  await expect(dialog.locator('.upload-item--error')).not.toContainText('{"detail"');
+  // When the server reports enough space after refresh, the warning disappears.
+  await setDisk(request, { upload_507: 0, available: 4096 });
+  await dialog.locator('.upload-disk').getByRole('button', { name: 'Обновить данные о месте на диске' }).click();
+  await expect(warning).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Скрыть' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('server-recorded 507 keeps the concrete available volume in the batch error row', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1, available: 1000000, upload_507: 0 });
+  const dialog = await openUploadDialog(page);
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'first-ok.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.from('audio-ok'),
+  });
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 10_000 });
+  await setDisk(request, { available: 1000, upload_507: 1 });
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'second-denied.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 1),
+  });
+  const errorRow = dialog.locator('.upload-item--error');
+  await expect(errorRow).toContainText('Доступно для загрузки: 1000 Б');
+  await expect(errorRow).not.toContainText('{"detail"');
+});
+
+test('upload dialog shows honest unavailable state with retry instead of fake zeros', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1, fail: 1 });
+  const dialog = await openUploadDialog(page);
+  const disk = dialog.locator('.upload-disk');
+  await expect(disk.getByText('Не удалось получить данные о месте на диске')).toBeVisible();
+  await expect(dialog.locator('.upload-disk__bar')).toHaveCount(0);
+  await expect(disk).not.toContainText('Всего');
+  await expect(disk).not.toContainText('0 Б');
+  await setDisk(request, { fail: 0, system_reserve: 3 * GIB });
+  await disk.getByRole('button', { name: 'Повторить' }).click();
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await expect(disk).toContainText('Системный резерв 3,00 ГБ');
+});
+
+test('upload dialog refreshes disk state on selection and periodic polling', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1, system_reserve: 3 * GIB, available: 30 * GIB });
+  let requests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/storage/disk')) requests += 1;
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  const initial = requests;
+  expect(initial).toBeGreaterThan(0);
+  await setDisk(request, { available: 25 * GIB });
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'refresh.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.from('audio-refresh'),
+  });
+  await expect(dialog.locator('.upload-disk').getByText('Доступно для загрузки 25,0 ГБ')).toBeVisible({
+    timeout: 10_000,
+  });
+  const afterSelect = requests;
+  // Periodic polling keeps shared state current while the window stays open.
+  await expect
+    .poll(() => requests, { timeout: 8_000, intervals: [500] })
+    .toBeGreaterThan(afterSelect);
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  const closedCount = requests;
+  await page.waitForTimeout(6000);
+  expect(requests).toBe(closedCount);
+});
+
+test('owner changes shared system reserve in platform UI and station upload sees it', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, { reset: 1 });
+  await page.goto('/admin/platform');
+  const card = page.locator('.settings-panel').filter({ has: page.getByRole('heading', { name: 'Системный резерв диска' }) });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('Единый резерв для всех станций');
+  const input = card.getByLabel('Резерв, ГБ');
+  await expect(input).toHaveValue('3');
+  await input.fill('5');
+  await card.getByRole('button', { name: 'Сохранить резерв' }).click();
+  await expect(card.getByText('Сохранено')).toBeVisible();
+  const settings = await (await request.get(`${BASE}/api/platform/disk`, { headers: { cookie: 'mock_session=1' } })).json();
+  expect(settings.reserve_bytes).toBe(5 * GIB);
+  expect(settings.persisted).toBe(true);
+  // Non-owner cannot change the owner setting.
+  await request.get(`${BASE}/api/mock/set-user?username=admin&role=admin&can_create=0`);
+  const denied = await request.put(`${BASE}/api/platform/disk/reserve`, {
+    headers: { cookie: 'mock_session=1' },
+    data: { reserve_bytes: 1 },
+  });
+  expect(denied.status()).toBe(403);
+  await request.get(`${BASE}/api/mock/set-user?username=owner&role=owner`);
+
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk')).toContainText('Системный резерв 5,00 ГБ');
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+});
+
+test('upload disk indicator is compact and readable on 390 and 320 widths', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    total: 40 * GIB,
+    used: 16 * GIB,
+    free: 24 * GIB,
+    reserved: 4 * GIB,
+    system_reserve: 6 * GIB,
+    available: 14 * GIB,
+  });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const dialog = await openUploadDialog(page);
+    await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow, `upload dialog at ${width}`).toBeLessThanOrEqual(1);
+    const box = await dialog.locator('.upload-disk').boundingBox();
+    expect(box?.width ?? 0).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+});

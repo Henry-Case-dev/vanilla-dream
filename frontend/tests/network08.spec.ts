@@ -1302,6 +1302,7 @@ test('platform defaults inherit to stations and resources/services show actual d
     'Квантовое перемешивание',
     'Домены и доступность',
     'Ресурсы сервера',
+    'Системный резерв диска',
     'Резервные копии',
     'Общие службы',
   ]);

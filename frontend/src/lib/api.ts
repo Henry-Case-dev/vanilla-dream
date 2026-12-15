@@ -15,7 +15,9 @@ import type {
   MeResult,
   PlatformAnuStatus,
   PlatformDefaults,
+  DiskSpaceStatus,
   PlatformDiskInfo,
+  PlatformDiskSettings,
   PlatformResources,
   PlatformService,
   PlatformServicesPayload,
@@ -2757,6 +2759,44 @@ function normalizeDiskInfo(raw: unknown): PlatformDiskInfo {
     freeBytes: free,
     usedBytes: used,
     backupsBytes: backups,
+    reservedBytes: asNumber(pickField(data, 'reserved_bytes', 'reservedBytes', 'reserved')),
+    availableBytes: asNumber(pickField(data, 'upload_available_bytes', 'available_for_upload_bytes'))
+      ?? asNumber(pickField(data, 'available_bytes')),
+    systemReserveBytes: asNumber(
+      pickField(data, 'system_reserve_bytes', 'systemReserveBytes', 'min_free_bytes', 'floor_bytes'),
+    ),
+  };
+}
+
+export function normalizeDiskSpaceStatus(raw: unknown): DiskSpaceStatus {
+  const data = requireObject(raw, 'состояние диска');
+  if (data.available === false) throw contractError('состояние диска');
+  return {
+    totalBytes: requireNumber(data.total_bytes ?? data.totalBytes, 'общий объём диска'),
+    usedBytes: requireNumber(data.used_bytes ?? data.usedBytes, 'занятое место'),
+    freeBytes: requireNumber(data.free_bytes ?? data.freeBytes, 'свободное место'),
+    reservedBytes: requireNumber(data.reserved_bytes ?? data.reservedBytes, 'зарезервированное место'),
+    systemReserveBytes: requireNumber(
+      data.system_reserve_bytes ?? data.systemReserveBytes ?? data.min_free_bytes,
+      'системный резерв',
+    ),
+    availableBytes: requireNumber(data.available_bytes ?? data.availableBytes, 'доступное для загрузки место'),
+  };
+}
+
+export function normalizePlatformDiskSettings(raw: unknown): PlatformDiskSettings {
+  const data = requireObject(raw, 'настройки системного резерва');
+  const reserve = requireNumber(
+    data.reserve_bytes ?? data.system_reserve_bytes ?? data.reserveBytes,
+    'системный резерв',
+  );
+  return {
+    reserveBytes: reserve,
+    systemReserveBytes: asNumber(data.system_reserve_bytes ?? data.systemReserveBytes) ?? reserve,
+    defaultReserveBytes: asNumber(data.default_reserve_bytes ?? data.defaultReserveBytes) ?? reserve,
+    persisted: Boolean(data.persisted),
+    disk: normalizeDiskInfo(isObject(data.disk) ? data.disk : data),
+    raw: data,
   };
 }
 
@@ -3335,6 +3375,19 @@ async function platformDomainsGet(check: boolean, signal: AbortSignal): Promise<
 
 async function platformResourcesGet(): Promise<PlatformResources> {
   return normalizePlatformResources(await request<unknown>('/api/platform/resources'));
+}
+
+async function platformDiskGet(): Promise<PlatformDiskSettings> {
+  return normalizePlatformDiskSettings(await request<unknown>('/api/platform/disk'));
+}
+
+async function platformDiskUpdate(reserveBytes: number): Promise<PlatformDiskSettings> {
+  return normalizePlatformDiskSettings(
+    await request<unknown>('/api/platform/disk/reserve', {
+      method: 'PUT',
+      body: { reserve_bytes: reserveBytes },
+    }),
+  );
 }
 
 async function platformServicesGet(): Promise<PlatformServicesPayload> {
@@ -4186,6 +4239,10 @@ async function storageGet(): Promise<StorageInfo> {
   return normalizeStorage(await request<unknown>(stationAdminPath('/storage')));
 }
 
+async function storageDiskGet(): Promise<DiskSpaceStatus> {
+  return normalizeDiskSpaceStatus(await request<unknown>(stationAdminPath('/storage/disk')));
+}
+
 async function randomnessGet(): Promise<RandomnessStatus> {
   return normalizeRandomnessStatus(await request<unknown>(stationAdminPath('/settings/qrng')));
 }
@@ -4321,6 +4378,10 @@ export const api = {
     },
     domains: platformDomainsGet,
     resources: platformResourcesGet,
+    disk: {
+      get: platformDiskGet,
+      update: platformDiskUpdate,
+    },
     services: platformServicesGet,
     backups: {
       policy: platformBackupsPolicyGet,
@@ -4427,6 +4488,7 @@ export const api = {
       save: settingsSave,
     },
     storage: storageGet,
+    storageDisk: storageDiskGet,
     services: servicesGet,
     links: linksGet,
     origins: originsGet,

@@ -1047,6 +1047,27 @@ export interface PlatformDiskInfo {
   freeBytes: number | null;
   usedBytes: number | null;
   backupsBytes: number | null;
+  reservedBytes: number | null;
+  availableBytes: number | null;
+  systemReserveBytes: number | null;
+}
+
+export interface PlatformDiskSettings {
+  reserveBytes: number;
+  systemReserveBytes: number;
+  defaultReserveBytes: number;
+  persisted: boolean;
+  disk: PlatformDiskInfo;
+  raw: Record<string, unknown>;
+}
+
+export interface DiskSpaceStatus {
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  reservedBytes: number;
+  systemReserveBytes: number;
+  availableBytes: number;
 }
 
 export interface PlatformResources {

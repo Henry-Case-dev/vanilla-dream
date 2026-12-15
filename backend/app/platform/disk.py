@@ -21,6 +21,80 @@ from . import db
 # Small reservation protecting station directory/config creation.
 STATION_CREATE_RESERVE_BYTES = 64 * 1024
 GATEWAY_CLAIM_KINDS = ("backup", "restore", "create")
+DISK_RESERVE_SETTING_KEY = "disk_reserve_bytes"
+
+
+def parse_reserve_bytes(raw) -> int | None:
+    """Parse a persisted reserve value; invalid/negative values are ignored."""
+
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def default_floor_bytes(settings) -> int:
+    configured = getattr(settings, "disk_reserve_bytes", None)
+    if configured is not None and not isinstance(configured, bool):
+        try:
+            return max(0, int(configured))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return max(0, int(getattr(settings, "min_free_bytes", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def persisted_reserve_bytes(settings, conn=None) -> int | None:
+    """Read the owner-configured system reserve from platform_settings.
+
+    Uses the caller's connection inside a ledger transaction when available;
+    isolated/read-only callers open a short read-only connection and fall back
+    to the environment floor when the table/file does not exist yet.
+    """
+
+    if conn is not None:
+        try:
+            row = conn.execute(
+                "SELECT value FROM platform_settings WHERE key = ?",
+                (DISK_RESERVE_SETTING_KEY,),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None:
+            return None
+        return parse_reserve_bytes(row["value"] if "value" in row.keys() else row[0])
+    try:
+        path = Path(settings.db_path)
+    except (AttributeError, TypeError):
+        return None
+    if not path.exists():
+        return None
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        ro = sqlite3.connect(uri, uri=True, timeout=5.0)
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+    try:
+        row = ro.execute(
+            "SELECT value FROM platform_settings WHERE key = ?",
+            (DISK_RESERVE_SETTING_KEY,),
+        ).fetchone()
+    except sqlite3.Error:
+        row = None
+    finally:
+        ro.close()
+    if row is None:
+        return None
+    return parse_reserve_bytes(row[0])
 
 _DISK_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS disk_reservations (
@@ -92,12 +166,12 @@ class DiskLedger:
             or shutil.disk_usage
         )
 
-    def floor_bytes(self, settings=None) -> int:
+    def floor_bytes(self, settings=None, conn=None) -> int:
         settings = self._resolve_settings(settings)
-        configured = getattr(settings, "disk_reserve_bytes", None)
-        if configured is not None:
-            return max(0, int(configured))
-        return max(0, int(getattr(settings, "min_free_bytes", 0) or 0))
+        persisted = persisted_reserve_bytes(settings, conn)
+        if persisted is not None:
+            return persisted
+        return default_floor_bytes(settings)
 
     def probe(self, settings=None, target=None) -> tuple[int, int]:
         settings = self._resolve_settings(settings)
@@ -158,11 +232,39 @@ class DiskLedger:
                     "SELECT reserved_bytes FROM disk_reservations"
                 ).fetchall()
                 reserved_total = self._sum_rows(rows)
+                floor = self.floor_bytes(settings, conn=conn)
             finally:
                 conn.close()
             free, _total = self.probe(settings, target)
-            floor = self.floor_bytes(settings)
             return max(0, free - floor - reserved_total)
+
+    def status(self, settings=None, target=None) -> dict:
+        """Atomic aggregate view of the real filesystem and shared ledger."""
+
+        settings = self._resolve_settings(settings)
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                rows = conn.execute(
+                    "SELECT reserved_bytes FROM disk_reservations"
+                ).fetchall()
+                reserved_total = self._sum_rows(rows)
+                floor = self.floor_bytes(settings, conn=conn)
+                free, total = self.probe(settings, target)
+            finally:
+                conn.close()
+        used = max(0, total - free)
+        available = max(0, free - floor - reserved_total)
+        return {
+            "ok": True,
+            "available": True,
+            "total_bytes": total,
+            "used_bytes": used,
+            "free_bytes": free,
+            "reserved_bytes": reserved_total,
+            "system_reserve_bytes": floor,
+            "available_bytes": available,
+        }
 
     def reserve(
         self,
@@ -186,7 +288,7 @@ class DiskLedger:
             try:
                 with db.transaction(conn):
                     free, total = self.probe(settings, target)
-                    floor = self.floor_bytes(settings)
+                    floor = self.floor_bytes(settings, conn=conn)
                     rows = conn.execute(
                         "SELECT owner_id, reserved_bytes FROM disk_reservations"
                     ).fetchall()
@@ -375,6 +477,53 @@ class DiskLedger:
                     station_id=row_station,
                     owner_id=owner,
                     released=current,
+                    remaining=0,
+                    reserved_total=reserved_total,
+                    target=target,
+                )
+            finally:
+                conn.close()
+
+    def release_station_claims(
+        self, station_id: str, *, settings=None, target=None
+    ) -> dict:
+        """Drop only the caller station's own ``kind='station'`` claims.
+
+        Used when a station backend restarts: its in-process reservations were
+        lost with the old process, so stale row(s) must not keep blocking disk
+        operations. Gateway backup/restore/create and other stations' claims
+        are never touched.
+        """
+
+        settings = self._resolve_settings(settings)
+        sid = str(station_id or "").strip()
+        if not sid:
+            raise ValueError("station id is required")
+        with self._lock:
+            conn = self._open(settings)
+            try:
+                with db.transaction(conn):
+                    rows = conn.execute(
+                        "SELECT owner_id, reserved_bytes FROM disk_reservations "
+                        "WHERE kind = 'station' AND (station_id = ? OR owner_id = ?)",
+                        (sid, sid),
+                    ).fetchall()
+                    released = sum(int(row["reserved_bytes"] or 0) for row in rows)
+                    if rows:
+                        conn.execute(
+                            "DELETE FROM disk_reservations "
+                            "WHERE kind = 'station' AND (station_id = ? OR owner_id = ?)",
+                            (sid, sid),
+                        )
+                    remaining_rows = conn.execute(
+                        "SELECT reserved_bytes FROM disk_reservations"
+                    ).fetchall()
+                    reserved_total = self._sum_rows(remaining_rows)
+                return self._release_result(
+                    settings,
+                    station_id=sid,
+                    owner_id=sid,
+                    released=released,
                     remaining=0,
                     reserved_total=reserved_total,
                     target=target,

@@ -497,6 +497,55 @@ class _CancelReader:
         return self.handle.read(size)
 
 
+class _LedgerAccountingWriter:
+    """File wrapper that hands the backup ledger claim back as bytes hit disk."""
+
+    def __init__(self, handle, *, ledger, settings, station_id, owner_id, target):
+        self.handle = handle
+        self.ledger = ledger
+        self.settings = settings
+        self.station_id = station_id
+        self.owner_id = owner_id
+        self.target = target
+        self.written = 0
+        self.released = 0
+
+    def write(self, data) -> int:
+        result = self.handle.write(data)
+        written = len(data) if result is None else int(result)
+        self.written += written
+        self._account(force=False)
+        return result if result is not None else written
+
+    def _account(self, *, force: bool) -> None:
+        pending = self.written - self.released
+        if pending <= 0:
+            return
+        if not force and pending < 64 * 1024:
+            return
+        try:
+            result = self.ledger.release(
+                self.settings,
+                self.station_id,
+                pending,
+                owner_id=self.owner_id,
+                target=self.target,
+            )
+            released = int(result.get("released_bytes") or 0)
+        except Exception:  # noqa: BLE001 - final finally still releases the claim
+            released = 0
+        if released > 0:
+            self.released += released
+
+    def flush(self) -> None:
+        self.handle.flush()
+        self._account(force=False)
+
+    def close_accounting(self) -> None:
+        self.flush()
+        self._account(force=True)
+
+
 def _sanitize_station_db(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=5.0)
@@ -818,50 +867,60 @@ class BackupManager:
             def cancelled() -> bool:
                 return cancel_event.is_set()
 
-            with tarfile.open(temp_archive, "w:gz", compresslevel=6) as tar:
-                raw = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-                info = tarfile.TarInfo("manifest.json")
-                info.size = len(raw)
-                info.mode = 0o640
-                tar.addfile(info, io.BytesIO(raw))
-
-                station_json = station_dir(self.settings, station_row["id"]) / "station.json"
-                if not _safe_regular(station_json):
-                    generated = json.dumps(
-                        {
-                            "id": station_row["id"],
-                            "slug": station_row["slug"],
-                            "name": station_row["name"],
-                            "description": station_row["description"] or "",
-                            "genre": station_row["genre"] or "",
-                            "stream_name": station_row["stream_name"],
-                            "icon": station_row["icon"],
-                            "color": station_row["color"],
-                            "visible": bool(station_row["visible"]),
-                            "port": int(station_row["port"]),
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    ).encode("utf-8")
-                    info = tarfile.TarInfo("station.json")
-                    info.size = len(generated)
+            with open(temp_archive, "wb") as raw_archive:
+                accounting = _LedgerAccountingWriter(
+                    raw_archive,
+                    ledger=ledger,
+                    settings=self.settings,
+                    station_id=station_row["id"],
+                    owner_id=owner_id,
+                    target=Path(self.settings.backups_dir),
+                )
+                with tarfile.open(fileobj=accounting, mode="w:gz", compresslevel=6) as tar:
+                    raw = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+                    info = tarfile.TarInfo("manifest.json")
+                    info.size = len(raw)
                     info.mode = 0o640
-                    tar.addfile(info, io.BytesIO(generated))
+                    tar.addfile(info, io.BytesIO(raw))
 
-                for source, arcname in files:
-                    if cancelled():
-                        raise BackupCancelled()
-                    if arcname == "app.db":
-                        sanitized = temp_dir / "app.db"
-                        _sanitize_station_db(source, sanitized)
-                        _add_file(tar, "app.db", sanitized, cancelled)
-                    else:
-                        _add_file(tar, arcname, source, cancelled)
-                if backup_type == "full":
-                    if cancelled():
-                        raise BackupCancelled()
-                    _add_dir(tar, "music/")
-                    _add_dir(tar, "covers/")
+                    station_json = station_dir(self.settings, station_row["id"]) / "station.json"
+                    if not _safe_regular(station_json):
+                        generated = json.dumps(
+                            {
+                                "id": station_row["id"],
+                                "slug": station_row["slug"],
+                                "name": station_row["name"],
+                                "description": station_row["description"] or "",
+                                "genre": station_row["genre"] or "",
+                                "stream_name": station_row["stream_name"],
+                                "icon": station_row["icon"],
+                                "color": station_row["color"],
+                                "visible": bool(station_row["visible"]),
+                                "port": int(station_row["port"]),
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ).encode("utf-8")
+                        info = tarfile.TarInfo("station.json")
+                        info.size = len(generated)
+                        info.mode = 0o640
+                        tar.addfile(info, io.BytesIO(generated))
+
+                    for source, arcname in files:
+                        if cancelled():
+                            raise BackupCancelled()
+                        if arcname == "app.db":
+                            sanitized = temp_dir / "app.db"
+                            _sanitize_station_db(source, sanitized)
+                            _add_file(tar, "app.db", sanitized, cancelled)
+                        else:
+                            _add_file(tar, arcname, source, cancelled)
+                    if backup_type == "full":
+                        if cancelled():
+                            raise BackupCancelled()
+                        _add_dir(tar, "music/")
+                        _add_dir(tar, "covers/")
+                accounting.close_accounting()
 
             if cancelled():
                 raise BackupCancelled()
