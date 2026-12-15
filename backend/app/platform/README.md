@@ -49,7 +49,7 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)`
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready/pending/failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready/pending/failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error, maintenance INTEGER DEFAULT 0, maintenance_since, maintenance_reason)`
 - `station_admins(account_id, station_id, granted_at)`
 - `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed, and a failed new station rollback restores the prior owner/release state instead of deleting history
 - `station_anu_state(station_id PK FK, last_used_source, last_used_at)` — per-station last source of music-shuffle byte requests (logo picks do not update it)
@@ -62,6 +62,7 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `backups(id, station_id, type settings_data/full, trigger_type manual/auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
+- `platform_operations(id PK, scope all_radio/station, action, station_id, status queued/running/completed/failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at)` — durable owner service/global recovery operation records (status JSON under `<db dir>/operations/` reconciled by the gateway)
 - `audit_log(id, at, actor_id, action, station_id, details)`
 
 Passwords use `app.auth.hash_password/verify_password` (scrypt). Session,
@@ -258,16 +259,27 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `effective_settings.anu` reports `last_used_source`/`last_source`/
   `last_used_at` from the per-station `station_anu_state` table
   (music-shuffle bytes only; station/draft logo generation never updates it).
-- Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
-  root provisioning worker (fixed worker runner) and synchronize platform DB
-  `desired_state`/`observed_state`/`last_lifecycle_error` (start/restart success
-  → `playing/running`, stop success → `stopped/stopped`, failure → sanitized
-  error without fake success); `skip` proxies to the station backend
-  `/api/admin/station/skip`. `start`/`restart` push effective settings BEFORE
-  calling the runner; if a pending bitrate change reports `restart_required` for
-  an already-playing station, only that station is restarted, while stopped
-  stations never trigger an extra engine start/restart before the requested
-  lifecycle action. Failure returns 502 with `error_id`/`correlation_id`.
+- Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
+  `.../station/start|stop`) call the root provisioning worker and synchronize
+  platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (start
+  success → `playing/running`, stop success → `stopped/stopped`, failure →
+  sanitized error without fake success); product `stop` also calls the local
+  `/api/internal/platform/station-stop` finalizer to clear current playback/
+  queue and purge deferred tracks. Product `start` is rejected 409
+  `maintenance_active` during maintenance; `stop` remains allowed. `skip`
+  proxies to the station backend `/api/admin/station/skip`. Failure returns 502
+  with `error_id`/`correlation_id`. Engine/service restart aliases
+  (`.../restart`, `.../station/restart`, station-side
+  `/api/admin/station/restart` in platform mode) are owner-only; ordinary
+  admins receive 403. Owner technical services live at
+  `POST /api/platform/stations/{station_id}/services/{start|stop|restart}`
+  (durable maintenance preservation, fixed worker allowlist, revalidated
+  owner/station/role), and owner global recovery at
+  `POST /api/platform/services/radio/restart` +
+  `GET /api/platform/services/operations/{operation_id}` executed by the fixed
+  `vanilla-dream-radio-platform-recovery@<op>.service` root oneshot
+  (`deploy/platform_recovery.py`, worker action `platform_restart`) with status
+  files under `<platform db dir>/operations/`.
   Station-originated engine mutations use the internal lifecycle endpoint
   (see below) which performs the same worker call/state sync. Station backend
   storage status is proxied at `GET /api/admin/stations/{slug}/storage/disk`
@@ -613,8 +625,9 @@ station UID can read it via the shared group.
   state; zero stations and stopped/faulty stations keep the domain available,
   while page/API errors are distinct from HTTPS/certificate errors.
 - `GET /api/platform/services` lists gateway, shared Icecast and per-station
-  backend/engine unit states via a read-only injectable inspector; zero
-  stations is a normal state.
+  backend/engine unit states via a read-only injectable inspector, per-station
+  `maintenance`/`maintenance_state`, top-level `maintenance` summary and latest
+  `platform_operation`; zero stations is a normal state.
 
 ## Tests
 

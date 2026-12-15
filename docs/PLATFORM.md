@@ -112,7 +112,7 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)` — tokens stored hashed only; 7-day TTL.
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready|pending|failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready|pending|failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error, maintenance INTEGER DEFAULT 0, maintenance_since TEXT, maintenance_reason TEXT)`
 - `station_admins(account_id, station_id, granted_at)` — ACL assignments.
 - `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every assigned slug; automatic slug generation never reuses historical names, explicit free assignment is allowed, failed creation rollback restores prior history.
 - `station_anu_state(station_id PK, last_used_source, last_used_at)` — per-station music-shuffle source; logo picks do not update it.
@@ -125,7 +125,12 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `backups(id, station_id, type settings_data|full, trigger_type manual|auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
+- `platform_operations(id PK, scope all_radio|station, action, station_id?, status queued|running|completed|failed, started_at, finished_at, current_step, error_id, error, affected_stations JSON, result_stations JSON, created_by, created_at, updated_at)` — durable station-service and global recovery operation status; root recovery writes atomic status JSON under `<platform db dir>/operations/` and the gateway reconciles it.
 - `audit_log(id, at, actor_id, action, station_id, details)` — no tokens, passwords or ANU keys.
+
+All additive columns/tables are applied idempotently on startup and by
+`deploy/migrate_v2.py init_platform_schema`; existing station rows and the
+default 3 GiB disk reserve are preserved unchanged.
 
 Station runtime databases remain independent SQLite files
 (`stations/<station_id>/app.db`, station schema 6). The platform registry never
@@ -359,34 +364,86 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   retried on the next request/startup recovery. Responses include compact
   `error_id`/`correlation_id`; worker stderr/secret detail stays in sanitized
   journals. Config/logo/ANU/delete endpoints as above.
-  Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` invoke the
-  root provisioning worker (`start|stop|restart` / fixed engine actions) and
-  synchronize platform DB `desired_state`/`observed_state`/`last_lifecycle_error`
-  (success start/restart → `playing/running`, success stop → `stopped/stopped`,
-  failure → sanitized error without fake success; admin failures keep the
-  desired/observed state matching stationctl's restored snapshot). Failures
-  return 502 with `error_id`/`correlation_id`; raw stderr is never exposed. The
-  station backend's own engine mutations use
+  Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
+  aliases `.../station/start|stop`) are available to the owner and the assigned
+  admin and invoke the root provisioning worker (`start|stop` / fixed engine
+  actions), synchronizing platform DB
+  `desired_state`/`observed_state`/`last_lifecycle_error` (success start →
+  `playing/running`, success stop → `stopped/stopped`, failure → sanitized
+  error without fake success). Product `stop` then calls the local platform
+  finalizer `POST /api/internal/platform/station-stop` (per-station token) so
+  the station backend sets `desired_state=stopped`, clears current playback/
+  queue position, clears sync/recovery flags and runs deferred track purge; if
+  the backend is already unavailable the worker stop still stops the engine and
+  marks the station DB desired stopped. During active maintenance product
+  `start` returns 409 `maintenance_active`; product `stop` stays allowed.
+  Failures return 502 with `error_id`/`correlation_id`; raw stderr is never
+  exposed. The station backend's own engine mutations use
   `POST /api/internal/platform/engine/lifecycle`
   (`start_engine|stop_engine|restart_engine`) with per-station HMAC token; the
-  gateway verifies token↔station↔ready/non-deleting row, invokes the same
-  worker, updates platform DB and returns `error_id`/`correlation_id` on 502.
-  A shared per-station gateway lock serializes admin lifecycle actions and this
-  endpoint across the worker call and DB update (effective-settings HTTP
-  pushes/retries run outside the lock, before and after that critical section,
-  so a starting backend's lifespan auto-start cannot deadlock with the gateway);
-  a worker `station_stopped`
-  rejection syncs platform `stopped/stopped`, and `station_state_unavailable`
-  records the error without overwriting desired/observed state.
-  The worker mutation lock serializes actions and refuses
-  `start_engine`/`restart_engine` (`station_stopped`) unless the station DB is
-  `desired_state=playing` with `_stopping != 1`. `vd-stationctl` marks
-  `stopped` before stopping the engine and clears/restores lifecycle flags;
-  start is confirmed only after Liquidsoap socket, queue ACK, mount and real
-  audio readiness, so a failed start becomes an honest error rather than an
-  endless «Запуск». `.../skip` proxies to the station backend. Legacy
-  `.../station/start|stop|restart` map to the same worker action;
-  `.../station/skip` proxies. Station admin storage status:
+  gateway verifies token↔station↔ready/non-deleting row, rechecks maintenance
+  and invokes the same worker, updates platform DB and returns `error_id`/
+  `correlation_id` on 502. A shared per-station gateway lock serializes admin
+  lifecycle actions and this endpoint across the worker call and DB update
+  (effective-settings HTTP pushes/retries run outside the lock, before and
+  after that critical section, so a starting backend's lifespan auto-start
+  cannot deadlock with the gateway); a worker `station_stopped` rejection syncs
+  platform `stopped/stopped`, and `station_state_unavailable` records the error
+  without overwriting desired/observed state. `.../skip` proxies to the station
+  backend. Engine/service restart is **not** a product action: legacy
+  `POST .../restart` and `.../station/restart` (plus any catch-all/proxied
+  station restart or station-side `/api/admin/station/restart` in platform
+  mode) are owner-only and a per-station token is not an owner credential;
+  ordinary admins receive 403.
+
+  Owner-only technical services and maintenance:
+  `POST /api/platform/stations/{station_id}/services/{start|stop|restart}`
+  requires owner + CSRF, revalidates current role/account/station readiness
+  under the per-station lifecycle lock immediately before side effects, and
+  uses only the fixed worker allowlist (`stop_engine`, `stop_backend`,
+  `start_backend`, `start`, `restart`, `start_engine`, etc.; no arbitrary unit
+  names/shell). `stop` sets durable platform `maintenance=1` before stopping
+  the engine and station backend, preserves `desired_state`, records
+  `observed_state=stopped`, and leaves maintenance until an explicit owner
+  `start`/`restart`; `start`/`restart` clear maintenance on success (restoring
+  it on failure) and restore broadcast only when desired intent is `playing`
+  (desired `stopped` starts/restarts the management backend only, never the
+  air engine). Response:
+  `{ok, operation_id, correlation_id, action, station_id, maintenance,
+  maintenance_state, station, services, runtime}`; errors are sanitized 502/
+  404/409/422 with `error_id`. Maintenance is exposed as `maintenance`,
+  `maintenance_state` (`maintenance`|`normal`), `maintenance_since`,
+  `maintenance_reason` on station payloads/state/status/services/public status;
+  maintenance overrides public/admin status to `off` (`reason: maintenance`)
+  while preserving desired intent, and blocks internal engine start/restart
+  with 409 `maintenance_active`.
+
+  Global radio platform recovery: owner-only `POST
+  /api/platform/services/radio/restart` (CSRF) creates a durable
+  `platform_operations` row (`scope=all_radio`) and returns 202
+  `{operation_id, scope:"all_radio", status:"queued", affected_stations:[...]}`
+  before any destructive step. The actual recovery runs in a fixed root
+  systemd oneshot (`vanilla-dream-radio-platform-recovery@<operation_id>.service`,
+  `deploy/platform_recovery.py`), queued through the worker's fixed
+  `platform_restart` action with `systemctl start --no-block`; it is
+  independent of the gateway/provision worker cgroup, so restarting them does
+  not kill the executor. It touches only Vanilla Dream Radio units: stops
+  present station backends/engines, restarts provision worker, shared Icecast
+  and gateway in order, waits for gateway health, then starts station backends
+  (skipping maintenance stations) and starts Liquidsoap only for stations with
+  desired intent `playing` and a non-empty library; stopped/empty/maintenance
+  stations stay off air. It writes atomic status JSON under
+  `<platform db dir>/operations/`; the gateway reconciles it and serves
+  `GET /api/platform/services/operations/{operation_id}` (owner) with
+  `{operation_id, scope, status, started_at, finished_at, current_step,
+  error_id, error, stations}`. Repeated restart while queued/running returns
+  the existing operation (`reused:true`) without starting a parallel one.
+  `GET /api/platform/services` keeps `services`/`stations`/`station_count` and
+  adds per-station `maintenance` fields, top-level `maintenance` summary and
+  `platform_operation` (latest all_radio operation). The executor never exposes
+  secrets or arbitrary command arguments; an unreachable gateway is handled by
+  the documented narrow owner SSH/systemd recovery path in RUNBOOK.md.
+  Station admin storage status:
   `GET /api/admin/stations/{slug}/storage/disk` (station backend
   `/api/admin/storage/disk`) returns aggregate shared disk totals from the
   platform ledger using the per-station token; no foreign station names or
@@ -416,7 +473,9 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   `PUT /api/platform/settings/disk`; persisted `disk_reserve_bytes`, 0 allowed,
   CSRF, audited `platform.disk.reserve.update`);
   `GET /api/platform/services` (gateway, shared Icecast and per-station
-  backend/engine; zero stations normal); backup policy/estimate/list/create/
+  backend/engine plus maintenance/status fields and latest platform operation;
+  zero stations normal); owner station service actions/global recovery/status
+  endpoints as above; backup policy/estimate/list/create/
   cancel/download/delete/restore; admin accounts/invitations/reset endpoints.
 
 ### Admin navigation and unified settings
@@ -462,8 +521,9 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   `vdradio` (shared group `vdradio`) so it can read/write station files for
   owner backups/restore without cross-station runtime access.
 - Lifecycle (`start|stop|restart|start_backend|stop_backend|start_engine|
-  stop_engine|restart_engine|fix_ownership|sync_icecast|status`) goes through
-  the worker's fixed allowlist to root `vd-stationctl` with validated
+  stop_engine|restart_engine|fix_ownership|sync_icecast|status|platform_restart`)
+  goes through the worker's fixed allowlist to root `vd-stationctl`/fixed
+  systemd template with validated
   `st_<hex>` ids and fixed unit names; the gateway has no working sudo
   escalations. In local/unit tests without a configured worker socket, the
   narrow CLI runner is used as an explicit fallback. Starting sets desired
@@ -564,8 +624,9 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
 separate platform DB bytes. Disk used/free are filesystem-level, breakdowns are
 not double-counted; disk errors return 503 `disk_check_failed`, not zeros.
 `GET /api/platform/services` reports gateway/shared Icecast unit state and each
-station's backend/engine unit state via a read-only inspector; zero stations is
-normal. `GET /api/platform/domains` returns sanitized DNS/topology DTO plus
+station's backend/engine unit state via a read-only inspector, per-station
+`maintenance`/`maintenance_state`, a top-level `maintenance` summary and the
+latest `platform_operation`; zero stations is normal. `GET /api/platform/domains` returns sanitized DNS/topology DTO plus
 configured origins; `POST .../domains/check` runs the platform-safe probe
 shared with `python -B -m app.platform.dns_monitor` (separate DNS `ok|mismatch|
 unconfigured|unknown`, HTTPS connection/certificate, page/API `ok|http_error|
@@ -671,8 +732,11 @@ converts the old single station into the ordinary first platform station:
   state).
 - **Worker action surface:** only the fixed allowlist
   `start|stop|restart|status|provision|deprovision|fix_ownership|sync_icecast|
-  start_backend|stop_backend|restart_backend|start_engine|stop_engine|restart_engine`
-  is accepted. The worker constructs a fixed argv for the root-owned
+  start_backend|stop_backend|restart_backend|start_engine|stop_engine|restart_engine|
+  platform_restart` is accepted. `platform_restart` requires empty station id
+  and a validated `op_<16 hex>` operation id and only runs the fixed
+  `systemctl start --no-block vanilla-dream-radio-platform-recovery@<op>.service`
+  template (no arbitrary unit/shell). The worker constructs a fixed argv for the root-owned
   `vd-stationctl` helper (never a shell, arbitrary systemctl arguments,
   paths or user-supplied environment); the helper re-validates IDs/ports/
   names and only runs fixed unit names. Errors return compact sanitized codes

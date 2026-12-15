@@ -225,12 +225,28 @@ of different stations are never shared.
   slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
   `revision`); logos via `POST .../logo/random` and draft
   `POST /api/admin/logo/random`; ANU validation via `POST .../anu/check`;
-  lifecycle via `POST .../start|stop|restart|skip` (desired/observed state
-  synchronized with the privileged worker; failures return `error_id`/
-  `correlation_id`); storage status via `GET .../storage/disk` (shared
-  ledger aggregates only); owner-only `GET .../delete-preview` and `DELETE ...`
-  (`confirm_name`). Full request/response contracts are in
-  [`PLATFORM.md`](PLATFORM.md).
+  product lifecycle via `POST .../start|stop|skip` (also aliases
+  `.../station/start|stop|skip`; desired/observed state synchronized with the
+  privileged worker; failures return `error_id`/`correlation_id`). Product
+  `stop` also converges the station backend's desired state/current playback/
+  queue and deferred purge through `/api/internal/platform/station-stop`.
+  Engine/service `start|stop|restart` and platform recovery are **owner-only**
+  system operations: legacy owner aliases `POST .../restart` and
+  `.../station/restart` remain owner-only, while ordinary `admin` (even with
+  station ACL and `can_create`) receives 403. Pending switch cancellation is
+  `POST .../station/pending-source/cancel` on the station backend, proxied by
+  the gateway with session/CSRF/ACL; body `{expected_revision?, playlist_id?}`,
+  returns `cancelled`, current application `state`, `engine_synced`,
+  `application`; missing pending is `{cancelled:false, state}` and stale
+  revision/target is 409 `stale_state` with the current `state`. Station state/
+  status and station/admin/public payloads expose durable `maintenance` +
+  `maintenance_state` (`maintenance`/`normal`), `maintenance_since`/
+  `maintenance_reason`; during maintenance public/admin status is `off`
+  (`reason: maintenance`) while desired intent is preserved. Product `start`
+  during maintenance returns 409 `maintenance_active`; product `stop` remains
+  allowed. Storage status via `GET .../storage/disk` (shared ledger aggregates
+  only); owner-only `GET .../delete-preview` and `DELETE ...` (`confirm_name`).
+  Full request/response contracts are in [`PLATFORM.md`](PLATFORM.md).
 - Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
   `/check`), `/api/platform/domains` (+ `/check`, separated DNS/HTTPS/
   certificate/page/API/broadcast states sharing `domains.collect` with the
@@ -239,14 +255,31 @@ of different stations are never shared.
   requires a fresh confirmed check), `/api/platform/resources`,
   `/api/platform/disk` and `PUT /api/platform/disk/reserve` (alias
   `PUT /api/platform/settings/disk`, persisted owner `disk_reserve_bytes`
-  default 3 GiB, CSRF, audited), `/api/platform/services`,
-  `/api/platform/backups/policy|estimate|...`, `/api/platform/admins`,
-  `/api/platform/invitations`, `/api/platform/accounts/...`. Stored secrets
-  (ANU keys, Icecast/admin credentials, session/invite tokens) are never
-  returned by admin/public responses.
+  default 3 GiB, CSRF, audited), `/api/platform/services` (extends the
+  existing `services`/`stations`/`station_count` with per-station maintenance
+  fields, top-level `maintenance` summary and latest `platform_operation`),
+  owner technical station services
+  `POST /api/platform/stations/{station_id}/services/{start|stop|restart}`
+  (owner + CSRF, fixed worker allowlist, durable maintenance for `stop`,
+  preserves desired state; returns `{ok, operation_id, correlation_id, action,
+  station_id, maintenance, maintenance_state, station, services, runtime?}`;
+  failures are sanitized 502/404/409 with `error_id`), global radio recovery
+  `POST /api/platform/services/radio/restart` (owner + CSRF; 202 with
+  `{operation_id, scope:"all_radio", status:"queued", affected_stations}` before
+  any destructive step; duplicate active request returns the existing operation
+  with `reused:true`), operational status
+  `GET /api/platform/services/operations/{operation_id}` (owner; durable
+  `queued|running|completed|failed`, `started_at`, `finished_at`,
+  `current_step`, `error_id`, `error`, `stations`), `/api/platform/backups/
+  policy|estimate|...`, `/api/platform/admins`, `/api/platform/invitations`,
+  `/api/platform/accounts/...`. Stored secrets (ANU keys, Icecast/admin
+  credentials, session/invite tokens) are never returned by admin/public
+  responses.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
-  `/api/internal/platform/health`, `/internal/platform/qrng/bytes`,
+  `/api/internal/platform/health`, `/api/internal/platform/station-stop`
+  (platform-token local finalizer for product stop; clears desired state/
+  current playback/queue and runs deferred purge), `/internal/platform/qrng/bytes`,
   `/internal/platform/disk/{reserve,release,status,reset}` (aliases under
   `/api/internal/platform/...`) and `/internal/platform/engine/lifecycle`
   (alias `/api/internal/platform/engine/lifecycle`) are loopback/service-token
@@ -255,8 +288,11 @@ of different stations are never shared.
   `station_id`/`X-VD-Station-Id`; engine lifecycle accepts only
   `start_engine|stop_engine|restart_engine` for a ready, non-deleting station
   and delegates to the root provisioning worker (mutation lock; worker guard
-  `desired_state=playing`, not stopping), returning `error_id`/`correlation_id`
-  on failure without raw stderr. Disk status returns aggregate totals without
+  `desired_state=playing`, not stopping; `start_engine`/`restart_engine` are
+  rejected with 409 `maintenance_active` during platform maintenance),
+  returning `error_id`/`correlation_id` on failure without raw stderr. A
+  per-station token is never an owner credential and cannot call any
+  `/api/platform/*` owner route or global recovery. Disk status returns aggregate totals without
   foreign station names/paths and 503 on probe failure (never fake zeros);
   disk reset removes only that station's stale `kind='station'` claims.
   Station callbacks reject non-localhost/forwarded requests and client-supplied
