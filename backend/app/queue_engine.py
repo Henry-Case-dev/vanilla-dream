@@ -27,7 +27,7 @@ from .models import (
     source_payload,
     track_payload,
 )
-from .util import ApiError, parse_iso, to_iso, utcnow
+from .util import ApiError, parse_iso, remove_queue_link, to_iso, utcnow
 
 LOGGER = logging.getLogger("vdradio.queue")
 
@@ -1785,6 +1785,60 @@ def repeat_governed_by(
     if source.rotation_id or source.rotation_item_id:
         return "rotation"
     return "playlist"
+
+
+def discard_current_playback(
+    conn: sqlite3.Connection, settings: Settings, now: datetime
+) -> bool:
+    """Close current playback/queue state after a confirmed engine stop.
+
+    Covers both normal playback_state and a stale ``queue_positions.state =
+    'current'`` row left by an interrupted stop so deferred deletion cannot be
+    blocked by a phantom engine reference.
+    """
+
+    stamp = to_iso(now)
+    playback = conn.execute(
+        "SELECT * FROM playback_state WHERE singleton = 1"
+    ).fetchone()
+    position_ids: set[str] = set()
+    if playback is not None and playback["position_id"]:
+        position_ids.add(str(playback["position_id"]))
+    for row in conn.execute(
+        "SELECT id FROM queue_positions WHERE state = 'current'"
+    ).fetchall():
+        position_ids.add(str(row["id"]))
+    history_changed = False
+    queue_changed = False
+    for position_id in position_ids:
+        if conn.execute(
+            "UPDATE history SET ended_at = ? WHERE position_id = ? AND ended_at IS NULL",
+            (stamp, position_id),
+        ).rowcount:
+            history_changed = True
+        if conn.execute(
+            "DELETE FROM queue_positions WHERE id = ? AND state = 'current'",
+            (position_id,),
+        ).rowcount:
+            queue_changed = True
+        remove_queue_link(settings, position_id)
+        db.delete_setting(conn, f"_pending_delete_skip:{position_id}")
+    if playback is not None:
+        ended_override = parse_override_id(playback["source_ref"])
+        if ended_override:
+            conn.execute(
+                "UPDATE overrides SET active = 0 WHERE id = ? AND scope = 'one_track'",
+                (ended_override,),
+            )
+        conn.execute("DELETE FROM playback_state WHERE singleton = 1")
+    if history_changed:
+        bump_history_revision(conn)
+    if queue_changed:
+        bump_queue_revision(conn)
+    changed = playback is not None or bool(position_ids)
+    if changed:
+        bump_state_revision(conn)
+    return changed
 
 
 def finish_silence(conn: sqlite3.Connection, now: datetime) -> bool:
@@ -3903,6 +3957,7 @@ def handle_track_start(
             "DELETE FROM queue_positions WHERE id = ? AND state = 'current'",
             (previous["position_id"],),
         )
+        db.delete_setting(conn, f"_pending_delete_skip:{previous['position_id']}")
     conn.execute(
         "UPDATE queue_positions SET state = 'current', started_at = ?, engine_ref = ? WHERE id = ?",
         (stamp, position_id, position_id),

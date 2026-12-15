@@ -229,24 +229,45 @@ of different stations are never shared.
   `.../station/start|stop|skip`; desired/observed state synchronized with the
   privileged worker; failures return `error_id`/`correlation_id`). Product
   `stop` also converges the station backend's desired state/current playback/
-  queue and deferred purge through `/api/internal/platform/station-stop`.
-  Engine/service `start|stop|restart` and platform recovery are **owner-only**
-  system operations: legacy owner aliases `POST .../restart` and
-  `.../station/restart` remain owner-only, while ordinary `admin` (even with
-  station ACL and `can_create`) receives 403. Pending switch cancellation is
-  `POST .../station/pending-source/cancel` on the station backend, proxied by
-  the gateway with session/CSRF/ACL; body `{expected_revision?, playlist_id?}`,
-  returns `cancelled`, current application `state`, `engine_synced`,
-  `application`; missing pending is `{cancelled:false, state}` and stale
-  revision/target is 409 `stale_state` with the current `state`. Station state/
-  status and station/admin/public payloads expose durable `maintenance` +
-  `maintenance_state` (`maintenance`/`normal`), `maintenance_since`/
-  `maintenance_reason`; during maintenance public/admin status is `off`
-  (`reason: maintenance`) while desired intent is preserved. Product `start`
-  during maintenance returns 409 `maintenance_active`; product `stop` remains
-  allowed. Storage status via `GET .../storage/disk` (shared ledger aggregates
-  only); owner-only `GET .../delete-preview` and `DELETE ...` (`confirm_name`).
-  Full request/response contracts are in [`PLATFORM.md`](PLATFORM.md).
+  queue and deferred purge through the internal stop callback
+  (`/api/internal/station/stopped`, compatibility alias
+  `/api/internal/platform/station-stop`) and reports `station_state_sync`/
+  `station_state_synced`. Engine/service `start|stop|restart` and platform
+  recovery are **owner-only** system operations: legacy owner aliases
+  `POST .../restart` and `.../station/restart` remain owner-only, while
+  ordinary `admin` (even with station ACL and `can_create`) receives 403.
+  Pending switch cancellation is `POST .../station/pending-source/cancel` on
+  the station backend, proxied by the gateway with session/CSRF/ACL; body
+  `{expected_revision?, playlist_id?}`, returns `cancelled`, current
+  application `state`, `engine_synced`, `application`; missing pending is
+  `{cancelled:false, state}` and stale revision/target is 409 `stale_state`
+  with the current `state`. Station state/status and station/admin/public
+  payloads expose durable `maintenance` + `maintenance_state`
+  (`maintenance`/`normal`), `maintenance_since`/`maintenance_reason`; during
+  maintenance public/admin status is `off` (`reason: maintenance`) while
+  desired intent is preserved. Product `start` during maintenance returns 409
+  `maintenance_active`; product `stop` remains allowed. Storage status via
+  `GET .../storage/disk` (shared ledger aggregates only); owner-only
+  `GET .../delete-preview` and `DELETE ...` (`confirm_name`, optional
+  `station_id`/`revision`). Full request/response contracts are in
+  [`PLATFORM.md`](PLATFORM.md).
+- Deletion response fields (station admin):
+  `DELETE .../tracks/{id}` keeps `deleted/pending/playlists_count/mode/current/
+  skipped` and adds `pending_reason` (human-readable Russian reason or `null`),
+  `pending_reason_code`, `file_removed` (physical file confirmed absent) and
+  `shared_file`; `deleted` is true only when the track record is gone.
+  `POST .../tracks/bulk-delete` keeps `marked/deleted/purged/pending/not_found/
+  current/mode/skipped` and adds `pending_reasons` (`{track_id: reason}`) and
+  `file_removed` (`{track_id: bool}`). Track listings expose
+  `library.pending_delete_count`/`pending_delete_bytes`; playlist payloads add
+  `pending_delete_bytes`; `GET .../storage` adds `pending_delete_count`/
+  `pending_delete_bytes`. Station delete preview returns `tracks`/
+  `active_tracks`, `pending_delete_tracks`, `pending_delete_bytes`,
+  `music_bytes`, `cover_bytes`, `db_bytes`, `total_bytes`/`bytes`,
+  `backup_bytes`, `backup_files`, `total_with_backups_bytes` (nullable on read
+  error) and tombstone fields `deleting`, `delete_status`, `deleting_error_id`,
+  `can_retry`; DELETE result adds `backups_preserved`, `backup_files`,
+  `backup_bytes`, `station_dir_removed`.
 - Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
   `/check`), `/api/platform/domains` (+ `/check`, separated DNS/HTTPS/
   certificate/page/API/broadcast states sharing `domains.collect` with the
@@ -277,9 +298,11 @@ of different stations are never shared.
   responses.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
-  `/api/internal/platform/health`, `/api/internal/platform/station-stop`
-  (platform-token local finalizer for product stop; clears desired state/
-  current playback/queue and runs deferred purge), `/internal/platform/qrng/bytes`,
+  `/api/internal/platform/health`, `/api/internal/station/stopped` (and
+  compatibility aliases `/api/internal/platform/station-stopped`,
+  `/api/internal/platform/station-stop`; platform-token local finalizer for
+  product stop; clears desired state/current playback/queue and runs deferred
+  purge), `/internal/platform/qrng/bytes`,
   `/internal/platform/disk/{reserve,release,status,reset}` (aliases under
   `/api/internal/platform/...`) and `/internal/platform/engine/lifecycle`
   (alias `/api/internal/platform/engine/lifecycle`) are loopback/service-token

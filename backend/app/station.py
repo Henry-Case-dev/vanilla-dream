@@ -1050,22 +1050,8 @@ class StationController:
         self._clear_engine_start(conn)
         self._clear_recovery_state(conn)
         db.delete_setting(conn, "_engine_sync_error")
-        state = conn.execute(
-            "SELECT position_id FROM playback_state WHERE singleton = 1"
-        ).fetchone()
-        if state is not None and state["position_id"]:
-            if conn.execute(
-                "UPDATE history SET ended_at = ? WHERE position_id = ? AND ended_at IS NULL",
-                (to_iso(now), state["position_id"]),
-            ).rowcount:
-                queue_engine.bump_history_revision(conn)
-            if conn.execute(
-                "DELETE FROM queue_positions WHERE id = ?", (state["position_id"],)
-            ).rowcount:
-                queue_engine.bump_queue_revision(conn)
-            remove_queue_link(self.settings, str(state["position_id"]))
-        conn.execute("DELETE FROM playback_state WHERE singleton = 1")
-        media.delete_pending_after_change(conn, self.settings)
+        queue_engine.discard_current_playback(conn, self.settings, now)
+        media.delete_pending_after_change(conn, self.settings, now)
         db.log_event(conn, "info", "station", message, None)
         conn.commit()
 
@@ -1077,6 +1063,22 @@ class StationController:
         now = now or self.clock.now()
         self._mark_stopped_local(
             conn, now, message="Эфир остановлен платформой"
+        )
+        return self.status(conn, now)
+
+    @_serialized_lifecycle
+    def reconcile_stopped(self, conn, now: datetime | None = None) -> dict:
+        """Reconcile the station DB after the platform stopped the engine.
+
+        Compatibility wrapper used by the internal stop callback and gateway
+        reconciliation: marks desired stopped, closes the current history
+        entry, releases playback/queue rows and purges deferred deletions now
+        that no engine can reference them.
+        """
+
+        now = now or self.clock.now()
+        self._mark_stopped_local(
+            conn, now, message="Эфир остановлен платформой: состояние станции согласовано"
         )
         return self.status(conn, now)
 

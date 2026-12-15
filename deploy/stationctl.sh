@@ -241,7 +241,7 @@ STOPPED_CLEAR = (
     "_last_auto_start",
 )
 import time
-last_error = None
+last_error_type = None
 for attempt in range(5):
     try:
         conn = sqlite3.connect(sys.argv[1], timeout=10)
@@ -266,14 +266,17 @@ for attempt in range(5):
                     )
         finally:
             conn.close()
-        last_error = None
+        last_error_type = None
         break
     except Exception as exc:
-        last_error = exc
+        last_error_type = type(exc).__name__
         time.sleep(0.2)
-if last_error is not None:
-    import sys as _sys
-    print("vd-stationctl: warning: station desired-state update failed", file=_sys.stderr)
+if last_error_type is not None:
+    # Never report a successful lifecycle transition if the station DB could
+    # not be marked; the platform fails/restores instead of leaving a stale
+    # desired_state=playing behind.
+    print(f"station state update failed: {last_error_type}", file=sys.stderr)
+    raise SystemExit(1)
 PY
 }
 

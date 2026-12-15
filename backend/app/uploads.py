@@ -237,7 +237,9 @@ def _match_payload(conn: sqlite3.Connection, settings: Settings, matches: list) 
     items = []
     for match in matches:
         track_id = match.get("track_id")
-        row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+        ).fetchone()
         if row is None:
             continue
         items.append(

@@ -173,6 +173,20 @@ async def lifespan(app: FastAPI):
             sync_state=app.state.sync_state,
         )
         playback = conn.execute("SELECT * FROM playback_state WHERE singleton = 1").fetchone()
+        desired_at_boot = db.get_setting(conn, "desired_state", "stopped")
+        has_pending_delete = (
+            conn.execute("SELECT 1 FROM tracks WHERE pending_delete = 1 LIMIT 1").fetchone()
+            is not None
+        )
+        if desired_at_boot != "playing" and has_pending_delete:
+            # After an interrupted stop with deferred deletion the stale engine
+            # state must not block cleanup. A stopped station has no live engine
+            # reference, so clear the stale sync error and current playback/queue
+            # state. Without a pending deletion a backend-only restart keeps the
+            # existing playback row.
+            db.delete_setting(conn, "_engine_sync_error")
+            queue_engine.discard_current_playback(conn, settings, app.state.clock.now())
+            playback = None
         if playback is not None and playback["position_id"]:
             conn.execute(
                 "UPDATE queue_positions SET state = 'current' WHERE id = ?",

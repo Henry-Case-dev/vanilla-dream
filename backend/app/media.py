@@ -1650,101 +1650,329 @@ def cleanup_retained_files(conn: sqlite3.Connection, settings: Settings) -> int:
     return removed
 
 
-def purge_track(conn: sqlite3.Connection, settings: Settings, track_id: str) -> bool:
-    """Delete the physical file first; keep the row when deletion fails."""
+PENDING_REASON_MESSAGES = {
+    "current_track": "Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.",
+    "future_queue": "Трек ещё находится в будущих позициях очереди — файл будет удалён после освобождения очереди.",
+    "queue_sync_failed": "Движок ещё не подтвердил новую очередь — удаление повторится автоматически.",
+    "file_in_use": "Файл ещё используется для прослушивания или скачивания — удаление повторится автоматически.",
+    "retained_in_use": "Заменённая версия файла ещё используется — удаление повторится автоматически.",
+    "export_active": "Файл включён в незавершённый экспорт — удаление повторится автоматически.",
+    "unlink_failed": "Не удалось удалить файл с диска — попытка будет повторена автоматически.",
+    "cover_cleanup_failed": "Не удалось удалить обложку трека — попытка будет повторена автоматически.",
+    "skip_failed": "Не удалось переключить движок с текущего трека — повторите удаление.",
+    "path_outside_library": "Файл находится вне каталога медиатеки — автоматическое удаление файла невозможно.",
+    "cleanup_pending": "Ожидается завершение очистки файла.",
+}
+PENDING_REASON_FALLBACK = "Удаление ожидает завершения очистки файла."
+ERROR_REASONS = frozenset(
+    {"unlink_failed", "cover_cleanup_failed", "path_outside_library"}
+)
+
+
+def pending_reason_text(code: str | None) -> str | None:
+    """Human-readable explanation for a durable pending-delete reason."""
+
+    if not code:
+        return None
+    text = str(code)
+    return PENDING_REASON_MESSAGES.get(text, PENDING_REASON_FALLBACK)
+
+
+def _track_path(settings: Settings, row) -> Path:
+    stored = str(row["path"] or "")
+    path = Path(stored)
+    if not path.is_absolute():
+        path = settings.music_dir / path
+    return path
+
+
+def _path_missing(path: Path) -> bool:
+    """True only when lstat confirms the path does not exist.
+
+    An unreadable path is not proof of deletion, so it is reported as present
+    (and therefore not removed/confirmed). Broken symlinks count as present
+    until explicitly removed.
+    """
+
+    try:
+        os.lstat(path)
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _other_track_uses_path(
+    conn: sqlite3.Connection, track_id: str, stored, path: Path
+) -> bool:
+    candidates = {str(stored or ""), str(path)}
+    candidates.discard("")
+    if not candidates:
+        return False
+    placeholders = ",".join("?" for _ in candidates)
+    row = conn.execute(
+        f"SELECT 1 FROM tracks WHERE id <> ? AND path IN ({placeholders}) LIMIT 1",
+        (track_id, *sorted(candidates)),
+    ).fetchone()
+    return row is not None
+
+
+def _other_track_uses_cover(
+    conn: sqlite3.Connection, track_id: str, name: str
+) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM tracks WHERE id <> ? AND "
+        "(cover_path = ? OR custom_cover_path = ?) LIMIT 1",
+        (track_id, name, name),
+    ).fetchone()
+    return row is not None
+
+
+def _set_pending_reason(
+    conn: sqlite3.Connection,
+    track_id: str,
+    reason: str | None,
+    *,
+    now: datetime | None = None,
+    detail: dict | None = None,
+) -> None:
+    """Persist the current real blocker for one pending deletion."""
+
+    code = str(reason or "").strip()
+    if not code:
+        return
+    row = conn.execute(
+        "SELECT pending_delete, pending_delete_reason FROM tracks WHERE id = ?",
+        (track_id,),
+    ).fetchone()
+    if row is None or not int(row["pending_delete"] or 0):
+        return
+    previous = row["pending_delete_reason"]
+    conn.execute(
+        "UPDATE tracks SET pending_delete_reason = ? WHERE id = ? AND pending_delete = 1",
+        (code, track_id),
+    )
+    if previous == code:
+        return
+    payload = {"track_id": track_id, "reason": code}
+    if detail:
+        payload.update(detail)
+    level = "error" if code in ERROR_REASONS else "info"
+    db.log_event(
+        conn,
+        level,
+        "media",
+        pending_reason_text(code) or PENDING_REASON_FALLBACK,
+        payload,
+        at=to_iso(now),
+    )
+
+
+def mark_pending_reason(
+    conn: sqlite3.Connection,
+    track_id: str,
+    reason: str | None,
+    now: datetime | None = None,
+) -> None:
+    """Public helper for API/lifecycle code to persist a real blocker."""
+
+    _set_pending_reason(conn, track_id, reason, now=now)
+
+
+def _pending_block_reason(
+    conn: sqlite3.Connection, settings: Settings, row
+) -> str | None:
+    """Return the real reason the engine still references this track."""
+
+    track_id = str(row["id"])
+    if is_track_current(conn, track_id):
+        return "current_track"
+    if track_has_future_positions(conn, track_id):
+        return "future_queue"
+    if queue_sync_unresolved(conn):
+        return "queue_sync_failed"
+    return None
+
+
+def _purge_track_detailed(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    track_id: str,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Delete every file owned by a track, then the row, or report the blocker.
+
+    The function is deliberately two-phase: every shared reference, hold,
+    export snapshot, engine reference and retained version is checked before
+    any unlink. On a partial unlink failure the row stays pending with a
+    durable reason so a later pass retries safely; the last DB step removes the
+    track row only after all owned files were actually removed or confirmed
+    absent (a shared file is preserved by reference integrity).
+    """
 
     row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
     if row is None:
-        return True
-    if _export_protects_track(conn, track_id):
-        warning_key = f"_warn:export-protect:{track_id}"
-        if db.get_setting(conn, warning_key) != "1":
-            db.set_setting(conn, warning_key, "1")
-            db.log_event(
-                conn,
-                "info",
-                "media",
-                "Удаление трека отложено: файл используется экспортом",
-                {"track_id": track_id},
-            )
-        return False
-    path = Path(str(row["path"] or ""))
-    if not path.is_absolute():
-        path = settings.music_dir / path
+        return {
+            "deleted": True,
+            "reason": None,
+            "file_removed": True,
+            "shared_file": False,
+        }
+    pending = bool(int(row["pending_delete"] or 0))
+    path = _track_path(settings, row)
+    missing_initial = _path_missing(path)
+    shared = _other_track_uses_path(conn, track_id, row["path"], path)
+    shared_initial = shared and not missing_initial
+
+    def blocked(reason: str, *, detail: dict | None = None) -> dict:
+        if pending:
+            _set_pending_reason(conn, track_id, reason, now=now, detail=detail)
+        return {
+            "deleted": False,
+            "reason": reason,
+            "file_removed": _path_missing(path),
+            "shared_file": shared_initial,
+        }
+
     if not is_relative_to(path, settings.music_dir):
-        db.log_event(
-            conn,
-            "error",
-            "media",
-            "Удаление трека отменено: путь вне медиатеки",
-            {"track_id": track_id, "path": str(row["path"] or "")},
-        )
-        return False
-    if path_is_held(conn, path) or _export_protects_path(conn, path):
-        db.log_event(
-            conn,
-            "info",
-            "media",
-            "Удаление файла отложено: активный потребитель",
-            {"track_id": track_id},
-        )
-        return False
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        LOGGER.warning("failed to delete audio file %s", path, exc_info=True)
-        db.log_event(
-            conn,
-            "error",
-            "media",
-            "Не удалось удалить файл трека, попытка будет повторена",
-            {"track_id": track_id, "path": str(path)},
-        )
-        return False
-    cover = row["cover_path"]
-    if cover:
-        cover_file = settings.cover_dir / str(cover)
-        if is_relative_to(cover_file, settings.cover_dir):
-            try:
-                cover_file.unlink(missing_ok=True)
-            except OSError:
-                LOGGER.warning("failed to delete cover %s", cover_file, exc_info=True)
-    if "custom_cover_path" in row.keys():
-        remove_custom_cover(settings, row["custom_cover_path"])
-    for retained in conn.execute(
-        "SELECT * FROM retained_files WHERE track_id = ?", (track_id,)
-    ).fetchall():
-        retained_file = retained_path(settings, retained["path"])
-        if retained_file is not None and is_relative_to(retained_file, settings.music_dir):
-            if conn.execute(
-                "SELECT 1 FROM tracks WHERE path = ? AND id <> ? LIMIT 1",
-                (str(retained["path"]), track_id),
-            ).fetchone() is not None:
-                conn.execute(
-                    "DELETE FROM retained_files WHERE id = ?", (retained["id"],)
+        if pending:
+            warning_key = f"_warn:path-outside:{track_id}"
+            if db.get_setting(conn, warning_key) != "1":
+                db.set_setting(conn, warning_key, "1")
+                db.log_event(
+                    conn,
+                    "error",
+                    "media",
+                    "Удаление трека отложено: путь вне медиатеки",
+                    {"track_id": track_id, "path": str(row["path"] or "")},
+                    at=to_iso(now),
                 )
-                continue
-            if retained_file is not None and _retained_version_in_use(
-                conn, retained, retained_file
-            ):
-                # A current instance, download or export may still use this
-                # concrete version.
-                continue
-            try:
-                retained_file.unlink(missing_ok=True)
-            except OSError:
-                # Keep the row so the shared cleanup pass retries the unlink.
-                continue
-        conn.execute("DELETE FROM retained_files WHERE id = ?", (retained["id"],))
+        return blocked("path_outside_library", detail={"path": str(row["path"] or "")})
+
+    # Active audio version: never delete while a consumer still references it.
+    if not missing_initial and not shared:
+        if path_is_held(conn, path):
+            return blocked("file_in_use", detail={"kind": "hold"})
+        if _export_protects_path(conn, path) or _export_protects_track(conn, track_id):
+            return blocked("export_active", detail={"kind": "audio"})
+
+    # Replaced/retained versions owned by this track.
+    retained_rows = conn.execute(
+        "SELECT * FROM retained_files WHERE track_id = ? ORDER BY id ASC",
+        (track_id,),
+    ).fetchall()
+    retained_delete: list[tuple[str, Path]] = []
+    retained_drop: list[int] = []
+    for retained in retained_rows:
+        retained_file = retained_path(settings, retained["path"])
+        if retained_file is None or not is_relative_to(
+            retained_file, settings.music_dir
+        ):
+            # Never delete outside the library; drop only the bookkeeping row.
+            if retained_file is not None:
+                LOGGER.warning("retained file outside the library: %s", retained_file)
+            retained_drop.append(int(retained["id"]))
+            continue
+        if _other_track_uses_path(
+            conn, track_id, retained["path"], retained_file
+        ) or _path_missing(retained_file):
+            retained_drop.append(int(retained["id"]))
+            continue
+        if _export_protects_path(conn, retained_file):
+            return blocked(
+                "export_active",
+                detail={"kind": "retained", "retained_id": int(retained["id"])},
+            )
+        if path_is_held(conn, retained_file) or _retained_version_in_use(
+            conn, retained, retained_file
+        ):
+            return blocked(
+                "retained_in_use",
+                detail={"kind": "retained", "retained_id": int(retained["id"])},
+            )
+        retained_delete.append((int(retained["id"]), retained_file))
+
+    # Covers that belong only to this track (shared covers are preserved).
+    cover_targets: list[Path] = []
+    for field in ("cover_path", "custom_cover_path"):
+        raw_cover = row[field] if field in row.keys() else None
+        if not raw_cover:
+            continue
+        name = str(raw_cover)
+        if _other_track_uses_cover(conn, track_id, name):
+            continue
+        candidate = settings.cover_dir / name
+        if not is_relative_to(candidate, settings.cover_dir):
+            continue
+        if _path_missing(candidate):
+            continue
+        cover_targets.append(candidate)
+
+    # All preflight checks passed: perform the physical cleanup.
+    if not missing_initial and not shared:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.warning("failed to delete audio file %s", path, exc_info=True)
+            return blocked("unlink_failed", detail={"kind": "audio", "path": str(path)})
+
+    for cover_file in cover_targets:
+        try:
+            cover_file.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.warning("failed to delete cover %s", cover_file, exc_info=True)
+            return blocked(
+                "cover_cleanup_failed",
+                detail={"kind": "cover", "path": str(cover_file)},
+            )
+
+    for retained_id, retained_file in retained_delete:
+        try:
+            retained_file.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.warning(
+                "failed to delete retained file %s", retained_file, exc_info=True
+            )
+            return blocked(
+                "unlink_failed",
+                detail={"kind": "retained", "retained_id": retained_id},
+            )
+        conn.execute("DELETE FROM retained_files WHERE id = ?", (retained_id,))
+    for retained_id in retained_drop:
+        conn.execute("DELETE FROM retained_files WHERE id = ?", (retained_id,))
+
+    # Remove runtime symlinks for positions that are being discarded.
+    for position in conn.execute(
+        "SELECT id FROM queue_positions WHERE track_id = ?", (track_id,)
+    ).fetchall():
+        remove_queue_link(settings, str(position["id"]))
     conn.execute("DELETE FROM playlist_tracks WHERE track_id = ?", (track_id,))
-    if conn.execute(
+    removed_positions = conn.execute(
         "DELETE FROM queue_positions WHERE track_id = ?", (track_id,)
-    ).rowcount:
+    ).rowcount
+    if removed_positions:
         from . import queue_engine
 
         queue_engine.bump_queue_revision(conn)
     conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
-    return True
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?",
+        (f"_warn:path-outside:{track_id}",),
+    )
+    return {
+        "deleted": True,
+        "reason": None,
+        "file_removed": _path_missing(path),
+        "shared_file": shared_initial,
+    }
+
+
+def purge_track(conn: sqlite3.Connection, settings: Settings, track_id: str) -> bool:
+    """Delete the physical files first; keep the row when cleanup fails."""
+
+    return bool(_purge_track_detailed(conn, settings, track_id)["deleted"])
 
 
 def playlists_with_track(conn: sqlite3.Connection, track_id: str) -> int:
@@ -1783,22 +2011,76 @@ def queue_sync_unresolved(conn: sqlite3.Connection) -> bool:
 
 
 def purge_confirmed(
-    conn: sqlite3.Connection, settings: Settings, track_id: str
+    conn: sqlite3.Connection,
+    settings: Settings,
+    track_id: str,
+    now: datetime | None = None,
 ) -> bool:
-    """Purge a pending deletion only when the engine has released the file."""
+    """Purge a pending deletion only when every reference released the file."""
 
     row = conn.execute(
-        "SELECT pending_delete FROM tracks WHERE id = ?", (track_id,)
+        "SELECT * FROM tracks WHERE id = ?", (track_id,)
     ).fetchone()
     if row is None or not int(row["pending_delete"] or 0):
         return False
-    if is_track_current(conn, track_id):
+    reason = _pending_block_reason(conn, settings, row)
+    if reason:
+        _set_pending_reason(conn, track_id, reason, now=now)
         return False
-    if track_has_future_positions(conn, track_id):
+    result = _purge_track_detailed(conn, settings, track_id, now=now)
+    if not result["deleted"]:
+        _set_pending_reason(conn, track_id, result["reason"], now=now)
         return False
-    if queue_sync_unresolved(conn):
-        return False
-    return purge_track(conn, settings, track_id)
+    return True
+
+
+def track_delete_status(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    track_id: str,
+    *,
+    path_hint: str | Path | None = None,
+) -> dict:
+    """Observable deletion state for API responses (pending/file_removed)."""
+
+    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    if row is None:
+        file_removed = True
+        shared_file = False
+        if path_hint:
+            hint = Path(str(path_hint))
+            if not hint.is_absolute():
+                hint = settings.music_dir / hint
+            file_removed = _path_missing(hint)
+            shared_file = not file_removed
+        return {
+            "deleted": True,
+            "pending": False,
+            "pending_delete": False,
+            "pending_reason": None,
+            "pending_reason_code": None,
+            "file_removed": file_removed,
+            "shared_file": shared_file,
+        }
+    pending = bool(int(row["pending_delete"] or 0))
+    code = str(row["pending_delete_reason"] or "") if pending else ""
+    if pending and not code:
+        code = "cleanup_pending"
+    path = _track_path(settings, row)
+    file_removed = _path_missing(path)
+    shared_file = (
+        (not file_removed)
+        and _other_track_uses_path(conn, track_id, row["path"], path)
+    )
+    return {
+        "deleted": False,
+        "pending": pending,
+        "pending_delete": pending,
+        "pending_reason": pending_reason_text(code) if pending else None,
+        "pending_reason_code": code if pending else None,
+        "file_removed": file_removed,
+        "shared_file": shared_file,
+    }
 
 
 def _rearm_pending_after_track_delete(
@@ -1842,9 +2124,19 @@ def delete_track(
         raise ApiError(404, "track_not_found", "Трек не найден.")
     playlists_count = playlists_with_track(conn, track_id)
     was_current = is_track_current(conn, track_id)
+    already_pending = bool(int(row["pending_delete"] or 0))
+    initial_reason = "current_track" if was_current else "cleanup_pending"
+    stamp = to_iso(now)
     conn.execute(
-        "UPDATE tracks SET pending_delete = 1, updated_at = ? WHERE id = ?",
-        (to_iso(now), track_id),
+        "UPDATE tracks SET pending_delete = 1, "
+        "pending_delete_reason = CASE "
+        "WHEN pending_delete = 1 AND pending_delete_reason IS NOT NULL "
+        "AND pending_delete_reason <> '' THEN pending_delete_reason ELSE ? END, "
+        "pending_delete_at = COALESCE(pending_delete_at, ?), "
+        "pending_delete_mode = CASE "
+        "WHEN pending_delete = 1 AND pending_delete_mode = 'now' THEN 'now' ELSE ? END, "
+        "updated_at = ? WHERE id = ?",
+        (initial_reason, stamp, mode, stamp, track_id),
     )
     if conn.execute(
         "DELETE FROM queue_positions WHERE track_id = ? AND state IN ('pending', 'prepared')",
@@ -1860,8 +2152,13 @@ def delete_track(
         "info",
         "media",
         "Трек исключён из медиатеки",
-        {"track_id": track_id, "mode": mode, "current": was_current},
-        at=to_iso(now),
+        {
+            "track_id": track_id,
+            "mode": mode,
+            "current": was_current,
+            "already_pending": already_pending,
+        },
+        at=stamp,
     )
     conn.commit()
     # The physical purge happens only after the rebuilt queue is confirmed by
@@ -1880,10 +2177,14 @@ def bulk_delete(
     settings: Settings,
     track_ids: list[str],
     now: datetime,
+    mode: str = "after",
 ) -> dict:
+    if mode not in ("after", "now"):
+        raise ApiError(422, "invalid_delete_mode", "Режим удаления должен быть after или now.")
     marked: list[str] = []
     not_found: list[str] = []
     current: list[str] = []
+    stamp = to_iso(now)
     for raw in track_ids:
         track_id = str(raw or "")
         row = conn.execute("SELECT id FROM tracks WHERE id = ?", (track_id,)).fetchone()
@@ -1891,9 +2192,17 @@ def bulk_delete(
             not_found.append(track_id)
             continue
         was_current = is_track_current(conn, track_id)
+        initial_reason = "current_track" if was_current else "cleanup_pending"
         conn.execute(
-            "UPDATE tracks SET pending_delete = 1, updated_at = ? WHERE id = ?",
-            (to_iso(now), track_id),
+            "UPDATE tracks SET pending_delete = 1, "
+            "pending_delete_reason = CASE "
+            "WHEN pending_delete = 1 AND pending_delete_reason IS NOT NULL "
+            "AND pending_delete_reason <> '' THEN pending_delete_reason ELSE ? END, "
+            "pending_delete_at = COALESCE(pending_delete_at, ?), "
+            "pending_delete_mode = CASE "
+            "WHEN pending_delete = 1 AND pending_delete_mode = 'now' THEN 'now' ELSE ? END, "
+            "updated_at = ? WHERE id = ?",
+            (initial_reason, stamp, mode, stamp, track_id),
         )
         if conn.execute(
             "DELETE FROM queue_positions WHERE track_id = ? "
@@ -1913,7 +2222,7 @@ def bulk_delete(
         "media",
         "Медиатека: удаление выбранных треков",
         {"marked": marked, "current": current},
-        at=to_iso(now),
+        at=stamp,
     )
     conn.commit()
     return {
@@ -1926,25 +2235,37 @@ def bulk_delete(
     }
 
 
-def delete_pending_after_change(conn: sqlite3.Connection, settings: Settings) -> list[str]:
-    """Purge tracks whose removal was deferred until the engine moved on."""
+def delete_pending_after_change(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime | None = None,
+) -> list[str]:
+    """Purge tracks whose removal was deferred until the engine moved on.
 
-    rows = conn.execute("SELECT id FROM tracks WHERE pending_delete = 1").fetchall()
+    Reasons are refreshed on every pass so a blocked track never remains an
+    unexplained pending row. The pass commits its own durable changes: startup,
+    stop, track-start callback and scheduler calls all rely on the cleanup
+    surviving a later connection close.
+    """
+
+    rows = conn.execute(
+        "SELECT * FROM tracks WHERE pending_delete = 1 ORDER BY rowid ASC"
+    ).fetchall()
     if not rows:
         return []
-    if queue_sync_unresolved(conn):
-        # The engine may still hold the old queue; keep every file until a
-        # successful sync confirms that the positions are gone.
-        return []
-    removed = []
+    removed: list[str] = []
     for row in rows:
         track_id = str(row["id"])
-        if is_track_current(conn, track_id):
+        reason = _pending_block_reason(conn, settings, row)
+        if reason:
+            _set_pending_reason(conn, track_id, reason, now=now)
             continue
-        if track_has_future_positions(conn, track_id):
-            continue
-        if purge_track(conn, settings, track_id):
+        result = _purge_track_detailed(conn, settings, track_id, now=now)
+        if result["deleted"]:
             removed.append(track_id)
+        else:
+            _set_pending_reason(conn, track_id, result["reason"], now=now)
+    conn.commit()
     return removed
 
 
@@ -1991,7 +2312,9 @@ def update_metadata(
     fields: dict,
     now: datetime,
 ) -> sqlite3.Row:
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     updates = _validated_track_updates(fields)
@@ -2022,7 +2345,9 @@ def update_track_atomic(
         raise ApiError(422, "invalid_cover_action", "cover_action должен быть keep, replace или revert.")
     if cover_action == "replace" and cover_stream is None:
         raise ApiError(422, "cover_required", "Для замены обложки передайте файл.")
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     updates = _validated_track_updates(fields)

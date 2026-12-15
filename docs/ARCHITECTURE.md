@@ -388,6 +388,21 @@ composition, audio versions, metadata and covers at creation time, so a later
 replace or delete does not change an existing job. Missing items are reported as
 a count plus a list instead of a silently incomplete archive.
 
+Track deletion is a durable state machine in the station SQLite:
+`pending_delete` plus `pending_delete_reason`/`pending_delete_at`/
+`pending_delete_mode` exclude the track from every active query immediately and
+record why physical cleanup waits (current playback, future queue position,
+unresolved engine sync, file hold, export snapshot, retained version, unlink or
+cover failure). Cleanup runs after callbacks, stop, engine restart/startup and
+scheduler ticks; shared audio/cover objects are reference-checked before unlink,
+and failed unlinking keeps the row for retry instead of claiming success.
+Removing a track from a playlist only deletes the relation. Platform stop
+reconciles the station backend's stopped state after the root worker stops the
+engine so stale `desired_state=playing`, current playback rows and pending
+deletions cannot survive a gateway/lifecycle stop; station delete preview
+separates active tracks, pending-delete bytes, real occupancy and preserved
+backups and reports unavailable readings as `null`.
+
 The running instance keeps the duration captured in `playback_state.duration`
 when it started. Replacing a 5-minute file with a 2-minute file does not make the
 current instance look finished; catalog duration, future positions and downloads

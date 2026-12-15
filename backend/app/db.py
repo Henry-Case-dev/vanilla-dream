@@ -17,7 +17,7 @@ from .config import (
     Settings,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -171,6 +171,7 @@ def _migrate_locked(conn: sqlite3.Connection, previous_version: int) -> None:
     _migrate_core_v4(conn, previous_version)
     _migrate_media_v5(conn, previous_version)
     _migrate_exports_v6(conn, previous_version)
+    _migrate_deletion_v7(conn, previous_version)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -244,6 +245,39 @@ def _migrate_exports_v6(conn: sqlite3.Connection, previous_version: int = 6) -> 
         # could not leave a live lease, so stale counters are cleared; the
         # archive itself is reconciled by exports.startup_cleanup.
         conn.execute("UPDATE export_jobs SET active_downloads = 0")
+
+
+def _migrate_deletion_v7(
+    conn: sqlite3.Connection, previous_version: int = 7
+) -> None:
+    """Add durable pending-deletion reason/mode bookkeeping.
+
+    Existing pending rows keep their meaning and receive an explicit legacy
+    reason so a pending delete can never be an unexplained dead end. No track,
+    relation or file is touched by the migration.
+    """
+
+    columns = _table_columns(conn, "tracks")
+    for column in (
+        "pending_delete_reason",
+        "pending_delete_at",
+        "pending_delete_mode",
+    ):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE tracks ADD COLUMN {column} TEXT")
+    conn.execute(
+        "UPDATE tracks SET pending_delete_reason = 'cleanup_pending' "
+        "WHERE pending_delete = 1 "
+        "AND (pending_delete_reason IS NULL OR pending_delete_reason = '')"
+    )
+    conn.execute(
+        "UPDATE tracks SET pending_delete_at = COALESCE(updated_at, created_at) "
+        "WHERE pending_delete = 1 AND pending_delete_at IS NULL"
+    )
+    conn.execute(
+        "UPDATE tracks SET pending_delete_mode = 'after' "
+        "WHERE pending_delete = 1 AND pending_delete_mode IS NULL"
+    )
 
 
 def _convert_override_source_refs(
@@ -614,6 +648,16 @@ def log_event(
 
 def library_totals(conn: sqlite3.Connection) -> dict[str, int]:
     row = conn.execute(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM tracks WHERE pending_delete = 0"
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN pending_delete = 0 THEN 1 ELSE 0 END), 0) AS count, "
+        "COALESCE(SUM(CASE WHEN pending_delete = 0 THEN size ELSE 0 END), 0) AS bytes, "
+        "COALESCE(SUM(CASE WHEN pending_delete = 1 THEN 1 ELSE 0 END), 0) AS pending_count, "
+        "COALESCE(SUM(CASE WHEN pending_delete = 1 THEN size ELSE 0 END), 0) AS pending_bytes "
+        "FROM tracks"
     ).fetchone()
-    return {"count": int(row["count"] or 0), "bytes": int(row["bytes"] or 0)}
+    return {
+        "count": int(row["count"] or 0),
+        "bytes": int(row["bytes"] or 0),
+        "pending_delete_count": int(row["pending_count"] or 0),
+        "pending_delete_bytes": int(row["pending_bytes"] or 0),
+    }

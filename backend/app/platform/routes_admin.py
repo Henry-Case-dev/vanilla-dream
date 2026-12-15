@@ -592,7 +592,13 @@ def get_delete_preview(
     session: dict = Depends(require_owner_read),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    row = require_station_by_slug(conn, slug)
+    row = get_station_by_slug(conn, slug)
+    if row is None:
+        tombstone = get_station_by_slug(conn, slug, include_deleting=True)
+        if tombstone is not None and int(tombstone["deleting"] or 0):
+            row = tombstone
+    if row is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
     return delete_preview(conn, request.app.state.settings, row)
 
 
@@ -613,16 +619,18 @@ async def delete_station_endpoint(
     if row is None:
         raise ApiError(404, "station_not_found", "Станция не найдена.")
     body = await _json_body_optional(request)
-    result = await asyncio.to_thread(
-        delete_station,
-        conn,
-        request.app.state.settings,
-        clock,
-        make_runner(request.app.state.settings, getattr(request.app.state, "runtime_runner", None)),
-        row,
-        body,
-        session["account_id"],
-    )
+    lock = station_lifecycle_lock(request.app, row["id"])
+    async with lock:
+        result = await asyncio.to_thread(
+            delete_station,
+            conn,
+            request.app.state.settings,
+            clock,
+            make_runner(request.app.state.settings, getattr(request.app.state, "runtime_runner", None)),
+            row,
+            body,
+            session["account_id"],
+        )
     return result
 
 
@@ -644,25 +652,6 @@ def _require_fresh_station_access(conn, account_id: str, station_id: str) -> Non
     ).fetchone()
     if row is None:
         raise ApiError(403, "forbidden", "Нет доступа к этой станции.")
-
-
-async def _finalize_platform_stop(request: Request, row) -> dict:
-    """Bring the running station backend to the same stopped state/cleanup."""
-
-    try:
-        response = await proxy.forward_station_json(
-            request,
-            row,
-            "POST",
-            "/api/internal/platform/station-stop",
-            {},
-        )
-    except Exception:  # noqa: BLE001 - backend may already be unavailable
-        return {"applied": False, "status_code": None}
-    applied = 200 <= int(response.status_code) < 300
-    if not applied:
-        return {"applied": False, "status_code": int(response.status_code)}
-    return {"applied": True, "status_code": int(response.status_code)}
 
 
 async def _lifecycle_endpoint(
@@ -711,7 +700,6 @@ async def _lifecycle_endpoint(
             request.app, fresh_before_apply, effective_payload
         )
     lock = station_lifecycle_lock(request.app, row["id"])
-    station_sync: dict | None = None
     async with lock:
         # Check the current account role/revocation, ACL, station readiness and
         # maintenance state immediately before the worker side effect.
@@ -759,15 +747,19 @@ async def _lifecycle_endpoint(
                 error=exc.code,
             )
             raise
-        if action == "stop":
-            # The worker stopped the engine and marked the station DB desired
-            # stopped. If the management backend is running, ask it to clear
-            # playback/current queue state and purge deferred deletions now.
-            station_sync = await _finalize_platform_stop(request, fresh_before)
         await asyncio.to_thread(
             update_lifecycle_state, conn, clock, row["id"], action, ok=True
         )
         fresh = get_station_by_id(conn, row["id"])
+        station_state_sync = None
+        if action == "stop":
+            # The worker stopped the engine and updated the platform row. Make
+            # the station backend converge its local desired/playback state and
+            # finish deferred deletion cleanup; legacy/offline backends are
+            # reported honestly without failing the already applied stop.
+            station_state_sync = await proxy.reconcile_station_stopped(
+                request.app, fresh or row
+            )
     runtime_apply = None
     if fresh is not None and action in ("start", "restart"):
         if pre_apply is not None and pre_apply.get("applied"):
@@ -796,8 +788,11 @@ async def _lifecycle_endpoint(
         },
         "runtime_apply": runtime_apply,
     }
-    if station_sync is not None:
-        result["station_sync"] = station_sync
+    if action == "stop":
+        sync_result = station_state_sync or {"applied": False}
+        result["station_state_sync"] = sync_result
+        result["station_state_synced"] = bool(sync_result.get("applied"))
+        result["station_sync"] = sync_result
     return result
 
 @router.post("/api/admin/stations/{slug}/start")

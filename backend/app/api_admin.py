@@ -753,6 +753,13 @@ def put_track_atomic(
     return {"track": track_payload(row, _settings(request), include_source=True)}
 
 
+def _track_path_hint(conn: sqlite3.Connection, track_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT path FROM tracks WHERE id = ?", (track_id,)
+    ).fetchone()
+    return str(row["path"] or "") if row is not None else None
+
+
 @router.delete("/tracks/{track_id}")
 def delete_track(
     track_id: str,
@@ -766,6 +773,7 @@ def delete_track(
     if mode not in ("after", "now"):
         raise ApiError(422, "invalid_delete_mode", "Режим удаления должен быть after или now.")
     now = _now(request)
+    path_hint = _track_path_hint(conn, track_id)
     result = media.delete_track(conn, settings, track_id, now, mode=mode)
     queue_engine.ensure_queue(conn, settings, now)
     synced = _sync(request, conn)
@@ -773,22 +781,46 @@ def delete_track(
     skipped = False
     if result.get("current") and mode == "now" and playing:
         if not synced:
+            media.mark_pending_reason(conn, track_id, "queue_sync_failed", now=now)
+            conn.commit()
+            request.app.state.scheduler.wake()
             raise _engine_sync_error(
                 request,
                 conn,
                 "Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.",
             )
-        request.app.state.station.skip(conn)
+        current_position = conn.execute(
+            "SELECT position_id FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+        skip_position_id = (
+            str(current_position["position_id"])
+            if current_position is not None and current_position["position_id"]
+            else ""
+        )
+        try:
+            request.app.state.station.skip(conn)
+        except ApiError:
+            media.mark_pending_reason(conn, track_id, "skip_failed", now=now)
+            conn.commit()
+            request.app.state.scheduler.wake()
+            raise
         skipped = True
-    purged = False
-    if not result.get("current") and (synced or not playing):
-        purged = media.purge_confirmed(conn, settings, track_id)
-        conn.commit()
+        if skip_position_id:
+            db.set_setting(conn, f"_pending_delete_skip:{skip_position_id}", "1")
+    purged = media.purge_confirmed(conn, settings, track_id, now=now)
+    conn.commit()
+    status = media.track_delete_status(
+        conn, settings, track_id, path_hint=path_hint
+    )
     request.app.state.scheduler.wake()
     return {
         **result,
-        "deleted": purged,
-        "pending": not purged,
+        "deleted": bool(status["deleted"]),
+        "pending": bool(status["pending"]),
+        "pending_reason": status["pending_reason"],
+        "pending_reason_code": status["pending_reason_code"],
+        "file_removed": bool(status["file_removed"]),
+        "shared_file": bool(status["shared_file"]),
         "skipped": skipped,
     }
 
@@ -810,37 +842,80 @@ def bulk_delete(
         raise ApiError(422, "invalid_delete_mode", "Режим удаления должен быть after или now.")
     settings = _settings(request)
     now = _now(request)
-    result = media.bulk_delete(conn, settings, [str(raw or "") for raw in ids], now)
+    path_hints = {
+        str(raw): _track_path_hint(conn, str(raw))
+        for raw in ids
+        if str(raw or "")
+    }
+    result = media.bulk_delete(
+        conn, settings, [str(raw or "") for raw in ids], now, mode=mode
+    )
     queue_engine.ensure_queue(conn, settings, now)
     synced = _sync(request, conn)
     playing = request.app.state.station.desired(conn) == "playing"
     skipped = False
     if result["current"] and mode == "now" and playing:
         if not synced:
+            for track_id in result["marked"]:
+                media.mark_pending_reason(
+                    conn, track_id, "queue_sync_failed", now=now
+                )
+            conn.commit()
+            request.app.state.scheduler.wake()
             raise _engine_sync_error(
                 request,
                 conn,
                 "Не удалось подтвердить очередь перед удалением. Треки исключены и будут удалены позже.",
             )
-        request.app.state.station.skip(conn)
+        current_position = conn.execute(
+            "SELECT position_id FROM playback_state WHERE singleton = 1"
+        ).fetchone()
+        skip_position_id = (
+            str(current_position["position_id"])
+            if current_position is not None and current_position["position_id"]
+            else ""
+        )
+        try:
+            request.app.state.station.skip(conn)
+        except ApiError:
+            for track_id in result["marked"]:
+                media.mark_pending_reason(conn, track_id, "skip_failed", now=now)
+            conn.commit()
+            request.app.state.scheduler.wake()
+            raise
         skipped = True
+        if skip_position_id:
+            db.set_setting(conn, f"_pending_delete_skip:{skip_position_id}", "1")
     purged: list[str] = []
-    current_ids = set(result["current"])
-    if synced or not playing:
-        for track_id in result["marked"]:
-            if track_id in current_ids:
-                continue
-            if media.purge_confirmed(conn, settings, track_id):
-                purged.append(track_id)
-    if purged or not playing:
-        conn.commit()
-    pending = [track_id for track_id in result["marked"] if track_id not in set(purged)]
+    for track_id in result["marked"]:
+        if media.purge_confirmed(conn, settings, track_id, now=now):
+            purged.append(track_id)
+    conn.commit()
+    purged_set = set(purged)
+    pending = [track_id for track_id in result["marked"] if track_id not in purged_set]
+    statuses = {
+        track_id: media.track_delete_status(
+            conn, settings, track_id, path_hint=path_hints.get(track_id)
+        )
+        for track_id in result["marked"]
+    }
+    pending_reasons = {
+        track_id: statuses[track_id]["pending_reason"]
+        for track_id in pending
+        if statuses[track_id]["pending_reason"]
+    }
+    file_removed = {
+        track_id: bool(statuses[track_id]["file_removed"])
+        for track_id in result["marked"]
+    }
     request.app.state.scheduler.wake()
     return {
         **result,
         "deleted": purged,
         "purged": purged,
         "pending": pending,
+        "pending_reasons": pending_reasons,
+        "file_removed": file_removed,
         "mode": mode,
         "skipped": skipped,
     }
@@ -860,7 +935,9 @@ def stream_track(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     settings = _settings(request)
@@ -901,7 +978,7 @@ def track_cover(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = conn.execute(
-        "SELECT * FROM tracks WHERE id = ?", (track_id,)
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
     ).fetchone()
     if row is None:
         raise ApiError(404, "cover_not_found", "Обложка не найдена.")
@@ -920,7 +997,9 @@ def upload_track_cover(
     session: dict = Depends(require_csrf),
 ):
     settings = _settings(request)
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     name = media.save_custom_cover(settings, track_id, file.file)
@@ -944,7 +1023,9 @@ def delete_track_cover(
     session: dict = Depends(require_csrf),
 ):
     settings = _settings(request)
-    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
     media.remove_custom_cover(settings, row["custom_cover_path"])
@@ -2873,6 +2954,8 @@ def storage(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     return {
         "tracks": totals["count"],
         "bytes": totals["bytes"],
+        "pending_delete_count": totals["pending_delete_count"],
+        "pending_delete_bytes": totals["pending_delete_bytes"],
         "cover_bytes": cover_bytes,
         "db_bytes": db_bytes,
         "free_bytes": free_bytes,

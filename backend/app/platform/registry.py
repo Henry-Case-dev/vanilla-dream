@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import threading
 import time
 from datetime import datetime
@@ -1970,68 +1971,173 @@ def update_station_config(
     return payload
 
 
-def delete_preview(conn, settings, station_row) -> dict:
-    directory = station_dir(settings, station_row["id"])
-    total_bytes = 0
-    files = 0
+def _tree_usage(path: Path) -> tuple[int | None, int | None]:
+    """Return (bytes, files) for a directory tree, or (None, None) on error.
 
-    def _walk(path: Path, *, skip_dirs: set[str] | None = None) -> int:
-        total = 0
-        if not path.exists():
-            return 0
-        skip = skip_dirs or set()
-        for root, dirnames, filenames in os.walk(path, followlinks=False):
-            dirnames[:] = [name for name in dirnames if name not in skip]
-            for name in filenames:
-                file_path = Path(root) / name
-                try:
-                    if file_path.is_symlink():
-                        continue
-                    total += int(file_path.lstat().st_size)
-                except OSError:
-                    continue
-        return total
+    A missing path really occupies 0 bytes. Any traversal/stat error makes the
+    measurement unknown (``None``) instead of a misleading zero.
+    """
 
     try:
-        if directory.exists():
-            for root, _dirnames, filenames in os.walk(directory, followlinks=False):
-                for name in filenames:
-                    path = Path(root) / name
-                    if path.is_symlink():
-                        continue
-                    try:
-                        total_bytes += int(path.lstat().st_size)
-                        files += 1
-                    except OSError:
-                        continue
+        info = path.lstat()
+    except FileNotFoundError:
+        return 0, 0
     except OSError:
-        pass
-    music_bytes = _walk(directory / "music")
-    cover_bytes = _walk(directory / "covers")
-    db_bytes = 0
+        return None, None
+    if not stat.S_ISDIR(info.st_mode):
+        return None, None
+    total = 0
+    files = 0
+    failed = False
+
+    def _on_error(_exc: OSError) -> None:
+        nonlocal failed
+        failed = True
+
+    for root, _dirnames, filenames in os.walk(path, followlinks=False, onerror=_on_error):
+        for name in filenames:
+            file_path = Path(root) / name
+            try:
+                info = file_path.lstat()
+            except OSError:
+                failed = True
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            total += int(info.st_size)
+            files += 1
+    if failed:
+        return None, None
+    return total, files
+
+
+def _station_backup_usage(conn, settings, station_id: str) -> tuple[int | None, int | None]:
+    """Return (files, bytes) of preserved gateway backup archives for a station."""
+
+    try:
+        rows = conn.execute(
+            "SELECT file_name FROM backups WHERE station_id = ?", (station_id,)
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - unreadable backup table is unknown, not zero
+        return None, None
+    root = Path(settings.backups_dir).resolve()
+    files = 0
+    total = 0
+    for row in rows:
+        name = str(row["file_name"] or "")
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            continue
+        candidate = root / name
+        try:
+            if not is_relative_to(candidate.resolve(), root):
+                continue
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None, None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            continue
+        files += 1
+        total += int(info.st_size)
+    return files, total
+
+
+def _station_track_usage(directory: Path) -> dict:
+    """Read active/pending track counts and real pending file bytes from app.db."""
+
+    result = {
+        "active_tracks": None,
+        "pending_delete_tracks": None,
+        "pending_delete_bytes": None,
+    }
+    db_path = directory / "app.db"
+    try:
+        info = db_path.lstat()
+    except FileNotFoundError:
+        return result
+    except OSError:
+        return result
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return result
+    try:
+        import sqlite3
+
+        read_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+        try:
+            active = read_conn.execute(
+                "SELECT COUNT(*) FROM tracks WHERE pending_delete = 0"
+            ).fetchone()[0]
+            pending_rows = read_conn.execute(
+                "SELECT path FROM tracks WHERE pending_delete = 1"
+            ).fetchall()
+            result["active_tracks"] = int(active or 0)
+            result["pending_delete_tracks"] = len(pending_rows)
+            music_dir = directory / "music"
+            pending_bytes = 0
+            bytes_known = True
+            for row in pending_rows:
+                stored = str(row[0] or "")
+                if not stored:
+                    continue
+                candidate = Path(stored)
+                if not candidate.is_absolute():
+                    candidate = music_dir / candidate
+                try:
+                    info = candidate.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    bytes_known = False
+                    break
+                if stat.S_ISREG(info.st_mode):
+                    pending_bytes += int(info.st_size)
+            result["pending_delete_bytes"] = pending_bytes if bytes_known else None
+        finally:
+            read_conn.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return {
+            "active_tracks": None,
+            "pending_delete_tracks": None,
+            "pending_delete_bytes": None,
+        }
+    return result
+
+
+def delete_preview(conn, settings, station_row) -> dict:
+    directory = station_dir(settings, station_row["id"])
+    total_bytes, files = _tree_usage(directory)
+    music_bytes, _music_files = _tree_usage(directory / "music")
+    cover_bytes, _cover_files = _tree_usage(directory / "covers")
+
+    db_bytes: int | None = 0
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(f"{directory / 'app.db'}{suffix}")
         try:
-            if candidate.is_file() and not candidate.is_symlink():
-                db_bytes += int(candidate.stat().st_size)
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
         except OSError:
-            pass
-    tracks = None
-    db_path = directory / "app.db"
-    if db_path.is_file() and not db_path.is_symlink():
-        try:
-            import sqlite3
+            db_bytes = None
+            break
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            continue
+        db_bytes += int(info.st_size)
 
-            read_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
-            try:
-                tracks = int(
-                    read_conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
-                )
-            finally:
-                read_conn.close()
-        except (sqlite3.Error, OSError, ValueError):
-            tracks = None
+    track_usage = _station_track_usage(directory)
+    tracks = track_usage["active_tracks"]
+    pending_delete_tracks = track_usage["pending_delete_tracks"]
+    pending_delete_bytes = track_usage["pending_delete_bytes"]
+    backup_files, backup_bytes = _station_backup_usage(
+        conn, settings, station_row["id"]
+    )
+    total_with_backups = (
+        total_bytes + backup_bytes
+        if total_bytes is not None and backup_bytes is not None
+        else None
+    )
     running = station_row["desired_state"] == "playing" or station_row["observed_state"] == "running"
+    deleting = bool(int(station_row["deleting"] or 0)) if "deleting" in station_row.keys() else False
     backup_running = conn.execute(
         "SELECT COUNT(*) AS c FROM backups WHERE station_id = ? AND state IN ('queued','running','cancelling')",
         (station_row["id"],),
@@ -2039,10 +2145,17 @@ def delete_preview(conn, settings, station_row) -> dict:
     sizes = {
         "total_bytes": total_bytes,
         "data_bytes": total_bytes,
+        "total_with_backups_bytes": total_with_backups,
         "music_bytes": music_bytes,
         "cover_bytes": cover_bytes,
         "db_bytes": db_bytes,
         "tracks": tracks,
+        "active_tracks": tracks,
+        "pending_delete_tracks": pending_delete_tracks,
+        "pending_delete_bytes": pending_delete_bytes,
+        "backup_bytes": backup_bytes,
+        "backup_files": backup_files,
+        "file_count": files,
     }
     station_view = station_payload(settings, station_row, conn=conn)
     station_view.update(
@@ -2051,16 +2164,27 @@ def delete_preview(conn, settings, station_row) -> dict:
             "storage": sizes,
             "total_bytes": total_bytes,
             "bytes": total_bytes,
+            "total_with_backups_bytes": total_with_backups,
             "music_bytes": music_bytes,
             "cover_bytes": cover_bytes,
             "db_bytes": db_bytes,
             "tracks": tracks,
+            "active_tracks": tracks,
+            "pending_delete_tracks": pending_delete_tracks,
+            "pending_delete_bytes": pending_delete_bytes,
+            "backup_bytes": backup_bytes,
+            "backup_files": backup_files,
             "active_air": running,
             "active_stream": running,
             "desired": station_row["desired_state"],
             "desired_state": station_row["desired_state"],
             "status": "off" if station_row["desired_state"] == "stopped" else None,
         }
+    )
+    warning = (
+        "Удаление необратимо. Музыка, история и настройки станции будут удалены."
+        if not deleting
+        else "Предыдущее удаление станции не завершено. Повторите попытку удаления."
     )
     return {
         "station": station_view,
@@ -2071,12 +2195,35 @@ def delete_preview(conn, settings, station_row) -> dict:
         "data_bytes": total_bytes,
         "total_bytes": total_bytes,
         "bytes": total_bytes,
+        "total_with_backups_bytes": total_with_backups,
         "sizes": sizes,
         "file_count": files,
         "tracks": tracks,
+        "active_tracks": tracks,
+        "pending_delete_tracks": pending_delete_tracks,
+        "pending_delete_bytes": pending_delete_bytes,
         "music_bytes": music_bytes,
         "cover_bytes": cover_bytes,
         "db_bytes": db_bytes,
+        "backup_bytes": backup_bytes,
+        "backup_files": backup_files,
+        "backups_preserved": True,
+        "deleting": deleting,
+        "delete_status": (
+            "incomplete"
+            if deleting
+            else ("running" if backup_running else "ready")
+        ),
+        "deleting_error_id": (
+            station_row["deleting_error_id"] if "deleting_error_id" in station_row.keys() else None
+        ),
+        "last_lifecycle_error": (
+            station_row["last_lifecycle_error"]
+            if "last_lifecycle_error" in station_row.keys()
+            else None
+        ),
+        "can_retry": deleting,
+        "can_delete": not deleting,
         "active_stream": running,
         "active_air": running,
         "desired": station_row["desired_state"],
@@ -2087,10 +2234,10 @@ def delete_preview(conn, settings, station_row) -> dict:
         "backups_available": True,
         "download_available": True,
         "download_links": [],
-        "can_delete": True,
         "requires_owner": True,
-        "warning": "Удаление необратимо. Музыка, история и настройки станции будут удалены.",
+        "warning": warning,
     }
+
 
 class _DeletionCleanupError(Exception):
     def __init__(
@@ -2148,9 +2295,19 @@ def _deletion_cleanup(settings, runner, station_id: str) -> dict:
                 corr,
             ) from exc
     try:
+        DiskLedger(settings=settings).release_station_claims(station_id)
+    except Exception as exc:  # noqa: BLE001 - cleanup must stay honest
+        raise _DeletionCleanupError(
+            "station_delete_ledger_failed", "ledger", exc, correlation_id
+        ) from exc
+    try:
         directory = station_dir(settings, station_id)
-        if directory.exists():
+        if os.path.lexists(str(directory)):
+            if directory.is_symlink():
+                raise OSError("station directory is a symlink")
             shutil.rmtree(directory)
+        if os.path.lexists(str(directory)):
+            raise OSError("station directory still exists after cleanup")
     except (OSError, ApiError) as exc:
         raise _DeletionCleanupError(
             "station_delete_files_failed", "files", exc, correlation_id
@@ -2226,23 +2383,80 @@ def delete_station(
 ) -> dict:
     if not isinstance(body, dict):
         raise ApiError(422, "invalid_body", "Некорректный запрос.")
+    station_id = str(station_row["id"])
+    slug = str(station_row["slug"])
+    fresh = get_station_by_id(conn, station_id, include_deleting=True)
+    if fresh is None or str(fresh["slug"]) != slug:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
     confirm_name = str(body.get("confirm_name") or "")
-    if confirm_name != station_row["name"]:
+    if confirm_name != str(fresh["name"]):
         raise ApiError(
             422,
             "confirm_name_mismatch",
             "Для удаления введите точное название станции.",
             {"confirm_name": "Название не совпадает."},
         )
-    station_id = station_row["id"]
-    slug = station_row["slug"]
+    expected_station_id = body.get("station_id")
+    if expected_station_id not in (None, "") and str(expected_station_id) != station_id:
+        raise ApiError(
+            409,
+            "station_changed",
+            "Целевая станция изменилась. Обновите данные и повторите удаление.",
+            {"current_slug": fresh["slug"], "current_name": fresh["name"]},
+        )
+    provided_revision = body.get("revision", body.get("preview_revision"))
+    if provided_revision is not None:
+        try:
+            revision = int(provided_revision)
+        except (TypeError, ValueError):
+            raise ApiError(
+                422, "invalid_revision", "Некорректная ревизия станции."
+            ) from None
+        if revision != int(fresh["revision"]):
+            raise ApiError(
+                409,
+                "station_changed",
+                "Данные станции изменились. Обновите подтверждение и повторите удаление.",
+                {
+                    "current_revision": int(fresh["revision"]),
+                    "current_slug": fresh["slug"],
+                    "current_name": fresh["name"],
+                },
+            )
+    backup_running = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM backups WHERE station_id = ? "
+            "AND state IN ('queued','running','cancelling')",
+            (station_id,),
+        ).fetchone()["c"]
+        or 0
+    )
+    if backup_running:
+        raise ApiError(
+            409,
+            "backup_in_progress",
+            "Станция сейчас участвует в резервном копировании. Дождитесь завершения и повторите удаление.",
+            {"backups_running": backup_running},
+        )
     now_text = now_iso(clock)
     with db.transaction(conn):
+        current = conn.execute(
+            "SELECT * FROM stations WHERE id = ?", (station_id,)
+        ).fetchone()
+        if current is None or str(current["slug"]) != slug:
+            raise ApiError(404, "station_not_found", "Станция не найдена.")
+        if str(current["name"]) != confirm_name:
+            raise ApiError(
+                422,
+                "confirm_name_mismatch",
+                "Для удаления введите точное название станции.",
+                {"confirm_name": "Название не совпадает."},
+            )
         conn.execute(
             "UPDATE stations SET deleting = 1, "
             "deleting_started_at = COALESCE(deleting_started_at, ?), "
             "deleting_error_id = NULL, updated_at = ?, "
-            "revision = revision + 1 WHERE id = ? AND deleting = 0",
+            "revision = revision + 1 WHERE id = ?",
             (now_text, now_text, station_id),
         )
         db.log_audit(
@@ -2271,6 +2485,7 @@ def delete_station(
             },
         ) from failure.cause
     correlation_id = cleanup.get("correlation_id")
+    backup_files, backup_bytes = _station_backup_usage(conn, settings, station_id)
     with db.transaction(conn):
         finish_stamp = now_iso(clock)
         current = conn.execute(
@@ -2278,7 +2493,14 @@ def delete_station(
         ).fetchone()
         if current is None:
             # Already removed by recovery; treat as idempotent completion.
-            return {"ok": True, "deleted_station_id": station_id, "slug": slug}
+            return {
+                "ok": True,
+                "deleted_station_id": station_id,
+                "slug": slug,
+                "backups_preserved": True,
+                "backup_files": backup_files,
+                "backup_bytes": backup_bytes,
+            }
         record_slug_history(conn, slug, station_id, finish_stamp, release=True)
         conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
         conn.execute(
@@ -2290,13 +2512,22 @@ def delete_station(
             actor_id,
             "station.delete.complete",
             station_id,
-            {"slug": slug, "correlation_id": correlation_id},
+            {
+                "slug": slug,
+                "correlation_id": correlation_id,
+                "backup_files": backup_files,
+                "backup_bytes": backup_bytes,
+            },
         )
     return {
         "ok": True,
         "deleted_station_id": station_id,
         "slug": slug,
         "correlation_id": correlation_id,
+        "backups_preserved": True,
+        "backup_files": backup_files,
+        "backup_bytes": backup_bytes,
+        "station_dir_removed": True,
     }
 
 

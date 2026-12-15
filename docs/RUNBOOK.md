@@ -325,22 +325,37 @@ and repeat are not reset.
 - "Скрыть" removes a station from `/api/public/stations` and the common player
   list; its direct player/stream/API links still work. Hiding is not a privacy
   boundary. Stopped stations remain visible with stopped status.
-- Delete is owner-only. Preview (`delete-preview`) shows data size/file count,
-  active stream and required exact station name; `DELETE` with matching
-  `confirm_name` marks it deleting, stops/removes only its services/files/config
-  through the provisioning worker, then removes registry/ACL rows. A cleanup
-  failure is never swallowed: the hidden tombstone keeps `deleting=1`,
+- Delete is owner-only. Preview (`delete-preview`) shows active tracks
+  (`tracks`/`active_tracks` without pending-delete rows), separate
+  `pending_delete_tracks`/`pending_delete_bytes`, real occupied
+  `music_bytes`/`cover_bytes`/`db_bytes`/`total_bytes`, preserved gateway
+  backups (`backup_bytes`/`backup_files`) and required exact station name;
+  unreadable measurements are reported as `null`, not `0`. `DELETE` with
+  matching `confirm_name` validates the fresh station (optional
+  `station_id`/`revision`), rejects a running backup (`409 backup_in_progress`),
+  marks it deleting, stops/removes only its services, mount, ledger claims,
+  files and config through the provisioning worker, then removes registry/ACL
+  rows; agreed backups, slug history and audit remain. A cleanup failure is
+  never swallowed: the hidden tombstone keeps `deleting=1`,
   `deleting_error_id` and `last_lifecycle_error`; the API returns
   `delete_incomplete` with `error_id`/`correlation_id`/`stage` and
-  `repairable:true`. Retry the same owner `DELETE` with the exact
-  `confirm_name` (the route resolves the tombstone by slug even though it is
-  hidden) or let gateway startup recovery retry; keep the tombstone hidden and
-  do not clear `deleting`/`deleting_error_id` by hand. Data is not removed
-  before cleanup is confirmed. Interrupted creation cleanup is resumed on
-  startup (`recover_pending_creations`) and failed creations remain hidden/
-  repairable. No automatic full backup is created; offer the owner a manual
-  `full` backup/download first if needed. Deleting the last/first station leaves
-  the platform and other stations working.
+  `repairable:true`. A tombstone `delete-preview` returns
+  `deleting:true`/`delete_status:"incomplete"`/`can_retry:true`. Retry the same
+  owner `DELETE` with the exact `confirm_name` (the route resolves the tombstone
+  by slug even though it is hidden) or let gateway startup recovery retry; keep
+  the tombstone hidden and do not clear `deleting`/`deleting_error_id` by hand.
+  Data is not removed before cleanup is confirmed. Interrupted creation cleanup
+  is resumed on startup (`recover_pending_creations`) and failed creations
+  remain hidden/repairable. No automatic full backup is created; offer the
+  owner a manual `full` backup/download first if needed. Deleting the last/first
+  station leaves the platform and other stations working.
+- Product stop (`POST /api/admin/stations/<slug>/stop` or legacy
+  `.../station/stop`) stops the engine through the worker and tells the
+  reachable station backend to reconcile `desired_state=stopped`, close current
+  playback and finish deferred track deletions; the response carries
+  `station_state_synced`. A direct backend stop (`POST /api/admin/station/stop`)
+  performs the same local cleanup. If the backend was unreachable, its next
+  startup reconciles stale stopped playback and pending deletions.
 - Public queue read: `GET /api/public/stations/<slug>/queue` returns planned
   future positions (`queue_revision`, `server_time`, `stopped`, `items`) and
   excludes the current track. It is read-only: never refills/rebuilds/shuffles
