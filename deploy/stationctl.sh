@@ -141,6 +141,33 @@ fix_ownership() {
   provision_python fix-ownership --id "$id" --station-root "$STATION_ROOT" "${extra[@]}"
 }
 
+station_state_snapshot() {
+  local id="$1" db="$STATION_ROOT/$1/app.db"
+  if [[ ! -f "$db" ]]; then
+    printf '|\n'
+    return 0
+  fi
+  "$PYTHON_BIN" - "$db" <<'PY'
+import sqlite3, sys
+desired = ""
+stopping = ""
+try:
+    conn = sqlite3.connect(sys.argv[1], timeout=5)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    rows = dict(
+        conn.execute(
+            "SELECT key, value FROM settings "
+            "WHERE key IN ('desired_state', '_stopping')"
+        ).fetchall()
+    )
+    desired = str(rows.get("desired_state") or "")
+    stopping = str(rows.get("_stopping") or "")
+except Exception:
+    pass
+print(f"{desired}|{stopping}")
+PY
+}
+
 station_mark_desired() {
   local id="$1" desired="$2" db="$STATION_ROOT/$1/app.db"
   if [[ ! -f "$db" && -z "$prefix" ]]; then
@@ -153,6 +180,75 @@ station_mark_desired() {
   [[ -f "$db" ]] || return 0
   "$PYTHON_BIN" - "$db" "$desired" <<'PY'
 import sqlite3, sys
+PLAYING_CLEAR = (
+    "_engine_suspect_since",
+    "_engine_recovery_blocked",
+    "_engine_recovery_attempts",
+    "_last_engine_recovery",
+    "_engine_failures",
+    "engine_last_error",
+    "_engine_last_error_id",
+    "_engine_last_error_correlation_id",
+    "_engine_sync_error",
+    "_platform_bitrate_restart_required",
+    "_stopping",
+    "_engine_start_at",
+    "_engine_start_synced",
+    "_engine_audio_state",
+    "_engine_audio_checked_at",
+    "_sync_warned",
+    "_last_auto_start",
+    "_engine_active_since",
+)
+STOPPED_CLEAR = (
+    "_engine_active_since",
+    "_engine_start_at",
+    "_engine_start_synced",
+    "_engine_sync_error",
+    "_platform_bitrate_restart_required",
+    "_engine_suspect_since",
+    "_engine_recovery_blocked",
+    "_engine_recovery_attempts",
+    "_last_engine_recovery",
+    "_engine_failures",
+    "_engine_audio_state",
+    "_engine_audio_checked_at",
+    "_sync_warned",
+    "_last_auto_start",
+)
+try:
+    conn = sqlite3.connect(sys.argv[1], timeout=5)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    desired = sys.argv[2]
+    with conn:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('desired_state', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (desired,),
+        )
+        keys = PLAYING_CLEAR if desired == "playing" else STOPPED_CLEAR
+        conn.execute(
+            "DELETE FROM settings WHERE key IN (%s)" % ",".join("?" for _ in keys),
+            keys,
+        )
+        if desired == "stopped":
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = '1'"
+            )
+except Exception:
+    pass
+PY
+}
+
+station_restore_state() {
+  local id="$1" desired="$2" stopping="$3" db="$STATION_ROOT/$1/app.db"
+  [[ -f "$db" ]] || return 0
+  if [[ "$desired" != "playing" && "$desired" != "stopped" ]]; then
+    desired="stopped"
+  fi
+  "$PYTHON_BIN" - "$db" "$desired" "$stopping" <<'PY'
+import sqlite3, sys
 try:
     conn = sqlite3.connect(sys.argv[1], timeout=5)
     conn.execute("PRAGMA busy_timeout = 5000")
@@ -162,10 +258,27 @@ try:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (sys.argv[2],),
         )
-        conn.execute("DELETE FROM settings WHERE key IN ('_engine_suspect_since','_engine_recovery_blocked')")
+        if sys.argv[3] == "1":
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES('_stopping', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = '1'"
+            )
+        else:
+            conn.execute("DELETE FROM settings WHERE key = '_stopping'")
 except Exception:
     pass
 PY
+}
+
+stop_engine_unit_or_ok() {
+  local unit="$1"
+  if run_systemctl disable --now "$unit" >/dev/null 2>&1; then
+    return 0
+  fi
+  local state=""
+  state="$("$SYSTEMCTL_BIN" is-active "$unit" 2>/dev/null || true)"
+  state="${state%%$'\n'*}"
+  [[ "$state" == "inactive" || "$state" == "failed" ]]
 }
 
 case "$action" in
@@ -180,6 +293,9 @@ case "$action" in
       if [[ "$action" == status ]]; then
         exec "$SYSTEMCTL_BIN" is-active "vanilla-dream-radio-station@$id.service"
       fi
+      snapshot="$(station_state_snapshot "$id")"
+      prev_desired="${snapshot%%|*}"
+      prev_stopping="${snapshot#*|}"
       if [[ "$action" == start || "$action" == restart ]]; then
         auto_provision "$id"
         fix_ownership "$id" >/dev/null
@@ -191,16 +307,28 @@ case "$action" in
         station_mark_desired "$id" playing
         run_systemctl enable "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
         if [[ "$action" == start ]]; then
-          run_systemctl start "vanilla-dream-radio-liquidsoap@$id.service"
+          if ! run_systemctl start "vanilla-dream-radio-liquidsoap@$id.service"; then
+            station_restore_state "$id" "$prev_desired" "$prev_stopping"
+            die "engine start failed"
+          fi
         else
-          run_systemctl restart "vanilla-dream-radio-liquidsoap@$id.service"
+          if ! run_systemctl restart "vanilla-dream-radio-liquidsoap@$id.service"; then
+            station_restore_state "$id" "$prev_desired" "$prev_stopping"
+            die "engine restart failed"
+          fi
         fi
         exit 0
       fi
       # stop: stop only the encoder/stream so management stays available;
       # a station being deleted also stops its backend and removes only its
       # own isolated runtime data/config/mount through the provisioning helper.
-      run_systemctl disable --now "vanilla-dream-radio-liquidsoap@$id.service" >/dev/null 2>&1 || true
+      # Mark desired stopped before stopping the engine so the scheduler can
+      # never auto-start it back while the stop is in flight.
+      station_mark_desired "$id" stopped
+      if ! stop_engine_unit_or_ok "vanilla-dream-radio-liquidsoap@$id.service"; then
+        station_restore_state "$id" "$prev_desired" "$prev_stopping"
+        die "engine stop failed"
+      fi
       if station_deleting "$id"; then
         run_systemctl stop "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
         run_systemctl disable "vanilla-dream-radio-station@$id.service" >/dev/null 2>&1 || true
@@ -211,7 +339,6 @@ case "$action" in
           --env-file "$ETC_DIR/env"
         exit 0
       fi
-      station_mark_desired "$id" stopped
       exit 0
     fi
     (($# == 2)) || die "usage: vd-stationctl $action <station|engine> <station_id>"

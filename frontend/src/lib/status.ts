@@ -135,6 +135,84 @@ const LISTENER_DETAILS: Record<StationStatus, string> = {
   unknown: 'Пока нет данных об эфире.',
 };
 
+const PUBLIC_TECHNICAL_REASONS = new Set([
+  'engine_sync_failed',
+  'engine_unavailable',
+  'playback_stalled',
+  'audio_silent',
+]);
+
+const PUBLIC_INTENTIONAL_SILENCE_REASONS = new Set([
+  'library_empty',
+  'playlist_empty',
+  'playlist_exhausted',
+  'no_source',
+]);
+
+const PUBLIC_UNAVAILABLE_COPY: ReasonCopy = {
+  label: 'Эфир временно недоступен',
+  shortLabel: 'Недоступен',
+  detail: 'Станция временно не вещает. Попробуйте послушать позже.',
+};
+
+const PUBLIC_OFF_COPY: ReasonCopy = {
+  label: 'Не в эфире',
+  shortLabel: 'Не в эфире',
+  detail: LISTENER_DETAILS.off,
+};
+
+const PUBLIC_SILENCE_COPY: ReasonCopy = {
+  label: 'Сейчас тихо',
+  shortLabel: 'Сейчас тихо',
+  detail: 'Сейчас музыка не играет. Попробуйте послушать позже.',
+};
+
+function isPublicUnavailable(status: StationStatus, reason: string | null): boolean {
+  if (status === 'off') return false;
+  if (status === 'error') return true;
+  if (reason && PUBLIC_TECHNICAL_REASONS.has(reason)) return true;
+  if (status === 'no_music') {
+    return !(reason && PUBLIC_INTENTIONAL_SILENCE_REASONS.has(reason));
+  }
+  return false;
+}
+
+function publicCopyFor(status: StationStatus, reason: string | null): ReasonCopy {
+  if (isPublicUnavailable(status, reason)) return PUBLIC_UNAVAILABLE_COPY;
+  switch (status) {
+    case 'off':
+      return PUBLIC_OFF_COPY;
+    case 'on_air':
+      return {
+        label: 'В эфире',
+        shortLabel: 'В эфире',
+        detail: LISTENER_DETAILS.on_air,
+      };
+    case 'starting':
+      return {
+        label: 'Эфир запускается…',
+        shortLabel: 'Запуск',
+        detail: LISTENER_DETAILS.starting,
+      };
+    case 'reconnecting':
+      return {
+        label: 'Поток переподключается…',
+        shortLabel: 'Переподключение',
+        detail: LISTENER_DETAILS.reconnecting,
+      };
+    case 'no_music':
+      return PUBLIC_SILENCE_COPY;
+    case 'error':
+      return PUBLIC_UNAVAILABLE_COPY;
+    default:
+      return {
+        label: 'Состояние неизвестно',
+        shortLabel: 'Нет данных',
+        detail: LISTENER_DETAILS.unknown,
+      };
+  }
+}
+
 export function describeStationStatus(
   status: StationStatus | null | undefined,
   reason?: string | null,
@@ -142,6 +220,26 @@ export function describeStationStatus(
 ): StatusPresentation {
   const normalizedStatus: StationStatus = status ?? 'unknown';
   const normalizedReason = reason && reason.trim() ? reason : null;
+  if (surface === 'public') {
+    const unavailable = isPublicUnavailable(normalizedStatus, normalizedReason);
+    const copy = publicCopyFor(normalizedStatus, normalizedReason);
+    const tone: StatusTone = unavailable
+      ? 'error'
+      : normalizedStatus === 'on_air'
+        ? 'live'
+        : normalizedStatus === 'starting' || normalizedStatus === 'reconnecting'
+          ? 'pending'
+          : 'idle';
+    return {
+      label: copy.label,
+      shortLabel: copy.shortLabel,
+      detail: copy.detail,
+      tone,
+      isLive: normalizedStatus === 'on_air' && !unavailable,
+      isProblem: unavailable || normalizedStatus === 'no_music' || normalizedStatus === 'error',
+      reason: normalizedReason,
+    };
+  }
   const copy = copyFor(normalizedStatus, normalizedReason);
   const tone: StatusTone =
     normalizedStatus === 'on_air'
@@ -151,11 +249,10 @@ export function describeStationStatus(
         : normalizedStatus === 'error'
           ? 'error'
           : 'idle';
-  const publicOff = surface === 'public' && normalizedStatus === 'off';
   return {
-    label: publicOff ? 'Не в эфире' : copy.label,
-    shortLabel: publicOff ? 'Не в эфире' : copy.shortLabel,
-    detail: surface === 'public' ? LISTENER_DETAILS[normalizedStatus] : copy.detail,
+    label: copy.label,
+    shortLabel: copy.shortLabel,
+    detail: copy.detail,
     tone,
     isLive: normalizedStatus === 'on_air',
     isProblem: normalizedStatus === 'error' || normalizedStatus === 'no_music',

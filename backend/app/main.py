@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_admin, api_internal, api_public, auth, db, exports, media, queue_engine, randomness, uploads
+from .upload_space import UploadSpaceMiddleware
 from .config import Settings
 from .public_origins import OriginPolicy
 from .icecast import IcecastClient
@@ -108,6 +109,11 @@ async def lifespan(app: FastAPI):
     _install_shutdown_signal(app.state.shutdown_event)
     settings.ensure_directories()
     db.init_db(settings)
+    if getattr(settings, "platform_mode", False):
+        try:
+            media.reset_platform_disk_claims(settings)
+        except Exception:  # noqa: BLE001 - startup reset must not break offline boot
+            LOGGER.warning("platform disk claim reset failed", exc_info=False)
 
     conn = db.open_db(settings)
     try:
@@ -312,6 +318,7 @@ def create_app(
         app.state, settings, clock, station, engine, icecast
     )
 
+    app.add_middleware(UploadSpaceMiddleware)
     app.add_middleware(OriginPolicy, error=_error)
 
     app.include_router(api_public.router)

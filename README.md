@@ -104,7 +104,13 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   compact SQLite copies of the platform and station databases (no music).
 - **Operations view.** Real server resources (CPU, RAM, disk and per-station
   breakdown), shared/per-station service states, domain/DNS/certificate
-  monitoring that works with zero stations, and backup policy/estimates.
+  monitoring that works with zero stations, and backup policy/estimates. One
+  owner-configured system disk reserve protects the VPS and Adminbot for every
+  station immediately; the upload dialog shows the shared disk state (total,
+  used, available for upload and reserve) and warns when selected files exceed
+  the currently available volume, while the backend ledger enforces the reserve
+  atomically across parallel uploads, staging, replacements, exports and
+  backups.
 - **Media library (per station).** Batch drag-and-drop upload with per-file
   progress, Mutagen tags, embedded covers, Unicode-safe metadata, search/sort/
   paging and FFmpeg decode validation. MP3, FLAC, OGG and M4A are accepted.

@@ -20,6 +20,7 @@ from . import (
     accounts,
     backups,
     db,
+    disk,
     domains,
     origins,
     proxy,
@@ -71,22 +72,36 @@ async def _json_body(request: Request) -> dict:
     return body
 
 
-def _disk_summary(settings) -> dict:
+def _disk_ledger_values(settings, ledger=None) -> tuple[int, int]:
+    effective = ledger or disk.DiskLedger(settings=settings)
+    conn = db.open_db(settings)
+    try:
+        return resources._ledger_values(settings, conn, effective)
+    finally:
+        conn.close()
+
+
+def _disk_summary(settings, ledger=None) -> dict:
     target = settings.data_dir
     backups_bytes = resources.backups_usage(settings)["total_bytes"]
+    system_reserve, reserved = _disk_ledger_values(settings, ledger)
     try:
         usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
         usage = usage_fn(target)
         free = int(usage.free)
         total = int(usage.total)
-        min_free = int(getattr(settings, "min_free_bytes", 0) or 0)
+        available = max(0, free - system_reserve - reserved)
         return {
             "available": True,
             "total_bytes": total,
             "used_bytes": max(0, total - free),
             "free_bytes": free,
-            "min_free_bytes": min_free,
-            "reserve_ok": free >= min_free,
+            "min_free_bytes": system_reserve,
+            "system_reserve_bytes": system_reserve,
+            "floor_bytes": system_reserve,
+            "reserved_bytes": reserved,
+            "available_bytes": available,
+            "reserve_ok": free >= system_reserve,
             "backups_bytes": backups_bytes,
         }
     except OSError:
@@ -96,9 +111,115 @@ def _disk_summary(settings) -> dict:
             "total_bytes": None,
             "used_bytes": None,
             "free_bytes": None,
-            "min_free_bytes": int(getattr(settings, "min_free_bytes", 0) or 0),
+            "min_free_bytes": system_reserve,
+            "system_reserve_bytes": system_reserve,
+            "floor_bytes": system_reserve,
+            "reserved_bytes": reserved,
+            "available_bytes": None,
+            "reserve_ok": False,
             "backups_bytes": backups_bytes,
         }
+
+
+def _disk_settings_payload(request: Request, conn: sqlite3.Connection, ledger=None) -> dict:
+    settings = request.app.state.settings
+    effective_ledger = ledger or request.app.state.disk_ledger
+    persisted = disk.persisted_reserve_bytes(settings, conn)
+    current = effective_ledger.floor_bytes(settings, conn=conn)
+    return {
+        "ok": True,
+        "reserve_bytes": current,
+        "system_reserve_bytes": current,
+        "default_reserve_bytes": disk.default_floor_bytes(settings),
+        "persisted": persisted is not None,
+        "disk": _disk_summary(settings, effective_ledger),
+    }
+
+
+def _validate_reserve_bytes(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ApiError(
+            422,
+            "invalid_reserve_bytes",
+            "Системный резерв должен быть неотрицательным целым числом байт.",
+            {"reserve_bytes": "Укажите целое число байт не меньше нуля."},
+        )
+    return int(value)
+
+
+@router.get("/api/platform/disk")
+def get_platform_disk(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_owner_read),
+):
+    return _disk_settings_payload(request, conn)
+
+
+async def _put_platform_disk_reserve(
+    request: Request,
+    session: dict,
+    conn: sqlite3.Connection,
+    clock: Clock,
+):
+    body = await _json_body(request)
+    keys = ("reserve_bytes", "system_reserve_bytes", "disk_reserve_bytes")
+    present = [key for key in keys if key in body]
+    if not present:
+        raise ApiError(
+            422,
+            "invalid_reserve_bytes",
+            "Укажите системный резерв диска.",
+            {"reserve_bytes": "Обязательное поле."},
+        )
+    raw = body[present[0]]
+    for key in present[1:]:
+        if body[key] != raw:
+            raise ApiError(
+                422,
+                "invalid_reserve_bytes",
+                "Переданы разные значения системного резерва.",
+                {"reserve_bytes": "Значения не совпадают."},
+            )
+    reserve_bytes = _validate_reserve_bytes(raw)
+    previous = request.app.state.disk_ledger.floor_bytes(
+        request.app.state.settings, conn=conn
+    )
+    stamp = to_iso(clock.now()) or ""
+    with db.transaction(conn):
+        db.set_setting(conn, disk.DISK_RESERVE_SETTING_KEY, str(reserve_bytes), stamp)
+        db.log_audit(
+            conn,
+            stamp,
+            session["account_id"],
+            "platform.disk.reserve.update",
+            None,
+            {
+                "reserve_bytes": reserve_bytes,
+                "previous_reserve_bytes": previous,
+            },
+        )
+    return _disk_settings_payload(request, conn)
+
+
+@router.put("/api/platform/disk/reserve")
+async def put_platform_disk_reserve(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    return await _put_platform_disk_reserve(request, session, conn, clock)
+
+
+@router.put("/api/platform/settings/disk")
+async def put_platform_disk_settings_alias(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    return await _put_platform_disk_reserve(request, session, conn, clock)
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +713,9 @@ def get_resources(
     request: Request,
     session: dict = Depends(require_owner_read),
 ):
-    return resources.resources_payload(request.app.state.settings)
+    return resources.resources_payload(
+        request.app.state.settings, ledger=request.app.state.disk_ledger
+    )
 
 
 @router.get("/api/platform/services")
@@ -623,7 +746,7 @@ def get_backup_policy(
         "types": [
             {"id": key, "label": BACKUP_TYPE_LABELS[key]} for key in BACKUP_TYPES
         ],
-        "disk": _disk_summary(request.app.state.settings),
+        "disk": _disk_summary(request.app.state.settings, request.app.state.disk_ledger),
     }
 
 
@@ -648,7 +771,7 @@ async def put_backup_policy(
     return {
         **payload,
         "types": [{"id": key, "label": BACKUP_TYPE_LABELS[key]} for key in BACKUP_TYPES],
-        "disk": _disk_summary(request.app.state.settings),
+        "disk": _disk_summary(request.app.state.settings, request.app.state.disk_ledger),
     }
 
 
@@ -685,7 +808,7 @@ def list_backups(
         "policy": policy_info,
         "next_run_at": policy_info.get("next_run_at"),
         "last_auto_run_at": policy_info.get("last_auto_run_at"),
-        "disk": _disk_summary(request.app.state.settings),
+        "disk": _disk_summary(request.app.state.settings, request.app.state.disk_ledger),
     }
 
 

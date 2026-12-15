@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,6 +18,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from . import db, media, queue_engine
 from .config import UNIT_ICECAST, Settings
+from .engine_lifecycle import (
+    ENGINE_LIFECYCLE_ACTIONS,
+    EngineLifecycleResult,
+    RemoteEngineLifecycle,
+)
 from .liquidsoap import LiquidsoapClient
 from .models import STATE_LABELS
 from .scheduler import PENDING_IMMEDIATE_SETTING
@@ -72,6 +80,27 @@ PROVEN_FAULT_REASONS = frozenset(
 # Last observed station status triple. Real changes bump the existing
 # ``state_revision`` consumers already watch; repeated reads never do.
 STATUS_SNAPSHOT_KEY = "_station_status_snapshot"
+LIFECYCLE_ACTIONS = {
+    "start_engine": "start",
+    "stop_engine": "stop",
+    "restart_engine": "restart",
+}
+LIFECYCLE_MESSAGES = {
+    "start_engine": "Не удалось запустить движок. Проверьте службу и журнал.",
+    "stop_engine": "Не удалось остановить движок. Проверьте службу и журнал.",
+    "restart_engine": "Не удалось перезапустить движок. Проверьте службу и журнал.",
+}
+
+
+def _serialized_lifecycle(method):
+    """Serialize mutating lifecycle operations across API and scheduler threads."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lifecycle_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def compute_state(
@@ -215,6 +244,7 @@ class StationController:
         icecast=None,
         runner=subprocess.run,
         audio_probe=None,
+        engine_lifecycle=None,
     ) -> None:
         self.settings = settings
         self.clock = clock
@@ -222,6 +252,12 @@ class StationController:
         self.icecast = icecast
         self.runner = runner
         self.audio_probe = audio_probe or _default_audio_probe
+        self._lifecycle_lock = threading.RLock()
+        if engine_lifecycle is None and bool(
+            getattr(settings, "platform_mode", False)
+        ):
+            engine_lifecycle = RemoteEngineLifecycle(settings)
+        self.engine_lifecycle = engine_lifecycle
         self._unit_cache: dict[str, tuple[str, datetime]] = {}
         self._instance_cache: tuple[str, datetime] | None = None
         self._audio_cache: tuple[float, bool | None] | None = None
@@ -257,6 +293,143 @@ class StationController:
         if action == "is-active":
             ok = output in ("active", "activating", "reloading")
         return ok, output, result.returncode
+
+    @property
+    def uses_remote_lifecycle(self) -> bool:
+        return bool(
+            self.engine_lifecycle is not None
+            and getattr(self.engine_lifecycle, "remote", False)
+        )
+
+    def _apply_engine_lifecycle(self, action: str) -> EngineLifecycleResult:
+        if action not in ENGINE_LIFECYCLE_ACTIONS:
+            raise ValueError(f"engine lifecycle action not allowed: {action}")
+        remote_path = self.uses_remote_lifecycle
+        if self.engine_lifecycle is not None:
+            try:
+                raw = self.engine_lifecycle(action)
+            except Exception as exc:  # noqa: BLE001 - convert to safe result
+                detail = "" if remote_path else str(exc)
+                LOGGER.warning(
+                    "engine lifecycle transport failed action=%s error=%s",
+                    action,
+                    type(exc).__name__,
+                )
+                raw = EngineLifecycleResult(
+                    ok=False,
+                    action=action,
+                    detail=detail,
+                    code="engine_lifecycle_failed",
+                    remote=remote_path,
+                )
+            if isinstance(raw, EngineLifecycleResult):
+                result = raw
+            elif isinstance(raw, dict):
+                result = EngineLifecycleResult(
+                    ok=bool(raw.get("ok")),
+                    action=action,
+                    detail=str(raw.get("detail") or ""),
+                    code=str(raw.get("code") or ""),
+                    error_id=str(raw.get("error_id") or ""),
+                    correlation_id=str(raw.get("correlation_id") or ""),
+                    remote=bool(raw.get("remote", remote_path)),
+                )
+            else:
+                result = EngineLifecycleResult(
+                    ok=bool(raw), action=action, remote=remote_path
+                )
+        else:
+            verb = LIFECYCLE_ACTIONS[action]
+            ok, output, _code = self._systemctl(verb)
+            result = EngineLifecycleResult(
+                ok=ok,
+                action=action,
+                detail=output or "",
+                code="ok" if ok else "engine_lifecycle_failed",
+            )
+        if not result.ok:
+            error_id = result.error_id or ("err_" + secrets.token_hex(4))
+            correlation_id = result.correlation_id or (
+                "req_" + secrets.token_hex(8)
+            )
+            if not result.error_id or not result.correlation_id:
+                result = EngineLifecycleResult(
+                    ok=False,
+                    action=action,
+                    detail=result.detail,
+                    code=result.code or "engine_lifecycle_failed",
+                    error_id=error_id,
+                    correlation_id=correlation_id,
+                    remote=bool(result.remote or remote_path),
+                )
+        return result
+
+    def _record_lifecycle_failure(
+        self, conn, now: datetime, result: EngineLifecycleResult
+    ) -> int:
+        message = LIFECYCLE_MESSAGES.get(
+            result.action, "Не удалось выполнить действие с движком"
+        )
+        if result.remote:
+            text = message
+        else:
+            text = result.detail or message
+        failures = self._failures(conn, now) + [to_iso(now) or ""]
+        db.set_json_setting(conn, "_engine_failures", failures)
+        db.set_setting(conn, "engine_last_error", text[:500])
+        db.set_setting(
+            conn,
+            "_engine_last_error_id",
+            (result.error_id or "")[:80],
+        )
+        db.set_setting(
+            conn,
+            "_engine_last_error_correlation_id",
+            (result.correlation_id or "")[:80],
+        )
+        return len(failures)
+
+    @staticmethod
+    def _lifecycle_extra(
+        result: EngineLifecycleResult, attempts: int | None = None
+    ) -> dict:
+        extra: dict = {}
+        if result.error_id:
+            extra["error_id"] = result.error_id
+        if result.correlation_id:
+            extra["correlation_id"] = result.correlation_id
+        if attempts is not None:
+            extra["attempts"] = attempts
+        return extra
+
+    def _log_lifecycle_failure(
+        self,
+        conn,
+        now: datetime,
+        result: EngineLifecycleResult,
+        message: str,
+        *,
+        extra: dict | None = None,
+    ) -> None:
+        detail: dict = dict(extra or {})
+        if result.remote:
+            detail.update(
+                {
+                    "code": result.code or "engine_lifecycle_failed",
+                    "error_id": result.error_id or None,
+                    "correlation_id": result.correlation_id or None,
+                }
+            )
+        else:
+            detail["output"] = result.detail
+        db.log_event(
+            conn,
+            "error",
+            "station",
+            message,
+            detail,
+            at=to_iso(now),
+        )
 
     def invalidate_unit_cache(self, unit: str | None = None) -> None:
         if unit is None:
@@ -467,6 +640,8 @@ class StationController:
     def _clear_failures(self, conn) -> None:
         db.delete_setting(conn, "_engine_failures")
         db.set_setting(conn, "engine_last_error", "")
+        db.delete_setting(conn, "_engine_last_error_id")
+        db.delete_setting(conn, "_engine_last_error_correlation_id")
 
     def _clear_recovery_state(self, conn) -> None:
         db.delete_setting(conn, "_engine_suspect_since")
@@ -545,6 +720,14 @@ class StationController:
             recent_failures=failures,
             has_library=has_library,
         )
+        if (
+            desired == "playing"
+            and state == "starting"
+            and failures > 0
+            and db.get_setting(conn, "engine_last_error")
+        ):
+            # A lifecycle failure is a real fault, never an endless "starting".
+            state = "error"
         future_count = len(queue_engine.future_positions(conn))
         diagnostic = queue_engine.source_diagnostic(conn, now)
         source = diagnostic.get("source")
@@ -660,6 +843,11 @@ class StationController:
             "since": to_iso(active_since),
             "last_start": db.get_setting(conn, "engine_last_start") or None,
             "last_error": db.get_setting(conn, "engine_last_error") or None,
+            "last_error_id": db.get_setting(conn, "_engine_last_error_id") or None,
+            "last_error_correlation_id": (
+                db.get_setting(conn, "_engine_last_error_correlation_id") or None
+            ),
+            "engine_synced": start_synced,
             **state_payload,
         }
 
@@ -740,28 +928,45 @@ class StationController:
         db.delete_setting(conn, "_engine_start_synced")
         conn.commit()
 
+    def _wait_for_remote_engine_socket(self, conn, now: datetime) -> bool:
+        if not self.uses_remote_lifecycle:
+            return False
+        try:
+            return self.wait_for_engine_socket(conn, now)
+        except Exception:  # noqa: BLE001 - readiness wait is bounded/best effort
+            LOGGER.warning("engine socket readiness wait failed", exc_info=False)
+            return False
+
+    @_serialized_lifecycle
     def _start_unit(self, conn, now: datetime, raise_on_error: bool) -> bool:
         self._mark_engine_start(conn, now)
-        ok, output, _code = self._systemctl("start")
+        result = self._apply_engine_lifecycle("start_engine")
         self.invalidate_unit_cache(self.settings.engine_unit)
-        if ok:
+        if result.ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
             self._clear_failures(conn)
             db.log_event(conn, "info", "station", "Эфир запущен", None)
             conn.commit()
             return True
-        count = self._record_failure(conn, now, output or "Не удалось запустить движок")
-        db.log_event(conn, "error", "station", "Не удалось запустить движок", {"output": output})
+        count = self._record_lifecycle_failure(conn, now, result)
+        self._log_lifecycle_failure(
+            conn,
+            now,
+            result,
+            "Не удалось запустить движок",
+            extra={"attempts": count},
+        )
         conn.commit()
         if raise_on_error:
             raise ApiError(
                 502,
                 "engine_start_failed",
                 "Не удалось запустить движок. Проверьте службу и журнал.",
-                extra={"attempts": count},
+                extra=self._lifecycle_extra(result, attempts=count),
             )
         return False
 
+    @_serialized_lifecycle
     def start(self, conn, now: datetime | None = None) -> dict:
         now = now or self.clock.now()
         db.delete_setting(conn, "_stopping")
@@ -783,6 +988,7 @@ class StationController:
                 None,
             )
         self._start_unit(conn, now, raise_on_error=True)
+        self._wait_for_remote_engine_socket(conn, now)
         sync_result = {"acknowledged": False, "application": "unavailable"}
         if self.engine is not None:
             acknowledged = bool(
@@ -805,22 +1011,32 @@ class StationController:
         status["engine_synced"] = bool(sync_result["acknowledged"])
         return status
 
+    @_serialized_lifecycle
     def stop(self, conn, now: datetime | None = None) -> dict:
         now = now or self.clock.now()
         db.set_setting(conn, "_stopping", "1")
         conn.commit()
-        ok, output, _code = self._systemctl("stop")
+        result = self._apply_engine_lifecycle("stop_engine")
         self.invalidate_unit_cache(self.settings.engine_unit)
-        if not ok:
-            db.set_setting(conn, "engine_last_error", (output or "Не удалось остановить движок")[:500])
-            db.log_event(conn, "error", "station", "Не удалось остановить движок", {"output": output})
+        if not result.ok:
+            db.delete_setting(conn, "_stopping")
+            count = self._record_lifecycle_failure(conn, now, result)
+            self._log_lifecycle_failure(
+                conn,
+                now,
+                result,
+                "Не удалось остановить движок",
+                extra={"attempts": count},
+            )
             conn.commit()
             raise ApiError(
                 502,
                 "engine_stop_failed",
                 "Не удалось остановить движок. Проверьте службу и журнал.",
+                extra=self._lifecycle_extra(result, attempts=count),
             )
         self._set_desired(conn, "stopped")
+        self._clear_failures(conn)
         db.delete_setting(conn, "_engine_active_since")
         self._clear_engine_start(conn)
         self._clear_recovery_state(conn)
@@ -867,6 +1083,7 @@ class StationController:
         )
         conn.commit()
 
+    @_serialized_lifecycle
     def restart(self, conn, now: datetime | None = None) -> dict:
         now = now or self.clock.now()
         if self.desired(conn) != "playing":
@@ -880,49 +1097,76 @@ class StationController:
         self._mark_engine_start(conn, now)
         self._clear_recovery_state(conn)
         queue_engine.ensure_queue(conn, self.settings, now)
-        ok, output, _code = self._systemctl("restart")
+        result = self._apply_engine_lifecycle("restart_engine")
         self.invalidate_unit_cache(self.settings.engine_unit)
-        if not ok:
-            self._record_failure(conn, now, output or "Не удалось перезапустить движок")
-            db.log_event(
-                conn, "error", "station", "Не удалось перезапустить движок", {"output": output}
+        if not result.ok:
+            count = self._record_lifecycle_failure(conn, now, result)
+            self._log_lifecycle_failure(
+                conn,
+                now,
+                result,
+                "Не удалось перезапустить движок",
+                extra={"attempts": count},
             )
             conn.commit()
             raise ApiError(
                 502,
                 "engine_restart_failed",
                 "Не удалось перезапустить движок. Проверьте службу и журнал.",
+                extra=self._lifecycle_extra(result, attempts=count),
             )
+        self._wait_for_remote_engine_socket(conn, now)
+        sync_result = {"acknowledged": False, "application": "unavailable"}
         if self.engine is not None:
-            queue_engine.sync_engine(conn, self.settings, self.engine)
+            acknowledged = bool(
+                queue_engine.sync_engine(conn, self.settings, self.engine)
+            )
+            if acknowledged:
+                application = "applied"
+            elif db.get_setting(conn, "_engine_sync_error"):
+                application = "error"
+            else:
+                application = "pending"
+            sync_result = {
+                "acknowledged": acknowledged,
+                "application": application,
+            }
         db.set_setting(conn, "engine_last_start", to_iso(now) or "")
         db.delete_setting(conn, "_platform_bitrate_restart_required")
         self._clear_failures(conn)
         db.log_event(conn, "info", "station", "Движок перезапущен", None)
         conn.commit()
-        return self.status(conn, now)
+        status = self.status(conn, now)
+        status["engine_sync"] = dict(sync_result)
+        status["engine_synced"] = bool(sync_result["acknowledged"])
+        return status
 
+    @_serialized_lifecycle
     def restart_for_settings(self, conn, now: datetime) -> bool:
         if self.desired(conn) != "playing":
             return False
         self._reset_prepared(conn)
         self._forget_current(conn, now)
         self._mark_engine_start(conn, now)
-        ok, output, _code = self._systemctl("restart")
+        result = self._apply_engine_lifecycle("restart_engine")
         self.invalidate_unit_cache(self.settings.engine_unit)
-        if ok:
+        if result.ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
             db.delete_setting(conn, "_platform_bitrate_restart_required")
             self._clear_failures(conn)
             self._clear_recovery_state(conn)
             db.log_event(conn, "info", "station", "Движок перезапущен после смены настроек", None)
         else:
-            self._record_failure(conn, now, output or "Не удалось перезапустить движок")
-            db.log_event(
-                conn, "error", "station", "Не удалось перезапустить движок после смены настроек", None
+            count = self._record_lifecycle_failure(conn, now, result)
+            self._log_lifecycle_failure(
+                conn,
+                now,
+                result,
+                "Не удалось перезапустить движок после смены настроек",
+                extra={"attempts": count},
             )
         conn.commit()
-        return ok
+        return result.ok
 
     def skip(self, conn) -> None:
         if self.engine is None or not self.engine.skip():
@@ -946,6 +1190,7 @@ class StationController:
             return False, "cooldown"
         return True, ""
 
+    @_serialized_lifecycle
     def _restart_engine(
         self,
         conn,
@@ -969,14 +1214,15 @@ class StationController:
         self._forget_current(conn, now)
         self._mark_engine_start(conn, now)
         queue_engine.ensure_queue(conn, self.settings, now)
-        ok, output, _code = self._systemctl("restart")
+        result = self._apply_engine_lifecycle("restart_engine")
         self.invalidate_unit_cache(self.settings.engine_unit)
         self._audio_cache = None
         synced = False
-        if ok:
+        if result.ok:
             db.set_setting(conn, "engine_last_start", to_iso(now) or "")
             db.delete_setting(conn, "_platform_bitrate_restart_required")
             db.delete_setting(conn, "_engine_suspect_since")
+            self._clear_failures(conn)
             db.log_event(
                 conn,
                 "warning",
@@ -999,22 +1245,20 @@ class StationController:
                 except Exception:  # noqa: BLE001 - state reports the failure
                     LOGGER.exception("post-recovery engine sync failed")
         else:
-            count = self._record_failure(
-                conn, now, output or "Не удалось перезапустить зависший движок"
-            )
+            count = self._record_lifecycle_failure(conn, now, result)
             if count >= FAILURE_LIMIT:
                 db.set_setting(conn, "_engine_recovery_blocked", "1")
-            db.log_event(
+            self._log_lifecycle_failure(
                 conn,
-                "error",
-                "station",
+                now,
+                result,
                 "Не удалось перезапустить зависший движок",
-                {"output": output, "attempts": count},
-                at=to_iso(now),
+                extra={"attempts": count},
             )
         conn.commit()
-        return ok, synced
+        return result.ok, synced
 
+    @_serialized_lifecycle
     def recover_playback(self, conn, now: datetime, status: dict) -> dict:
         """Repair a re-selected current source instead of a silent no-op.
 
@@ -1112,6 +1356,7 @@ class StationController:
         )
         return record
 
+    @_serialized_lifecycle
     def auto_start_if_needed(self, conn, now: datetime, status: dict) -> bool:
         if db.get_setting(conn, "_stopping") == "1":
             return False
@@ -1272,6 +1517,10 @@ class StationController:
             "unknown": "Неизвестно",
         }
         last_error = db.get_setting(conn, "engine_last_error") or None
+        last_error_id = db.get_setting(conn, "_engine_last_error_id") or None
+        last_error_correlation_id = (
+            db.get_setting(conn, "_engine_last_error_correlation_id") or None
+        )
         result = []
         for service_id, unit, label, is_api in units:
             if is_api:
@@ -1292,6 +1541,14 @@ class StationController:
                     "detail": detail,
                     "last_start": last_start,
                     "last_error": last_error if service_id == "liquidsoap" else None,
+                    "last_error_id": (
+                        last_error_id if service_id == "liquidsoap" else None
+                    ),
+                    "last_error_correlation_id": (
+                        last_error_correlation_id
+                        if service_id == "liquidsoap"
+                        else None
+                    ),
                 }
             )
         return result

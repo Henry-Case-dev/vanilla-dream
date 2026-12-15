@@ -501,6 +501,8 @@ export interface StationRuntimeStatus {
   since: string | null;
   lastStart: string | null;
   lastError: string | null;
+  lastErrorId: string | null;
+  lastErrorCorrelationId: string | null;
   queue: QueueSnapshot | null;
 }
 
@@ -521,6 +523,8 @@ export interface Settings {
   selectedPlaylistId: string | null;
   engineLastStart: string;
   engineLastError: string;
+  engineLastErrorId: string;
+  engineLastErrorCorrelationId: string;
 }
 
 /** Состояние источника квантовой случайности для карточки настроек. */
@@ -647,11 +651,13 @@ export interface ServiceInfo {
   id: string;
   unit: string | null;
   label: string;
-  state: 'active' | 'inactive' | 'failed' | 'unknown';
+  state: 'active' | 'inactive' | 'failed' | 'starting' | 'unknown';
   stateLabel: string;
   detail: string | null;
   lastStart: string | null;
   lastError: string | null;
+  lastErrorId: string | null;
+  lastErrorCorrelationId: string | null;
 }
 
 export interface RadioLink {
@@ -1072,6 +1078,27 @@ export interface PlatformDiskInfo {
   freeBytes: number | null;
   usedBytes: number | null;
   backupsBytes: number | null;
+  reservedBytes: number | null;
+  availableBytes: number | null;
+  systemReserveBytes: number | null;
+}
+
+export interface PlatformDiskSettings {
+  reserveBytes: number;
+  systemReserveBytes: number;
+  defaultReserveBytes: number;
+  persisted: boolean;
+  disk: PlatformDiskInfo;
+  raw: Record<string, unknown>;
+}
+
+export interface DiskSpaceStatus {
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  reservedBytes: number;
+  systemReserveBytes: number;
+  availableBytes: number;
 }
 
 export interface PlatformResources {

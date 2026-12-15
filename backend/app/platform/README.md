@@ -190,7 +190,11 @@ different creations do not block the gateway. In production the narrow root
 worker is called over `VD_PLATFORM_PROVISION_SOCKET` with
 `HMAC-SHA256(platform.secret[:32], b"provision-worker")` and fixed actions
 (`provision|deprovision|start|stop|restart|start_backend|stop_backend|
-start_engine|stop_engine|fix_ownership|sync_icecast|status`); when no socket is
+start_engine|stop_engine|restart_engine|fix_ownership|sync_icecast|status`);
+`start_engine`/`restart_engine` are additionally guarded by the station DB:
+the worker refuses them with `station_stopped` unless `desired_state='playing'`
+and `_stopping != '1'` (read-only SQLite with WAL sidecars or immutable mode,
+never creating sidecars); `stop_engine` is always allowed. When no socket is
 configured (local/unit tests) the command runner is used. Body `name` (required),
 optional `slug` (else transliterated unique auto slug), `description`, `genre`,
 `stream_name`, `visible` (default `true`), `icon`+`color` (both or neither;
@@ -382,22 +386,90 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `shutil.disk_usage` free bytes on the relevant path minus the OS/Adminbot
   floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
   `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all owners
-  (all stations plus gateway operations). A successful reserve increases the
-  station/owner claim and returns `{ok:true, station_id, owner_id,
-  reserved_bytes, total_reserved_bytes, available_bytes, free_bytes,
-  total_bytes, floor_bytes}`. Insufficient space returns 507
-  `detail.code = "insufficient_space"` with no claim change; filesystem probe
-  failure returns 507 `disk_reserve_failed`. Release decrements the station
-  claim and clamps at zero (never negative), is idempotent/repeatable and
-  still returns `ok:true` if the disk probe is unavailable. Station claims
-  survive a gateway restart in SQLite; orphaned gateway claims for
-  `backup`/`restore`/`create` are cleaned at gateway startup. Runtimes reserve
-  before upload/copy/export and release on completion or error. The gateway
-  also uses the same ledger for station creation (`create` claim before
-  layout, released in `finally`), backup creation/worker (`backup` claim held
-  through the worker and released in `finally`), and restore (separate
-  `restore-temp` on `backups_dir` and `restore-target` on `data_dir` claims for
-  the uncompressed archive size, released in `finally`).
+  (all stations plus gateway operations). The floor is a persisted platform
+  setting `disk_reserve_bytes` (integer bytes, `0` allowed) editable only by
+  the owner via `GET /api/platform/disk` and
+  `PUT /api/platform/disk/reserve` (alias `PUT /api/platform/settings/disk`,
+  CSRF enforced, audited as `platform.disk.reserve.update`); every ledger
+  operation reads it immediately for all stations and falls back to
+  `VD_PLATFORM_DISK_RESERVE_BYTES`/`VD_MIN_FREE_BYTES` when no setting is
+  stored. A successful reserve increases the station/owner claim and returns
+  `{ok:true, station_id, owner_id, reserved_bytes, total_reserved_bytes,
+  available_bytes, free_bytes, total_bytes, floor_bytes}`. Insufficient space
+  returns 507 `detail.code = "insufficient_space"` with no claim change;
+  filesystem probe failure returns 507 `disk_reserve_failed`. Release
+  decrements the station claim and clamps at zero (never negative), is
+  idempotent/repeatable and still returns `ok:true` if the disk probe is
+  unavailable. Station claims survive a gateway restart in SQLite; orphaned
+  gateway claims for `backup`/`restore`/`create` are cleaned at gateway
+  startup. Runtimes reserve before upload/copy/export and release on
+  completion or error. The gateway also uses the same ledger for station
+  creation (`create` claim before layout, released in `finally`), backup
+  creation/worker (`backup` claim held through the worker and released as the
+  archive grows/in `finally`), and restore (separate `restore-temp` on
+  `backups_dir` and `restore-target` on `data_dir` claims for the
+  uncompressed archive size, released in `finally`).
+
+  Aggregate status for station admin disk indicators (per-station token,
+  required `station_id`/`X-VD-Station-Id` match; no station names or paths):
+
+  ```
+  GET|POST /internal/platform/disk/status
+  Headers: X-VD-Platform-Token: <per-station derived token>
+           X-VD-Station-Id: st_...
+  Response: {"ok": true, "available": true, "total_bytes": ..., "used_bytes": ...,
+             "free_bytes": ..., "reserved_bytes": ..., "system_reserve_bytes": ...,
+             "available_bytes": ...}
+  ```
+
+  Aliases: `/api/internal/platform/disk/status`. A failed disk probe returns
+  503 `disk_status_failed` instead of fake zeros. `POST
+  /internal/platform/disk/reset` (alias `/api/internal/platform/disk/reset`)
+  with the same station identity deletes only that station's `kind='station'`
+  reservations; station backends call it on startup in platform mode to drop
+  claims orphaned by a crash/restart without touching gateway claims or other
+  stations. The station admin endpoint `GET /api/admin/storage/disk` (also
+  proxied per station) exposes the same aggregates to ordinary station admins;
+  incoming multipart bodies are reserved through the same ledger by the
+  station ASGI guard, and written bytes are handed back with `note_written`
+  across ingest, staging, replacements, single downloads, ZIP exports and
+  backup archives.
+
+- Engine lifecycle internal endpoint (station backend -> gateway -> root
+  provision worker):
+  ```
+  POST /internal/platform/engine/lifecycle
+  POST /api/internal/platform/engine/lifecycle   (alias)
+  Header: X-VD-Platform-Token: <per-station HMAC token>
+  Header: X-VD-Station-Id: st_...                (optional; must match body)
+  Body: {"station_id": "st_...", "action": "start_engine|stop_engine|restart_engine"}
+  ```
+  Authentication uses the same per-station derived token; the verified row
+  must be `provision_state='ready'` and `deleting=0`. Foreign/mismatched
+  station ids, the shared master token and unknown/other actions (`start`,
+  `stop`, `provision`, `deprovision`, shell or path fields) are rejected with
+  403/422 without invoking the runner or leaking details. The gateway calls
+  `make_runner(settings, runtime_runner)(action, station_id)` (fixed worker
+  vocabulary; worker mutation lock serializes) and synchronizes platform DB
+  `desired_state/observed_state/last_lifecycle_error/revision/updated_at`:
+  start/restart success -> `playing/running` and cleared error; stop success ->
+  `stopped/stopped` and cleared error; start/restart failure -> desired
+  `playing`, observed `stopped`, sanitized error code; stop failure -> desired
+  unchanged, sanitized error code. Success returns
+  `{ok:true, station_id, action, correlation_id, desired_state, observed_state,
+  revision}`. Worker failures return 502 `detail.code='engine_lifecycle_failed'`
+  with a Russian message and `error_id`/`correlation_id`; raw stderr is never
+  returned or logged. Caddy blocks both internal paths from public exposure.
+  In platform mode the station backend calls this endpoint through
+  `RemoteEngineLifecycle` (`VD_PLATFORM_BASE_URL`,
+  `VD_PLATFORM_INTERNAL_TOKEN`, `VD_STATION_ID`, ~35 s timeout) for every
+  mutating engine path (start/stop/restart/settings/recovery/scheduler) and
+  fails closed when the gateway is unconfigured or unavailable — it never
+  falls back to local mutating `systemctl`. Read-only `is-active/show` probes
+  remain local. Only legacy `VD_PLATFORM_MODE=0`/unit-test wiring uses the
+  local runner. Station status/services and API errors expose sanitized
+  `last_error_id`/`correlation_id` while `engine_last_error` holds the action
+  message, never raw stderr.
 - Station runtime is provisioned with the derived per-station
   `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
   station_id)`), never the shared gateway master; station backends bind only

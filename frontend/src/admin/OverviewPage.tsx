@@ -37,6 +37,7 @@ import {
   tracksLabel,
 } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
+import { compactDiagnosticIds } from '../lib/service-diagnostics';
 import { useDataChanged } from '../lib/refresh';
 import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
 import type { HistoryEntry, PassRemainderItem, PublicOrigin, QueueItem, StationStatus } from '../lib/types';
@@ -342,6 +343,17 @@ export function OverviewPage() {
         ? runtimeStatus?.reason ?? station?.reason ?? null
         : station?.reason ?? null;
   const statusView = describeStationStatus(displayStatus, displayReason);
+  const statusError = displayStatus === 'error';
+  const errorLastError = statusError
+    ? runtimeStatus?.lastError ?? (settings.data?.engineLastError || null)
+    : null;
+  const errorIds = statusError
+    ? compactDiagnosticIds(
+        runtimeStatus?.lastErrorId ?? (settings.data?.engineLastErrorId || null),
+        runtimeStatus?.lastErrorCorrelationId ??
+          (settings.data?.engineLastErrorCorrelationId || null),
+      )
+    : null;
   const recoveryNote = recoveryBlocked
     ? 'Восстановление остановлено: проверьте службу вещания.'
     : recoveryPending
@@ -674,7 +686,10 @@ export function OverviewPage() {
             {recoveryNote ? (
               <span className="muted">{recoveryNote}</span>
             ) : statusView.tone === 'error' ? (
-              <span className="muted">{statusView.detail}</span>
+              <span className="muted">
+                {statusView.detail}
+                {errorIds ? ` · ID ошибки: ${errorIds}` : ''}
+              </span>
             ) : null}
           </span>
         }
@@ -699,13 +714,23 @@ export function OverviewPage() {
         </div>
         <div className="np-hero__info">
           <span className="eyebrow">
-            {stationStopped ? 'Состояние эфира' : audioSilent ? 'Тишина в эфире' : 'Сейчас в эфире'}
+            {stationStopped
+              ? 'Состояние эфира'
+              : statusError
+                ? 'Ошибка эфира'
+                : audioSilent
+                  ? 'Тишина в эфире'
+                  : 'Сейчас в эфире'}
           </span>
-          <h2 className="np-hero__title">{track?.title ?? statusView.label}</h2>
-          <p className="np-hero__artist">{track?.artist ?? statusView.detail}</p>
-          {track?.album && <p className="np-hero__album">{track.album}</p>}
+          <h2 className="np-hero__title">
+            {statusError ? statusView.label : track?.title ?? statusView.label}
+          </h2>
+          <p className="np-hero__artist">
+            {statusError ? statusView.detail : track?.artist ?? statusView.detail}
+          </p>
+          {track?.album && !statusError && <p className="np-hero__album">{track.album}</p>}
 
-          {track && (
+          {track && !statusError && (
             <div className="np-hero__progress">
               <ProgressBar value={progress ?? 0} label="Прогресс трека" />
               <div className="np-hero__times">
@@ -715,9 +740,24 @@ export function OverviewPage() {
             </div>
           )}
 
+          {statusError && (errorLastError || errorIds) && (
+            <div className="np-hero__error" role="status">
+              {errorLastError && (
+                <span className="np-hero__error-text">Ошибка: {errorLastError}</span>
+              )}
+              {errorIds && <span className="np-hero__error-id">ID ошибки: {errorIds}</span>}
+            </div>
+          )}
+
           <MetaRow>
-            <Chip tone={audioSilent ? 'warning' : 'accent'}>
-              {audioSilent ? 'Звук не подтверждён' : track ? 'Трек в эфире' : 'Нет трека'}
+            <Chip tone={audioSilent || statusError ? 'warning' : 'accent'}>
+              {statusError
+                ? 'Эфир недоступен'
+                : audioSilent
+                  ? 'Звук не подтверждён'
+                  : track
+                    ? 'Трек в эфире'
+                    : 'Нет трека'}
             </Chip>
             {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
             {track?.startedAt && (

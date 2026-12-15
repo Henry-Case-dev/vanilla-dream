@@ -2616,3 +2616,395 @@ def test_provision_worker_deprovision_removes_mount_and_sighups_icecast(tmp_path
         stderr = _stop_worker(proc)
         _cleanup_worker_socket(sock)
     assert "deprovision" in stderr
+
+
+# ---------------------------------------------------------------------------
+# VD-RADIO-RUNTIME-13: worker stop/start guard + stationctl desired sync
+# ---------------------------------------------------------------------------
+
+
+def _runtime13_stationctl_prefix(tmp_path: Path, station_id: str) -> dict:
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    etc = tmp_path / "etc" / "vanilla-dream-radio"
+    env_file = etc / "env"
+    etc.mkdir(parents=True)
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True)
+    secret = state / "platform.secret"
+    secret.write_bytes(TEST_PLATFORM_SECRET)
+    os.chmod(secret, 0o600)
+    env_file.write_text(
+        "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd\n"
+        "VD_PLATFORM_DB=" + str(state / "platform.db") + "\n"
+        "VD_INTERNAL_TOKEN=platform-token\n"
+        "VD_ICECAST_ADMIN_PASSWORD=admin-secret\n",
+        encoding="utf-8",
+    )
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_dir = station_root / station_id
+    station_dir.mkdir(parents=True)
+    (station_dir / "station.json").write_text(
+        json.dumps(
+            {
+                "id": station_id,
+                "slug": "runtime13-radio",
+                "name": "Runtime 13",
+                "description": "Desc",
+                "genre": "Rock",
+                "port": 8201,
+            }
+        ),
+        encoding="utf-8",
+    )
+    db_path = station_dir / "app.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    base_env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_SYSTEMCTL": str(tmp_path / "fake-systemctl"),
+        "VDR_PYTHON": sys.executable,
+        "VDR_RELEASE_DIR": str(ROOT),
+    }
+    return {
+        "bash": bash,
+        "etc": etc,
+        "state": state,
+        "station_root": station_root,
+        "station_dir": station_dir,
+        "db_path": db_path,
+        "env": base_env,
+    }
+
+
+def _runtime13_write_fake_systemctl(
+    path: Path,
+    log: Path,
+    *,
+    fail_actions: str = "",
+    disable_fail_state: str = "",
+    on_disable: str = "",
+) -> None:
+    body = "#!/usr/bin/env bash\n"
+    body += f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n"
+    if on_disable:
+        body += on_disable
+    body += "case \"$1\" in is-active)\n"
+    if disable_fail_state:
+        body += f"  if [[ -f {_posix(path.parent / 'disable-failed')!r} ]]; then echo {disable_fail_state}; exit 3; fi\n"
+    body += "  echo active; exit 0;;\n"
+    body += "esac\n"
+    if fail_actions:
+        body += (
+            "if [[ -f "
+            + _posix(path.parent / "fail-actions")
+            + " ]] && grep -qx \"$1:$2\" "
+            + _posix(path.parent / "fail-actions")
+            + "; then exit 1; fi\n"
+        )
+    body += "exit 0\n"
+    path.write_text(body, encoding="utf-8")
+    os.chmod(path, 0o755)
+
+
+def _settings_map(db_path: Path) -> dict:
+    conn = sqlite3.connect(db_path)
+    try:
+        return dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    finally:
+        conn.close()
+
+
+def test_provision_worker_engine_guard_requires_desired_playing(tmp_path):
+    proc, sock, log, station_root = _start_worker(tmp_path)
+    try:
+        token = _worker_token()
+        station_id = "st_0123456789ab"
+        station_dir = station_root / station_id
+        station_dir.mkdir(parents=True)
+        db_path = station_dir / "app.db"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES('desired_state', 'stopped')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        rejected_start = _call_worker(
+            sock,
+            {"token": token, "action": "start_engine", "station_id": station_id},
+        )
+        assert rejected_start["ok"] is False
+        assert rejected_start["code"] == "station_stopped"
+        rejected_restart = _call_worker(
+            sock,
+            {"token": token, "action": "restart_engine", "station_id": station_id},
+        )
+        assert rejected_restart["ok"] is False
+        assert rejected_restart["code"] == "station_stopped"
+        assert not log.exists()
+
+        # Stopping flag also blocks start/restart; stop_engine stays allowed.
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute(
+                "UPDATE settings SET value='playing' WHERE key='desired_state'"
+            )
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES('_stopping', '1')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        stopping = _call_worker(
+            sock,
+            {"token": token, "action": "start_engine", "station_id": station_id},
+        )
+        assert stopping["ok"] is False and stopping["code"] == "station_stopped"
+        assert not log.exists()
+
+        allowed_stop = _call_worker(
+            sock,
+            {"token": token, "action": "stop_engine", "station_id": station_id},
+        )
+        assert allowed_stop["ok"] is True
+        assert f"stop vanilla-dream-radio-liquidsoap@{station_id}.service" in log.read_text().splitlines()
+
+        # Desired playing without stopping allows start_engine/restart_engine.
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
+            conn.execute("DELETE FROM settings WHERE key='_stopping'")
+            conn.commit()
+        finally:
+            conn.close()
+        log.unlink(missing_ok=True)
+        started = _call_worker(
+            sock,
+            {"token": token, "action": "start_engine", "station_id": station_id},
+        )
+        assert started["ok"] is True
+        restarted = _call_worker(
+            sock,
+            {"token": token, "action": "restart_engine", "station_id": station_id},
+        )
+        assert restarted["ok"] is True
+        lines = log.read_text().splitlines()
+        assert f"start vanilla-dream-radio-liquidsoap@{station_id}.service" in lines
+        assert f"restart vanilla-dream-radio-liquidsoap@{station_id}.service" in lines
+        # Read-only guard never creates root-owned WAL/SHM sidecars.
+        assert not db_path.with_name("app.db-wal").exists()
+        assert not db_path.with_name("app.db-shm").exists()
+    finally:
+        _stop_worker(proc)
+        _cleanup_worker_socket(sock)
+
+
+def test_stationctl_mark_desired_clears_stale_flags_and_orders_stop(tmp_path):
+    station_id = "st_0123456789ab"
+    setup = _runtime13_stationctl_prefix(tmp_path, station_id)
+    db_path = setup["db_path"]
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+    _runtime13_write_fake_systemctl(fake, log)
+
+    stale_playing = {
+        "_engine_suspect_since": "2026-12-15T09:00:00Z",
+        "_engine_recovery_blocked": "1",
+        "_engine_recovery_attempts": "2",
+        "_engine_failures": "[]",
+        "engine_last_error": "old",
+        "_engine_last_error_id": "err_old",
+        "_engine_last_error_correlation_id": "req_old",
+        "_engine_sync_error": "old",
+        "_platform_bitrate_restart_required": "1",
+        "_stopping": "1",
+        "_engine_start_at": "old",
+        "_engine_start_synced": "0",
+        "_engine_audio_state": "0",
+        "_engine_audio_checked_at": "old",
+        "_sync_warned": "1",
+        "_last_auto_start": "old",
+        "_engine_active_since": "old",
+    }
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('desired_state', 'stopped') "
+            "ON CONFLICT(key) DO UPDATE SET value='stopped'"
+        )
+        for key, value in stale_playing.items():
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = _run(
+        [setup["bash"], STATIONCTL, "start", station_id],
+        env=setup["env"],
+    )
+    assert result.returncode == 0, result.stderr
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "playing"
+    for key in stale_playing:
+        assert key not in values, key
+
+    # Stop must clear active/sync/bitrate/restart flags and mark desired
+    # stopped + _stopping BEFORE the engine/disable command runs.
+    stop_stale = {
+        "_engine_active_since": "old",
+        "_engine_start_at": "old",
+        "_engine_start_synced": "1",
+        "_engine_sync_error": "old",
+        "_platform_bitrate_restart_required": "1",
+        "_engine_suspect_since": "old",
+        "_engine_recovery_blocked": "1",
+        "_engine_recovery_attempts": "2",
+        "_engine_failures": "[]",
+        "_engine_audio_state": "1",
+        "_engine_audio_checked_at": "old",
+        "_sync_warned": "1",
+        "_last_auto_start": "old",
+    }
+    conn = sqlite3.connect(db_path)
+    try:
+        for key, value in stop_stale.items():
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    order_file = tmp_path / "stop-order.log"
+    check_script = (
+        f"{_posix(setup['env']['VDR_PYTHON'])} - {_posix(db_path)!r} "
+        f"{_posix(order_file)!r} <<'PYCODE'\n"
+        "import sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1])\n"
+        "rows = dict(conn.execute(\"SELECT key, value FROM settings WHERE key IN "
+        "('desired_state','_stopping')\").fetchall())\n"
+        "with open(sys.argv[2], 'a', encoding='utf-8') as f:\n"
+        "    f.write(f\"{rows.get('desired_state','')}|{rows.get('_stopping','')}\\n\")\n"
+        "PYCODE\n"
+    )
+    on_disable = (
+        "if [[ \"$1\" == \"disable\" ]]; then\n"
+        + check_script
+        + "fi\n"
+    )
+    _runtime13_write_fake_systemctl(fake, log, on_disable=on_disable)
+    stopped = _run(
+        [setup["bash"], STATIONCTL, "stop", station_id],
+        env=setup["env"],
+    )
+    assert stopped.returncode == 0, stopped.stderr
+    assert order_file.read_text(encoding="utf-8").strip() == "stopped|1"
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "stopped"
+    assert values["_stopping"] == "1"
+    for key in stop_stale:
+        assert key not in values, key
+
+
+def test_stationctl_restores_previous_desired_on_engine_failure(tmp_path):
+    station_id = "st_0123456789ac"
+    setup = _runtime13_stationctl_prefix(tmp_path, station_id)
+    db_path = setup["db_path"]
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+    fail_file = tmp_path / "fail-actions"
+    _runtime13_write_fake_systemctl(fake, log, fail_actions=True)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('desired_state', 'stopped')"
+        )
+        conn.execute("INSERT INTO settings(key, value) VALUES('_stopping', '1')")
+        conn.commit()
+    finally:
+        conn.close()
+    fail_file.write_text("start:vanilla-dream-radio-liquidsoap@" + station_id + ".service\n")
+    failed_start = _run(
+        [setup["bash"], STATIONCTL, "start", station_id],
+        env=setup["env"],
+    )
+    assert failed_start.returncode != 0
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "stopped"
+    assert values["_stopping"] == "1"
+
+    # Restart failure restores the previous desired playing state too.
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
+        conn.execute("DELETE FROM settings WHERE key='_stopping'")
+        conn.commit()
+    finally:
+        conn.close()
+    fail_file.write_text(
+        "restart:vanilla-dream-radio-liquidsoap@" + station_id + ".service\n"
+    )
+    failed_restart = _run(
+        [setup["bash"], STATIONCTL, "restart", station_id],
+        env=setup["env"],
+    )
+    assert failed_restart.returncode != 0
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "playing"
+    assert "_stopping" not in values
+
+    # Stop failure: desired stays playing and _stopping is removed.
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("UPDATE settings SET value='playing' WHERE key='desired_state'")
+        conn.execute("DELETE FROM settings WHERE key='_stopping'")
+        conn.commit()
+    finally:
+        conn.close()
+    fail_file.write_text("disable:--now\n")
+    failed_stop = _run(
+        [setup["bash"], STATIONCTL, "stop", station_id],
+        env=setup["env"],
+    )
+    assert failed_stop.returncode != 0
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "playing"
+    assert "_stopping" not in values
+
+    # A unit that is already inactive/failed counts as a successful stop.
+    fail_file.write_text("disable:--now\n")
+    failed_marker = tmp_path / "disable-failed"
+    failed_marker.write_text("1")
+    # is-active is called as `is-active <unit>`; the inline helper answers
+    # inactive when the failure marker exists.
+    _runtime13_write_fake_systemctl(
+        fake, log, fail_actions=True, disable_fail_state="inactive"
+    )
+    failed_marker = tmp_path / "disable-failed"
+    failed_marker.write_text("1")
+    stopped = _run(
+        [setup["bash"], STATIONCTL, "stop", station_id],
+        env=setup["env"],
+    )
+    assert stopped.returncode == 0, stopped.stderr
+    values = _settings_map(db_path)
+    assert values["desired_state"] == "stopped"
+    assert values["_stopping"] == "1"

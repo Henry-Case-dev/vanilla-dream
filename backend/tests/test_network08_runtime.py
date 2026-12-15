@@ -25,6 +25,7 @@ from app.config import (
     UNIT_LIQUIDSOAP,
     Settings,
 )
+from app.engine_lifecycle import LocalEngineLifecycle
 from app.icecast import IcecastClient
 from app.main import create_app
 from app.station import StationController, _stream_url
@@ -187,6 +188,7 @@ def _make_runtime_env(
         icecast=icecast,
         runner=runner,
         audio_probe=lambda *_: None,
+        engine_lifecycle=LocalEngineLifecycle(settings, runner),
     )
     app = create_app(
         settings=settings,
@@ -1302,6 +1304,7 @@ def test_platform_disk_reservation_hooks_upload_and_releases(tmp_path, monkeypat
             in {
                 "http://127.0.0.1:8100/internal/platform/disk/reserve",
                 "http://127.0.0.1:8100/internal/platform/disk/release",
+                "http://127.0.0.1:8100/internal/platform/disk/reset",
             }
             for call in ledger.calls
         )

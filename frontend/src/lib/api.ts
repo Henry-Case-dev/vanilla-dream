@@ -15,7 +15,9 @@ import type {
   MeResult,
   PlatformAnuStatus,
   PlatformDefaults,
+  DiskSpaceStatus,
   PlatformDiskInfo,
+  PlatformDiskSettings,
   PlatformResources,
   PlatformService,
   PlatformServicesPayload,
@@ -277,6 +279,20 @@ function compactDiagnosticId(value: unknown): string | null {
   const raw = String(value).trim().replace(/[\s\u0000-\u001f\u007f]+/g, '');
   if (!raw) return null;
   return raw.length > 64 ? `${raw.slice(0, 61)}...` : raw;
+}
+
+function asDiagnosticId(value: unknown): string | null {
+  return compactDiagnosticId(value);
+}
+
+function diagnosticIdFrom(data: JsonObject, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = data[key];
+    if (value === undefined || value === null || value === '') continue;
+    const id = asDiagnosticId(value);
+    if (id) return id;
+  }
+  return null;
 }
 
 export class ApiError extends Error {
@@ -652,8 +668,25 @@ function normalizeAudioReality(value: unknown): boolean | null {
 /** Фактическое состояние движка для админского обзора (STABILITY-05 §6.1). */
 export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatus {
   const data = requireObject(raw, 'статус станции');
-  const state = normalizeStatus(data.state ?? data.status);
+  const nestedStatus = isObject(data.status) ? data.status : isObject(data.station_status) ? data.station_status : null;
+  const state = normalizeStatus(data.state ?? (isObject(data.status) ? data.status.state : data.status));
   const normalizedState: StationStatus = state === 'unknown' ? 'unknown' : state;
+  const lastError = asStringOrNull(data.last_error) ?? asStringOrNull(data.engine_last_error);
+  const lastErrorId =
+    diagnosticIdFrom(data, 'last_error_id', 'engine_last_error_id', 'lastErrorId') ??
+    (nestedStatus
+      ? diagnosticIdFrom(nestedStatus, 'last_error_id', 'engine_last_error_id', 'lastErrorId')
+      : null);
+  const lastErrorCorrelationId =
+    diagnosticIdFrom(data, 'last_error_correlation_id', 'engine_last_error_correlation_id', 'lastErrorCorrelationId') ??
+    (nestedStatus
+      ? diagnosticIdFrom(
+          nestedStatus,
+          'last_error_correlation_id',
+          'engine_last_error_correlation_id',
+          'lastErrorCorrelationId',
+        )
+      : null);
   return {
     state: normalizedState,
     status: normalizedState,
@@ -675,7 +708,9 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
     recoveryBlocked: asBoolean(data.recovery_blocked),
     since: asStringOrNull(data.since),
     lastStart: asStringOrNull(data.last_start),
-    lastError: asStringOrNull(data.last_error),
+    lastError,
+    lastErrorId,
+    lastErrorCorrelationId,
     queue: isObject(data.queue) ? normalizeQueueSnapshot(data.queue) : null,
   };
 }
@@ -1694,6 +1729,7 @@ const SERVICE_STATE_LABELS: Record<ServiceInfo['state'], string> = {
   active: 'Работает',
   inactive: 'Остановлена',
   failed: 'Ошибка',
+  starting: 'Запускается',
   unknown: 'Неизвестно',
 };
 
@@ -1719,6 +1755,10 @@ function normalizeServiceState(value: unknown): ServiceInfo['state'] {
     case 'failed':
     case 'error':
       return 'failed';
+    case 'starting':
+    case 'pending':
+    case 'activating':
+      return 'starting';
     default:
       return 'unknown';
   }
@@ -1728,6 +1768,8 @@ function normalizeService(
   raw: unknown,
   fallbackStart: string | null,
   fallbackError: string | null,
+  fallbackErrorId: string | null = null,
+  fallbackErrorCorrelationId: string | null = null,
 ): ServiceInfo {
   const data = requireObject(raw, 'служба');
   const unit = asStringOrNull(data.unit);
@@ -1738,6 +1780,7 @@ function normalizeService(
   const stateLabel =
     asString(data.state_label) ||
     SERVICE_STATE_LABELS[state];
+  const engineFallback = id === 'liquidsoap';
   return {
     id,
     unit,
@@ -1745,8 +1788,18 @@ function normalizeService(
     state,
     stateLabel,
     detail: asStringOrNull(data.detail),
-    lastStart: asStringOrNull(data.last_start) ?? (id === 'liquidsoap' ? fallbackStart : null),
-    lastError: asStringOrNull(data.last_error) ?? (id === 'liquidsoap' ? fallbackError : null),
+    lastStart: asStringOrNull(data.last_start) ?? (engineFallback ? fallbackStart : null),
+    lastError: asStringOrNull(data.last_error) ?? (engineFallback ? fallbackError : null),
+    lastErrorId:
+      diagnosticIdFrom(data, 'last_error_id', 'lastErrorId', 'engine_last_error_id') ??
+      (engineFallback ? fallbackErrorId : null),
+    lastErrorCorrelationId:
+      diagnosticIdFrom(
+        data,
+        'last_error_correlation_id',
+        'lastErrorCorrelationId',
+        'engine_last_error_correlation_id',
+      ) ?? (engineFallback ? fallbackErrorCorrelationId : null),
   };
 }
 
@@ -1755,7 +1808,21 @@ export function normalizeServices(raw: unknown): ServiceInfo[] {
   const list = requireArray(data.services, 'services');
   const fallbackStart = asStringOrNull(data.last_start);
   const fallbackError = asStringOrNull(data.last_error);
-  return list.map((item) => normalizeService(item, fallbackStart, fallbackError));
+  const fallbackErrorId = diagnosticIdFrom(data, 'last_error_id', 'engine_last_error_id');
+  const fallbackErrorCorrelationId = diagnosticIdFrom(
+    data,
+    'last_error_correlation_id',
+    'engine_last_error_correlation_id',
+  );
+  return list.map((item) =>
+    normalizeService(
+      item,
+      fallbackStart,
+      fallbackError,
+      fallbackErrorId,
+      fallbackErrorCorrelationId,
+    ),
+  );
 }
 
 export function normalizeStorage(raw: unknown): StorageInfo {
@@ -2076,6 +2143,14 @@ export function normalizeSettings(raw: unknown): Settings {
     selectedPlaylistId: asStringOrNull(data.selected_playlist_id),
     engineLastStart: asString(data.engine_last_start, ''),
     engineLastError: asString(data.engine_last_error, ''),
+    engineLastErrorId: asString(
+      pickField(data, 'engine_last_error_id', 'last_error_id'),
+      '',
+    ),
+    engineLastErrorCorrelationId: asString(
+      pickField(data, 'engine_last_error_correlation_id', 'last_error_correlation_id'),
+      '',
+    ),
   };
 }
 
@@ -2744,6 +2819,44 @@ function normalizeDiskInfo(raw: unknown): PlatformDiskInfo {
     freeBytes: free,
     usedBytes: used,
     backupsBytes: backups,
+    reservedBytes: asNumber(pickField(data, 'reserved_bytes', 'reservedBytes', 'reserved')),
+    availableBytes: asNumber(pickField(data, 'upload_available_bytes', 'available_for_upload_bytes'))
+      ?? asNumber(pickField(data, 'available_bytes')),
+    systemReserveBytes: asNumber(
+      pickField(data, 'system_reserve_bytes', 'systemReserveBytes', 'min_free_bytes', 'floor_bytes'),
+    ),
+  };
+}
+
+export function normalizeDiskSpaceStatus(raw: unknown): DiskSpaceStatus {
+  const data = requireObject(raw, 'состояние диска');
+  if (data.available === false) throw contractError('состояние диска');
+  return {
+    totalBytes: requireNumber(data.total_bytes ?? data.totalBytes, 'общий объём диска'),
+    usedBytes: requireNumber(data.used_bytes ?? data.usedBytes, 'занятое место'),
+    freeBytes: requireNumber(data.free_bytes ?? data.freeBytes, 'свободное место'),
+    reservedBytes: requireNumber(data.reserved_bytes ?? data.reservedBytes, 'зарезервированное место'),
+    systemReserveBytes: requireNumber(
+      data.system_reserve_bytes ?? data.systemReserveBytes ?? data.min_free_bytes,
+      'системный резерв',
+    ),
+    availableBytes: requireNumber(data.available_bytes ?? data.availableBytes, 'доступное для загрузки место'),
+  };
+}
+
+export function normalizePlatformDiskSettings(raw: unknown): PlatformDiskSettings {
+  const data = requireObject(raw, 'настройки системного резерва');
+  const reserve = requireNumber(
+    data.reserve_bytes ?? data.system_reserve_bytes ?? data.reserveBytes,
+    'системный резерв',
+  );
+  return {
+    reserveBytes: reserve,
+    systemReserveBytes: asNumber(data.system_reserve_bytes ?? data.systemReserveBytes) ?? reserve,
+    defaultReserveBytes: asNumber(data.default_reserve_bytes ?? data.defaultReserveBytes) ?? reserve,
+    persisted: Boolean(data.persisted),
+    disk: normalizeDiskInfo(isObject(data.disk) ? data.disk : data),
+    raw: data,
   };
 }
 
@@ -2923,10 +3036,22 @@ export function normalizePlatformServices(raw: unknown): PlatformServicesPayload
         : [];
   const lastStart = asStringOrNull(data.last_start);
   const lastError = asStringOrNull(data.last_error);
+  const fallbackErrorId = diagnosticIdFrom(data, 'last_error_id', 'engine_last_error_id');
+  const fallbackErrorCorrelationId = diagnosticIdFrom(
+    data,
+    'last_error_correlation_id',
+    'engine_last_error_correlation_id',
+  );
   const services = list
     .map((item): PlatformService | null => {
       try {
-        const service = normalizeService(item, lastStart, lastError);
+        const service = normalizeService(
+          item,
+          lastStart,
+          lastError,
+          fallbackErrorId,
+          fallbackErrorCorrelationId,
+        );
         return { ...service, scope: isObject(item) ? asStringOrNull(item.scope) : null };
       } catch {
         return null;
@@ -3310,6 +3435,19 @@ async function platformDomainsGet(check: boolean, signal: AbortSignal): Promise<
 
 async function platformResourcesGet(): Promise<PlatformResources> {
   return normalizePlatformResources(await request<unknown>('/api/platform/resources'));
+}
+
+async function platformDiskGet(): Promise<PlatformDiskSettings> {
+  return normalizePlatformDiskSettings(await request<unknown>('/api/platform/disk'));
+}
+
+async function platformDiskUpdate(reserveBytes: number): Promise<PlatformDiskSettings> {
+  return normalizePlatformDiskSettings(
+    await request<unknown>('/api/platform/disk/reserve', {
+      method: 'PUT',
+      body: { reserve_bytes: reserveBytes },
+    }),
+  );
 }
 
 async function platformServicesGet(): Promise<PlatformServicesPayload> {
@@ -4161,6 +4299,10 @@ async function storageGet(): Promise<StorageInfo> {
   return normalizeStorage(await request<unknown>(stationAdminPath('/storage')));
 }
 
+async function storageDiskGet(): Promise<DiskSpaceStatus> {
+  return normalizeDiskSpaceStatus(await request<unknown>(stationAdminPath('/storage/disk')));
+}
+
 async function randomnessGet(): Promise<RandomnessStatus> {
   return normalizeRandomnessStatus(await request<unknown>(stationAdminPath('/settings/qrng')));
 }
@@ -4296,6 +4438,10 @@ export const api = {
     },
     domains: platformDomainsGet,
     resources: platformResourcesGet,
+    disk: {
+      get: platformDiskGet,
+      update: platformDiskUpdate,
+    },
     services: platformServicesGet,
     backups: {
       policy: platformBackupsPolicyGet,
@@ -4402,6 +4548,7 @@ export const api = {
       save: settingsSave,
     },
     storage: storageGet,
+    storageDisk: storageDiskGet,
     services: servicesGet,
     links: linksGet,
     origins: originsGet,

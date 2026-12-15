@@ -1302,6 +1302,7 @@ test('platform defaults inherit to stations and resources/services show actual d
     'Квантовое перемешивание',
     'Домены и доступность',
     'Ресурсы сервера',
+    'Системный резерв диска',
     'Резервные копии',
     'Общие службы',
   ]);
@@ -1389,6 +1390,77 @@ test('platform defaults inherit to stations and resources/services show actual d
   await expect(services).toContainText('Gateway');
   await expect(services).toContainText('Мониторинг DNS');
   await expect(services.locator('.service-row')).toHaveCount(3);
+});
+
+test('engine failure shows admin diagnostics with error ids and never fake live state', async ({
+  page,
+  request,
+}) => {
+  const params = new URLSearchParams({
+    status: 'error',
+    reason: 'engine_sync_failed',
+    last_error: 'Не удалось запустить движок. Проверьте службу и журнал.',
+    last_error_id: 'err_sync_1234',
+    last_error_correlation_id: 'req_corr_5678',
+    service_state: 'starting',
+    bump: '1',
+  });
+  await request.get(`${BASE}/api/mock/station?${params.toString()}`);
+
+  await page.goto('/admin');
+  const pill = page.locator('.page-header__status .status-pill');
+  await expect(pill).not.toHaveClass(/is-live/);
+  await expect(pill).not.toContainText('В эфире');
+  await expect(page.locator('.np-hero .eyebrow')).toHaveText('Ошибка эфира');
+  await expect(page.locator('.np-hero__title')).toHaveText('Очередь не передана движку');
+  const heroError = page.locator('.np-hero__error');
+  await expect(heroError).toContainText(
+    'Ошибка: Не удалось запустить движок. Проверьте службу и журнал.',
+  );
+  await expect(heroError).toContainText('ID ошибки: err_sync_1234 / req_corr_5678');
+  await expect(page.locator('.np-hero')).not.toContainText('Трек в эфире');
+  await expect(page.locator('.pb-air__text')).not.toHaveText('В эфире');
+
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  const services = panel(page, 'Службы станции');
+  const liquidsoap = services.locator('.service-row').filter({ hasText: 'Liquidsoap' });
+  await expect(liquidsoap.locator('.service-row__state')).toContainText('Ошибка', {
+    timeout: 10_000,
+  });
+  await expect(liquidsoap).not.toContainText('Запускается');
+  await expect(liquidsoap).not.toContainText('Запуск ещё не зафиксирован');
+  await expect(liquidsoap.locator('.service-row__error')).toContainText(
+    'Ошибка: Не удалось запустить движок. Проверьте службу и журнал.',
+  );
+  await expect(liquidsoap.locator('.service-row__error')).toContainText(
+    'ID ошибки: err_sync_1234 / req_corr_5678',
+  );
+});
+
+test('engine control failure toast keeps error_id and correlation_id', async ({ page, request }) => {
+  await request.get(`${BASE}/api/mock/station?desired=stopped`);
+  await page.route('**/api/admin/stations/vanilla-dream/station/start', (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        detail: {
+          code: 'engine_start_failed',
+          message: 'Не удалось запустить движок. Проверьте службу и журнал.',
+          error_id: 'err_start_1',
+          correlation_id: 'req_start_2',
+        },
+      }),
+    }),
+  );
+  await page.goto('/admin');
+  const start = page.getByRole('button', { name: 'Запустить эфир для всех слушателей' });
+  await expect(start).toBeEnabled();
+  await start.click();
+  const toast = page.locator('.toast--error').last();
+  await expect(toast).toContainText('Не удалось запустить движок');
+  await expect(toast).toContainText('err_start_1');
+  await expect(toast).toContainText('req_start_2');
 });
 
 test('backups are off by default, manual copy shows estimates and completes lifecycle', async ({

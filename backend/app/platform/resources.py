@@ -155,7 +155,22 @@ def _cpu() -> dict:
     }
 
 
-def resources_payload(settings) -> dict:
+def _ledger_values(settings, conn, ledger=None) -> tuple[int, int]:
+    from .disk import DiskLedger
+
+    effective = ledger or DiskLedger(settings=settings)
+    floor = effective.floor_bytes(settings, conn=conn)
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(reserved_bytes), 0) AS total FROM disk_reservations"
+        ).fetchone()
+        reserved = int(row["total"] or 0) if row is not None else 0
+    except Exception:  # noqa: BLE001 - older/uninitialised DB falls back safely
+        reserved = 0
+    return max(0, int(floor)), max(0, int(reserved))
+
+
+def resources_payload(settings, ledger=None) -> dict:
     data_dir = Path(settings.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
@@ -176,6 +191,7 @@ def resources_payload(settings) -> dict:
             "SELECT * FROM stations WHERE provision_state = 'ready' ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
         backup_rows = conn.execute("SELECT state, size_bytes FROM backups").fetchall()
+        system_reserve, reserved = _ledger_values(settings, conn, ledger)
     finally:
         conn.close()
     stations = [_station_usage(settings, row) for row in station_rows]
@@ -188,7 +204,8 @@ def resources_payload(settings) -> dict:
         )
     except OSError:
         platform_db_bytes = 0
-    min_free = int(getattr(settings, "min_free_bytes", 0) or 0)
+    min_free = system_reserve
+    available = max(0, free - system_reserve - reserved)
     stations_total = sum(item["total_bytes"] for item in stations)
     cpu = _cpu()
     memory = _memory()
@@ -206,8 +223,12 @@ def resources_payload(settings) -> dict:
             "used_bytes": used,
             "free_bytes": free,
             "min_free_bytes": min_free,
-            "reserve_ok": free >= min_free,
-            "usable_free_bytes": max(0, free - min_free),
+            "system_reserve_bytes": system_reserve,
+            "floor_bytes": system_reserve,
+            "reserved_bytes": reserved,
+            "available_bytes": available,
+            "reserve_ok": free >= system_reserve,
+            "usable_free_bytes": available,
             "backups_bytes": backups["total_bytes"],
         },
         "memory": memory,

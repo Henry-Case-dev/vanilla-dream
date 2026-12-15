@@ -617,7 +617,7 @@ def check_disk_space(settings, required_bytes: int = 0, *, target=None) -> dict:
             "Не удалось проверить свободное место на диске.",
         ) from None
     required = int(required_bytes or 0)
-    min_free = int(getattr(settings, "min_free_bytes", 0) or 0)
+    min_free = DiskLedger(settings=settings).floor_bytes(settings)
     needs = min_free + required
     if free_bytes < needs:
         raise ApiError(

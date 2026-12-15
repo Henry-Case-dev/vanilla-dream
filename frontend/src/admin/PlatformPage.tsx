@@ -23,6 +23,7 @@ import { ErrorState, LoadingState, EmptyState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useAuth } from '../lib/auth';
 import { api, ApiError, errorMessage } from '../lib/api';
+import { describeService } from '../lib/service-diagnostics';
 import { useResource } from '../lib/hooks';
 import {
   formatBytes,
@@ -32,11 +33,13 @@ import {
   transitionLabel,
 } from '../lib/format';
 import type {
+  PlatformDiskSettings,
   PlatformResources,
   PlatformServicesPayload,
   StationConfig,
   StationSummary,
 } from '../lib/types';
+import { bytesToGib, gibToBytes } from '../lib/disk-space';
 import { DomainsCard } from './DomainsCard';
 import { PlatformAnuCard } from './PlatformAnuCard';
 import { BackupsCard } from './BackupsCard';
@@ -480,6 +483,7 @@ const serviceTone: Record<string, string> = {
   active: 'dot--live',
   inactive: 'dot--idle',
   failed: 'dot--error',
+  starting: 'dot--pending',
   unknown: 'dot--idle',
 };
 
@@ -513,33 +517,171 @@ function ServicesCard({
         <ErrorState message={error} onRetry={onRetry} />
       ) : services && services.services.length > 0 ? (
         <ul className="service-list">
-          {services.services.map((service) => (
-            <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
-              <span className={`dot ${serviceTone[service.state] ?? 'dot--idle'}`} aria-hidden="true" />
-              <span className="service-row__name">{service.label}</span>
-              <span className="service-row__state">
-                {service.state === 'active' ? (
-                  <CheckCircle2 size={14} aria-hidden="true" />
-                ) : service.state === 'failed' ? (
-                  <XCircle size={14} aria-hidden="true" />
-                ) : null}
-                {service.stateLabel}
-              </span>
-              <span className="service-row__time">
-                {service.lastStart
-                  ? `Последний запуск: ${formatDateTime(service.lastStart)}`
-                  : 'Запуск не зафиксирован'}
-              </span>
-              {service.detail && <span className="service-row__detail">{service.detail}</span>}
-              {service.lastError && (
-                <span className="service-row__error">Ошибка: {service.lastError}</span>
-              )}
-            </li>
-          ))}
+          {services.services.map((service) => {
+            const view = describeService(service);
+            const diagnosticIds = view.idsText;
+            return (
+              <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
+                <span
+                  className={`dot ${serviceTone[view.state] ?? 'dot--idle'}`}
+                  aria-hidden="true"
+                />
+                <span className="service-row__name">{service.label}</span>
+                <span className="service-row__state">
+                  {view.state === 'active' ? (
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                  ) : view.state === 'failed' ? (
+                    <XCircle size={14} aria-hidden="true" />
+                  ) : null}
+                  {view.stateLabel}
+                </span>
+                <span className="service-row__time">
+                  {service.lastStart
+                    ? `Последний запуск: ${formatDateTime(service.lastStart)}`
+                    : 'Запуск не зафиксирован'}
+                </span>
+                {service.detail && <span className="service-row__detail">{service.detail}</span>}
+                {(view.errorText || diagnosticIds) && (
+                  <span className="service-row__error">
+                    {view.errorText && <span>{view.errorText}</span>}
+                    {diagnosticIds && (
+                      <span className="service-row__error-id">
+                        ID ошибки: {diagnosticIds}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <EmptyState compact title="Нет данных об общих службах" description="Сервер не вернул список служб." />
       )}
+    </Panel>
+  );
+}
+
+
+function DiskReserveCard({
+  refreshToken,
+  onSaved,
+}: {
+  refreshToken: number;
+  onSaved: () => void;
+}) {
+  const toast = useToast();
+  const settings = useResource(() => api.platform.disk.get(), [refreshToken]);
+  const [value, setValue] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (!settings.data || dirty) return;
+    setValue(String(bytesToGib(settings.data.reserveBytes)));
+  }, [settings.data, dirty]);
+
+  const parsed = Number(value.replace(',', '.'));
+  const parsedValid = Number.isFinite(parsed) && parsed >= 0;
+  const nextBytes = parsedValid ? gibToBytes(parsed) : null;
+
+  const save = async () => {
+    if (saving || !settings.data) return;
+    if (!parsedValid || nextBytes === null) {
+      setError('Укажите неотрицательное число гигабайт');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const updated: PlatformDiskSettings = await api.platform.disk.update(nextBytes);
+      setValue(String(bytesToGib(updated.reserveBytes)));
+      setDirty(false);
+      setSaved(true);
+      toast.notify('success', 'Системный резерв диска сохранён');
+      await settings.reload(true);
+      onSaved();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Panel className="settings-panel">
+      <div className="panel-head">
+        <div>
+          <h2 className="panel-title">
+            <HardDrive size={16} aria-hidden="true" /> Системный резерв диска
+          </h2>
+          <p className="panel-subtitle">
+            Единый резерв для всех станций. Защищает VPS и Adminbot от заполнения диска.
+          </p>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={RefreshCw}
+          onClick={() => void settings.reload()}
+          loading={settings.loading && !settings.data}
+        >
+          Обновить
+        </Button>
+      </div>
+      {settings.loading && !settings.data ? (
+        <LoadingState label="Загружаем настройки резерва…" rows={2} />
+      ) : settings.error && !settings.data ? (
+        <ErrorState message={settings.error} onRetry={() => void settings.reload()} />
+      ) : settings.data ? (
+        <div className="form-grid">
+          <label className="field" htmlFor="platform-disk-reserve-gib">
+            <span className="field__label">Резерв, ГБ</span>
+            <input
+              id="platform-disk-reserve-gib"
+              className="input"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              step="0.25"
+              value={value}
+              disabled={saving}
+              onChange={(event) => {
+                setValue(event.target.value);
+                setDirty(true);
+                setSaved(false);
+                setError(null);
+              }}
+            />
+            <span className="field__hint">
+              Сейчас на сервере: {formatBytes(settings.data.reserveBytes)} ({settings.data.reserveBytes} Б)
+              {nextBytes !== null && dirty
+                ? ` · будет сохранено: ${formatBytes(nextBytes)} (${nextBytes} Б)`
+                : ''}
+            </span>
+          </label>
+          <div className="settings-actions">
+            <Button
+              variant="primary"
+              icon={Save}
+              onClick={() => void save()}
+              loading={saving}
+              disabled={!dirty || !parsedValid}
+            >
+              Сохранить резерв
+            </Button>
+            {dirty && <span className="save-state save-state--dirty">Есть изменения</span>}
+            {!dirty && saved && <span className="save-state save-state--saved">Сохранено</span>}
+          </div>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      ) : null}
     </Panel>
   );
 }
@@ -625,6 +767,12 @@ export function PlatformPage() {
           loading={resources.loading}
           error={resources.error}
           onRetry={() => void resources.reload()}
+        />
+        <DiskReserveCard
+          refreshToken={refreshToken}
+          onSaved={() => {
+            void resources.reload(true);
+          }}
         />
         <BackupsCard
           stations={auth.stations}

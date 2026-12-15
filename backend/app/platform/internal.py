@@ -25,30 +25,140 @@ Shared disk ledger endpoints:
     Body: {"station_id": "st_...", "bytes": 12345}
     Response: {"ok": true, "reserved_bytes": 12345, "available_bytes": ...}
 
-Both endpoints authenticate with the same per-station token; body
+Aggregate status (no station names/paths, only platform-wide numbers):
+
+    GET|POST /internal/platform/disk/status
+    Header: X-VD-Platform-Token: <per-station derived token>
+    Header/query/body station_id: st_...
+    Response: {"ok": true, "available": true, "total_bytes": ..., "used_bytes": ...,
+               "free_bytes": ..., "reserved_bytes": ..., "system_reserve_bytes": ...,
+               "available_bytes": ...}
+
+Stale station claim reset after a station backend restart:
+
+    POST /internal/platform/disk/reset
+    Body: {"station_id": "st_..."}
+    Deletes only that sleeping station's own ``kind='station'`` rows.
+
+All endpoints authenticate with the same per-station token; body/query
 ``station_id`` must match the verified station. ``bytes=0`` checks current
 availability without changing the claim. Insufficient space returns HTTP 507
-with detail code ``insufficient_space``. Aliases:
-``/api/internal/platform/disk/{reserve,release}``.
+with detail code ``insufficient_space``. A failed status probe returns 503
+``disk_status_failed`` (never fake zeros). Aliases:
+``/api/internal/platform/disk/{reserve,release,status,reset}``.
+
+Engine lifecycle endpoint (station runtime -> gateway -> root provisioning
+worker):
+
+    POST /internal/platform/engine/lifecycle
+    POST /api/internal/platform/engine/lifecycle
+    Header: X-VD-Platform-Token: <per-station derived token>
+    Header: X-VD-Station-Id: st_...   (optional; must match body)
+    Body: {"station_id": "st_...", "action": "start_engine|stop_engine|restart_engine"}
+
+Only the fixed engine action allowlist is accepted for the verified ready,
+non-deleting station row; other station ids, the shared master token and
+unknown actions are rejected. The gateway invokes the narrow worker runner and
+synchronizes the platform station lifecycle columns. Worker failures return
+502 ``engine_lifecycle_failed`` with ``error_id`` and ``correlation_id`` and
+never expose raw stderr.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
+import json
+import logging
+import re
+import secrets
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
-from app.util import ApiError
+from app.util import ApiError, to_iso
 
 from . import db
 from .crypto import derive_station_token, load_platform_secret
-from .registry import get_station_by_id
+from .registry import get_station_by_id, new_correlation_id, new_error_id
+from .runtime import RuntimeCommandError, make_runner
 from .security import get_conn
 
+LOGGER = logging.getLogger("vdradio.platform.internal")
 router = APIRouter(tags=["internal-platform"])
+
+ENGINE_LIFECYCLE_ACTIONS = ("start_engine", "stop_engine", "restart_engine")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _safe_identifier(value: object, fallback: str) -> str:
+    text = str(value or "").strip()
+    return text if _SAFE_ID_RE.fullmatch(text) else fallback
+
+
+def _safe_code(value: object, fallback: str = "engine_lifecycle_failed") -> str:
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    text = "".join(ch if ord(ch) >= 0x20 and ch != "\x7f" else " " for ch in text)
+    text = " ".join(text.split())[:80]
+    return text or fallback
+
+
+def _apply_engine_lifecycle_state(
+    conn,
+    clock,
+    station_id: str,
+    action: str,
+    *,
+    ok: bool,
+    error: str | None = None,
+) -> dict:
+    now_text = to_iso(clock.now()) or ""
+    with db.transaction(conn):
+        if ok:
+            if action in ("start_engine", "restart_engine"):
+                conn.execute(
+                    "UPDATE stations SET desired_state = 'playing', observed_state = 'running', "
+                    "last_lifecycle_error = NULL, updated_at = ?, revision = revision + 1 "
+                    "WHERE id = ?",
+                    (now_text, station_id),
+                )
+            elif action == "stop_engine":
+                conn.execute(
+                    "UPDATE stations SET desired_state = 'stopped', observed_state = 'stopped', "
+                    "last_lifecycle_error = NULL, updated_at = ?, revision = revision + 1 "
+                    "WHERE id = ?",
+                    (now_text, station_id),
+                )
+        elif action in ("start_engine", "restart_engine"):
+            conn.execute(
+                "UPDATE stations SET desired_state = 'playing', observed_state = 'stopped', "
+                "last_lifecycle_error = ?, updated_at = ?, revision = revision + 1 "
+                "WHERE id = ?",
+                (error or "engine_lifecycle_failed", now_text, station_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE stations SET last_lifecycle_error = ?, updated_at = ?, "
+                "revision = revision + 1 WHERE id = ?",
+                (error or "engine_lifecycle_failed", now_text, station_id),
+            )
+    row = conn.execute(
+        "SELECT desired_state, observed_state, last_lifecycle_error, revision "
+        "FROM stations WHERE id = ?",
+        (station_id,),
+    ).fetchone()
+    if row is None:
+        return {}
+    return {
+        "desired_state": row["desired_state"],
+        "observed_state": row["observed_state"],
+        "last_lifecycle_error": row["last_lifecycle_error"],
+        "revision": int(row["revision"]),
+    }
 
 
 def _authenticate_station(
@@ -323,3 +433,275 @@ async def disk_release_internal_alias(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     return await _serve_disk_release(request, conn)
+
+# ---------------------------------------------------------------------------
+# Engine lifecycle (station runtime -> gateway -> narrow provision worker)
+# ---------------------------------------------------------------------------
+
+
+def _engine_lifecycle_request(
+    request: Request, conn: sqlite3.Connection, body: dict
+) -> tuple[str, str]:
+    raw_station_id = body.get("station_id")
+    if not isinstance(raw_station_id, str) or not raw_station_id.strip():
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_id = raw_station_id.strip()
+    claimed = _resolve_claimed_station(request, station_id)
+    if claimed != station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_row = _authenticate_station(request, conn, claimed)
+    if (
+        station_row["id"] != station_id
+        or str(station_row["provision_state"] or "") != "ready"
+        or int(station_row["deleting"] or 0)
+    ):
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    action = body.get("action")
+    if not isinstance(action, str) or action not in ENGINE_LIFECYCLE_ACTIONS:
+        raise ApiError(
+            422,
+            "invalid_action",
+            "Недопустимое действие управления движком.",
+        )
+    return station_id, action
+
+
+async def _serve_engine_lifecycle(request: Request, conn: sqlite3.Connection):
+    body = await _read_json_optional(request)
+    station_id, action = _engine_lifecycle_request(request, conn, body)
+    settings = request.app.state.settings
+    clock = request.app.state.clock
+    runner = make_runner(
+        settings, getattr(request.app.state, "runtime_runner", None)
+    )
+
+    def _call_runner() -> dict:
+        return runner(action, station_id)
+
+    try:
+        result = await asyncio.to_thread(_call_runner)
+        if not isinstance(result, dict):
+            raise RuntimeCommandError(
+                "engine lifecycle returned an invalid result",
+                code="engine_lifecycle_failed",
+                action=action,
+                station_id=station_id,
+            )
+        if result.get("ok") is False:
+            raise RuntimeCommandError(
+                "engine lifecycle rejected",
+                code=_safe_code(result.get("code")),
+                correlation_id=_safe_identifier(
+                    result.get("correlation_id"), new_correlation_id()
+                ),
+                action=action,
+                station_id=station_id,
+            )
+    except Exception as exc:  # noqa: BLE001 - sanitize every runner failure
+        correlation_id = (
+            _safe_identifier(getattr(exc, "correlation_id", None), new_correlation_id())
+            if isinstance(exc, RuntimeCommandError)
+            else new_correlation_id()
+        )
+        error_id = new_error_id()
+        code = (
+            _safe_code(getattr(exc, "code", None))
+            if isinstance(exc, RuntimeCommandError)
+            else type(exc).__name__
+        )
+        await asyncio.to_thread(
+            _apply_engine_lifecycle_state,
+            conn,
+            clock,
+            station_id,
+            action,
+            ok=False,
+            error="engine_lifecycle_failed",
+        )
+        LOGGER.warning(
+            "engine lifecycle failed station_id=%s action=%s correlation_id=%s "
+            "error_id=%s code=%s",
+            station_id,
+            action,
+            correlation_id,
+            error_id,
+            _safe_identifier(code, "engine_lifecycle_failed"),
+        )
+        raise ApiError(
+            502,
+            "engine_lifecycle_failed",
+            "Не удалось выполнить действие с движком станции. Проверьте службу и журнал.",
+            extra={
+                "error_id": error_id,
+                "correlation_id": correlation_id,
+            },
+        ) from None
+
+    correlation_id = _safe_identifier(
+        result.get("correlation_id") if isinstance(result, dict) else None,
+        new_correlation_id(),
+    )
+    state = await asyncio.to_thread(
+        _apply_engine_lifecycle_state,
+        conn,
+        clock,
+        station_id,
+        action,
+        ok=True,
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "station_id": station_id,
+            "action": action,
+            "correlation_id": correlation_id,
+            **state,
+        }
+    )
+
+
+@router.post("/internal/platform/engine/lifecycle")
+async def engine_lifecycle_internal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_engine_lifecycle(request, conn)
+
+
+@router.post("/api/internal/platform/engine/lifecycle")
+async def engine_lifecycle_internal_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_engine_lifecycle(request, conn)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Aggregate disk status and own-station claim reset
+# ---------------------------------------------------------------------------
+
+
+def _require_station_identity(request: Request, conn: sqlite3.Connection, claimed=None):
+    station_id = _resolve_claimed_station(request, claimed)
+    if not station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_row = _authenticate_station(request, conn, station_id)
+    if station_row["id"] != station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    return station_row["id"]
+
+
+def _disk_status_payload(ledger, settings) -> dict:
+    try:
+        result = ledger.status(settings)
+    except (OSError, sqlite3.Error):
+        raise ApiError(
+            503,
+            "disk_status_failed",
+            "Не удалось получить данные о месте на диске.",
+        ) from None
+    payload = {"ok": True, "available": True}
+    for key in (
+        "total_bytes",
+        "used_bytes",
+        "free_bytes",
+        "reserved_bytes",
+        "system_reserve_bytes",
+        "available_bytes",
+    ):
+        payload[key] = int(result.get(key) or 0)
+    return payload
+
+
+async def _serve_disk_status(request: Request, conn: sqlite3.Connection, body: dict | None = None):
+    body = body or {}
+    _require_station_identity(request, conn, body.get("station_id"))
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+async def _serve_disk_reset(request: Request, conn: sqlite3.Connection):
+    body = await _read_json_optional(request)
+    raw_station_id = body.get("station_id")
+    if not isinstance(raw_station_id, str) or not raw_station_id.strip():
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_id = _require_station_identity(request, conn, raw_station_id.strip())
+    ledger = request.app.state.disk_ledger
+    try:
+        result = ledger.release_station_claims(
+            station_id, settings=request.app.state.settings
+        )
+    except sqlite3.Error:
+        raise ApiError(
+            503,
+            "disk_reset_failed",
+            "Не удалось освободить резерв места на диске.",
+        ) from None
+    return JSONResponse(result)
+
+
+@router.get("/internal/platform/disk/status")
+def disk_status_internal_get(
+    request: Request,
+    station_id: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_identity(request, conn, station_id)
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+@router.get("/api/internal/platform/disk/status")
+def disk_status_internal_get_alias(
+    request: Request,
+    station_id: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_identity(request, conn, station_id)
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+@router.post("/internal/platform/disk/status")
+async def disk_status_internal_post(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = await _read_json_optional(request)
+    return await _serve_disk_status(request, conn, body)
+
+
+@router.post("/api/internal/platform/disk/status")
+async def disk_status_internal_post_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = await _read_json_optional(request)
+    return await _serve_disk_status(request, conn, body)
+
+
+@router.post("/internal/platform/disk/reset")
+async def disk_reset_internal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reset(request, conn)
+
+
+@router.post("/api/internal/platform/disk/reset")
+async def disk_reset_internal_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reset(request, conn)

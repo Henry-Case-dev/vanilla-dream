@@ -17,3 +17,68 @@ describe('station status copy', () => {
     );
   });
 });
+
+describe('listener-facing status copy', () => {
+  it('shows a friendly unavailable state instead of technical engine reasons', () => {
+    for (const [status, reason] of [
+      ['error', 'engine_sync_failed'],
+      ['error', 'engine_unavailable'],
+      ['error', 'playback_stalled'],
+      ['error', 'mount_missing'],
+      ['no_music', 'playback_stalled'],
+      ['no_music', null],
+      ['error', null],
+    ] as const) {
+      const listener = describeStationStatus(status, reason, 'public');
+      expect(listener.label).toBe('Эфир временно недоступен');
+      expect(listener.detail).toBe('Станция временно не вещает. Попробуйте послушать позже.');
+      expect(listener.tone).toBe('error');
+      expect(listener.isLive).toBe(false);
+      expect(listener.isProblem).toBe(true);
+      expect(listener.label).not.toContain('Очередь не передана движку');
+      expect(listener.label).not.toContain('Движок недоступен');
+      expect(listener.label).not.toContain('Эфир остановился');
+    }
+    expect(describeStationStatus('error', 'engine_sync_failed', 'public').shortLabel).toBe(
+      'Недоступен',
+    );
+  });
+
+  it('keeps listener-friendly off, starting, reconnecting and intentional silence states', () => {
+    const off = describeStationStatus('off', 'stopped_by_owner', 'public');
+    expect(off.label).toBe('Не в эфире');
+    expect(off.shortLabel).toBe('Не в эфире');
+    expect(off.detail).toContain('Вещание приостановлено');
+    expect(off.tone).toBe('idle');
+
+    const starting = describeStationStatus('starting', 'engine_starting', 'public');
+    expect(starting.label).toBe('Эфир запускается…');
+    expect(starting.tone).toBe('pending');
+
+    const reconnecting = describeStationStatus('reconnecting', 'mount_missing', 'public');
+    expect(reconnecting.label).toBe('Поток переподключается…');
+    expect(reconnecting.tone).toBe('pending');
+
+    for (const reason of ['library_empty', 'playlist_empty', 'playlist_exhausted']) {
+      const silence = describeStationStatus('no_music', reason, 'public');
+      expect(silence.label).toBe('Сейчас тихо');
+      expect(silence.tone).toBe('idle');
+    }
+  });
+
+  it('keeps technical diagnostics on the admin surface', () => {
+    expect(describeStationStatus('error', 'engine_sync_failed', 'admin').label).toBe(
+      'Очередь не передана движку',
+    );
+    expect(describeStationStatus('error', 'engine_unavailable', 'admin').label).toBe(
+      'Движок недоступен',
+    );
+    expect(describeStationStatus('error', 'playback_stalled', 'admin').label).toContain(
+      'остановился',
+    );
+    expect(describeStationStatus('error', null, 'admin').label).toBe('Ошибка эфира');
+    expect(describeStationStatus('off', 'stopped_by_owner', 'admin').label).toBe(
+      'Эфир остановлен',
+    );
+  });
+});

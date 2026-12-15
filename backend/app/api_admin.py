@@ -1425,6 +1425,20 @@ def play_playlist(
         # that the unit was asked to start.
         synced = bool(start_sync.get("acknowledged"))
         sync_application = str(start_sync.get("application") or "pending")
+        if not synced and getattr(station, "uses_remote_lifecycle", False):
+            # Bounded socket wait + one sync retry for the remote lifecycle
+            # path; never report a confirmed application without a full ACK.
+            synced = _sync(request, conn)
+            if synced:
+                sync_application = "applied"
+            elif db.get_setting(conn, "_engine_sync_error"):
+                sync_application = "error"
+            else:
+                sync_application = "pending"
+            start_sync = {
+                "acknowledged": synced,
+                "application": sync_application,
+            }
     elif result["status"] != "already_active":
         if station.desired(conn) == "playing":
             if not result["pending"]:
@@ -1470,10 +1484,21 @@ def play_playlist(
             else:
                 sync_application = "pending"
         elif action == "failed":
+            extra = {}
+            error_id = db.get_setting(conn, "_engine_last_error_id")
+            correlation_id = db.get_setting(conn, "_engine_last_error_correlation_id")
+            if error_id:
+                extra["error_id"] = error_id
+            if correlation_id:
+                extra["correlation_id"] = correlation_id
+            attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0)
+            if attempts:
+                extra["attempts"] = attempts
             raise ApiError(
                 502,
                 "engine_restart_failed",
                 "Не удалось перезапустить движок. Проверьте службу и журнал.",
+                extra=extra,
             )
         else:
             sync_application = "already_active"
@@ -2732,9 +2757,54 @@ def storage(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     }
 
 
+@router.get("/storage/disk")
+def storage_disk(request: Request):
+    """Aggregate free-space status for the upload dialog (no foreign paths)."""
+
+    settings = _settings(request)
+    if media._platform_disk_endpoints(settings) is not None:
+        status = media.platform_disk_status(settings)
+        if not isinstance(status, dict):
+            raise ApiError(
+                503,
+                "disk_status_unavailable",
+                "Не удалось получить данные о месте на диске.",
+            )
+        return {
+            "ok": True,
+            "available": True,
+            **{
+                key: int(status.get(key) or 0)
+                for key in (
+                    "total_bytes",
+                    "used_bytes",
+                    "free_bytes",
+                    "reserved_bytes",
+                    "system_reserve_bytes",
+                    "available_bytes",
+                )
+            },
+        }
+    try:
+        state = media.disk_state(settings)
+    except OSError:
+        raise ApiError(
+            503,
+            "disk_status_unavailable",
+            "Не удалось получить данные о месте на диске.",
+        ) from None
+    return state
+
+
 @router.get("/services")
 def services(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    return {"services": request.app.state.station.services(conn)}
+    return {
+        "services": request.app.state.station.services(conn),
+        "last_error_id": db.get_setting(conn, "_engine_last_error_id") or None,
+        "last_error_correlation_id": (
+            db.get_setting(conn, "_engine_last_error_correlation_id") or None
+        ),
+    }
 
 
 @router.get("/history")

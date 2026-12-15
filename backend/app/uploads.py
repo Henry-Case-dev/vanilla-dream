@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -512,8 +513,15 @@ def _stage_track_file(
     source_path: Path,
     ext: str,
     cover_bytes: bytes | None,
+    *,
+    space: media.SpaceReservation | None = None,
 ) -> dict:
-    """Copy the file (and cover) into staging outside any DB transaction."""
+    """Copy the file (and cover) into staging outside any DB transaction.
+
+    When ``space`` is provided each chunk written hands its claim back with
+    ``note_written`` so copied bytes are never counted twice while the copy is
+    in progress (and the claim is released on error by the caller's context).
+    """
 
     staging_dir = _upload_staging_dir(settings)
     track_id = ""
@@ -527,7 +535,11 @@ def _stage_track_file(
             continue
         try:
             with os.fdopen(fd, "wb") as destination, open(source_path, "rb") as source:
-                shutil.copyfileobj(source, destination, media.CHUNK_SIZE)
+                shutil.copyfileobj(
+                    source,
+                    media.AccountedWriter(destination, space) if space is not None else destination,
+                    media.CHUNK_SIZE,
+                )
                 destination.flush()
                 os.fsync(destination.fileno())
         except BaseException:
@@ -593,7 +605,9 @@ def _stage_track_file_reserved(
         settings=settings,
     ) as space:
         space.ensure(claim)
-        return _stage_track_file(settings, source_path, ext, cover_bytes)
+        return _stage_track_file(
+            settings, source_path, ext, cover_bytes, space=space
+        )
 
 
 def _discard_staged_file(settings: Settings, staged: dict | None) -> None:
@@ -1572,6 +1586,9 @@ def _write_extracted_cover(
         return None
 
 
+_STAGE_REPLACEMENT_SPACE = threading.local()
+
+
 def _stage_replacement_file(
     settings: Settings,
     source_path: Path,
@@ -1581,6 +1598,7 @@ def _stage_replacement_file(
 ) -> dict:
     """Copy the replacement into staging (no DB transaction)."""
 
+    active_space = getattr(_STAGE_REPLACEMENT_SPACE, "reservation", None)
     settings.music_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = _upload_staging_dir(settings)
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(track_id))[:64] or "track"
@@ -1596,7 +1614,13 @@ def _stage_replacement_file(
             continue
         try:
             with os.fdopen(fd, "wb") as destination, open(source_path, "rb") as source:
-                shutil.copyfileobj(source, destination, media.CHUNK_SIZE)
+                shutil.copyfileobj(
+                    source,
+                    media.AccountedWriter(destination, active_space)
+                    if active_space is not None
+                    else destination,
+                    media.CHUNK_SIZE,
+                )
                 destination.flush()
                 os.fsync(destination.fileno())
         except BaseException:
@@ -1838,7 +1862,6 @@ def _decide_replace(
         raise _stale_match(conn, settings, row, target_id)
 
     size = int(row["size"] or 0)
-    _check_replace_space(settings, size)
     metadata = _json_loads(row["metadata"], {})
     cover_bytes = None
     if row["cover_temp"]:
@@ -1862,9 +1885,13 @@ def _decide_replace(
     ) as space:
         try:
             space.ensure(size)
-            staged = _stage_replacement_file(
-                settings, temp_path, str(row["ext"] or ""), cover_bytes, target_id
-            )
+            _STAGE_REPLACEMENT_SPACE.reservation = space
+            try:
+                staged = _stage_replacement_file(
+                    settings, temp_path, str(row["ext"] or ""), cover_bytes, target_id
+                )
+            finally:
+                _STAGE_REPLACEMENT_SPACE.reservation = None
         except OSError as exc:
             raise ApiError(
                 507,

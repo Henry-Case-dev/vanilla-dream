@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CircleAlert,
   Clock3,
@@ -15,10 +16,17 @@ import { Modal } from '../components/Modal';
 import { InlineError } from '../components/States';
 import { useUploads } from '../lib/uploads';
 import type { LocalUploadItem } from '../lib/uploads';
-import type { UploadBatchItem, UploadItemState } from '../lib/types';
+import type { DiskSpaceStatus, UploadBatchItem, UploadItemState } from '../lib/types';
 import { duplicateReasonLabel } from '../lib/media';
 import { formatBytes } from '../lib/format';
 import { UPLOAD_ACCEPT } from '../lib/upload';
+import { api } from '../lib/api';
+import {
+  diskSpaceAriaLabel,
+  diskSpaceSegments,
+  diskSpaceWarning,
+  diskSpaceWarningText,
+} from '../lib/disk-space';
 
 type UploadFilter = 'all' | 'matches' | 'added' | 'replaced' | 'errors';
 
@@ -165,6 +173,67 @@ export function UploadDialog({
   const errors = (batch?.counts.errors ?? 0) + localItems.filter((item) => item.status === 'error').length;
   const active = uploading || (batch?.counts.pending ?? 0) > 0;
 
+  const [disk, setDisk] = useState<DiskSpaceStatus | null>(null);
+  const [diskLoading, setDiskLoading] = useState(false);
+  const [diskError, setDiskError] = useState<string | null>(null);
+  const diskSeq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      diskSeq.current += 1;
+    };
+  }, []);
+
+  const loadDisk = useCallback(async () => {
+    if (!open) return;
+    const seq = ++diskSeq.current;
+    setDiskLoading(true);
+    try {
+      const next = await api.admin.storageDisk();
+      if (!mountedRef.current || seq !== diskSeq.current || !open) return;
+      setDisk(next);
+      setDiskError(null);
+    } catch {
+      if (!mountedRef.current || seq !== diskSeq.current || !open) return;
+      setDisk(null);
+      setDiskError('Не удалось получить данные о месте на диске');
+    } finally {
+      if (mountedRef.current && seq === diskSeq.current) setDiskLoading(false);
+    }
+  }, [open]);
+
+  const localSignature = localItems
+    .map((item) => `${item.key}:${item.file.size}:${item.status}`)
+    .join('|');
+  const batchSignature = batch
+    ? `${batch.id}:${batch.items.length}:${batch.status}:${batch.counts.added}:${batch.counts.errors}:${batch.counts.replaced}`
+    : '';
+
+  useEffect(() => {
+    if (!open) {
+      diskSeq.current += 1;
+      setDiskLoading(false);
+      return;
+    }
+    void loadDisk();
+  }, [open, localSignature, batchSignature, uploading, loadDisk]);
+
+  useEffect(() => {
+    if (!open) return;
+    const interval = window.setInterval(
+      () => void loadDisk(),
+      uploading || active ? 2000 : 5000,
+    );
+    return () => window.clearInterval(interval);
+  }, [open, uploading, active, loadDisk]);
+
+  const selectedBytes = localItems.reduce((sum, item) => sum + item.file.size, 0);
+  const warning = diskSpaceWarning(disk, selectedBytes);
+  const segments = diskSpaceSegments(disk);
+
   const close = () => {
     onClose();
   };
@@ -212,6 +281,77 @@ export function UploadDialog({
         </>
       }
     >
+      <div className="upload-disk" role="group" aria-label="Место на диске сервера">
+        <div className="upload-disk__head">
+          <span className="upload-disk__title">Место на диске</span>
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm upload-disk__refresh"
+            aria-label="Обновить данные о месте на диске"
+            onClick={() => void loadDisk()}
+            disabled={diskLoading}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+        </div>
+        {diskError ? (
+          <div className="upload-disk__error" role="status">
+            <CircleAlert size={14} aria-hidden="true" />
+            <span>{diskError}</span>
+            <Button variant="secondary" size="sm" onClick={() => void loadDisk()}>
+              Повторить
+            </Button>
+          </div>
+        ) : !disk ? (
+          <div className="upload-disk__loading" role="status">
+            <Spinner size={13} /> Загружаем данные о месте на диске…
+          </div>
+        ) : (
+          <>
+            <div
+              className="upload-disk__bar"
+              role="img"
+              aria-label={diskSpaceAriaLabel(disk)}
+            >
+              {segments.map((segment) => (
+                <span
+                  key={segment.key}
+                  className={`upload-disk__seg upload-disk__seg--${segment.key}`}
+                  style={{ width: `${segment.percent}%` }}
+                />
+              ))}
+            </div>
+            <div className="upload-disk__legend">
+              <span className="upload-disk__legend-item">
+                <i className="upload-disk__swatch upload-disk__swatch--used" aria-hidden="true" />
+                Занято {formatBytes(disk.usedBytes)}
+              </span>
+              <span className="upload-disk__legend-item">
+                <i className="upload-disk__swatch upload-disk__swatch--available" aria-hidden="true" />
+                Доступно для загрузки {formatBytes(disk.availableBytes)}
+              </span>
+              <span className="upload-disk__legend-item">
+                <i className="upload-disk__swatch upload-disk__swatch--reserve" aria-hidden="true" />
+                Системный резерв {formatBytes(disk.systemReserveBytes)}
+              </span>
+              {disk.reservedBytes > 0 && (
+                <span className="upload-disk__legend-item">
+                  <i className="upload-disk__swatch upload-disk__swatch--reserved" aria-hidden="true" />
+                  Резервируется операциями {formatBytes(disk.reservedBytes)}
+                </span>
+              )}
+              <span className="upload-disk__total">Всего {formatBytes(disk.totalBytes)}</span>
+            </div>
+          </>
+        )}
+        {warning && (
+          <div className="upload-disk-warning" role="alert">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{diskSpaceWarningText(warning)}</span>
+          </div>
+        )}
+      </div>
+
       <div className="upload-progress" role="group" aria-label="Общий прогресс загрузки">
         <div className="upload-progress__head">
           <span>
