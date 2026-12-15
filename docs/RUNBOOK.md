@@ -14,6 +14,7 @@ and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
 | `vanilla-dream-radio-icecast.service` | Shared Icecast on 127.0.0.1:8101 | yes |
 | `vanilla-dream-radio-station@<station_id>.service` | Isolated station backend (`app.main:app`) on its loopback port | enabled per station |
 | `vanilla-dream-radio-liquidsoap@<station_id>.service` | Station encoder/engine, started when that station is on air | enabled per station |
+| `vanilla-dream-radio-platform-recovery@<operation_id>.service` | Fixed root oneshot for owner global radio recovery; queued with `systemctl start --no-block`, independent of gateway/provision worker cgroup; writes durable status JSON only | template, not enabled |
 | `vanilla-dream-radio.slice` | memory/CPU/IO limits for all radio units | — |
 | `vanilla-dream-radio-dns-primary.service` | hidden DNS primary (BIND) on `192.255.209.205:53` | yes |
 | `vanilla-dream-radio-dns-monitor.timer` | five-minute platform DNS/HTTPS/page/API/broadcast monitor (`python -B -m app.platform.dns_monitor`, same collector as manual check) | yes |
@@ -94,7 +95,15 @@ sudo /usr/local/sbin/vd-stationctl sync-icecast
 `stop` marks `desired_state=stopped` before stopping only the station encoder
 so management stays available and the scheduler cannot auto-start it in flight;
 `start`/`restart` set desired playing and clear stale recovery/error/bitrate-
-restart flags, restoring the prior state if the unit action fails. Deleting a
+restart flags, restoring the prior state if the unit action fails. The gateway
+product stop (`POST /api/admin/stations/<slug>/stop` or legacy
+`.../station/stop`) also calls the station-local finalizer
+`/api/internal/platform/station-stop`, which clears current playback/queue
+state, clears sync errors and purges deferred (`pending_delete`) tracks while
+keeping management available; product start/stop remain available to assigned
+admins and legacy aliases, but engine/service restart is owner-only (an
+ordinary admin receives 403 on `/restart`, `/station/restart` and any proxied
+station restart alias). Deleting a
 station through the gateway stops and removes its backend, engine, isolated
 files/config and mount. Never pass arbitrary systemctl arguments or paths
 through `vd-stationctl`; it validates `st_<hex>` ids, ports 8201–8999 and fixed
@@ -106,9 +115,93 @@ endpoint (`POST /api/internal/platform/engine/lifecycle`,
 `start_engine|stop_engine|restart_engine`, per-station HMAC token) to the root
 worker, which serializes mutations and refuses `start_engine`/`restart_engine`
 with `station_stopped` unless the station DB is `desired_state=playing` and
-not `_stopping=1`. Platform/station `desired_state` stay synchronized;
+not `_stopping=1`, and with `maintenance_active` while platform maintenance is
+active. Platform/station `desired_state` stay synchronized;
 readiness requires Liquidsoap socket, queue ACK, mount and real audio, and a
 failed launch is reported as an error instead of an endless «Запуск».
+
+### Owner technical services, maintenance and global recovery
+
+The owner bottom-right «Движок/Службы» controls and «Настройки → Платформа →
+Службы» use owner-only platform APIs (ordinary station admins never see or
+call them):
+
+- `POST /api/platform/stations/<station_id>/services/<start|stop|restart>`
+  (owner + CSRF). `stop` puts the selected station into durable maintenance,
+  stops only that station's engine and backend, preserves its desired intent
+  and exposes `maintenance`/`maintenance_state` (public/admin status becomes
+  `off`, not a false on-air). `start`/`restart` are the explicit owner exit:
+  desired `playing` restores the broadcast path; desired `stopped` starts only
+  the management backend and never turns on the air engine. Product `start`
+  returns 409 `maintenance_active` during maintenance; product `stop` stays
+  available. Operations are recorded in `platform_operations` and failures
+  return a sanitized diagnostic `error_id`/`operation_id`/`correlation_id`.
+- `POST /api/platform/services/radio/restart` (owner + CSRF) returns 202 with
+  an `operation_id` and `affected_stations` before any destructive step; a
+  duplicate while active returns the existing operation (`reused:true`). The
+  executor is the fixed root oneshot
+  `vanilla-dream-radio-platform-recovery@<operation_id>.service`
+  (`deploy/platform_recovery.py`), queued by the root provision worker via
+  `platform_restart` and `systemctl start --no-block`. It restarts only
+  `vanilla-dream-radio-provision.service`, shared Icecast and the gateway, then
+  starts station backends and only non-empty, non-maintenance stations with
+  desired intent `playing`; stopped/empty/maintenance stations stay off air.
+  It does not touch Adminbot, Caddy, BIND/DNSHE, the OS or unrelated services.
+  `GET /api/platform/services/operations/<operation_id>` (owner) returns
+  durable `queued|running|completed|failed`, `current_step`, timestamps,
+  `error_id`/`error` and per-station results; `GET /api/platform/services`
+  includes the latest `platform_operation` plus maintenance fields. Status is
+  stored in `platform_operations` and atomic JSON files under
+  `/var/lib/vanilla-dream-radio/operations/` (root:vdradio 0640), reconciled
+  after a gateway restart.
+
+Diagnostics:
+
+```bash
+systemctl status "vanilla-dream-radio-platform-recovery@<operation_id>.service"
+journalctl -u "vanilla-dream-radio-platform-recovery@<operation_id>.service" -n 200 --no-pager
+sudo ls -l /var/lib/vanilla-dream-radio/operations/
+sudo journalctl -u vanilla-dream-radio-api -u vanilla-dream-radio-provision -n 200 --no-pager
+curl -s http://127.0.0.1:8100/api/public/stations
+```
+
+**Emergency path only if the gateway itself is completely unreachable**
+(owner on the VPS over SSH, narrow fixed commands; never use web UI/API
+expectations while the gateway process is down). This path is equivalent to
+the owner UI recovery, not a replacement for it:
+
+```bash
+# 1. Check only radio units (never restart Adminbot/Caddy/BIND/OS):
+systemctl status vanilla-dream-radio-api vanilla-dream-radio-provision vanilla-dream-radio-icecast
+systemctl restart vanilla-dream-radio-provision.service
+systemctl restart vanilla-dream-radio-icecast.service
+systemctl restart vanilla-dream-radio-api.service
+# 2. Restore only the intended station services; do not start Liquidsoap for
+#    stopped/empty/maintenance stations:
+sudo /usr/local/sbin/vd-stationctl status <station_id>
+sudo /usr/local/sbin/vd-stationctl start <station_id>   # desired playing only
+sudo /usr/local/sbin/vd-stationctl start station <station_id>  # stopped station management only
+# 3. Or queue the same fixed global recovery unit for an already-recorded op:
+sudo /usr/local/sbin/vd-stationctl platform-recovery <op_id>
+```
+
+If `vd-stationctl start <station_id>` is used for a normally stopped station,
+prefer `start station <station_id>` (backend only). Do not edit platform or
+station SQLite databases manually; use the owner API/UI or these fixed units.
+
+### Pending playlist switch cancellation
+
+If a playlist switch is waiting for the current track (`mode: next`), the
+owner/assigned admin can cancel only that pending switch without stopping or
+touching current playback:
+
+`POST /api/admin/stations/<slug>/station/pending-source/cancel` with
+`{expected_revision?: number|string, playlist_id?: string}` (session + CSRF +
+station ACL). Success returns `{cancelled:true, state, station,
+engine_synced, application, state_revision, applied_revision}`; missing pending
+returns `{cancelled:false, state}`; a stale revision or different target
+playlist returns 409 `stale_state` with the current `state` (refresh and
+retry). The station backend endpoint is `/api/admin/station/pending-source/cancel`.
 
 ### Root provisioning worker and socket diagnostics
 
@@ -126,7 +219,10 @@ Icecast; the gateway reconnects. Do not change socket/directory permissions to
 world-accessible values and do not print the HMAC token or platform secret.
 Worker/gateway logs contain sanitized single-line events (`correlation_id`,
 `action`, `station_id`, `code`, `stage`, `rc`, `errno`) and never raw secrets or
-raw stderr. If the socket is missing, check the worker unit journal; if the
+raw stderr. The fixed worker action `platform_restart` accepts only a validated
+`op_<16 hex>` id and queues the recovery template with `systemctl start
+--no-block`; it never accepts arbitrary units, paths or shell arguments. If
+the socket is missing, check the worker unit journal; if the
 worker reports a read-only error (`EROFS`) or `unavailable`, verify the unit's
 `ReadWritePaths`/mount namespace and `/etc`/station paths rather than running
 `vd-stationctl` from inside the gateway sandbox. On isolated/local hosts without
@@ -364,7 +460,8 @@ paste the ANU key or raw QRNG bytes.
 - To recover from a stuck switch: check
   `GET /api/admin/stations/<slug>/station/state` (`mode`,
   `selected_playlist_id`, `effective_source`, `pending_source`), then use the UI
-  actions; manual SQL edits are not required.
+  actions or `POST .../station/pending-source/cancel` with `expected_revision`
+  (and optional `playlist_id`); manual SQL edits are not required.
 
 ### Premium public player
 

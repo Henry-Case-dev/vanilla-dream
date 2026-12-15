@@ -4,11 +4,12 @@ accounts, invitations and password resets."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 import shutil
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import dns_status
@@ -22,10 +23,12 @@ from . import (
     db,
     disk,
     domains,
+    operations,
     origins,
     proxy,
     resources,
     services,
+    station_services,
 )
 from .constants import BACKUP_TYPE_LABELS, BACKUP_TYPES
 from .registry import (
@@ -43,6 +46,7 @@ from .security import (
 )
 from .urls import token_links
 
+LOGGER = logging.getLogger("vdradio.platform.routes")
 router = APIRouter(tags=["platform"])
 
 DEFAULTS_KEYS = {
@@ -722,11 +726,162 @@ def get_resources(
 def get_services(
     request: Request,
     session: dict = Depends(require_owner_read),
+    clock: Clock = Depends(get_clock),
 ):
     inspector = make_service_inspector(
         request.app.state.settings, getattr(request.app.state, "service_inspector", None)
     )
-    return services.services_payload(request.app.state.settings, inspector)
+    return services.services_payload(
+        request.app.state.settings, inspector, clock=clock
+    )
+
+
+@router.post("/api/platform/services/radio/restart", status_code=202)
+async def restart_radio_platform(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    """Queue one global Vanilla Dream Radio recovery operation (owner-only)."""
+
+    settings = request.app.state.settings
+    now_text = to_iso(clock.now()) or ""
+    existing = None
+    created = None
+    affected: list[dict] = []
+    with db.transaction(conn):
+        station_services.require_current_owner(conn, session["account_id"])
+        active = operations.active_platform_operation(
+            conn, settings, clock, scope="all_radio"
+        )
+        if active is not None:
+            existing = active
+        else:
+            rows = conn.execute(
+                "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
+                "ORDER BY order_index ASC, created_at ASC, id ASC"
+            ).fetchall()
+            affected = [
+                {
+                    "id": row["id"],
+                    "slug": row["slug"],
+                    "name": row["name"],
+                    "desired_state": row["desired_state"],
+                    "maintenance": bool(row["maintenance"]),
+                }
+                for row in rows
+            ]
+            created = operations.create_operation(
+                conn,
+                clock,
+                scope="all_radio",
+                action="restart",
+                affected_stations=affected,
+                actor_id=session["account_id"],
+                status="queued",
+                current_step="queued",
+            )
+            db.log_audit(
+                conn,
+                now_text,
+                session["account_id"],
+                "platform.services.radio.restart",
+                None,
+                {
+                    "operation_id": created["id"],
+                    "affected_count": len(affected),
+                },
+            )
+    if existing is not None:
+        return JSONResponse(
+            {
+                **existing,
+                "reused": True,
+                "deduplicated": True,
+            },
+            status_code=202,
+        )
+    assert created is not None
+    operation_id = created["id"]
+
+    async def _queue_operation() -> None:
+        runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
+        try:
+            await asyncio.to_thread(
+                operations.request_global_restart,
+                settings,
+                runner,
+                operation_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - operation status carries diagnostics
+            code = getattr(exc, "code", None) or type(exc).__name__
+            LOGGER.warning(
+                "platform recovery queue failed operation_id=%s code=%s",
+                operation_id,
+                str(code)[:80],
+            )
+            fail_conn = db.open_db(settings)
+            try:
+                await asyncio.to_thread(
+                    operations.mark_operation_failed,
+                    fail_conn,
+                    clock,
+                    operation_id,
+                    code=str(code),
+                )
+            finally:
+                fail_conn.close()
+
+    background_tasks.add_task(_queue_operation)
+    payload = {
+        "operation_id": operation_id,
+        "scope": "all_radio",
+        "status": "queued",
+        "affected_stations": affected,
+        "stations": affected,
+        "action": "restart",
+        "started_at": None,
+        "finished_at": None,
+        "current_step": "queued",
+        "error_id": None,
+        "error": None,
+        "reused": False,
+    }
+    return JSONResponse(payload, status_code=202)
+
+
+@router.get("/api/platform/services/operations/{operation_id}")
+def get_platform_operation(
+    operation_id: str,
+    request: Request,
+    session: dict = Depends(require_owner_read),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    if not operations.valid_operation_id(operation_id):
+        raise ApiError(404, "operation_not_found", "Операция не найдена.")
+    payload = operations.get_operation(
+        conn, request.app.state.settings, clock, operation_id
+    )
+    if payload is None:
+        raise ApiError(404, "operation_not_found", "Операция не найдена.")
+    return payload
+
+
+@router.post("/api/platform/stations/{station_id}/services/{action}")
+async def station_services_action(
+    station_id: str,
+    action: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    return await station_services.run_station_service_action(
+        request.app, session, conn, clock, station_id, action
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -504,6 +504,28 @@ async def _serve_engine_lifecycle(request: Request, conn: sqlite3.Connection):
 
     lock = station_lifecycle_lock(request.app, station_id)
     async with lock:
+        # Re-read the current station row immediately before the side effect.
+        fresh = get_station_by_id(conn, station_id)
+        if (
+            fresh is None
+            or str(fresh["provision_state"] or "") != "ready"
+            or int(fresh["deleting"] or 0)
+        ):
+            raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+        if (
+            action in ("start_engine", "restart_engine")
+            and bool(fresh["maintenance"])
+        ):
+            raise ApiError(
+                409,
+                "maintenance_active",
+                "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.",
+                extra={
+                    "station_id": station_id,
+                    "maintenance": True,
+                    "maintenance_state": "maintenance",
+                },
+            )
         try:
             result = await asyncio.to_thread(_call_runner)
             if not isinstance(result, dict):

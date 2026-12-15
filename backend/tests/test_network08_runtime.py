@@ -543,9 +543,15 @@ def test_effective_settings_applies_values_without_touching_queue_or_shuffle(
         with randomness._LOCK:
             assert randomness._BUFFERS[randomness.SOURCE_ANU].generation == first_generation
 
-        # Station restart clears the pending bitrate restart marker.
-        restarted = env.client.post("/api/admin/station/restart")
-        assert restarted.status_code == 200, restarted.text
+        # Ordinary admin station-side engine restart is closed in platform
+        # mode; the internal bitrate restart path still clears the marker.
+        denied_restart = env.client.post("/api/admin/station/restart")
+        assert denied_restart.status_code == 403, denied_restart.text
+        conn = db.open_db(env.settings)
+        try:
+            assert env.station.restart_for_settings(conn, env.clock.now()) is True
+        finally:
+            conn.close()
         assert env.client.get("/api/admin/station/status").json()["desired"] == "playing"
 
         # Invalid timezone is atomic: no bitrate/config change is half-applied.

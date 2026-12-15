@@ -64,6 +64,7 @@ WORKER_ACTIONS = {
 DEFAULT_PROVISION_SOCKET = "/run/vanilla-dream-radio/provision.sock"
 WORKER_TOKEN_LABEL = b"provision-worker"
 MAX_WORKER_RESPONSE = 64 * 1024
+OPERATION_ID_RE = re.compile(r"^op_[a-f0-9]{16}$")
 
 
 def _sanitize_detail(value: object, limit: int = 400) -> str:
@@ -479,6 +480,41 @@ class RuntimeRunner:
             "action": "sync_icecast",
             "station_id": "",
             "correlation_id": cid,
+        }
+
+    def request_platform_restart(
+        self, operation_id: str, *, correlation_id: str | None = None
+    ) -> dict:
+        """Queue the fixed root platform-recovery oneshot (never waits for it)."""
+
+        if not isinstance(operation_id, str) or not OPERATION_ID_RE.fullmatch(operation_id):
+            raise RuntimeCommandError(
+                "invalid platform operation id", code="invalid_operation_id"
+            )
+        cid = correlation_id or _new_correlation_id()
+        socket_path, explicit = self._configured_socket()
+        if socket_path and (os.path.exists(socket_path) or explicit):
+            response = self._call_worker(
+                socket_path,
+                "platform_restart",
+                "",
+                {"operation_id": operation_id},
+                cid,
+            )
+            return self._worker_result(response, "platform_restart", "", cid)
+        parts = shlex.split(self.command)
+        if not parts:
+            raise RuntimeCommandError(
+                "station runtime helper is unavailable",
+                code="runtime_unavailable",
+            )
+        self._run_cli([*parts, "platform-recovery", operation_id])
+        return {
+            "ok": True,
+            "action": "platform_restart",
+            "station_id": "",
+            "correlation_id": cid,
+            "operation_id": operation_id,
         }
 
     def provision(

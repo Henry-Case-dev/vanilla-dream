@@ -2145,12 +2145,136 @@ def station_stop(
     return status
 
 
+@router.post("/station/pending-source/cancel")
+def cancel_pending_source_endpoint(
+    request: Request,
+    body: dict = Body(default={}),
+    conn: sqlite3.Connection = Depends(get_conn),
+    session: dict = Depends(require_csrf),
+):
+    """Cancel only the pending A->B switch without stopping playback."""
+
+    settings = _settings(request)
+    now = _now(request)
+    station = request.app.state.station
+    data = body if isinstance(body, dict) else {}
+    raw_revision = data.get("expected_revision")
+    expected_revision: int | None = None
+    if raw_revision is not None:
+        if isinstance(raw_revision, bool):
+            raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.")
+        try:
+            if isinstance(raw_revision, str):
+                text = raw_revision.strip()
+                if not text:
+                    raise ValueError
+                expected_revision = int(text)
+            elif isinstance(raw_revision, int):
+                expected_revision = raw_revision
+            else:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ApiError(422, "invalid_revision", "Некорректная ревизия состояния.") from None
+    raw_playlist = data.get("playlist_id")
+    playlist_id: str | None = None
+    if raw_playlist is not None:
+        if not isinstance(raw_playlist, str) or len(raw_playlist) > 128:
+            raise ApiError(422, "invalid_playlist", "Некорректный идентификатор плейлиста.")
+        playlist_id = raw_playlist.strip() or None
+
+    def _snapshot() -> tuple[dict, dict]:
+        status = station.status(conn, now)
+        request.app.state.station_status = status
+        state = queue_engine.station_state(
+            conn,
+            settings,
+            now,
+            status=status,
+            engine_instance=station.engine_instance(),
+        )
+        state["applied_revision"] = _applied_revision(request)
+        return status, state
+
+    status, state = _snapshot()
+    current_revision = queue_engine.state_revision(conn)
+    if expected_revision is not None and expected_revision != current_revision:
+        raise ApiError(
+            409,
+            "stale_state",
+            "Состояние станции уже изменилось. Обновите данные и повторите.",
+            extra={
+                "state": state,
+                "station": status,
+                "state_revision": current_revision,
+                "applied_revision": state.get("applied_revision"),
+            },
+        )
+    pending = queue_engine.pending_source(conn)
+    if (
+        pending is not None
+        and playlist_id
+        and str(pending.get("playlist_id") or "") != playlist_id
+    ):
+        raise ApiError(
+            409,
+            "stale_state",
+            "Ожидаемое переключение уже изменилось. Обновите данные.",
+            extra={
+                "state": state,
+                "station": status,
+                "state_revision": current_revision,
+                "applied_revision": state.get("applied_revision"),
+            },
+        )
+    if pending is None:
+        return {
+            "cancelled": False,
+            "state": state,
+            "station": status,
+            "engine_synced": False,
+            "application": "unchanged",
+            "state_revision": current_revision,
+            "applied_revision": state.get("applied_revision"),
+        }
+
+    cancelled = queue_engine.cancel_pending_source(conn)
+    queue_engine.ensure_queue(conn, settings, now)
+    conn.commit()
+    synced = False
+    application = "saved"
+    if station.desired(conn) == "playing":
+        synced = _sync(request, conn)
+        if synced:
+            application = "applied"
+        elif db.get_setting(conn, "_engine_sync_error"):
+            application = "error"
+        else:
+            application = "pending"
+    request.app.state.scheduler.wake()
+    status, state = _snapshot()
+    return {
+        "cancelled": bool(cancelled),
+        "state": state,
+        "station": status,
+        "engine_synced": synced,
+        "application": application,
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": state.get("applied_revision"),
+    }
+
+
 @router.post("/station/restart")
 def station_restart(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
+    if getattr(request.app.state.settings, "platform_mode", False):
+        raise ApiError(
+            403,
+            "platform_owner_only",
+            "Перезапуск движка станции доступен только владельцу платформы через системный API.",
+        )
     status = request.app.state.station.restart(conn, _now(request))
     request.app.state.station_status = status
     request.app.state.scheduler.wake()

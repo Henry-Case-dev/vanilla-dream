@@ -194,6 +194,7 @@ for unit in api icecast backup provision; do
 done
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-liquidsoap@.service" /etc/systemd/system/vanilla-dream-radio-liquidsoap@.service
+install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-platform-recovery@.service" /etc/systemd/system/vanilla-dream-radio-platform-recovery@.service
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-backup.timer" /etc/systemd/system/vanilla-dream-radio-backup.timer
 install -o root -g root -m 0755 "$APP_DIR/current/deploy/stationctl.sh" "$STATIONCTL"
 install -o root -g root -m 0440 "$APP_DIR/current/deploy/sudoers/vanilla-dream-radio" /etc/sudoers.d/vanilla-dream-radio

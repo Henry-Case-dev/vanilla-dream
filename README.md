@@ -82,7 +82,15 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   `desired_state` stay synchronized; readiness checks liquidsoap socket, queue
   ACK, mount and actual audio rather than assuming systemd start is on-air, and
   failures return sanitized `error_id`/`correlation_id` instead of leaking raw
-  stderr or leaving an endless «Запуск». The public player shows a calm «Эфир
+  stderr or leaving an endless «Запуск». Product start/stop remain available to
+  assigned station admins; engine/service restart and global platform recovery
+  are owner-only. The owner can technically stop/start/restart one station's
+  services with durable maintenance mode (`maintenance`/`maintenance_state`
+  exposed in station and public status, never reported as on-air, blocking
+  automatic restarts until explicit owner start/restart), and trigger an
+  idempotent global radio recovery whose fixed root systemd oneshot restarts
+  only Vanilla Dream Radio components and restores desired intent without
+  starting empty or stopped stations. The public player shows a calm «Эфир
   временно недоступен» state while the admin panel exposes diagnostics.
 - **Admin panel.** Station-scoped overview, library, playlists, rotation,
   weekly schedule, queue, station control and settings; plus «Все станции»

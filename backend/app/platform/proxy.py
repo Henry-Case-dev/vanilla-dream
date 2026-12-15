@@ -426,6 +426,9 @@ def rewrite_public_payload(
     origins = station_origins_urls(
         settings, station_row["slug"], conn=conn, resolved=resolved
     )
+    from .operations import station_maintenance_fields
+
+    maintenance = station_maintenance_fields(station_row)
     station = result.get("station")
     if isinstance(station, dict):
         station["id"] = station_row["id"]
@@ -448,6 +451,16 @@ def rewrite_public_payload(
             station["primary_url"] = resolved["primary_url"]
             station["reserve_url"] = resolved["reserve_url"]
             station["request_origin"] = base
+        station["maintenance"] = maintenance["maintenance"]
+        station["maintenance_state"] = maintenance["maintenance_state"]
+        station["maintenance_since"] = maintenance["maintenance_since"]
+        station["maintenance_reason"] = maintenance["maintenance_reason"]
+        if maintenance["maintenance"]:
+            station["status"] = "off"
+            station["status_label"] = "Обслуживание"
+            station["reason"] = "maintenance"
+            station["desired"] = station_row["desired_state"]
+            station["desired_state"] = station_row["desired_state"]
     result["urls"] = urls
     if resolved is not None:
         result["primary_url"] = resolved["primary_url"]
@@ -582,6 +595,9 @@ async def forward_station_json(
 
 
 def health_enrichment(station_row, health: dict | None) -> dict:
+    from .operations import station_maintenance_fields
+
+    maintenance = station_maintenance_fields(station_row)
     desired = station_row["desired_state"]
     status = None
     listeners = None
@@ -601,13 +617,26 @@ def health_enrichment(station_row, health: dict | None) -> dict:
             raw_listeners = raw_listeners.get("count")
         if isinstance(raw_listeners, int) and not isinstance(raw_listeners, bool):
             listeners = max(0, raw_listeners)
-    if status is None:
-        status = "off" if desired == "stopped" else "error"
+    if maintenance["maintenance"]:
+        # A technically stopped station never reports a false on-air state,
+        # while its desired intent remains visible separately.
+        status = "off"
+        desired = station_row["desired_state"]
+        reason = "maintenance"
+    else:
+        reason = None
+        if status is None:
+            status = "off" if desired == "stopped" else "error"
     return {
         "status": status,
         "desired": desired,
         "desired_state": desired,
         "listeners": listeners,
+        "maintenance": maintenance["maintenance"],
+        "maintenance_state": maintenance["maintenance_state"],
+        "maintenance_since": maintenance["maintenance_since"],
+        "maintenance_reason": maintenance["maintenance_reason"],
+        "reason": reason,
     }
 
 
@@ -641,6 +670,11 @@ def public_station_payload(
         "desired_state": extra["desired"],
         "status": extra["status"],
         "listeners": extra["listeners"],
+        "maintenance": extra["maintenance"],
+        "maintenance_state": extra["maintenance_state"],
+        "maintenance_since": extra["maintenance_since"],
+        "maintenance_reason": extra["maintenance_reason"],
+        "reason": extra["reason"],
         "urls": station_urls(base, station_row["slug"]),
         "origins": station_origins_urls(
             settings, station_row["slug"], conn=conn, resolved=resolved
