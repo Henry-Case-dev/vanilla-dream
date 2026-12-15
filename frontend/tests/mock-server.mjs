@@ -287,6 +287,7 @@ const state = {
   mockUser: { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true },
   mockAccounts: [],
   stationCreateLog: [],
+  stationIdempotency: new Map(),
   rotation: { mode: 'sequential', items: [], revision: 1 },
   scheduleRules: [],
   scheduleRevision: 1,
@@ -460,6 +461,7 @@ function resetMock() {
   state.mockUser = { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true };
   state.mockAccounts = [];
   state.stationCreateLog = [];
+  state.stationIdempotency = new Map();
   state.rotation = { mode: 'sequential', items: [], revision: 1 };
   state.scheduleRules = [];
   state.scheduleRevision = 1;
@@ -756,9 +758,10 @@ function tracksBytes(list) {
 
 function deletePreviewPayload(station) {
   const primary = isPrimaryStation(station);
-  const active = primary ? activeTracks() : [];
-  const pending = primary ? tracks.filter((track) => track.pending_delete) : [];
-  const musicBytes = tracksBytes(primary ? tracks : []);
+  if (!primary) ensureStationRuntime(station, station.desired || 'stopped');
+  const active = primary ? activeTracks() : stationActiveLocalTracks(station);
+  const pending = primary ? tracks.filter((track) => track.pending_delete) : stationLocalTracks(station).filter((track) => track.pending_delete);
+  const musicBytes = tracksBytes(primary ? tracks : stationLocalTracks(station));
   const pendingBytes = tracksBytes(pending);
   const coverBytes = primary ? 120000 : 0;
   const dbBytes = primary ? 65536 : 4096;
@@ -768,7 +771,7 @@ function deletePreviewPayload(station) {
     slug: station.slug,
     station_id: station.id,
     revision: station.revision,
-    active_air: primary && state.desired === 'playing',
+    active_air: primary ? state.desired === 'playing' : station.desired === 'playing',
     tracks: active.length,
     active_tracks: active.length,
     pending_delete_tracks: pending.length,
@@ -1502,6 +1505,193 @@ function isPrimaryStation(station) {
   return station && station.id === state.station.id && !(state.deletedStationIds || []).includes(station.id);
 }
 
+/** Инициализирует минимальное состояние отдельной (не primary) станции. */
+function ensureStationRuntime(station, desired = 'stopped') {
+  if (!Array.isArray(station.localTracks)) station.localTracks = [];
+  if (!station.desired) station.desired = desired === 'playing' ? 'playing' : 'stopped';
+  if (!station.status) station.status = station.desired === 'playing' ? 'on_air' : 'off';
+  if (!station.reason) {
+    station.reason = station.desired === 'playing' ? 'playing' : 'stopped_by_owner';
+  }
+  if (typeof station.revision !== 'number') station.revision = 1;
+  if (typeof station.appliedRevision !== 'number') station.appliedRevision = station.revision;
+  if (!station.mode) station.mode = 'playlist';
+  if (!station.selectedPlaylistId) station.selectedPlaylistId = 'library';
+  if (!station.programPlaylistId) station.programPlaylistId = 'library';
+  if (!station.effectivePlaylistId) station.effectivePlaylistId = station.programPlaylistId;
+  if (!Array.isArray(station.queue)) station.queue = [];
+  if (typeof station.queueRevision !== 'number') station.queueRevision = 0;
+  if (typeof station.historyRevision !== 'number') station.historyRevision = 0;
+  return station;
+}
+
+function stationLocalTracks(station) {
+  return Array.isArray(station?.localTracks) ? station.localTracks : [];
+}
+
+function stationActiveLocalTracks(station) {
+  return stationLocalTracks(station).filter((track) => !track.pending_delete);
+}
+
+function extraPlaylistPayload(station) {
+  ensureStationRuntime(station, station.desired || 'stopped');
+  const list = stationActiveLocalTracks(station);
+  return {
+    id: 'library',
+    name: 'Вся медиатека',
+    description: 'Все треки медиатеки. Обновляется автоматически.',
+    system: true,
+    shuffle: false,
+    repeat_mode: 'none',
+    repeat_governed_by: 'playlist',
+    cover_url: null,
+    cover_kind: 'auto',
+    track_count: list.length,
+    duration: list.reduce((sum, track) => sum + (track.duration || 0), 0),
+    created_at: '2026-11-01T00:00:00+00:00',
+    updated_at: '2026-11-25T04:00:00+00:00',
+    pending_delete_count: stationLocalTracks(station).filter((track) => track.pending_delete).length,
+  };
+}
+
+function extraStationStatePayload(station) {
+  ensureStationRuntime(station, station.desired || 'stopped');
+  const record = stationServiceRecord(station);
+  const maintenance = Boolean(record.maintenance || state.platformServicesGlobalMaintenance);
+  const desired = station.desired === 'playing' ? 'playing' : 'stopped';
+  const status = maintenance ? 'off' : desired === 'playing' ? (station.status || 'on_air') : 'off';
+  const reason = maintenance
+    ? 'maintenance'
+    : desired === 'playing'
+      ? station.reason || (status === 'starting' ? 'engine_starting' : 'playing')
+      : 'stopped_by_owner';
+  const activeLibrary = station.programPlaylistId === 'library' || !station.programPlaylistId;
+  const effectiveSource =
+    desired === 'playing' || activeLibrary
+      ? {
+          kind: 'playlist',
+          playlist_id: station.effectivePlaylistId || 'library',
+          name: 'Вся медиатека',
+          reason: 'selected_playlist',
+        }
+      : { kind: 'none', playlist_id: null, name: null, reason: null };
+  return {
+    mode: station.mode || 'playlist',
+    selected_playlist_id: station.selectedPlaylistId || 'library',
+    program_playlist_id: station.programPlaylistId || 'library',
+    effective_source: effectiveSource,
+    pending_source: null,
+    override: null,
+    desired,
+    status,
+    reason,
+    repeat_governed_by: activeLibrary ? 'playlist' : null,
+    engine_instance: 'mock-engine-extra',
+    state_revision: station.revision || 1,
+    applied_revision: station.appliedRevision ?? station.revision ?? 1,
+    server_time: nowIso(),
+    notice: null,
+    diagnostic_reason: null,
+    maintenance,
+    maintenance_state: maintenance ? 'maintenance' : 'normal',
+    maintenance_since: record.maintenance_since ?? null,
+    maintenance_reason: record.maintenance_reason ?? null,
+  };
+}
+
+function extraStationRuntimePayload(station) {
+  ensureStationRuntime(station, station.desired || 'stopped');
+  const record = stationServiceRecord(station);
+  const maintenance = Boolean(record.maintenance || state.platformServicesGlobalMaintenance);
+  const desired = station.desired === 'playing' ? 'playing' : 'stopped';
+  const active = stationActiveLocalTracks(station);
+  const status = maintenance ? 'off' : desired === 'playing' ? (station.status || 'on_air') : 'off';
+  const reason = maintenance
+    ? 'maintenance'
+    : desired === 'playing'
+      ? station.reason || (status === 'starting' ? 'engine_starting' : 'playing')
+      : 'stopped_by_owner';
+  return {
+    state: status,
+    status,
+    label: status === 'on_air' ? 'В эфире' : status,
+    reason,
+    desired,
+    unit_active: !maintenance && desired === 'playing',
+    unit_state: !maintenance && desired === 'playing' ? 'active' : 'inactive',
+    mount_present: !maintenance && desired === 'playing' && status === 'on_air',
+    stats_available: true,
+    listeners: 0,
+    bitrate: effectiveSettings(station).bitrate,
+    has_current: desired === 'playing' && status === 'on_air' && active.length > 0,
+    current_duration: active[0]?.duration ?? null,
+    source_has_tracks: active.length > 0,
+    future_count: 0,
+    audio_reality: '1',
+    recovery_pending: false,
+    recovery_blocked: false,
+    maintenance,
+    maintenance_state: maintenance ? 'maintenance' : 'normal',
+    maintenance_since: record.maintenance_since ?? null,
+    maintenance_reason: record.maintenance_reason ?? null,
+    since: null,
+    last_start: null,
+    last_error: null,
+    last_error_id: null,
+    last_error_correlation_id: null,
+  };
+}
+
+function stationLinksPayload(station, base = BASE) {
+  const slug = station.slug;
+  return {
+    origins: currentDemoOrigins().map(({ origin, ...entry }) => ({
+      ...entry,
+      origin,
+      urls: {
+        stream: `${origin}/${slug}/radio.mp3`,
+        m3u: `${origin}/${slug}/radio.m3u`,
+        pls: `${origin}/${slug}/radio.pls`,
+        player: `${origin}/${slug}/`,
+        metadata: `${origin}/api/public/stations/${slug}/now-playing`,
+      },
+    })),
+    links: [
+      {
+        key: 'mp3',
+        label: 'Прямой MP3',
+        url: `${base}/${slug}/radio.mp3`,
+        description: 'Прямая ссылка на аудиопоток для интернет-радиоплееров и совместимых приложений.',
+        primary: true,
+      },
+      {
+        key: 'player',
+        label: 'Веб-плеер',
+        url: `${base}/${slug}/`,
+        description: 'Публичная страница станции.',
+      },
+      {
+        key: 'm3u',
+        label: 'M3U-плейлист',
+        url: `${base}/${slug}/radio.m3u`,
+        description: 'Для VLC и мобильных плееров.',
+      },
+      {
+        key: 'pls',
+        label: 'PLS-плейлист',
+        url: `${base}/${slug}/radio.pls`,
+        description: 'Формат PLS.',
+      },
+      {
+        key: 'metadata',
+        label: 'Метаданные эфира',
+        url: `${base}/api/public/stations/${slug}/now-playing`,
+        description: 'JSON с текущим треком.',
+      },
+    ],
+  };
+}
+
 function stationSummaryPayload(station, req = null) {
   const primary = isPrimaryStation(station);
   const desired = primary ? state.desired : (station.desired || 'stopped');
@@ -1569,8 +1759,12 @@ function nowPlayingForSlug(req, slug) {
     }
     return payload;
   }
+  ensureStationRuntime(station, station.desired || 'stopped');
   const base = baseForRequest(req);
-  const status = station.desired === 'playing' ? 'on_air' : 'off';
+  const record = stationServiceRecord(station);
+  const maintenance = Boolean(record.maintenance || state.platformServicesGlobalMaintenance);
+  const status = maintenance ? 'off' : station.desired === 'playing' ? (station.status || 'on_air') : 'off';
+  const activeLocal = stationActiveLocalTracks(station);
   const stationPayload = {
       id: station.id,
       slug: station.slug,
@@ -1583,24 +1777,32 @@ function nowPlayingForSlug(req, slug) {
       visible: station.visible !== false,
       public_origins: currentDemoOrigins(),
       status,
-      status_label: status === 'on_air' ? 'В эфире' : 'Остановлено',
-      reason: station.desired === 'playing' ? 'playing' : 'stopped_by_owner',
+      status_label: maintenance ? 'Обслуживание' : status === 'on_air' ? 'В эфире' : status === 'starting' ? 'Запуск' : 'Остановлено',
+      reason: maintenance ? 'maintenance' : station.desired === 'playing' ? (station.reason || 'playing') : 'stopped_by_owner',
       desired: station.desired === 'playing' ? 'playing' : 'stopped',
       stream_url: `${base}/${station.slug}/radio.mp3`,
       m3u_url: `${base}/${station.slug}/radio.m3u`,
       pls_url: `${base}/${station.slug}/radio.pls`,
       base_url: base,
-      bitrate: state.platformDefaults.bitrate,
-      mode: 'playlist',
-      program_playlist_id: 'library',
-      effective_source: { kind: 'none', playlist_id: null, name: null, reason: null },
+      bitrate: effectiveSettings(station).bitrate,
+      mode: station.mode || 'playlist',
+      program_playlist_id: station.programPlaylistId || 'library',
+      effective_source: {
+        kind: 'playlist',
+        playlist_id: station.effectivePlaylistId || 'library',
+        name: 'Вся медиатека',
+        reason: 'selected_playlist',
+      },
       pending_source: null,
       override: null,
-      repeat_governed_by: null,
-      state_revision: 1,
+      repeat_governed_by: 'playlist',
+      state_revision: station.revision || 1,
       notice: null,
       diagnostic_reason: null,
+      maintenance,
+      maintenance_state: maintenance ? 'maintenance' : 'normal',
     };
+  const localTrack = station.desired === 'playing' && activeLocal.length > 0 ? activeLocal[0] : null;
   const stationTrack = station.trackTitle
     ? {
         id: `${station.slug}-track`,
@@ -1617,17 +1819,33 @@ function nowPlayingForSlug(req, slug) {
         elapsed: 42,
         progress: 0.23,
       }
-    : null;
+    : localTrack
+      ? {
+          id: localTrack.id,
+          title: localTrack.title,
+          artist: localTrack.artist ?? null,
+          album: localTrack.album ?? null,
+          genre: localTrack.genre ?? null,
+          year: localTrack.year ?? null,
+          cover_url: localTrack.cover_url ? `${base}/mock-cover.svg` : null,
+          duration: localTrack.duration ?? null,
+          started_at: station.trackStartedAt || nowIso(),
+          elapsed: 0,
+          progress: 0,
+        }
+      : null;
   return {
     station: state.demoOrigins ? originFields(stationPayload, base, req) : stationPayload,
     track: stationTrack,
-    source: { kind: stationTrack ? 'playlist' : 'none', label: stationTrack ? 'Второй эфир' : 'Тишина', playlist_id: stationTrack ? 'library' : null, name: stationTrack ? 'Второй эфир' : null },
+    source: stationTrack
+      ? { kind: 'playlist', label: 'Вся медиатека', playlist_id: 'library', name: 'Вся медиатека' }
+      : { kind: 'none', label: 'Тишина', playlist_id: null, name: null },
     listeners: { available: true, count: 0 },
     next_track: null,
     next_schedule_change: null,
     stats_available: true,
-    queue_revision: 1,
-    history_revision: 1,
+    queue_revision: station.queueRevision || 0,
+    history_revision: station.historyRevision || 0,
     server_time: nowIso(),
   };
 }
@@ -2249,13 +2467,27 @@ const server = http.createServer(async (req, res) => {
         default_playlist_id: '',
         desired: 'stopped',
         status: 'off',
+        reason: 'stopped_by_owner',
+        localTracks: [],
+        mode: 'playlist',
+        selectedPlaylistId: 'library',
+        programPlaylistId: 'library',
+        effectivePlaylistId: 'library',
+        queue: [],
+        queueRevision: 0,
+        historyRevision: 0,
+        appliedRevision: 1,
       };
+      ensureStationRuntime(station, 'stopped');
       state.extraStations.push(station);
     }
     if (params.has('visible')) station.visible = params.get('visible') !== '0';
     if (params.has('desired')) {
       station.desired = params.get('desired') === 'playing' ? 'playing' : 'stopped';
       station.status = station.desired === 'playing' ? 'on_air' : 'off';
+      station.reason = station.desired === 'playing' ? 'playing' : 'stopped_by_owner';
+      station.revision = (station.revision || 1) + 1;
+      station.appliedRevision = station.revision;
     }
     if (params.has('name')) station.name = params.get('name');
     if (params.has('description')) station.description = params.get('description');
@@ -2740,10 +2972,17 @@ const server = http.createServer(async (req, res) => {
       role: 'admin',
       can_create: payload.can_create,
       stations: payload.stations,
+      station_slugs: payload.stations.map((station) => station.slug).filter(Boolean),
       revision: 1,
     };
     state.mockAccounts.push(account);
-    state.mockUser = { id: account.id, username: account.username, role: 'admin', can_create: account.can_create };
+    state.mockUser = {
+      id: account.id,
+      username: account.username,
+      role: 'admin',
+      can_create: account.can_create,
+      station_slugs: account.station_slugs,
+    };
     res.setHeader('Set-Cookie', 'mock_session=1; Path=/; HttpOnly; SameSite=Lax');
     return json(res, 200, { ok: true, user: state.mockUser, csrf_token: 'csrf-test' });
   }
@@ -3402,6 +3641,11 @@ const server = http.createServer(async (req, res) => {
             ? { id: station.id, slug: station.slug, name: station.name }
             : { id: stationId, slug: null, name: stationId };
         });
+        target.station_slugs = target.stations.map((station) => station.slug).filter(Boolean);
+        if (state.mockUser.id === target.id) {
+          state.mockUser.can_create = target.can_create;
+          state.mockUser.station_slugs = target.station_slugs;
+        }
         target.revision = (target.revision || 1) + 1;
         return json(res, 200, {
           id: target.id,
@@ -3477,13 +3721,18 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/api/admin/stations' && req.method === 'POST') {
       const body = await readBody(req);
+      const idempotencyKey =
+        req.headers['idempotency-key'] ?? req.headers['idempotency_key'] ?? null;
       state.stationCreateLog.push({
-        idempotency_key:
-          req.headers['idempotency-key'] ?? req.headers['idempotency_key'] ?? null,
+        idempotency_key: idempotencyKey,
         name: String(body.name || ''),
         slug: String(body.slug || ''),
         at: nowIso(),
       });
+      if (idempotencyKey && state.stationIdempotency.has(String(idempotencyKey))) {
+        const existing = state.stationIdempotency.get(String(idempotencyKey));
+        if (existing) return json(res, 200, publicStationPayload(existing));
+      }
       const name = String(body.name || '').trim();
       if (!name) return json(res, 422, { detail: { code: 'invalid_body', message: 'Укажите название' } });
       const existingSlugs = new Set(allStations().map((station) => station.slug));
@@ -3519,8 +3768,31 @@ const server = http.createServer(async (req, res) => {
         default_playlist_id: '',
         desired: 'stopped',
         status: 'off',
+        reason: 'stopped_by_owner',
+        localTracks: [],
+        mode: 'playlist',
+        selectedPlaylistId: 'library',
+        programPlaylistId: 'library',
+        effectivePlaylistId: 'library',
+        queue: [],
+        queueRevision: 0,
+        historyRevision: 0,
+        appliedRevision: 1,
       };
+      ensureStationRuntime(station, 'stopped');
       state.extraStations.push(station);
+      if (idempotencyKey) state.stationIdempotency.set(String(idempotencyKey), station);
+      if (state.mockUser.role !== 'owner' && Array.isArray(state.mockUser.station_slugs)) {
+        state.mockUser.station_slugs.push(station.slug);
+        const account = state.mockAccounts.find((item) => item.id === state.mockUser.id);
+        if (account) {
+          account.stations = [
+            ...(account.stations || []),
+            { id: station.id, slug: station.slug, name: station.name },
+          ];
+          account.station_slugs = account.stations.map((item) => item.slug).filter(Boolean);
+        }
+      }
       return json(res, 201, publicStationPayload(station));
     }
     if (route === '/api/admin/stations/vanilla-dream') {
@@ -3649,6 +3921,7 @@ const server = http.createServer(async (req, res) => {
       }
       if ('name' in body) station.name = String(body.name);
       if ('slug' in body) {
+        const previousSlug = station.slug;
         const nextSlug = String(body.slug).trim();
         if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(nextSlug)) {
           return json(res, 422, { detail: { code: 'invalid_slug', message: 'Некорректный адрес станции' } });
@@ -3657,6 +3930,27 @@ const server = http.createServer(async (req, res) => {
           return json(res, 409, { detail: { code: 'slug_taken', message: 'Адрес уже занят' } });
         }
         station.slug = nextSlug;
+        if (nextSlug !== previousSlug) {
+          if (Array.isArray(state.mockUser.station_slugs)) {
+            state.mockUser.station_slugs = state.mockUser.station_slugs.map((slug) =>
+              slug === previousSlug ? nextSlug : slug,
+            );
+          }
+          for (const account of state.mockAccounts || []) {
+            if (Array.isArray(account.station_slugs)) {
+              account.station_slugs = account.station_slugs.map((slug) =>
+                slug === previousSlug ? nextSlug : slug,
+              );
+            }
+            if (Array.isArray(account.stations)) {
+              account.stations = account.stations.map((ref) =>
+                ref.id === station.id || ref.slug === previousSlug
+                  ? { ...ref, slug: nextSlug }
+                  : ref,
+              );
+            }
+          }
+        }
       }
       if ('description' in body) station.description = body.description || null;
       if ('genre' in body) station.genre = body.genre || null;
@@ -3810,25 +4104,101 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ...settings, settings });
     }
     if (!isPrimaryStation(station)) {
+      ensureStationRuntime(station, station.desired || 'stopped');
       if (restPath === '/station/state' && req.method === 'GET') {
-        const payload = stationStatePayload();
+        return json(res, 200, extraStationStatePayload(station));
+      }
+      if (restPath === '/playlists' && req.method === 'GET') {
+        return json(res, 200, { items: [extraPlaylistPayload(station)] });
+      }
+      if (/^\/playlists\/library$/.test(restPath) && req.method === 'GET') {
+        const list = stationActiveLocalTracks(station).map(trackWithCounts);
         return json(res, 200, {
-          ...payload,
-          desired: 'stopped',
-          status: 'off',
-          reason: 'stopped_by_owner',
-          state_revision: station.revision,
-          mode: 'playlist',
-          selected_playlist_id: null,
-          program_playlist_id: null,
-          effective_source: { kind: 'none', playlist_id: null, name: null, reason: null },
+          playlist: { ...extraPlaylistPayload(station), tracks: list, tracks_total: list.length },
         });
       }
-      if (restPath === '/playlists' && req.method === 'GET') return json(res, 200, { items: [] });
       if (restPath === '/settings/qrng' && req.method === 'GET') return json(res, 200, randomnessPayload());
-      if (restPath === '/station/status') {
-        const payload = stationRuntimePayload(req);
-        return json(res, 200, { ...payload, state: 'off', status: 'off', desired: 'stopped', unit_active: false, mount_present: false, has_current: false });
+      if (restPath === '/station/status' && req.method === 'GET') {
+        return json(res, 200, extraStationRuntimePayload(station));
+      }
+      const extraAction = restPath.match(/^\/station\/(start|stop|restart|skip)$/);
+      if (extraAction && req.method === 'POST') {
+        const action = extraAction[1];
+        ensureStationRuntime(station, station.desired || 'stopped');
+        if (action === 'start' || action === 'restart') {
+          if (stationServiceRecord(station).maintenance || state.platformServicesGlobalMaintenance) {
+            return json(res, 409, {
+              detail: {
+                code: 'maintenance_active',
+                message: 'Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен.',
+                station_id: station.id,
+                maintenance: true,
+                maintenance_state: 'maintenance',
+              },
+            });
+          }
+          const activeTracks = stationActiveLocalTracks(station);
+          if (activeTracks.length === 0) {
+            return json(res, 409, {
+              detail: {
+                code: 'library_empty',
+                message: 'В медиатеке нет доступных треков для запуска эфира.',
+              },
+            });
+          }
+          station.desired = 'playing';
+          station.status = 'starting';
+          station.reason = 'engine_starting';
+          station.mode = 'playlist';
+          station.selectedPlaylistId = 'library';
+          station.programPlaylistId = 'library';
+          station.effectivePlaylistId = 'library';
+          station.revision = (station.revision || 1) + 1;
+          station.appliedRevision = station.revision;
+          station.queueRevision = (station.queueRevision || 0) + 1;
+          const stationRef = station;
+          scheduleTransition(() => {
+            if (!findStation(stationRef.slug) || stationRef.deleted) return;
+            if (stationRef.desired !== 'playing') return;
+            stationRef.status = 'on_air';
+            stationRef.reason = 'playing';
+            stationRef.trackStartedAt = nowIso();
+            stationRef.revision = (stationRef.revision || 1) + 1;
+            stationRef.appliedRevision = stationRef.revision;
+            stationRef.historyRevision = (stationRef.historyRevision || 0) + 1;
+          }, 500);
+          return json(res, 200, { ok: true });
+        }
+        if (action === 'stop') {
+          station.desired = 'stopped';
+          station.status = 'off';
+          station.reason = 'stopped_by_owner';
+          station.revision = (station.revision || 1) + 1;
+          station.appliedRevision = station.revision;
+          return json(res, 200, { ok: true });
+        }
+        return json(res, 200, { ok: true });
+      }
+      if (restPath === '/station/mode' && req.method === 'PUT') {
+        const body = await readBody(req);
+        const mode = body.mode === 'auto' ? 'auto' : 'playlist';
+        station.mode = mode;
+        if (mode === 'playlist') {
+          const playlistId = body.playlist_id || station.selectedPlaylistId || 'library';
+          station.selectedPlaylistId = playlistId;
+          station.programPlaylistId = playlistId;
+          station.effectivePlaylistId = playlistId;
+        }
+        station.revision = (station.revision || 1) + 1;
+        station.appliedRevision = station.revision;
+        const payload = extraStationStatePayload(station);
+        return json(res, 200, {
+          ...payload,
+          station: payload,
+          engine_synced: true,
+          state_revision: station.revision,
+          applied_revision: station.revision,
+        });
       }
       if (restPath === '/queue' && req.method === 'GET') {
         return json(res, 200, {
@@ -3843,24 +4213,23 @@ const server = http.createServer(async (req, res) => {
       }
       if (restPath === '/history') return json(res, 200, { items: [] });
       if (restPath === '/links') {
-        return json(res, 200, {
-          links: [],
-          origins: currentDemoOrigins().map(({ origin }) => ({
-            ...origin,
-            urls: {
-              stream: `${origin}/${station.slug}/radio.mp3`,
-              m3u: `${origin}/${station.slug}/radio.m3u`,
-              pls: `${origin}/${station.slug}/radio.pls`,
-              player: `${origin}/${station.slug}/`,
-              metadata: `${origin}/api/public/stations/${station.slug}/now-playing`,
-            },
-          })),
-        });
+        return json(res, 200, stationLinksPayload(station, baseForRequest(req)));
       }
       if (restPath === '/settings' && req.method === 'GET') {
         return json(res, 200, { ...state.settings, default_playlist_id: station.default_playlist_id ?? state.settings.default_playlist_id, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
       }
-      if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: stateMedia.disk.freeBytes, total_bytes: stateMedia.disk.totalBytes, limit_gb: 0 });
+      if (restPath === '/storage') {
+        const active = stationActiveLocalTracks(station);
+        return json(res, 200, {
+          tracks: active.length,
+          bytes: tracksBytes(active),
+          cover_bytes: 0,
+          db_bytes: 4096,
+          free_bytes: stateMedia.disk.freeBytes,
+          total_bytes: stateMedia.disk.totalBytes,
+          limit_gb: 0,
+        });
+      }
       if (restPath === '/storage/disk') {
         if (stateMedia.disk.fail) {
           return json(res, 503, { detail: { code: 'disk_status_unavailable', message: 'Не удалось получить данные о месте на диске.' } });
@@ -3868,10 +4237,55 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, stationDiskPayload());
       }
       if (restPath === '/services') return json(res, 200, { services: servicesPayload().services.filter((service) => service.id !== 'icecast') });
-      if (restPath === '/tracks' && req.method === 'GET') return json(res, 200, { items: [], total: 0, library: { count: 0, bytes: 0 } });
-      if (restPath === '/components' || restPath === '/schedule') return json(res, 200, { rules: [], timezone: effectiveSettings(station).timezone, enabled: true });
-      if (restPath === '/rotation') return json(res, 200, { mode: 'sequential', items: [] });
-      return json(res, 200, { ok: true });
+      if (restPath === '/tracks' && req.method === 'GET') {
+        const q = (url.searchParams.get('q') || '').toLowerCase();
+        const limit = Number(url.searchParams.get('limit') || 50);
+        const offset = Number(url.searchParams.get('offset') || 0);
+        const sort = url.searchParams.get('sort') || 'created';
+        const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+        const active = stationActiveLocalTracks(station);
+        let filtered = active.filter(
+          (track) => !q || `${track.title} ${track.artist ?? ''} ${track.album ?? ''}`.toLowerCase().includes(q),
+        );
+        filtered = [...filtered].sort((a, b) => {
+          let left;
+          let right;
+          if (sort === 'title') {
+            left = a.title;
+            right = b.title;
+          } else if (sort === 'artist') {
+            left = a.artist ?? '';
+            right = b.artist ?? '';
+          } else if (sort === 'album') {
+            left = a.album ?? '';
+            right = b.album ?? '';
+          } else if (sort === 'duration') {
+            left = a.duration ?? 0;
+            right = b.duration ?? 0;
+          } else {
+            left = a.created_at ?? '';
+            right = b.created_at ?? '';
+          }
+          const result = typeof left === 'number' && typeof right === 'number'
+            ? left - right
+            : String(left).localeCompare(String(right), 'ru');
+          return order === 'asc' ? result : -result;
+        });
+        return json(res, 200, {
+          items: filtered.slice(offset, offset + limit).map(trackWithCounts),
+          total: filtered.length,
+          library: { count: active.length, bytes: tracksBytes(active) },
+        });
+      }
+      if (restPath.startsWith('/tracks/') || restPath.startsWith('/uploads/') || restPath.startsWith('/uploads/batch/')) {
+        req._station = station;
+      } else if (restPath === '/components' || restPath === '/schedule') {
+        return json(res, 200, { rules: [], timezone: effectiveSettings(station).timezone, enabled: true });
+      } else if (restPath === '/rotation') {
+        return json(res, 200, { mode: 'sequential', items: [] });
+      } else {
+        return json(res, 200, { ok: true });
+      }
     }
     route = `/api/admin${restPath || ''}`;
   }
@@ -3911,8 +4325,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (route === '/api/admin/tracks/upload' && req.method === 'POST') {
+      const uploadStation =
+        req._station && !isPrimaryStation(req._station) ? ensureStationRuntime(req._station, req._station.desired || 'stopped') : null;
       const attempt = { filename: null, batch_id: null, started_at: nowIso() };
       stateMedia.uploadAttempts.push(attempt);
+      let uploadAborted = false;
+      const onUploadAborted = () => {
+        uploadAborted = true;
+      };
+      const onResponseClose = () => {
+        if (!res.writableEnded) uploadAborted = true;
+      };
+      req.on('aborted', onUploadAborted);
+      res.on('close', onResponseClose);
       const buffer = await readRaw(req);
       const filename = multipartFilename(buffer);
       const requestedBatch = multipartField(buffer, 'batch_id');
@@ -3920,6 +4345,12 @@ const server = http.createServer(async (req, res) => {
       attempt.batch_id = requestedBatch || null;
       if (stateMedia.disk.uploadDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, stateMedia.disk.uploadDelayMs));
+      }
+      req.off('aborted', onUploadAborted);
+      res.off('close', onResponseClose);
+      if (uploadAborted || res.destroyed) {
+        // Клиент отменил загрузку; не создаём трек и пакет после разрыва.
+        return;
       }
       const lower = filename.toLowerCase();
       const base = filename.replace(/\.[^.]+$/, '');
@@ -3957,9 +4388,13 @@ const server = http.createServer(async (req, res) => {
       }
       let batch = requestedBatch ? stateMedia.batches.get(requestedBatch) : null;
       if (!batch) {
-        batch = { id: requestedBatch || nextId('b'), items: [], cancelled: false };
+        batch = { id: requestedBatch || nextId('b'), items: [], cancelled: false, station: uploadStation };
         stateMedia.batches.set(batch.id, batch);
       }
+      const batchStation =
+        batch.station && !isPrimaryStation(batch.station)
+          ? batch.station
+          : uploadStation;
       if (stateMedia.disk.upload507) {
         const denial = spaceDenial();
         batch.items.push({
@@ -4072,13 +4507,24 @@ const server = http.createServer(async (req, res) => {
         updated_at: nowIso(),
         stream_url: `/api/admin/tracks/${id}/stream`,
       };
-      tracks.unshift(track);
-      byId.set(id, track);
-      state.revision += 1;
-      if (state.programPlaylistId === 'library' && state.desired === 'playing') {
-        state.appliedRevision = state.pendingSyncOnAdd ? state.revision - 1 : state.revision;
-        state.queueRevision += 1;
-        state.queue.push({ id: nextId('pos'), trackId: id, manual: false, prepared: false });
+      if (batchStation) {
+        ensureStationRuntime(batchStation, batchStation.desired || 'stopped');
+        batchStation.localTracks.unshift(track);
+        byId.set(id, track);
+        batchStation.revision = (batchStation.revision || 1) + 1;
+        batchStation.appliedRevision = batchStation.revision;
+        if (batchStation.programPlaylistId === 'library' && batchStation.desired === 'playing') {
+          batchStation.queueRevision = (batchStation.queueRevision || 0) + 1;
+        }
+      } else {
+        tracks.unshift(track);
+        byId.set(id, track);
+        state.revision += 1;
+        if (state.programPlaylistId === 'library' && state.desired === 'playing') {
+          state.appliedRevision = state.pendingSyncOnAdd ? state.revision - 1 : state.revision;
+          state.queueRevision += 1;
+          state.queue.push({ id: nextId('pos'), trackId: id, manual: false, prepared: false });
+        }
       }
       batch.items.push({
         id: nextId('u'),
@@ -4091,8 +4537,9 @@ const server = http.createServer(async (req, res) => {
         decision: null,
         error: null,
       });
-      const activeLibrary =
-        state.programPlaylistId === 'library' && state.desired === 'playing';
+      const activeLibrary = batchStation
+        ? batchStation.programPlaylistId === 'library' && batchStation.desired === 'playing'
+        : state.programPlaylistId === 'library' && state.desired === 'playing';
       const application = activeLibrary
         ? state.pendingSyncOnAdd
           ? 'pending'
@@ -4105,8 +4552,8 @@ const server = http.createServer(async (req, res) => {
         application,
         in_current_cycle: activeLibrary,
         engine_synced: application === 'applied',
-        state_revision: state.revision,
-        applied_revision: state.appliedRevision,
+        state_revision: batchStation ? batchStation.revision : state.revision,
+        applied_revision: batchStation ? batchStation.appliedRevision : state.appliedRevision,
       });
     }
 
@@ -4117,7 +4564,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { batch: batchPayload(batch) });
     }
 
-    function applyDecision(item, action) {
+    function applyDecision(item, action, station = null) {
       item.decision = action;
       item.state = action === 'save' ? 'saved' : 'skipped';
       if (action === 'save') {
@@ -4149,18 +4596,28 @@ const server = http.createServer(async (req, res) => {
           updated_at: nowIso(),
           stream_url: `/api/admin/tracks/${id}/stream`,
         };
-        tracks.unshift(track);
-        byId.set(id, track);
-        if (state.programPlaylistId === 'library') {
-          state.revision += 1;
-          state.appliedRevision = state.revision;
-          state.queueRevision += 1;
-          state.queue.push({ id: nextId('pos'), trackId: id, manual: false, prepared: false });
+        const targetStation = station && !isPrimaryStation(station) ? ensureStationRuntime(station, station.desired || 'stopped') : null;
+        if (targetStation) {
+          targetStation.localTracks.unshift(track);
+          byId.set(id, track);
+          targetStation.revision = (targetStation.revision || 1) + 1;
+          targetStation.appliedRevision = targetStation.revision;
+          if (targetStation.programPlaylistId === 'library') targetStation.queueRevision = (targetStation.queueRevision || 0) + 1;
+        } else {
+          tracks.unshift(track);
+          byId.set(id, track);
+          if (state.programPlaylistId === 'library') {
+            state.revision += 1;
+            state.appliedRevision = state.revision;
+            state.queueRevision += 1;
+            state.queue.push({ id: nextId('pos'), trackId: id, manual: false, prepared: false });
+          }
         }
       }
     }
 
-    function applyReplace(item, target) {
+    function applyReplace(item, target, station = null) {
+      const targetStation = station && !isPrimaryStation(station) ? ensureStationRuntime(station, station.desired || 'stopped') : null;
       const metadata = item.metadata || {};
       const oldPath = target.path;
       if (target.id === state.currentTrackId) {
@@ -4192,14 +4649,23 @@ const server = http.createServer(async (req, res) => {
       item.replace_candidates = [];
       item.can_replace = false;
       item.replace_target = null;
-      state.revision += 1;
-      state.queueRevision += 1;
-      state.appliedRevision = state.revision;
+      if (targetStation) {
+        targetStation.revision = (targetStation.revision || 1) + 1;
+        targetStation.queueRevision = (targetStation.queueRevision || 0) + 1;
+        targetStation.appliedRevision = targetStation.revision;
+      } else {
+        state.revision += 1;
+        state.queueRevision += 1;
+        state.appliedRevision = state.revision;
+      }
       return oldPath;
     }
 
     function decideReplace(res, found, body) {
       const { item } = found;
+      const replaceStation = found.batch?.station && !isPrimaryStation(found.batch.station) ? found.batch.station : null;
+      const rev = () => (replaceStation ? replaceStation.revision : state.revision);
+      const appliedRev = () => (replaceStation ? replaceStation.appliedRevision : state.appliedRevision);
       stateMedia.replaceAttempts += 1;
       stateMedia.requests.push({
         action: 'replace',
@@ -4216,8 +4682,8 @@ const server = http.createServer(async (req, res) => {
           track_id: target?.id ?? null,
           track: target ? trackWithCounts(target) : null,
           engine_synced: true,
-          state_revision: state.revision,
-          applied_revision: state.appliedRevision,
+          state_revision: rev(),
+          applied_revision: appliedRev(),
         });
       }
       if (body.track_id && !candidates.some((candidate) => candidate.id === String(body.track_id))) {
@@ -4271,7 +4737,7 @@ const server = http.createServer(async (req, res) => {
           },
         });
       }
-      applyReplace(item, target);
+      applyReplace(item, target, replaceStation);
       return json(res, 200, {
         status: 'replaced',
         replaced: true,
@@ -4280,8 +4746,8 @@ const server = http.createServer(async (req, res) => {
         track: trackWithCounts(target),
         application: 'applied',
         engine_synced: true,
-        state_revision: state.revision,
-        applied_revision: state.appliedRevision,
+        state_revision: rev(),
+        applied_revision: appliedRev(),
       });
     }
 
@@ -4311,7 +4777,7 @@ const server = http.createServer(async (req, res) => {
         pending_id: found.item.id,
         track_id: null,
       });
-      applyDecision(found.item, action);
+      applyDecision(found.item, action, found.batch?.station ?? null);
       return json(res, 200, { ok: true, batch: batchPayload(found.batch) });
     }
 
@@ -4374,7 +4840,7 @@ const server = http.createServer(async (req, res) => {
             continue;
           }
           claimed.add(target.id);
-          applyReplace(item, target);
+          applyReplace(item, target, batch?.station ?? null);
           replaced += 1;
           items.push({ id: item.id, status: 'replaced', track_id: target.id, error: null });
         }
@@ -4392,7 +4858,7 @@ const server = http.createServer(async (req, res) => {
           batch: batchPayload(batch),
         });
       }
-      for (const item of selected) applyDecision(item, action);
+      for (const item of selected) applyDecision(item, action, batch?.station ?? null);
       return json(res, 200, { ok: true, batch: batchPayload(batch) });
     }
 
@@ -4401,7 +4867,7 @@ const server = http.createServer(async (req, res) => {
       const batch = stateMedia.batches.get(decodeURIComponent(batchCancelMatch[1]));
       if (!batch) return json(res, 404, { detail: { code: 'batch_not_found', message: 'Пакет не найден' } });
       for (const item of batch.items) {
-        if (item.state === 'pending' && !item.decision) applyDecision(item, 'skip');
+        if (item.state === 'pending' && !item.decision) applyDecision(item, 'skip', batch?.station ?? null);
       }
       batch.cancelled = true;
       return json(res, 200, { ok: true, batch: batchPayload(batch) });

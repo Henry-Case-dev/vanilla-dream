@@ -1,11 +1,10 @@
 import { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
 import { Plus, Radio } from 'lucide-react';
 import { Button, Panel } from '../components/ui';
 import { EmptyState } from '../components/States';
-import { useToast } from '../components/Toasts';
-import { LAST_ADMIN_STATION_KEY, useAuth } from '../lib/auth';
-import { useLive } from '../lib/live';
+import { useAuth } from '../lib/auth';
+import { useStationCreationFlow } from '../lib/create-station-flow';
 import { stationUrl } from '../lib/routes';
 import { CreateStationDialog } from './CreateStationDialog';
 import { SettingsLayout, useSettingsStationSlug } from './SettingsLayout';
@@ -54,9 +53,7 @@ export function StationSettingsRoute() {
 
 function StationEmptySettings() {
   const auth = useAuth();
-  const live = useLive();
-  const navigate = useNavigate();
-  const toast = useToast();
+  const creationFlow = useStationCreationFlow();
   const [createOpen, setCreateOpen] = useState(false);
 
   return (
@@ -83,21 +80,11 @@ function StationEmptySettings() {
         open={createOpen}
         existingSlugs={auth.stations.map((station) => station.slug)}
         onClose={() => setCreateOpen(false)}
-        onCreated={(station) => {
-          toast.notify('success', 'Радио создано');
-          void auth.refreshStations();
-          live.reload();
+        onCreated={(station, meta) => {
           setCreateOpen(false);
-          try {
-            window.sessionStorage.setItem(LAST_ADMIN_STATION_KEY, station.slug);
-          } catch {
-            /* приватный режим */
-          }
-          navigate(stationUrl(station.slug, '/settings'));
+          creationFlow.onCreated(station, meta);
         }}
-        onOpenCreatedInNewTab={(station) => {
-          window.open(stationUrl(station.slug), '_blank', 'noopener,noreferrer');
-        }}
+        onOpenCreatedInNewTab={creationFlow.onOpenCreatedInNewTab}
       />
     </SettingsLayout>
   );

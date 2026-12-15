@@ -15,7 +15,7 @@ interface DeleteStationDialogProps {
   slug: string;
   name: string;
   onClose: () => void;
-  onDeleted: (slug: string) => void;
+  onDeleted: (slug: string, stationId?: string | null) => void;
 }
 
 const UNKNOWN = 'Неизвестно';
@@ -130,7 +130,7 @@ export function DeleteStationDialog({
       completed = true;
       busyRef.current = false;
       setBusy(false);
-      onDeleted(targetSlug);
+      onDeleted(targetSlug, targetStationId);
     } catch (caught) {
       if (!mounted.current || attempt !== deleteSeq.current || activeSlug.current !== targetSlug) {
         return;

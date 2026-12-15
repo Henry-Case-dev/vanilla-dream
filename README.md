@@ -128,6 +128,22 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   lists accessible stations with logos and live statuses, supports search for
   larger lists, long names and mobile layouts, and hosts «Все станции» and
   «Создать радио» when permitted.
+- **First broadcast path and useful empty states.** A new invited admin with no
+  stations and creation rights sees a compact three-step path (create a station,
+  add music, explicitly start the broadcast) inside the normal panel, not a
+  separate wizard. Invitation acceptance relies on the verified session and
+  server ACL; closing the hint leaves the ordinary panel and never auto-opens
+  it again. All station-creation entry points select the newly created station
+  and open its library with a one-time upload dialog. Empty, filtered, loading,
+  error and unknown library states are distinct; the empty library offers one
+  primary upload action and drag-and-drop. Broadcast start always uses the
+  shared server-confirmed lifecycle, and the final state offers the public
+  player and canonical MP3 link (clipboard confirmation only after a successful
+  clipboard write, with a manual fallback). Onboarding skip/completion is
+  browser-local UI preference scoped by account and immutable station ID (not
+  synchronized across devices and never a source of rights or broadcast state).
+  Existing working stations and admins get no automatic onboarding; a compact
+  voluntary «Первый запуск» link remains in empty states.
 - **Defaults and overrides.** Platform defaults for bitrate, schedule timezone
   and default transition are inherited by stations unless overridden locally.
   Changing a default updates only inheriting stations and warns when a bitrate

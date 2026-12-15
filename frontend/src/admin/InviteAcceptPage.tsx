@@ -5,6 +5,7 @@ import { Logo } from '../components/Logo';
 import { Button, Spinner, TextField } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { api, ApiError, errorMessage } from '../lib/api';
+import { primeAccountOnboarding } from '../lib/onboarding';
 import type { InviteDetails } from '../lib/types';
 
 function invalidReason(code: string, status: number): string {
@@ -40,6 +41,8 @@ export function InviteAcceptPage() {
   const [error, setError] = useState<string | null>(null);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const [loadSeq, setLoadSeq] = useState(0);
 
@@ -91,9 +94,39 @@ export function InviteAcceptPage() {
     };
   }, [token, loadSeq]);
 
+  const confirmVerifiedSession = async (): Promise<boolean> => {
+    setSessionError(null);
+    const verified = await auth.refresh();
+    if (!mounted.current) return false;
+    if (!verified?.authenticated || !verified.user) {
+      setSessionError(
+        'Аккаунт создан, но не удалось подтвердить сессию. Проверьте подключение и повторите проверку.',
+      );
+      return false;
+    }
+    const canCreate = verified.user.role === 'owner' || verified.user.canCreate;
+    if (verified.stations.length === 0 && canCreate) {
+      primeAccountOnboarding(verified.user.id);
+    }
+    navigate('/admin', { replace: true });
+    return true;
+  };
+
+  const retrySession = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await confirmVerifiedSession();
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busyRef.current) return;
+    if (busyRef.current || accepted) return;
     setError(null);
     setUsernameError(null);
     const login = username.trim();
@@ -118,8 +151,8 @@ export function InviteAcceptPage() {
     try {
       await api.invitations.accept(token, login, password);
       if (!mounted.current) return;
-      await auth.refresh();
-      navigate('/admin', { replace: true });
+      setAccepted(true);
+      await confirmVerifiedSession();
     } catch (caught) {
       if (!mounted.current) return;
       if (caught instanceof ApiError) {
@@ -198,6 +231,23 @@ export function InviteAcceptPage() {
         <p className="login__subtitle">
           {invalid ?? 'Ссылка недействительна или устарела. Запросите новое приглашение у владельца.'}
         </p>
+        <Link to="/" className="login__back">
+          ← Публичный плеер
+        </Link>
+      </>,
+    );
+  }
+
+  if (accepted && sessionError) {
+    return card(
+      <>
+        <h1 className="login__title">Не удалось открыть панель</h1>
+        <div className="login__boot-error" role="alert">
+          <p>{sessionError}</p>
+          <Button variant="secondary" size="sm" loading={busy} onClick={() => void retrySession()}>
+            Повторить проверку
+          </Button>
+        </div>
         <Link to="/" className="login__back">
           ← Публичный плеер
         </Link>

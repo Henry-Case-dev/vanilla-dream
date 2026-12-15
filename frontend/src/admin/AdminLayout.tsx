@@ -14,9 +14,9 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { MenuButton } from '../components/Menu';
-import { useToast } from '../components/Toasts';
 import { STATION_FORBIDDEN_EVENT } from '../lib/api';
 import { LAST_ADMIN_STATION_KEY, useAuth } from '../lib/auth';
+import { useStationCreationFlow } from '../lib/create-station-flow';
 import { useLive } from '../lib/live';
 import { PlaylistSettingsProvider, usePlaylistSettings } from '../lib/playlist-settings';
 import { useAudio } from '../lib/audio';
@@ -104,7 +104,6 @@ export function AdminLayout() {
 function AdminShell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const toast = useToast();
   const auth = useAuth();
   const live = useLive();
   const audio = useAudio();
@@ -113,6 +112,7 @@ function AdminShell() {
   const isMobile = useMediaQuery('(max-width: 900px)');
   const refreshStations = auth.refreshStations;
   const stopAudio = audio.stop;
+  const creationFlow = useStationCreationFlow();
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -216,17 +216,9 @@ function AdminShell() {
   };
 
   const openAllStations = () => guardedNavigate('/admin/all-stations');
-  const openCreated = (station: { slug: string }) => {
-    toast.notify('success', 'Радио создано');
-    void auth.refreshStations();
-    live.reload();
+  const openCreated = (station: Parameters<typeof creationFlow.onCreated>[0], meta?: { attemptId?: number }) => {
     setCreateOpen(false);
-    try {
-      window.sessionStorage.setItem(LAST_ADMIN_STATION_KEY, station.slug);
-    } catch {
-      /* приватный режим */
-    }
-    navigate(stationUrl(station.slug));
+    creationFlow.onCreated(station, meta);
   };
 
   const handleLogout = async () => {
@@ -509,9 +501,7 @@ function AdminShell() {
         existingSlugs={auth.stations.map((station) => station.slug)}
         onClose={() => setCreateOpen(false)}
         onCreated={openCreated}
-        onOpenCreatedInNewTab={(station) => {
-          window.open(stationUrl(station.slug), '_blank', 'noopener,noreferrer');
-        }}
+        onOpenCreatedInNewTab={creationFlow.onOpenCreatedInNewTab}
       />
     </div>
   );

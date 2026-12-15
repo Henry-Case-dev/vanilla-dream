@@ -330,7 +330,7 @@ test('station selector switches stations, preserves section and guards unsaved c
   expect(savedPrimary.name).toBe('Vanilla Dream Radio');
 });
 
-test('creating a radio uses a draft logo, stays busy once and opens the empty stopped overview', async ({
+test('creating a radio uses a draft logo, stays busy once and opens the new station library with upload', async ({
   page,
   request,
 }) => {
@@ -388,11 +388,14 @@ test('creating a radio uses a draft logo, stays busy once and opens the empty st
     button.click();
   });
   await expect(dialog.getByText('Создаём радио…')).toBeVisible();
-  await expect(page).toHaveURL(/\/admin\/stations\/new-radio$/, { timeout: 10_000 });
+  await expect(page).toHaveURL(/\/admin\/stations\/new-radio\/library$/, { timeout: 10_000 });
   expect(createPosts).toBe(1);
 
-  await expect(page.getByRole('heading', { name: 'Новый эфир' })).toBeVisible();
-  await expect(page.locator('.page-header__status .status-pill')).toContainText('Эфир остановлен');
+  await expect(page.getByRole('heading', { name: 'Медиатека' })).toBeVisible();
+  const uploadDialog = page.getByRole('dialog', { name: 'Загрузка музыки' });
+  await expect(uploadDialog).toBeVisible();
+  await uploadDialog.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(uploadDialog).toBeHidden();
   const config = await stationConfig(page, 'new-radio');
   expect(config.name).toBe('Новый эфир');
   expect(config.slug).toBe('new-radio');
@@ -407,7 +410,14 @@ test('creating a radio uses a draft logo, stays busy once and opens the empty st
   ).json()) as { desired: string; status: string };
   expect(state.desired).toBe('stopped');
   expect(state.status).toBe('off');
-  expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.hasAttribute('src'))).toBe(false);
+  await page.goto('/admin/stations/new-radio');
+  await expect(page.getByRole('heading', { name: 'Новый эфир' })).toBeVisible();
+  await expect(page.locator('.page-header__status .status-pill')).toContainText('Эфир остановлен');
+  expect(
+    await page.locator('audio').evaluateAll((elements) =>
+      elements.every((element) => !element.hasAttribute('src')),
+    ),
+  ).toBe(true);
 });
 
 test('station creation failure keeps the draft and logo, shows compact error_id and allows retry', async ({
@@ -512,12 +522,16 @@ test('station creation failure keeps the draft and logo, shows compact error_id 
 
   // Повторная попытка создаёт станцию с тем же черновиком и логотипом.
   await createButton.click();
-  await expect(page).toHaveURL(/\/admin\/stations\/retry-radio$/, { timeout: 10_000 });
+  await expect(page).toHaveURL(/\/admin\/stations\/retry-radio\/library$/, { timeout: 10_000 });
   expect(createAttempts).toBe(3);
   expect(createKeys).toHaveLength(3);
   expect(createKeys[0]).toBeTruthy();
   expect(new Set(createKeys).size).toBe(1);
-  await expect(page.getByRole('heading', { name: 'Черновик после сбоя' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Медиатека' })).toBeVisible();
+  const retryUpload = page.getByRole('dialog', { name: 'Загрузка музыки' });
+  await expect(retryUpload).toBeVisible();
+  await retryUpload.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(retryUpload).toBeHidden();
   const config = await stationConfig(page, 'retry-radio');
   expect(config.name).toBe('Черновик после сбоя');
   expect(config.slug).toBe('retry-radio');
@@ -645,7 +659,11 @@ test('idempotency key survives retries, changes with draft and handles slug conf
   await createButton.click();
   expect(attempts).toBe(4);
   expect(seenKeys[3]).toBe(changedKey);
-  await expect(page).toHaveURL(/\/admin\/stations\/repaired-radio-2$/, { timeout: 10_000 });
+  await expect(page).toHaveURL(/\/admin\/stations\/repaired-radio-2\/library$/, { timeout: 10_000 });
+  const repairedUpload = page.getByRole('dialog', { name: 'Загрузка музыки' });
+  await expect(repairedUpload).toBeVisible();
+  await repairedUpload.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(repairedUpload).toBeHidden();
   const config = await stationConfig(page, 'repaired-radio-2');
   expect(config.name).toBe('Радио после починки 2');
   expect(config.description).toBe('Черновик сохраняется');

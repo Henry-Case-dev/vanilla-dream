@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -36,7 +36,15 @@ import { DeleteTrackDialog } from '../components/DeleteTrackDialog';
 import { useToast } from '../components/Toasts';
 import { useDebounced, useResource } from '../lib/hooks';
 import { useAudio } from '../lib/audio';
+import { useAuth } from '../lib/auth';
 import { useLive } from '../lib/live';
+import { stationUrl } from '../lib/routes';
+import {
+  activateStationOnboarding,
+  shouldShowStationOnboarding,
+  skipStationOnboarding,
+  useOnboardingRevision,
+} from '../lib/onboarding';
 import { useStationRevisionBaseline } from '../lib/station-lifecycle';
 import { isStaleStateError } from '../lib/apply-result';
 import { ApiError, api, errorMessage, stationAdminPath } from '../lib/api';
@@ -85,8 +93,18 @@ export function LibraryPage() {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const audio = useAudio();
-  const { now } = useLive();
+  const auth = useAuth();
+  const live = useLive();
+  const { now } = live;
   const revisionBaseline = useStationRevisionBaseline();
+  useOnboardingRevision();
+  const stationSlug = live.stationSlug;
+  const stationId =
+    live.now?.station.id ??
+    live.stationInfo?.id ??
+    auth.stations.find((station) => station.slug === live.stationSlug)?.id ??
+    null;
+  const accountId = auth.user?.id ?? null;
 
   const [searchInput, setSearchInput] = useState('');
   const query = useDebounced(searchInput, 350);
@@ -489,6 +507,18 @@ export function LibraryPage() {
   const shownFrom = total === 0 ? 0 : pageIndex * PAGE_SIZE + 1;
   const shownTo = Math.min(pageIndex * PAGE_SIZE + pageItems.length, total);
   const hasNext = pageIndex * PAGE_SIZE + PAGE_SIZE < total;
+  const libraryCount = tracks.data ? tracks.data.library.count : null;
+  const libraryKnownEmpty =
+    tracks.data !== null && tracks.data.library.count === 0 && !query;
+  const hasConfirmedMusic = typeof libraryCount === 'number' && libraryCount > 0;
+  const showGuidedOnboarding = shouldShowStationOnboarding(accountId, stationId);
+  const canResumeOnboarding = Boolean(accountId && stationId) && !showGuidedOnboarding;
+  const dismissOnboarding = () => {
+    if (accountId && stationId) skipStationOnboarding(accountId, stationId);
+  };
+  const resumeOnboarding = () => {
+    if (accountId && stationId) activateStationOnboarding(accountId, stationId);
+  };
 
   return (
     <div
@@ -513,49 +543,88 @@ export function LibraryPage() {
               title="Обновить список"
               onClick={() => void tracks.reload()}
             />
-            <MenuButton
-              label="Скачать"
-              trigger="button"
-              buttonLabel="Скачать"
-              icon={Download}
-              items={[
-                {
-                  label: 'Скачать всю медиатеку',
-                  icon: Download,
-                  onSelect: () => openExport(libraryComposition()),
-                },
-                {
-                  label: 'Скачать выбранные треки',
-                  icon: Download,
-                  disabled: selectedIds.length === 0,
-                  hint: 'Сначала выберите треки в списке',
-                  onSelect: () => openExport(selectionComposition()),
-                },
-              ]}
-            />
-            {(batch || localItems.length > 0) && !uploadOpen && (
-              <Button
-                variant="secondary"
-                icon={Upload}
-                onClick={() => setUploadOpen(true)}
-                aria-label="Открыть загрузку музыки"
-              >
-                {uploading
-                  ? 'Загрузка идёт'
-                  : preflight.phase === 'held'
-                    ? `Подтвердить загрузку: ${localItems.length}`
-                    : (batch?.counts.pending ?? 0) > 0
-                      ? `Совпадения: ${batch?.counts.pending}`
-                      : `Загрузка: ${batch?.total ?? localItems.length}`}
-              </Button>
+            {!libraryKnownEmpty && (
+              <>
+                <MenuButton
+                  label="Скачать"
+                  trigger="button"
+                  buttonLabel="Скачать"
+                  icon={Download}
+                  items={[
+                    {
+                      label: 'Скачать всю медиатеку',
+                      icon: Download,
+                      onSelect: () => openExport(libraryComposition()),
+                    },
+                    {
+                      label: 'Скачать выбранные треки',
+                      icon: Download,
+                      disabled: selectedIds.length === 0,
+                      hint: 'Сначала выберите треки в списке',
+                      onSelect: () => openExport(selectionComposition()),
+                    },
+                  ]}
+                />
+                {(batch || localItems.length > 0) && !uploadOpen && (
+                  <Button
+                    variant="secondary"
+                    icon={Upload}
+                    onClick={() => setUploadOpen(true)}
+                    aria-label="Открыть загрузку музыки"
+                  >
+                    {uploading
+                      ? 'Загрузка идёт'
+                      : preflight.phase === 'held'
+                        ? `Подтвердить загрузку: ${localItems.length}`
+                        : (batch?.counts.pending ?? 0) > 0
+                          ? `Совпадения: ${batch?.counts.pending}`
+                          : `Загрузка: ${batch?.total ?? localItems.length}`}
+                  </Button>
+                )}
+                <Button variant="primary" icon={Upload} onClick={() => setUploadOpen(true)}>
+                  Загрузить
+                </Button>
+              </>
             )}
-            <Button variant="primary" icon={Upload} onClick={() => setUploadOpen(true)}>
-              Загрузить
-            </Button>
           </>
         }
       />
 
+      {showGuidedOnboarding && (
+        <section className="first-broadcast first-broadcast--library" aria-label="Первый эфир">
+          <div className="first-broadcast__main">
+            <div className="first-broadcast__meta">
+              <span className="first-broadcast__tag">Первый эфир</span>
+              <span className="first-broadcast__step">
+                {hasConfirmedMusic ? 'Шаг 3 из 3' : 'Шаг 2 из 3'}
+              </span>
+            </div>
+            {hasConfirmedMusic && (
+              <>
+                <p className="first-broadcast__title">Музыка добавлена</p>
+                <p className="first-broadcast__desc">
+                  Перейдите к запуску эфира. Он начнётся только после вашего подтверждения.
+                </p>
+              </>
+            )}
+          </div>
+          <div className="first-broadcast__actions">
+            {hasConfirmedMusic && stationSlug && (
+              <Link className="btn btn--primary btn--sm" to={stationUrl(stationSlug)}>
+                Перейти к запуску эфира
+              </Link>
+            )}
+            <IconButton
+              icon={X}
+              size="sm"
+              label="Закрыть подсказку «Первый эфир»"
+              onClick={dismissOnboarding}
+            />
+          </div>
+        </section>
+      )}
+
+      {!libraryKnownEmpty && (
       <div className="toolbar">
         <div className="search-field">
           <Search size={15} aria-hidden="true" />
@@ -587,6 +656,7 @@ export function LibraryPage() {
           />
         </div>
       </div>
+      )}
 
       {selectedIds.length > 0 && (
         <div className="bulk-bar" role="region" aria-label="Действия с выбранными треками">
@@ -645,10 +715,33 @@ export function LibraryPage() {
               description={`По запросу «${query}» нет треков.`}
               action={
                 <Button variant="secondary" size="sm" onClick={() => setSearchInput('')}>
-                  Сбросить поиск
+                  Сбросить фильтр
                 </Button>
               }
             />
+          ) : libraryKnownEmpty ? (
+            <div className="library-empty">
+              <EmptyState
+                icon={Music4}
+                title="Добавьте музыку"
+                description="Загрузите хотя бы один трек, чтобы запустить эфир"
+                action={
+                  <Button variant="primary" size="sm" icon={Upload} onClick={() => setUploadOpen(true)}>
+                    Загрузить музыку
+                  </Button>
+                }
+              />
+              <div className="library-empty__dropzone" aria-label="Перетащите аудиофайлы сюда">
+                <Upload size={20} aria-hidden="true" />
+                <span className="library-empty__dropzone-title">Перетащите аудиофайлы сюда</span>
+                <span className="library-empty__dropzone-hint">MP3, FLAC, OGG, M4A</span>
+              </div>
+              {canResumeOnboarding && (
+                <button type="button" className="first-broadcast__link" onClick={resumeOnboarding}>
+                  Первый запуск
+                </button>
+              )}
+            </div>
           ) : (
             <EmptyState
               icon={Music4}

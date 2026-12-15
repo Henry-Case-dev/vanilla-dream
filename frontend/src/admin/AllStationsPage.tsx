@@ -9,8 +9,9 @@ import {
   Trash2,
   Users,
   Music4,
+  X,
 } from 'lucide-react';
-import { Button, PageHeader, Panel, TextField } from '../components/ui';
+import { Button, IconButton, PageHeader, Panel, TextField } from '../components/ui';
 import { MenuButton } from '../components/Menu';
 import { StationLogo } from '../components/StationLogo';
 import { EmptyState, LoadingState } from '../components/States';
@@ -22,6 +23,17 @@ import { describeStationStatus, statusDotClass } from '../lib/status';
 import { formatCount } from '../lib/format';
 import { useDataChanged } from '../lib/refresh';
 import { stationUrl } from '../lib/routes';
+import { useStationCreationFlow } from '../lib/create-station-flow';
+import {
+  clearAccountAutoOpen,
+  clearStationOnboardingState,
+  consumeAccountAutoOpen,
+  getAccountOnboarding,
+  hasStationOnboardingRecords,
+  primeAccountOnboarding,
+  skipAccountOnboarding,
+  useOnboardingRevision,
+} from '../lib/onboarding';
 import { CreateStationDialog } from './CreateStationDialog';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import type { StationSummary } from '../lib/types';
@@ -37,8 +49,12 @@ export function AllStationsPage() {
   const toast = useToast();
   const auth = useAuth();
   const { stationSlug, reload } = useLive();
+  const creationFlow = useStationCreationFlow();
+  useOnboardingRevision();
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createAutoOpened, setCreateAutoOpened] = useState(false);
+  const autoOpenConsumed = useRef(false);
   const [deleteTarget, setDeleteTarget] = useState<StationSummary | null>(null);
   const [trackCounts, setTrackCounts] = useState<Record<string, TrackCountEntry>>({});
   const [countsTick, setCountsTick] = useState(0);
@@ -51,6 +67,48 @@ export function AllStationsPage() {
 
   const stations = auth.stations;
   const stationKeys = stations.map((station) => station.slug).join('|');
+  const accountId = auth.user?.id ?? null;
+  const accountOnboarding = accountId ? getAccountOnboarding(accountId) : null;
+  const showCreateOnboarding = Boolean(
+    accountId &&
+      auth.state === 'authenticated' &&
+      auth.canCreate &&
+      !auth.stationsLoading &&
+      stations.length === 0 &&
+      accountOnboarding?.status === 'active' &&
+      !hasStationOnboardingRecords(accountId),
+  );
+
+  useEffect(() => {
+    if (autoOpenConsumed.current) return;
+    if (!accountId || !auth.canCreate || auth.stationsLoading || stations.length > 0) return;
+    if (!consumeAccountAutoOpen(accountId)) return;
+    autoOpenConsumed.current = true;
+    setCreateAutoOpened(true);
+    setCreateOpen(true);
+  }, [accountId, auth.canCreate, auth.stationsLoading, stations.length]);
+
+  const closeCreateDialog = () => {
+    setCreateOpen(false);
+    if (createAutoOpened && showCreateOnboarding && accountId) {
+      skipAccountOnboarding(accountId);
+    }
+    setCreateAutoOpened(false);
+  };
+
+  const dismissCreateOnboarding = () => {
+    if (accountId) skipAccountOnboarding(accountId);
+    if (createAutoOpened) setCreateOpen(false);
+    setCreateAutoOpened(false);
+  };
+
+  const resumeOnboardingVoluntarily = () => {
+    if (!accountId) return;
+    primeAccountOnboarding(accountId);
+    clearAccountAutoOpen(accountId);
+    setCreateAutoOpened(false);
+    setCreateOpen(true);
+  };
 
   const refreshCounts = () => {
     setTrackCounts({});
@@ -139,7 +197,8 @@ export function AllStationsPage() {
     window.open(stationUrl(station.slug), '_blank', 'noopener,noreferrer');
   };
 
-  const handleDeleted = (slug: string) => {
+  const handleDeleted = (slug: string, stationId?: string | null) => {
+    clearStationOnboardingState(stationId ?? deleteTarget?.id ?? stations.find((station) => station.slug === slug)?.id);
     setDeleteTarget(null);
     toast.notify('success', 'Радио удалено');
     try {
@@ -194,24 +253,79 @@ export function AllStationsPage() {
           <LoadingState label="Загружаем радиостанции…" rows={3} />
         </Panel>
       ) : stations.length === 0 ? (
-        <Panel>
-          <EmptyState
-            icon={Radio}
-            title="Нет доступных станций"
-            description={
-              auth.canCreate
-                ? 'Создайте первое радио — оно появится пустым и остановленным.'
-                : 'Владелец может предоставить доступ к радиостанциям.'
-            }
-            action={
-              auth.canCreate ? (
-                <Button variant="primary" size="sm" icon={Plus} onClick={() => setCreateOpen(true)}>
-                  Создать радио
-                </Button>
-              ) : undefined
-            }
-          />
-        </Panel>
+        showCreateOnboarding ? (
+          <Panel>
+            <section className="first-broadcast first-broadcast--create" aria-label="Первый эфир">
+              <div className="first-broadcast__main">
+                <div className="first-broadcast__meta">
+                  <span className="first-broadcast__tag">Первый эфир</span>
+                  <span className="first-broadcast__step">Шаг 1 из 3</span>
+                </div>
+                <p className="first-broadcast__title">Создайте своё радио</p>
+                <p className="first-broadcast__desc">
+                  Укажите название и адрес. Остальные настройки уже применены по умолчанию.
+                </p>
+                <div className="first-broadcast__inline-actions">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={Plus}
+                    onClick={() => {
+                      setCreateAutoOpened(false);
+                      setCreateOpen(true);
+                    }}
+                  >
+                    Создать радио
+                  </Button>
+                </div>
+              </div>
+              <IconButton
+                icon={X}
+                size="sm"
+                label="Закрыть подсказку «Первый эфир»"
+                onClick={dismissCreateOnboarding}
+              />
+            </section>
+          </Panel>
+        ) : (
+          <Panel>
+            <EmptyState
+              icon={Radio}
+              title={auth.canCreate ? 'Нет доступных станций' : 'У вас пока нет доступных радиостанций'}
+              description={
+                auth.canCreate
+                  ? 'Создайте первое радио — оно появится пустым и остановленным.'
+                  : 'Доступ к радиостанциям назначает владелец платформы.'
+              }
+              action={
+                auth.canCreate ? (
+                  <div className="first-broadcast__empty-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={Plus}
+                      onClick={() => {
+                        setCreateAutoOpened(false);
+                        setCreateOpen(true);
+                      }}
+                    >
+                      Создать радио
+                    </Button>
+                    {accountId && (
+                      <button
+                        type="button"
+                        className="first-broadcast__link"
+                        onClick={resumeOnboardingVoluntarily}
+                      >
+                        Первый запуск
+                      </button>
+                    )}
+                  </div>
+                ) : undefined
+              }
+            />
+          </Panel>
+        )
       ) : filtered.length === 0 ? (
         <Panel>
           <EmptyState compact icon={Search} title="Ничего не найдено" description="Измените поисковый запрос." />
@@ -323,17 +437,13 @@ export function AllStationsPage() {
       <CreateStationDialog
         open={createOpen}
         existingSlugs={stations.map((station) => station.slug)}
-        onClose={() => setCreateOpen(false)}
-        onCreated={(station) => {
-          toast.notify('success', 'Радио создано');
-          void auth.refreshStations();
-          void reload();
+        onClose={closeCreateDialog}
+        onCreated={(station, meta) => {
           setCreateOpen(false);
-          navigate(stationUrl(station.slug));
+          setCreateAutoOpened(false);
+          creationFlow.onCreated(station, meta);
         }}
-        onOpenCreatedInNewTab={(station) => {
-          window.open(stationUrl(station.slug), '_blank', 'noopener,noreferrer');
-        }}
+        onOpenCreatedInNewTab={creationFlow.onOpenCreatedInNewTab}
       />
 
       {deleteTarget && (

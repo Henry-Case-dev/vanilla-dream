@@ -9,7 +9,8 @@ import {
   onUnauthorized,
   setCsrfToken,
 } from './api';
-import type { AuthStation, AuthUser } from './types';
+import type { AuthStation, AuthUser, MeResult } from './types';
+import { clearAccountAutoOpen, primeAccountOnboarding } from './onboarding';
 
 type AuthState = 'loading' | 'authenticated' | 'guest';
 
@@ -25,7 +26,7 @@ interface AuthContextValue {
   canCreate: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<MeResult | null>;
   refreshStations: () => Promise<void>;
 }
 
@@ -92,11 +93,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<MeResult | null> => {
     const epoch = authEpoch.current;
     try {
       const result = await api.auth.me();
-      if (!mounted.current || epoch !== authEpoch.current) return;
+      if (!mounted.current || epoch !== authEpoch.current) return null;
       if (result.authenticated) {
         setCsrfToken(result.csrfToken);
         setUser(result.user);
@@ -106,16 +107,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // /api/auth/me возвращает краткие ссылки на станции; полный список с
         // логотипами и статусами приходит из /api/admin/stations.
         void refreshStations();
-      } else {
-        clearLocalSession();
-        setState('guest');
-        setBootError(null);
+        return result;
       }
+      clearLocalSession();
+      setState('guest');
+      setBootError(null);
+      return result;
     } catch (caught) {
-      if (!mounted.current || epoch !== authEpoch.current) return;
+      if (!mounted.current || epoch !== authEpoch.current) return null;
       clearLocalSession();
       setState('guest');
       setBootError(caught instanceof ApiError && caught.status === 401 ? null : errorMessage(caught));
+      return null;
     }
   }, [clearLocalSession, refreshStations]);
 
@@ -143,6 +146,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Полный список станций (логотип, видимость, статус) всегда берём из
       // /api/admin/stations, а не из кратких ссылок ответа входа.
       void refreshStations();
+      if (result.user) {
+        const canCreate = result.user.role === 'owner' || result.user.canCreate;
+        if (result.stations.length === 0 && canCreate) {
+          primeAccountOnboarding(result.user.id);
+        } else {
+          clearAccountAutoOpen(result.user.id);
+        }
+      }
       if (!result.user) {
         // Уточняем профиль (роль, права), если вход вернул только сессию.
         try {

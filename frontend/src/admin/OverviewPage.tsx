@@ -22,6 +22,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { ConfirmDialog } from '../components/Modal';
 import { SourceControl } from '../components/SourceControl';
 import { BroadcastAction } from '../components/BroadcastAction';
+import { OverviewOnboarding } from '../components/OverviewOnboarding';
 import { useToast } from '../components/Toasts';
 import { useLive } from '../lib/live';
 import { useStationLifecycle } from '../lib/station-lifecycle';
@@ -701,6 +702,13 @@ export function OverviewPage() {
             {publicPlayerLink}
           </div>
         }
+      />
+
+      <OverviewOnboarding
+        stationSlug={stationSlug}
+        hasMusic={library.data ? library.data.library.count > 0 : null}
+        libraryError={library.error}
+        links={links.data}
       />
 
       <ManualOverrideBanner />

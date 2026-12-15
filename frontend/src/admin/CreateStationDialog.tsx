@@ -6,6 +6,7 @@ import { StationLogo } from '../components/StationLogo';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { describeCreateStationFailure, type CreateStationFailure } from '../lib/create-station-error';
 import { createIdempotencyKey, createStationDraftFingerprint } from '../lib/idempotency';
+import { beginStationCreateAttempt, isLatestStationCreateAttempt } from '../lib/onboarding';
 import { suggestSlug, validateSlug } from '../lib/slugs';
 import type { LogoChoice, StationSummary } from '../lib/types';
 
@@ -13,7 +14,7 @@ interface CreateStationDialogProps {
   open: boolean;
   existingSlugs: string[];
   onClose: () => void;
-  onCreated: (station: StationSummary) => void;
+  onCreated: (station: StationSummary, meta?: { attemptId?: number }) => void;
   /** Открыть созданную станцию в новой вкладке и остаться здесь. */
   onOpenCreatedInNewTab?: (station: StationSummary) => void;
 }
@@ -210,6 +211,7 @@ export function CreateStationDialog({
       idempotencyDraftRef.current = fingerprint;
     }
     const idempotencyKey = idempotencyKeyRef.current;
+    const attemptId = beginStationCreateAttempt();
     try {
       const station = await api.stations.create(
         {
@@ -223,10 +225,15 @@ export function CreateStationDialog({
         { idempotencyKey },
       );
       if (!mounted.current) return;
+      if (!isLatestStationCreateAttempt(attemptId)) {
+        createBusyRef.current = false;
+        setBusy(false);
+        return;
+      }
       setCreated(station);
       createBusyRef.current = false;
       setBusy(false);
-      onCreated(station);
+      onCreated(station, { attemptId });
     } catch (caught) {
       if (!mounted.current) return;
       createBusyRef.current = false;
