@@ -79,8 +79,10 @@ def _station_primary_candidate(settings, allowlist: tuple[str, ...]) -> str | No
         if not station_db.is_file() or station_db.is_symlink():
             continue
         try:
+            # immutable=1 prevents read-only metadata lookup from creating
+            # WAL/SHM sidecars owned by the gateway user in the station dir.
             station = sqlite3.connect(
-                f"file:{station_db}?mode=ro", uri=True, timeout=1.0
+                f"file:{station_db}?mode=ro&immutable=1", uri=True, timeout=1.0
             )
             try:
                 found = station.execute(

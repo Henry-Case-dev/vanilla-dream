@@ -1005,7 +1005,7 @@ if [[ -f "$STAGE/icecast.xml" ]]; then
     chmod 0640 "$secret_file" || die "could not secure Icecast secret: $secret_file"
   done
   after_ice="$(sha256sum "$ETC_DIR/icecast.xml" | cut -d' ' -f1)"
-  if [[ "$before_ice" != "$after_ice" ]] && systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
+  if systemctl is-active --quiet vanilla-dream-radio-icecast.service; then
     if ! systemctl kill -s HUP vanilla-dream-radio-icecast.service; then
       rollback_and_die "Icecast reload failed"
     fi
@@ -1170,10 +1170,8 @@ for sid in "${STATION_IDS[@]}"; do
   fi
 done
 AFTER_MIGRATION_ICE_SHA="$(sha256sum "$ETC_DIR/icecast.xml" 2>/dev/null | cut -d' ' -f1 || true)"
-if [[ "$BEFORE_MIGRATION_ICE_SHA" != "$AFTER_MIGRATION_ICE_SHA" ]]; then
-  if ! reload_icecast_if_active; then
-    rollback_and_die "Icecast reload failed"
-  fi
+if ! reload_icecast_if_active; then
+  rollback_and_die "Icecast reload failed"
 fi
 if [[ -n "$MIGRATION_STATION_ID" ]]; then
   log "Starting migrated station $MIGRATION_STATION_ID"
