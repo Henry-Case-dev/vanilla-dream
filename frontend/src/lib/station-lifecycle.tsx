@@ -1,0 +1,1779 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { ReactNode } from 'react';
+import { useLive, effectiveControl } from './live';
+import { useAuth } from './auth';
+import { useAudio } from './audio';
+import { useToast } from '../components/Toasts';
+import {
+  ApiError,
+  api,
+  apiErrorDiagnosticIds,
+  errorMessage,
+} from './api';
+import { notifyDataChanged, useDataChanged } from './refresh';
+import { describeStationStatus } from './status';
+import type { StatusPresentation } from './status';
+import { playlistRecoveryNotice } from './playlist-air';
+import type {
+  PlaybackMode,
+  StationRuntimeStatus,
+  StationState,
+  StationStatus,
+} from './types';
+
+export type BroadcastKind =
+  | 'forbidden'
+  | 'missing'
+  | 'unknown'
+  | 'maintenance'
+  | 'stopped'
+  | 'empty_source'
+  | 'starting'
+  | 'on_air'
+  | 'stopping'
+  | 'fault';
+
+export type BroadcastMainAction = 'start' | 'stop' | 'retry' | 'none';
+export type BroadcastMainIcon = 'play' | 'square' | 'loader' | 'refresh' | 'rotate' | 'shield';
+
+export interface BroadcastControl {
+  kind: BroadcastKind;
+  mainAction: BroadcastMainAction;
+  mainLabel: string;
+  mainIcon: BroadcastMainIcon;
+  mainTone: 'start' | 'stop' | 'neutral' | 'warning';
+  mainDisabled: boolean;
+  mainLoading: boolean;
+  /** Дополнительная остановка/отмена запуска рядом с основной кнопкой. */
+  showSecondaryStop: boolean;
+  secondaryStopLabel: string;
+  /** Кнопка «Обновить» для неизвестного/потерянного состояния. */
+  showRefresh: boolean;
+  hint: string | null;
+  hintKind: 'empty' | 'fault' | 'maintenance' | 'unknown' | 'starting' | 'source-empty' | 'auto' | null;
+  showSourceLinks: boolean;
+}
+
+export interface BroadcastControlInput {
+  state: StationState | null;
+  hasNow: boolean;
+  runtime: StationRuntimeStatus | null;
+  pendingKind: PendingKind | null;
+  pendingStartedFromStopped?: boolean;
+  forbidden: boolean;
+  missing: boolean;
+  connectionLost: boolean;
+  loading: boolean;
+}
+
+const EMPTY_SOURCE_REASONS = new Set([
+  'library_empty',
+  'playlist_empty',
+  'playlist_exhausted',
+  'no_source',
+]);
+const FAULT_REASONS = new Set([
+  'engine_unavailable',
+  'engine_sync_failed',
+  'playback_stalled',
+  'audio_silent',
+]);
+
+function isFaultState(
+  status: StationStatus,
+  reason: string | null,
+  runtime: StationRuntimeStatus | null,
+  audioSilent: boolean,
+  recoveryBlocked: boolean,
+): boolean {
+  if (status === 'error') return true;
+  if (recoveryBlocked || audioSilent) return true;
+  if (reason && FAULT_REASONS.has(reason)) return true;
+  if (
+    status === 'no_music' &&
+    reason &&
+    !EMPTY_SOURCE_REASONS.has(reason) &&
+    reason !== 'engine_starting'
+  ) {
+    return true;
+  }
+  if (runtime?.state === 'error') return true;
+  return false;
+}
+
+/**
+ * Единая матрица основного действия эфира (§2.2) для Обзора и страницы
+ * плейлиста. Опирается на серверное состояние, runtime и активную операцию;
+ * не выводит on_air/stopped из одного HTTP-ответа.
+ */
+export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastControl {
+  const {
+    state,
+    hasNow,
+    runtime,
+    pendingKind,
+    pendingStartedFromStopped = false,
+    forbidden,
+    missing,
+    connectionLost,
+    loading,
+  } = input;
+
+  if (forbidden) {
+    return {
+      kind: 'forbidden',
+      mainAction: 'none',
+      mainLabel: 'Доступ отозван',
+      mainIcon: 'shield',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: false,
+      hint: null,
+      hintKind: null,
+      showSourceLinks: false,
+    };
+  }
+  if (missing) {
+    return {
+      kind: 'missing',
+      mainAction: 'none',
+      mainLabel: 'Станция недоступна',
+      mainIcon: 'shield',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: false,
+      hint: null,
+      hintKind: null,
+      showSourceLinks: false,
+    };
+  }
+  if (!state && !hasNow) {
+    return {
+      kind: 'unknown',
+      mainAction: 'none',
+      mainLabel: 'Состояние уточняется',
+      mainIcon: loading ? 'loader' : 'refresh',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: loading,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: true,
+      hint: loading
+        ? 'Получаем состояние эфира от сервера…'
+        : 'Состояние эфира не получено. Обновите данные или проверьте связь.',
+      hintKind: 'unknown',
+      showSourceLinks: false,
+    };
+  }
+
+  if (connectionLost || (!state && !hasNow)) {
+    return {
+      kind: 'unknown',
+      mainAction: 'none',
+      mainLabel: 'Состояние уточняется',
+      mainIcon: 'refresh',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: true,
+      hint: 'Связь с сервером потеряна. Подтверждённое состояние эфира сейчас неизвестно.',
+      hintKind: 'unknown',
+      showSourceLinks: false,
+    };
+  }
+
+  const effectiveState = state;
+  const desired = effectiveState?.desired ?? 'stopped';
+  const statusRaw = effectiveState?.status ?? 'unknown';
+  const reason = effectiveState?.reason ?? null;
+
+  const runtimeStaleStop = Boolean(
+    effectiveState &&
+      statusRaw !== 'unknown' &&
+      statusRaw !== 'off' &&
+      runtime?.state === 'off',
+  );
+  const runtimeCurrent = !runtimeStaleStop;
+  // Админское состояние/SSE свежее фонового runtime-опроса. Runtime остаётся
+  // источником фактов о звуке/источнике и fallback, если статус ещё неизвестен.
+  const effectiveRuntimeStatus: StationStatus =
+    statusRaw !== 'unknown'
+      ? statusRaw
+      : runtimeCurrent && runtime?.state && runtime.state !== 'unknown'
+        ? runtime.state
+        : 'unknown';
+  const audioSilent =
+    desired === 'playing' &&
+    effectiveRuntimeStatus !== 'off' &&
+    runtimeCurrent &&
+    runtime?.audioReality === false;
+  const recoveryBlocked =
+    desired === 'playing' && runtimeCurrent && (runtime?.recoveryBlocked ?? false);
+  const recoveryPending =
+    desired === 'playing' && runtimeCurrent && (runtime?.recoveryPending ?? false);
+  const sourceEmptyActive =
+    desired === 'playing' &&
+    runtimeCurrent &&
+    runtime?.sourceHasTracks === false;
+  const maintenance =
+    effectiveState?.maintenance === true ||
+    (effectiveState?.maintenanceState != null &&
+      ['active', 'maintenance', 'stopped', 'stopping'].includes(
+        effectiveState.maintenanceState.toLowerCase(),
+      )) ||
+    runtime?.maintenance === true ||
+    reason === 'maintenance' ||
+    reason === 'maintenance_stop' ||
+    (runtime?.maintenanceState != null &&
+      ['active', 'maintenance', 'stopped', 'stopping'].includes(
+        runtime.maintenanceState.toLowerCase(),
+      ));
+
+  const stoppingByState =
+    desired === 'stopped' && statusRaw !== 'unknown' && statusRaw !== 'off';
+  if (pendingKind === 'stop' || stoppingByState) {
+    return {
+      kind: 'stopping',
+      mainAction: 'none',
+      mainLabel: 'Останавливается…',
+      mainIcon: 'loader',
+      mainTone: 'stop',
+      mainDisabled: true,
+      mainLoading: true,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: false,
+      hint: 'Подтверждаем остановку эфира на сервере…',
+      hintKind: null,
+      showSourceLinks: false,
+    };
+  }
+
+  if (maintenance) {
+    const desiredPlaying = desired === 'playing';
+    return {
+      kind: 'maintenance',
+      mainAction: 'none',
+      mainLabel: 'Обслуживание',
+      mainIcon: 'shield',
+      mainTone: 'warning',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: desiredPlaying,
+      secondaryStopLabel: 'Остановить эфир',
+      showRefresh: true,
+      hint: desiredPlaying
+        ? 'Службы станции временно остановлены владельцем. Эфир не вещает; намерение вещать сохранено. Остановить эфир можно этой кнопкой.'
+        : 'Службы станции временно остановлены владельцем. Управление эфиром вернётся после восстановления.',
+      hintKind: 'maintenance',
+      showSourceLinks: false,
+    };
+  }
+
+  const pendingStarting =
+    pendingKind === 'start' ||
+    pendingKind === 'retry' ||
+    (pendingKind === 'playlist' && pendingStartedFromStopped);
+  if (pendingStarting) {
+    return {
+      kind: 'starting',
+      mainAction: 'none',
+      mainLabel: 'Запускается…',
+      mainIcon: 'loader',
+      mainTone: 'start',
+      mainDisabled: true,
+      mainLoading: true,
+      showSecondaryStop: true,
+      secondaryStopLabel: 'Остановить запуск',
+      showRefresh: false,
+      hint: 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.',
+      hintKind: 'starting',
+      showSourceLinks: false,
+    };
+  }
+
+  if (desired === 'stopped' || statusRaw === 'off') {
+    if (runtimeCurrent && runtime && runtime.sourceHasTracks === false) {
+      return {
+        kind: 'empty_source',
+        mainAction: 'start',
+        mainLabel: 'Запустить эфир',
+        mainIcon: 'play',
+        mainTone: 'start',
+        mainDisabled: true,
+        mainLoading: false,
+        showSecondaryStop: false,
+        secondaryStopLabel: '',
+        showRefresh: false,
+        hint: 'Нет доступной музыки в выбранном источнике. Загрузите треки или выберите непустой плейлист.',
+        hintKind: 'empty',
+        showSourceLinks: true,
+      };
+    }
+    return {
+      kind: 'stopped',
+      mainAction: 'start',
+      mainLabel: 'Запустить эфир',
+      mainIcon: 'play',
+      mainTone: 'start',
+      mainDisabled: false,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: false,
+      hint: null,
+      hintKind: null,
+      showSourceLinks: false,
+    };
+  }
+
+  const fault = isFaultState(
+    statusRaw,
+    reason,
+    runtimeCurrent ? runtime : null,
+    audioSilent,
+    recoveryBlocked,
+  );
+  if (fault) {
+    return {
+      kind: 'fault',
+      mainAction: 'retry',
+      mainLabel: 'Повторить запуск',
+      mainIcon: 'rotate',
+      mainTone: 'start',
+      mainDisabled: false,
+      mainLoading: false,
+      showSecondaryStop: true,
+      secondaryStopLabel: 'Остановить эфир',
+      showRefresh: false,
+      hint: 'Станция должна вещать, но сервер сообщает о неисправности. Повторный запуск выполняет продуктовую операцию, а не перезапуск служб.',
+      hintKind: 'fault',
+      showSourceLinks: false,
+    };
+  }
+
+  const startingByState =
+    effectiveRuntimeStatus === 'starting' ||
+    effectiveRuntimeStatus === 'reconnecting' ||
+    (effectiveRuntimeStatus === 'no_music' && reason === 'engine_starting') ||
+    recoveryPending;
+
+  if (startingByState) {
+    return {
+      kind: 'starting',
+      mainAction: 'none',
+      mainLabel: 'Запускается…',
+      mainIcon: 'loader',
+      mainTone: 'start',
+      mainDisabled: true,
+      mainLoading: true,
+      showSecondaryStop: true,
+      secondaryStopLabel: 'Остановить запуск',
+      showRefresh: false,
+      hint: recoveryPending
+        ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
+        : 'Эфир запускается. Ждём подтверждения сервера, «В эфире» появится только после готовности потока.',
+      hintKind: 'starting',
+      showSourceLinks: false,
+    };
+  }
+
+  if (effectiveRuntimeStatus === 'on_air' || effectiveRuntimeStatus === 'no_music') {
+    const noMusic = effectiveRuntimeStatus === 'no_music' || sourceEmptyActive;
+    return {
+      kind: 'on_air',
+      mainAction: 'stop',
+      mainLabel: 'Остановить эфир',
+      mainIcon: 'square',
+      mainTone: 'stop',
+      mainDisabled: false,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: false,
+      hint: noMusic
+        ? sourceEmptyActive || (reason && EMPTY_SOURCE_REASONS.has(reason))
+          ? 'Эфир включён, но источник не даёт доступной музыки. Остановить эфир можно этой кнопкой.'
+          : 'Источник временно не даёт музыки. Эфир можно остановить этой кнопкой.'
+        : null,
+      hintKind: noMusic ? 'source-empty' : null,
+      showSourceLinks: noMusic,
+    };
+  }
+
+  return {
+    kind: 'unknown',
+    mainAction: 'none',
+    mainLabel: 'Состояние уточняется',
+    mainIcon: 'refresh',
+    mainTone: 'neutral',
+    mainDisabled: true,
+    mainLoading: false,
+    showSecondaryStop: false,
+    secondaryStopLabel: '',
+    showRefresh: true,
+    hint: 'Сервер не сообщил подтверждённое состояние эфира. Обновите данные.',
+    hintKind: 'unknown',
+    showSourceLinks: false,
+  };
+}
+
+export type PendingKind = 'start' | 'stop' | 'retry' | 'playlist';
+
+export interface LifecyclePending {
+  kind: PendingKind;
+  stationSlug: string;
+  stationId: string | null;
+  playlistId?: string;
+  playlistMode?: 'now' | 'next';
+  restart?: boolean;
+  startedFromStopped?: boolean;
+  expectedRevision?: number | null;
+  baselineRevision?: number | null;
+  startedAt: number;
+}
+
+export type LifecycleErrorScope = 'broadcast' | 'pending-cancel' | 'source' | 'command';
+
+export interface LifecycleError {
+  message: string;
+  scope: LifecycleErrorScope;
+  kind:
+    | 'forbidden'
+    | 'not_found'
+    | 'conflict'
+    | 'validation'
+    | 'disk'
+    | 'network'
+    | 'server'
+    | 'recovery'
+    | 'unknown';
+  retryable: boolean;
+  actionLabel: string;
+  staleState?: boolean;
+  diagnosticIds: string[];
+}
+
+type CommandKind =
+  | 'pending-cancel'
+  | 'source-mode'
+  | 'override'
+  | 'clear-override'
+  | 'skip';
+
+interface StationLifecycleValue {
+  stationSlug: string | null;
+  stationId: string | null;
+  stationName: string;
+  state: StationState | null;
+  runtime: StationRuntimeStatus | null;
+  runtimeLoading: boolean;
+  runtimeError: string | null;
+  forbidden: boolean;
+  missing: boolean;
+  loading: boolean;
+  refreshing: boolean;
+  connectionLost: boolean;
+  statusView: StatusPresentation | null;
+  displayStatus: StationStatus;
+  displayReason: string | null;
+  recoveryNote: string | null;
+  errorLastError: string | null;
+  errorIds: string | null;
+  control: BroadcastControl;
+  pending: LifecyclePending | null;
+  command: { kind: CommandKind; playlistId?: string } | null;
+  error: LifecycleError | null;
+  clearError: () => void;
+  refresh: () => Promise<void>;
+  startBroadcast: () => Promise<void>;
+  retryBroadcast: () => Promise<void>;
+  stopBroadcast: () => Promise<void>;
+  startPlaylist: (
+    playlistId: string,
+    mode?: 'now' | 'next',
+    restart?: boolean,
+  ) => Promise<void>;
+  cancelPendingSwitch: () => Promise<void>;
+  setSourceMode: (mode: PlaybackMode, playlistId?: string) => Promise<boolean>;
+  setOverride: (
+    playlistId: string,
+    scope?: 'until_schedule_change' | 'indefinite',
+  ) => Promise<boolean>;
+  clearOverride: () => Promise<boolean>;
+  skipTrack: () => Promise<boolean>;
+  commandBusy: (kind: CommandKind) => boolean;
+  pendingPlaylistTarget: (
+    playlistId: string,
+  ) => { pending: boolean; mode: 'now' | 'next' | null; startedFromStopped: boolean };
+}
+
+const StationLifecycleContext = createContext<StationLifecycleValue | null>(null);
+
+function isTimeoutAbort(caught: unknown): boolean {
+  return caught instanceof DOMException && caught.name === 'AbortError';
+}
+
+function mapLifecycleError(
+  caught: unknown,
+  scope: LifecycleErrorScope,
+  options: { retryable?: boolean; stalePending?: boolean } = {},
+): LifecycleError {
+  const ids = apiErrorDiagnosticIds(caught);
+  if (caught instanceof ApiError) {
+    if (caught.status === 403) {
+      return {
+        message:
+          'Доступ к станции отозван или действие запрещено. Контролы отключены, проверьте доступные станции.',
+        scope,
+        kind: 'forbidden',
+        retryable: false,
+        actionLabel: 'Доступные станции',
+        diagnosticIds: ids,
+      };
+    }
+    if (caught.status === 404) {
+      return {
+        message: 'Станция не найдена или удалена. Обновите страницу и проверьте доступные станции.',
+        scope,
+        kind: 'not_found',
+        retryable: false,
+        actionLabel: 'Обновить состояние',
+        diagnosticIds: ids,
+      };
+    }
+    if (caught.status === 409) {
+      if (caught.code === 'maintenance_active') {
+        return {
+          message:
+            'Станция остановлена на техническом обслуживании. Запуск эфира временно недоступен.',
+          scope,
+          kind: 'conflict',
+          retryable: false,
+          actionLabel: 'Обновить состояние',
+          diagnosticIds: ids,
+        };
+      }
+      if (options.stalePending || caught.code === 'stale_state') {
+        return {
+          message:
+            'Состояние станции изменилось. Показано актуальное, текущий эфир не останавливался.',
+          scope,
+          kind: 'conflict',
+          retryable: false,
+          actionLabel: 'Обновить состояние',
+          staleState: true,
+          diagnosticIds: ids,
+        };
+      }
+      return {
+        message:
+          'Состояние станции изменилось. Мы обновили данные, проверьте актуальный статус и повторите действие.',
+        scope,
+        kind: 'conflict',
+        retryable: Boolean(options.retryable),
+        actionLabel: options.retryable ? 'Повторить' : 'Обновить состояние',
+        diagnosticIds: ids,
+      };
+    }
+    if (caught.status === 422) {
+      return {
+        message: errorMessage(caught),
+        scope,
+        kind: 'validation',
+        retryable: false,
+        actionLabel: 'Обновить состояние',
+        diagnosticIds: ids,
+      };
+    }
+    if (caught.status === 507) {
+      return {
+        message: `Недостаточно свободного места на диске. ${errorMessage(caught)}`,
+        scope,
+        kind: 'disk',
+        retryable: Boolean(options.retryable),
+        actionLabel: options.retryable ? 'Повторить' : 'Обновить состояние',
+        diagnosticIds: ids,
+      };
+    }
+    if (caught.status === 0 || caught.code === 'network') {
+      return {
+        message:
+          'Нет связи с сервером. Команда не подтверждена; состояние сверяется с сервером.',
+        scope,
+        kind: 'network',
+        retryable: true,
+        actionLabel: 'Обновить состояние',
+        diagnosticIds: ids,
+      };
+    }
+    return {
+      message: errorMessage(caught),
+      scope,
+      kind: 'server',
+      retryable: Boolean(options.retryable),
+      actionLabel: options.retryable ? 'Повторить' : 'Обновить состояние',
+      diagnosticIds: ids,
+    };
+  }
+  if (isTimeoutAbort(caught)) {
+    return {
+      message:
+        'Сервер не ответил вовремя. Команда не подтверждена; состояние сверяется с сервером.',
+      scope,
+      kind: 'network',
+      retryable: true,
+      actionLabel: 'Обновить состояние',
+      diagnosticIds: [],
+    };
+  }
+  if (caught instanceof TypeError) {
+    return {
+      message:
+        'Нет связи с сервером. Команда не подтверждена; состояние сверяется с сервером.',
+      scope,
+      kind: 'network',
+      retryable: true,
+      actionLabel: 'Обновить состояние',
+      diagnosticIds: [],
+    };
+  }
+  return {
+    message: errorMessage(caught),
+    scope,
+    kind: 'unknown',
+    retryable: Boolean(options.retryable),
+    actionLabel: 'Обновить состояние',
+    diagnosticIds: [],
+  };
+}
+
+const MUTATION_TIMEOUT_MS = 15_000;
+const CONFIRMATION_TIMEOUT_MS = 20_000;
+
+export function StationLifecycleProvider({ children }: { children: ReactNode }) {
+  const live = useLive();
+  const auth = useAuth();
+  const audio = useAudio();
+  const toast = useToast();
+
+  const activeStation = Boolean(
+    auth.state === 'authenticated' &&
+      (live.mode === 'admin-station' || live.mode === 'admin-global') &&
+      live.stationSlug,
+  );
+  const stationSlug = activeStation ? live.stationSlug : null;
+  const stationSlugRef = useRef<string | null>(stationSlug);
+  stationSlugRef.current = stationSlug;
+
+  const stationId = live.now?.station.id ?? live.stationInfo?.id ?? null;
+  const stationIdRef = useRef<string | null>(stationId);
+  stationIdRef.current = stationId;
+  const stationName =
+    live.now?.station.name ??
+    live.stationInfo?.name ??
+    auth.stations.find((station) => station.slug === stationSlug)?.name ??
+    'Радиостанция';
+
+  const state = effectiveControl(live.control, live.now);
+  const stateRef = useRef<StationState | null>(state);
+  stateRef.current = state;
+
+  const [terminal, setTerminal] = useState<'forbidden' | 'missing' | null>(null);
+  const [pending, setPendingState] = useState<LifecyclePending | null>(null);
+  const pendingRef = useRef<LifecyclePending | null>(null);
+  const updatePending = useCallback((next: LifecyclePending | null) => {
+    pendingRef.current = next;
+    setPendingState(next);
+  }, []);
+  const [command, setCommandState] = useState<{
+    kind: CommandKind;
+    playlistId?: string;
+  } | null>(null);
+  const commandRef = useRef<{ kind: CommandKind; playlistId?: string } | null>(null);
+  const updateCommand = useCallback(
+    (next: { kind: CommandKind; playlistId?: string } | null) => {
+      commandRef.current = next;
+      setCommandState(next);
+    },
+    [],
+  );
+  const [error, setErrorState] = useState<LifecycleError | null>(null);
+  const errorRef = useRef<LifecycleError | null>(null);
+  const updateError = useCallback((next: LifecycleError | null) => {
+    errorRef.current = next;
+    setErrorState(next);
+  }, []);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Runtime-статус станции: единый опрос для Обзора, плейлистов и lifecycle.
+  const [runtimeState, setRuntimeState] = useState<{
+    slug: string | null;
+    data: StationRuntimeStatus | null;
+    loading: boolean;
+    error: string | null;
+  }>({ slug: null, data: null, loading: false, error: null });
+  const runtimeRequestRef = useRef(0);
+  const runtimeAbortRef = useRef<AbortController | null>(null);
+
+  const loadRuntime = useCallback(async (silent = false, forSlug?: string | null) => {
+    const slug = forSlug ?? stationSlugRef.current;
+    if (!slug) return;
+    const requestId = ++runtimeRequestRef.current;
+    runtimeAbortRef.current?.abort();
+    const controller = new AbortController();
+    runtimeAbortRef.current = controller;
+    if (!silent) {
+      setRuntimeState((previous) =>
+        previous.slug === slug
+          ? { ...previous, loading: true }
+          : { slug, data: null, loading: true, error: null },
+      );
+    }
+    try {
+      const data = await api.admin.station.status({ slug, signal: controller.signal });
+      if (
+        controller.signal.aborted ||
+        requestId !== runtimeRequestRef.current ||
+        stationSlugRef.current !== slug
+      ) {
+        return;
+      }
+      setRuntimeState({ slug, data, loading: false, error: null });
+    } catch (caught) {
+      if (
+        controller.signal.aborted ||
+        requestId !== runtimeRequestRef.current ||
+        stationSlugRef.current !== slug
+      ) {
+        return;
+      }
+      if (isTimeoutAbort(caught)) return;
+      setRuntimeState((previous) => ({
+        slug,
+        data: previous.slug === slug ? previous.data : null,
+        loading: false,
+        error: errorMessage(caught),
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    runtimeAbortRef.current?.abort();
+    runtimeRequestRef.current += 1;
+    if (!stationSlug) {
+      setRuntimeState({ slug: null, data: null, loading: false, error: null });
+      return;
+    }
+    setRuntimeState({ slug: stationSlug, data: null, loading: true, error: null });
+    void loadRuntime(false, stationSlug);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadRuntime(true, stationSlug);
+    }, 15000);
+    return () => {
+      window.clearInterval(timer);
+      runtimeAbortRef.current?.abort();
+    };
+  }, [stationSlug, loadRuntime]);
+
+  useEffect(() => {
+    if (!stationSlug || live.queueRevision === null) return;
+    void loadRuntime(true, stationSlug);
+  }, [stationSlug, live.queueRevision, loadRuntime]);
+
+  useDataChanged(() => {
+    if (stationSlug && stationSlugRef.current === stationSlug) {
+      void loadRuntime(true, stationSlug);
+    }
+  });
+
+  const runtime =
+    runtimeState.slug === stationSlug ? runtimeState.data : null;
+  const runtimeLoading =
+    runtimeState.slug === stationSlug ? runtimeState.loading : Boolean(stationSlug);
+  const runtimeError = runtimeState.slug === stationSlug ? runtimeState.error : null;
+
+  const controllersRef = useRef<Set<AbortController>>(new Set());
+  const generationRef = useRef(0);
+  const confirmationTimerRef = useRef<number | null>(null);
+
+  const abortControllers = useCallback(() => {
+    for (const controller of controllersRef.current) {
+      try {
+        controller.abort();
+      } catch {
+        /* уже отменён */
+      }
+    }
+    controllersRef.current.clear();
+  }, []);
+
+  const releaseController = useCallback((controller: AbortController) => {
+    controllersRef.current.delete(controller);
+  }, []);
+
+  const newController = useCallback(() => {
+    const controller = new AbortController();
+    controllersRef.current.add(controller);
+    return controller;
+  }, []);
+
+  const isCurrentTarget = useCallback(
+    (targetSlug: string, targetId: string | null, generation: number): boolean => {
+      if (stationSlugRef.current !== targetSlug) return false;
+      if (generation !== generationRef.current) return false;
+      const currentId = stationIdRef.current;
+      if (targetId && currentId && targetId !== currentId) return false;
+      return true;
+    },
+    [],
+  );
+
+  // Смена станции: отменяем запросы и операции старой станции, не применяем
+  // поздние ответы к новой станции.
+  useEffect(() => {
+    generationRef.current += 1;
+    abortControllers();
+    if (confirmationTimerRef.current !== null) {
+      window.clearTimeout(confirmationTimerRef.current);
+      confirmationTimerRef.current = null;
+    }
+    updatePending(null);
+    updateCommand(null);
+    updateError(null);
+    setTerminal(null);
+    setRefreshing(false);
+  }, [stationSlug, abortControllers, updatePending, updateCommand, updateError]);
+
+  const forbidden = live.stationForbidden || terminal === 'forbidden';
+  const missing = live.notFound || terminal === 'missing';
+  const connectionLost = Boolean(live.error) && live.feed !== 'live';
+  const loading = live.loading && !live.now && !state;
+
+  const stopLocal = audio.stop;
+  useEffect(() => {
+    if (!forbidden && !missing) return;
+    abortControllers();
+    updatePending(null);
+    updateCommand(null);
+    stopLocal();
+  }, [forbidden, missing, abortControllers, updatePending, updateCommand, stopLocal]);
+
+  const pendingKind = pending?.stationSlug === stationSlug ? pending.kind : null;
+
+  const control = useMemo(
+    () =>
+      deriveBroadcastControl({
+        state,
+        hasNow: Boolean(live.now),
+        runtime,
+        pendingKind,
+        pendingStartedFromStopped: pending?.startedFromStopped,
+        forbidden,
+        missing,
+        connectionLost,
+        loading,
+      }),
+    [
+      state,
+      live.now,
+      runtime,
+      pendingKind,
+      pending?.startedFromStopped,
+      forbidden,
+      missing,
+      connectionLost,
+      loading,
+    ],
+  );
+
+  const displayStatus: StationStatus = useMemo(() => {
+    if (forbidden || missing) return 'unknown';
+    if (control.kind === 'unknown') return 'unknown';
+    if (control.kind === 'stopped' || control.kind === 'empty_source') return 'off';
+    if (control.kind === 'starting') {
+      const status = state?.status ?? live.now?.station.status ?? 'starting';
+      if (status === 'reconnecting') return 'reconnecting';
+      if (status === 'no_music') return 'no_music';
+      return 'starting';
+    }
+    if (control.kind === 'on_air' || control.kind === 'fault') {
+      const runtimeStaleStop = Boolean(
+        state &&
+          state.status !== 'unknown' &&
+          state.status !== 'off' &&
+          runtime?.state === 'off',
+      );
+      const desired = state?.desired ?? live.now?.station.desired;
+      const audioSilent =
+        desired === 'playing' &&
+        runtime &&
+        !runtimeStaleStop &&
+        runtime.state !== 'unknown' &&
+        runtime.state !== 'off' &&
+        runtime.audioReality === false;
+      if (audioSilent) return 'no_music';
+      const base = state?.status ?? live.now?.station.status ?? 'unknown';
+      if (base !== 'unknown') return base;
+      if (
+        runtime &&
+        !runtimeStaleStop &&
+        runtime.state !== 'unknown' &&
+        runtime.state !== 'off'
+      ) {
+        return runtime.state;
+      }
+      return 'unknown';
+    }
+    return state?.status ?? live.now?.station.status ?? 'unknown';
+  }, [forbidden, missing, control.kind, state, live.now, runtime]);
+
+  const displayReason: string | null = useMemo(() => {
+    if (forbidden) return null;
+    if (missing) return null;
+    if (control.kind === 'maintenance') return 'maintenance';
+    if (control.kind === 'unknown') return null;
+    if (control.kind === 'stopped' || control.kind === 'empty_source') {
+      const desired = state?.desired ?? live.now?.station.desired;
+      const status = state?.status ?? live.now?.station.status;
+      if (desired === 'stopped' || status === 'off') return 'stopped_by_owner';
+    }
+    if (control.kind === 'on_air' || control.kind === 'fault') {
+      const runtimeStaleStop = Boolean(
+        state &&
+          state.status !== 'unknown' &&
+          state.status !== 'off' &&
+          runtime?.state === 'off',
+      );
+      if (
+        runtime &&
+        !runtimeStaleStop &&
+        runtime.state !== 'unknown' &&
+        runtime.state !== 'off' &&
+        runtime.audioReality === false
+      ) {
+        return 'audio_silent';
+      }
+    }
+    return state?.reason ?? live.now?.station.reason ?? null;
+  }, [forbidden, missing, control.kind, state, live.now, runtime]);
+
+  const statusView = useMemo(
+    () => describeStationStatus(displayStatus, displayReason),
+    [displayStatus, displayReason],
+  );
+
+  const recoveryNote = useMemo(() => {
+    const runtimeCurrent = Boolean(
+      runtime &&
+        !(
+          state &&
+          state.status !== 'unknown' &&
+          state.status !== 'off' &&
+          runtime.state === 'off'
+        ),
+    );
+    if (!runtime || !runtimeCurrent || control.kind === 'on_air') return null;
+    if (runtime.recoveryBlocked) {
+      return 'Восстановление остановлено: проверьте службу вещания.';
+    }
+    if (runtime.recoveryPending) return 'Эфир восстанавливается…';
+    if (runtime.audioReality === false && (state?.desired ?? live.now?.station.desired) === 'playing') {
+      return runtime.sourceHasTracks === false
+        ? 'Источник пуст: нет доступной музыки.'
+        : 'Звук не подтверждён — проверяем эфир.';
+    }
+    return null;
+  }, [runtime, state, live.now, control.kind]);
+
+  const errorLastError =
+    displayStatus === 'error'
+      ? runtime?.lastError ??
+        (runtimeError ? runtimeError : null)
+      : null;
+
+  const errorIds = useMemo(() => {
+    if (displayStatus !== 'error') return null;
+    const idA = runtime?.lastErrorId ?? null;
+    const idB = runtime?.lastErrorCorrelationId ?? null;
+    const ids = [idA, idB].filter((value): value is string => Boolean(value));
+    if (ids.length === 0) return null;
+    return Array.from(new Set(ids)).join(' / ');
+  }, [displayStatus, runtime]);
+
+  const triggerReload = useCallback(
+    (targetSlug: string, targetId: string | null) => {
+      if (stationSlugRef.current !== targetSlug) return;
+      live.reloadControl();
+      live.reload();
+      void loadRuntime(true, targetSlug);
+      notifyDataChanged();
+      void targetId;
+    },
+    [live, loadRuntime],
+  );
+
+  const reconcile = useCallback(
+    (targetSlug: string, targetId: string | null) => {
+      if (stationSlugRef.current !== targetSlug) return;
+      live.reloadControl();
+      live.reload();
+      void loadRuntime(true, targetSlug);
+      notifyDataChanged();
+      void targetId;
+    },
+    [live, loadRuntime],
+  );
+
+  const refresh = useCallback(async () => {
+    if (!stationSlugRef.current) return;
+    const slug = stationSlugRef.current;
+    setRefreshing(true);
+    updateError(null);
+    try {
+      live.reload();
+      live.reloadControl();
+      await loadRuntime(false, slug);
+      notifyDataChanged();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [live, loadRuntime, updateError]);
+
+  const clearError = useCallback(() => updateError(null), [updateError]);
+
+  const handleMutationFailure = useCallback(
+    (
+      caught: unknown,
+      scope: LifecycleErrorScope,
+      targetSlug: string,
+      targetId: string | null,
+      generation: number,
+      options: { retryable?: boolean; stalePending?: boolean; reconcile?: boolean } = {},
+    ): LifecycleError | null => {
+      if (!isCurrentTarget(targetSlug, targetId, generation)) return null;
+      const mapped = mapLifecycleError(caught, scope, {
+        retryable: options.retryable,
+        stalePending: options.stalePending,
+      });
+      if (mapped.kind === 'forbidden') setTerminal('forbidden');
+      if (mapped.kind === 'not_found') setTerminal('missing');
+      const shouldReconcile =
+        options.reconcile ??
+        (mapped.kind === 'network' ||
+          mapped.kind === 'conflict' ||
+          mapped.kind === 'server' ||
+          mapped.kind === 'validation' ||
+          mapped.kind === 'not_found' ||
+          mapped.kind === 'forbidden' ||
+          isTimeoutAbort(caught));
+      if (shouldReconcile) reconcile(targetSlug, targetId);
+      updateError(mapped);
+      if (scope !== 'pending-cancel') {
+        toast.notify('error', mapped.message);
+      }
+      return mapped;
+    },
+    [isCurrentTarget, reconcile, toast, updateError],
+  );
+
+  // Подтверждение операции по серверному состоянию, а не по HTTP 200/202.
+  useEffect(() => {
+    if (!pending || pending.stationSlug !== stationSlug) return;
+    if (!isCurrentTarget(pending.stationSlug, pending.stationId, generationRef.current)) {
+      updatePending(null);
+      return;
+    }
+    const desired = state?.desired;
+    const status = state?.status;
+    const effectivePlaylistId = state?.effectiveSource?.playlistId ?? null;
+    const pendingSourceId = state?.pendingSource?.playlistId ?? null;
+    const revisionChanged =
+      pending.baselineRevision == null ||
+      state?.revision == null ||
+      state.revision !== pending.baselineRevision;
+
+    const settle = (nextError?: LifecycleError) => {
+      if (confirmationTimerRef.current !== null) {
+        window.clearTimeout(confirmationTimerRef.current);
+        confirmationTimerRef.current = null;
+      }
+      updatePending(null);
+      if (nextError) {
+        updateError(nextError);
+        if (nextError.scope === 'broadcast') toast.notify('error', nextError.message);
+      }
+      reconcile(pending.stationSlug, pending.stationId);
+    };
+
+    if (pending.kind === 'stop') {
+      if (desired === 'stopped' && status === 'off') {
+        settle();
+      }
+      return;
+    }
+
+    if (pending.kind === 'start' || pending.kind === 'retry') {
+      if (desired === 'playing' && status === 'on_air') {
+        settle();
+        return;
+      }
+      if (desired === 'playing' && status === 'error' && revisionChanged) {
+        settle({
+          ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
+            retryable: true,
+          }),
+          message:
+            'Не удалось подтвердить запуск эфира: сервер сообщает об ошибке. Проверьте статус и повторите запуск.',
+        });
+        return;
+      }
+      if (
+        desired === 'playing' &&
+        status === 'no_music' &&
+        state?.reason &&
+        EMPTY_SOURCE_REASONS.has(state.reason)
+      ) {
+        settle({
+          ...mapLifecycleError(new Error('Источник пуст'), 'broadcast', {
+            retryable: false,
+          }),
+          message: 'Эфир включён, но источник не даёт доступной музыки. Проверьте источник.',
+          retryable: false,
+          actionLabel: 'Обновить состояние',
+        });
+      }
+      return;
+    }
+
+    if (pending.kind === 'playlist') {
+      const targetId = pending.playlistId;
+      if (!targetId) {
+        settle();
+        return;
+      }
+      if (pending.playlistMode === 'next') {
+        if (pendingSourceId === targetId) {
+          settle();
+          return;
+        }
+        if (
+          desired === 'playing' &&
+          effectivePlaylistId === targetId &&
+          status === 'on_air'
+        ) {
+          settle();
+          return;
+        }
+        if (desired === 'playing' && status === 'error' && revisionChanged) {
+          settle({
+            ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
+              retryable: true,
+            }),
+            message:
+              'Не удалось переключить источник: сервер сообщает об ошибке эфира. Проверьте статус.',
+          });
+        }
+        return;
+      }
+      // mode === 'now' (запуск из остановки или немедленное переключение)
+      if (
+        desired === 'playing' &&
+        effectivePlaylistId === targetId &&
+        (status === 'on_air' ||
+          (status === 'no_music' && state?.reason && EMPTY_SOURCE_REASONS.has(state.reason)))
+      ) {
+        settle();
+        return;
+      }
+      if (
+        desired === 'playing' &&
+        status === 'error' &&
+        effectivePlaylistId === targetId &&
+        revisionChanged
+      ) {
+        settle({
+          ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
+            retryable: true,
+          }),
+          message:
+            'Плейлист не удалось подтвердить в эфире: сервер сообщает об ошибке. Повторите запуск.',
+        });
+        return;
+      }
+      if (pending.restart && pending.expectedRevision != null) {
+        if (
+          desired === 'playing' &&
+          effectivePlaylistId === targetId &&
+          state?.appliedRevision != null &&
+          state.appliedRevision >= pending.expectedRevision
+        ) {
+          settle();
+        }
+      }
+    }
+  }, [pending, stationSlug, state, isCurrentTarget, updatePending, updateError, toast, reconcile]);
+
+  // Пока операция подтверждается, обновляем серверное состояние; таймаут
+  // завершает ожидание и выполняет reconciliation, не оставляя вечный spinner.
+  useEffect(() => {
+    if (!pending || pending.stationSlug !== stationSlug) return;
+    const slug = pending.stationSlug;
+    const poll = window.setInterval(() => {
+      if (stationSlugRef.current !== slug) return;
+      live.reloadControl();
+      live.reload();
+    }, 600);
+    if (confirmationTimerRef.current !== null) {
+      window.clearTimeout(confirmationTimerRef.current);
+    }
+    confirmationTimerRef.current = window.setTimeout(() => {
+      confirmationTimerRef.current = null;
+      if (pendingRef.current !== pending) return;
+      if (!isCurrentTarget(pending.stationSlug, pending.stationId, generationRef.current)) {
+        updatePending(null);
+        return;
+      }
+      const messages: Record<PendingKind, string> = {
+        start: 'Эфир пока не подтверждён сервером. Состояние обновлено, проверьте статус и повторите при необходимости.',
+        retry: 'Повторный запуск пока не подтверждён сервером. Состояние обновлено, проверьте статус.',
+        stop: 'Остановка эфира пока не подтверждена сервером. Состояние обновлено, проверьте статус.',
+        playlist: 'Переключение плейлиста пока не подтверждено сервером. Состояние обновлено, проверьте статус.',
+      };
+      updatePending(null);
+      reconcile(pending.stationSlug, pending.stationId);
+      const message = messages[pending.kind];
+      updateError({
+        message,
+        scope: 'broadcast',
+        kind: 'network',
+        retryable: true,
+        actionLabel: 'Обновить состояние',
+        diagnosticIds: [],
+      });
+      toast.notify('error', message);
+      void slug;
+    }, CONFIRMATION_TIMEOUT_MS);
+    return () => {
+      window.clearInterval(poll);
+      if (confirmationTimerRef.current !== null) {
+        window.clearTimeout(confirmationTimerRef.current);
+        confirmationTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending]);
+
+  const beginPending = useCallback(
+    async (
+      pendingOp: LifecyclePending,
+      action: (signal: AbortSignal) => Promise<unknown>,
+      options: { scope?: LifecycleErrorScope } = {},
+    ): Promise<boolean> => {
+      const targetSlug = pendingOp.stationSlug;
+      const targetId = pendingOp.stationId;
+      const generation = generationRef.current;
+      updateError(null);
+      updatePending(pendingOp);
+      const controller = newController();
+      const timeout = window.setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          /* already aborted */
+        }
+      }, MUTATION_TIMEOUT_MS);
+      try {
+        await action(controller.signal);
+        if (!isCurrentTarget(targetSlug, targetId, generation)) {
+          return false;
+        }
+        // HTTP-ответ лишь принятие команды; итог подтверждается серверным
+        // состоянием в эффекте подтверждения.
+        triggerReload(targetSlug, targetId);
+        return true;
+      } catch (caught) {
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+        if (pendingRef.current !== pendingOp) return false;
+        updatePending(null);
+        handleMutationFailure(
+          caught,
+          options.scope ?? 'broadcast',
+          targetSlug,
+          targetId,
+          generation,
+          { retryable: true },
+        );
+        return false;
+      } finally {
+        window.clearTimeout(timeout);
+        releaseController(controller);
+      }
+    },
+    [
+      newController,
+      releaseController,
+      isCurrentTarget,
+      updateError,
+      updatePending,
+      triggerReload,
+      handleMutationFailure,
+    ],
+  );
+
+  const startBroadcast = useCallback(async () => {
+    if (!stationSlug) return;
+    if (forbidden || missing) return;
+    if (pendingRef.current) return;
+    const targetSlug = stationSlug;
+    const targetId = stationIdRef.current;
+    const op: LifecyclePending = {
+      kind: 'start',
+      stationSlug: targetSlug,
+      stationId: targetId,
+      baselineRevision: stateRef.current?.revision ?? null,
+      startedAt: Date.now(),
+    };
+    await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
+  }, [stationSlug, forbidden, missing, beginPending]);
+
+  const retryBroadcast = useCallback(async () => {
+    if (!stationSlug) return;
+    if (forbidden || missing) return;
+    if (pendingRef.current) return;
+    const targetSlug = stationSlug;
+    const targetId = stationIdRef.current;
+    const op: LifecyclePending = {
+      kind: 'retry',
+      stationSlug: targetSlug,
+      stationId: targetId,
+      baselineRevision: stateRef.current?.revision ?? null,
+      startedAt: Date.now(),
+    };
+    await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
+  }, [stationSlug, forbidden, missing, beginPending]);
+
+  const stopBroadcast = useCallback(async () => {
+    if (!stationSlug) return;
+    if (forbidden || missing) return;
+    const current = pendingRef.current;
+    if (current && current.kind === 'stop') return;
+    if (current) {
+      // Отмена запуска: прерываем ожидание старой команды и явно
+      // останавливаем намерение вещать на сервере.
+      abortControllers();
+      updatePending(null);
+    }
+    const targetSlug = stationSlug;
+    const targetId = stationIdRef.current;
+    const op: LifecyclePending = {
+      kind: 'stop',
+      stationSlug: targetSlug,
+      stationId: targetId,
+      baselineRevision: stateRef.current?.revision ?? null,
+      startedAt: Date.now(),
+    };
+    await beginPending(op, (signal) => api.admin.station.stop({ slug: targetSlug, signal }));
+  }, [stationSlug, forbidden, missing, abortControllers, updatePending, beginPending]);
+
+  const startPlaylistInner = useCallback(
+    async (
+      playlistId: string,
+      mode: 'now' | 'next',
+      restart: boolean,
+      targetSlug: string,
+      targetId: string | null,
+    ): Promise<void> => {
+      const wasStopped =
+        (stateRef.current?.desired ?? 'stopped') === 'stopped' ||
+        stateRef.current?.status === 'off' ||
+        control.kind === 'stopped' ||
+        control.kind === 'empty_source';
+      const generation = generationRef.current;
+      const op: LifecyclePending = {
+        kind: 'playlist',
+        stationSlug: targetSlug,
+        stationId: targetId,
+        playlistId,
+        playlistMode: mode,
+        restart,
+        startedFromStopped: wasStopped && mode === 'now',
+        baselineRevision: stateRef.current?.revision ?? null,
+        startedAt: Date.now(),
+      };
+      updateError(null);
+      updatePending(op);
+      const controller = newController();
+      const timeout = window.setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          /* already aborted */
+        }
+      }, MUTATION_TIMEOUT_MS);
+      try {
+        const result = await api.admin.playlists.play(playlistId, mode, restart, {
+          slug: targetSlug,
+          signal: controller.signal,
+        });
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+        if (pendingRef.current !== op) return;
+        const recoveryNotice = playlistRecoveryNotice(result.recovery);
+        if (recoveryNotice) {
+          toast.notify(recoveryNotice.kind, recoveryNotice.message);
+          updatePending(null);
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        if (result.status === 'already_active' && !restart) {
+          toast.notify('info', 'Плейлист уже является источником эфира');
+          updatePending(null);
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        // Сохраняем ожидаемую ревизию применения для restart-режима и
+        // дожидаемся подтверждения серверным состоянием.
+        const expectedRevision = result.appliedRevision ?? result.stateRevision ?? null;
+        if (expectedRevision != null) {
+          const nextOp = { ...op, expectedRevision };
+          updatePending(nextOp);
+        }
+        triggerReload(targetSlug, targetId);
+      } catch (caught) {
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+        if (pendingRef.current !== op) return;
+        updatePending(null);
+        handleMutationFailure(caught, 'broadcast', targetSlug, targetId, generation, {
+          retryable: true,
+        });
+      } finally {
+        window.clearTimeout(timeout);
+        releaseController(controller);
+      }
+    },
+    [
+      control.kind,
+      newController,
+      releaseController,
+      isCurrentTarget,
+      updateError,
+      updatePending,
+      toast,
+      reconcile,
+      triggerReload,
+      handleMutationFailure,
+    ],
+  );
+
+  const startPlaylistStable = useCallback(
+    async (playlistId: string, mode: 'now' | 'next' = 'now', restart = false) => {
+      if (!stationSlug) return;
+      if (forbidden || missing) return;
+      if (pendingRef.current) return;
+      if (commandRef.current) return;
+      const targetSlug = stationSlug;
+      const targetId = stationIdRef.current;
+      await startPlaylistInner(playlistId, mode, restart, targetSlug, targetId);
+    },
+    [stationSlug, forbidden, missing, startPlaylistInner],
+  );
+
+  const cancelPendingSwitch = useCallback(async () => {
+    if (!stationSlug) return;
+    if (forbidden || missing) return;
+    const currentState = stateRef.current;
+    const pendingSource = currentState?.pendingSource ?? null;
+    if (!pendingSource || currentState?.revision == null) return;
+    if (commandRef.current) return;
+    const targetSlug = stationSlug;
+    const targetId = stationIdRef.current;
+    const generation = generationRef.current;
+    const playlistId = pendingSource.playlistId;
+    const expectedRevision = currentState.revision;
+    updateError(null);
+    updateCommand({ kind: 'pending-cancel', playlistId });
+    const controller = newController();
+    const timeout = window.setTimeout(() => {
+      try {
+        controller.abort();
+      } catch {
+        /* already aborted */
+      }
+    }, MUTATION_TIMEOUT_MS);
+    try {
+      const result = await api.admin.station.cancelPendingSource(
+        { playlistId, expectedRevision },
+        { slug: targetSlug, signal: controller.signal },
+      );
+      if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+      reconcile(targetSlug, targetId);
+      if (result.cancelled === false) {
+        toast.notify('info', 'Отложенное переключение уже неактивно.');
+      } else {
+        toast.notify('info', 'Отложенное переключение отменено. Эфир продолжает играть.');
+      }
+    } catch (caught) {
+      if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+      const stale = caught instanceof ApiError && (caught.status === 409 || caught.code === 'stale_state');
+      const mapped = mapLifecycleError(caught, 'pending-cancel', {
+        retryable: false,
+        stalePending: stale,
+      });
+      if (mapped.kind === 'forbidden') setTerminal('forbidden');
+      if (mapped.kind === 'not_found') setTerminal('missing');
+      if (mapped.kind === 'conflict' && mapped.staleState) {
+        await live.reloadControl();
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+        live.reload();
+      }
+      reconcile(targetSlug, targetId);
+      updateError(mapped);
+    } finally {
+      window.clearTimeout(timeout);
+      releaseController(controller);
+      if (isCurrentTarget(targetSlug, targetId, generation)) {
+        updateCommand(null);
+      }
+    }
+  }, [stationSlug, forbidden, missing, live, newController, releaseController, isCurrentTarget, reconcile, updateCommand, updateError, toast]);
+
+  const runSimpleCommand = useCallback(
+    async (
+      kind: Exclude<CommandKind, 'pending-cancel'>,
+      action: (signal: AbortSignal) => Promise<void>,
+      options: {
+        scope: LifecycleErrorScope;
+        successMessage?: string;
+        successKind?: 'success' | 'info';
+        clearError?: boolean;
+      },
+    ): Promise<boolean> => {
+      if (!stationSlug) return false;
+      if (forbidden || missing) return false;
+      if (commandRef.current) return false;
+      const targetSlug = stationSlug;
+      const targetId = stationIdRef.current;
+      const generation = generationRef.current;
+      if (options.clearError !== false) updateError(null);
+      updateCommand({ kind });
+      const controller = newController();
+      const timeout = window.setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          /* already aborted */
+        }
+      }, MUTATION_TIMEOUT_MS);
+      let ok = false;
+      try {
+        await action(controller.signal);
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+        if (options.successMessage) {
+          toast.notify(options.successKind ?? 'success', options.successMessage);
+        }
+        reconcile(targetSlug, targetId);
+        ok = true;
+      } catch (caught) {
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+        handleMutationFailure(caught, options.scope, targetSlug, targetId, generation, {
+          retryable: false,
+        });
+      } finally {
+        window.clearTimeout(timeout);
+        releaseController(controller);
+        if (isCurrentTarget(targetSlug, targetId, generation)) {
+          updateCommand(null);
+        }
+      }
+      return ok;
+    },
+    [
+      stationSlug,
+      forbidden,
+      missing,
+      newController,
+      releaseController,
+      isCurrentTarget,
+      updateError,
+      updateCommand,
+      toast,
+      reconcile,
+      handleMutationFailure,
+    ],
+  );
+
+  const setSourceMode = useCallback(
+    async (mode: PlaybackMode, playlistId?: string): Promise<boolean> => {
+      const targetSlug = stationSlug;
+      if (!targetSlug) return false;
+      return runSimpleCommand(
+        'source-mode',
+        (signal) => api.admin.station.setMode(mode, playlistId, { slug: targetSlug, signal }).then(() => undefined),
+        { scope: 'source' },
+      );
+    },
+    [stationSlug, runSimpleCommand],
+  );
+
+  const setOverride = useCallback(
+    async (playlistId: string, scope: 'until_schedule_change' | 'indefinite' = 'until_schedule_change'): Promise<boolean> => {
+      const targetSlug = stationSlug;
+      if (!targetSlug) return false;
+      return runSimpleCommand(
+        'override',
+        (signal) =>
+          api.admin.station.setOverride({ playlistId, scope }, { slug: targetSlug, signal }),
+        { scope: 'source', successMessage: 'Временное переключение включено' },
+      );
+    },
+    [stationSlug, runSimpleCommand],
+  );
+
+  const clearOverride = useCallback(async (): Promise<boolean> => {
+    const targetSlug = stationSlug;
+    if (!targetSlug) return false;
+    return runSimpleCommand(
+      'clear-override',
+      (signal) => api.admin.station.clearOverride({ slug: targetSlug, signal }),
+      { scope: 'source', successMessage: 'Временное переключение завершено' },
+    );
+  }, [stationSlug, runSimpleCommand]);
+
+  const skipTrack = useCallback(async (): Promise<boolean> => {
+    const targetSlug = stationSlug;
+    if (!targetSlug) return false;
+    return runSimpleCommand(
+      'skip',
+      (signal) => api.admin.station.skip({ slug: targetSlug, signal }),
+      { scope: 'command', successMessage: 'Пропуск передан движку' },
+    );
+  }, [stationSlug, runSimpleCommand]);
+
+  const commandBusy = useCallback(
+    (kind: CommandKind) => command?.kind === kind,
+    [command],
+  );
+
+  const pendingPlaylistTarget = useCallback(
+    (playlistId: string) => {
+      if (!pending || pending.stationSlug !== stationSlug || pending.kind !== 'playlist') {
+        return { pending: false, mode: null, startedFromStopped: false };
+      }
+      if (pending.playlistId !== playlistId) {
+        return { pending: false, mode: null, startedFromStopped: false };
+      }
+      return {
+        pending: true,
+        mode: pending.playlistMode ?? 'now',
+        startedFromStopped: Boolean(pending.startedFromStopped),
+      };
+    },
+    [pending, stationSlug],
+  );
+
+  const value = useMemo<StationLifecycleValue>(
+    () => ({
+      stationSlug,
+      stationId,
+      stationName,
+      state,
+      runtime,
+      runtimeLoading,
+      runtimeError,
+      forbidden,
+      missing,
+      loading,
+      refreshing,
+      connectionLost,
+      statusView,
+      displayStatus,
+      displayReason,
+      recoveryNote,
+      errorLastError,
+      errorIds,
+      control,
+      pending: pending && pending.stationSlug === stationSlug ? pending : null,
+      command,
+      error,
+      clearError,
+      refresh,
+      startBroadcast,
+      retryBroadcast,
+      stopBroadcast,
+      startPlaylist: startPlaylistStable,
+      cancelPendingSwitch,
+      setSourceMode,
+      setOverride,
+      clearOverride,
+      skipTrack,
+      commandBusy,
+      pendingPlaylistTarget,
+    }),
+    [
+      stationSlug,
+      stationId,
+      stationName,
+      state,
+      runtime,
+      runtimeLoading,
+      runtimeError,
+      forbidden,
+      missing,
+      loading,
+      refreshing,
+      connectionLost,
+      statusView,
+      displayStatus,
+      displayReason,
+      recoveryNote,
+      errorLastError,
+      errorIds,
+      control,
+      pending,
+      command,
+      error,
+      clearError,
+      refresh,
+      startBroadcast,
+      retryBroadcast,
+      stopBroadcast,
+      startPlaylistStable,
+      cancelPendingSwitch,
+      setSourceMode,
+      setOverride,
+      clearOverride,
+      skipTrack,
+      commandBusy,
+      pendingPlaylistTarget,
+    ],
+  );
+
+  return (
+    <StationLifecycleContext.Provider value={value}>
+      {children}
+    </StationLifecycleContext.Provider>
+  );
+}
+
+export function useStationLifecycle(): StationLifecycleValue {
+  const context = useContext(StationLifecycleContext);
+  if (!context) throw new Error('StationLifecycleProvider отсутствует в дереве компонентов');
+  return context;
+}

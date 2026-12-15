@@ -80,40 +80,43 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
     data: { track_ids: ['t6', 't7'] },
   });
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+  await expect(page.locator('.playlist-live-marker')).toContainText('В эфире');
   const livePrimary = page.locator('.playlist-head__actions .playlist-air-btn');
-  await expect(livePrimary).toHaveText(/В эфире/);
-  await expect(livePrimary).toBeDisabled();
-  await expect(livePrimary).toHaveClass(/is-live/);
+  await expect(livePrimary).toHaveText(/Остановить эфир/);
+  await expect(livePrimary).toBeEnabled();
+  await expect(livePrimary).toHaveClass(/broadcast-btn--stop/);
   const liveWidth = (await livePrimary.boundingBox())?.width ?? 0;
 
   await page.goto('/admin/stations/vanilla-dream/playlists/p2');
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   const launchPrimary = page.locator('.playlist-head__actions .playlist-air-btn');
-  await expect(launchPrimary).toHaveText(/В эфир/);
+  await expect(launchPrimary).toHaveText(/Включить в эфир/);
   await expect(launchPrimary).toBeEnabled();
-  await expect(launchPrimary).toHaveClass(/btn--primary/);
+  await expect(launchPrimary).toHaveClass(/broadcast-btn--start/);
+  const afterButton = page.getByRole('button', { name: 'После текущего трека' });
+  await expect(afterButton).toBeVisible();
+  await expect(afterButton).toBeEnabled();
   const launchWidth = (await launchPrimary.boundingBox())?.width ?? 0;
-  await page.getByRole('button', { name: 'Варианты запуска плейлиста' }).click();
-  await page.getByRole('menuitem', { name: 'После текущего трека' }).click();
-  await expect(page.locator('.playlist-switch-note')).toContainText('После текущего трека');
+  expect(Math.abs(launchWidth - liveWidth)).toBeLessThan(2);
+
+  await afterButton.click();
+  await expect(page.locator('[data-testid="pending-switch"]')).toContainText('Ожидается переключение источника');
+  await expect(page.locator('[data-testid="pending-switch"]')).toContainText('Сейчас: Ночной сиреневый');
+  await expect(page.locator('[data-testid="pending-switch"]')).toContainText('После текущего трека: Утренний свет');
+  await expect(page.locator('[data-testid="pending-switch"]')).toContainText('Отменить переключение');
   await expect(page.locator('.playlist-awaiting-marker')).toContainText('Ожидает переключения');
-  await expect(launchPrimary).toHaveText(/Ожидает эфира/);
+  await expect(launchPrimary).toHaveText(/Ожидает переключения/);
   await expect(launchPrimary).toBeDisabled();
-  await expect(launchPrimary).toHaveClass(/is-awaiting/);
   const pendingWidth = (await launchPrimary.boundingBox())?.width ?? 0;
   expect(Math.abs(pendingWidth - launchWidth)).toBeLessThan(2);
-  expect(Math.abs(pendingWidth - liveWidth)).toBeLessThan(2);
-  await page.getByRole('button', { name: 'Варианты запуска плейлиста' }).click();
-  await expect(page.getByRole('menuitem', { name: 'После текущего трека' })).toBeDisabled();
-  await page.keyboard.press('Escape');
+  await expect(page.locator('.playlist-awaiting-marker')).toBeVisible();
   expect((await state(page)).pending_source).not.toBeNull();
   await page.request.get(`${BASE}/api/mock/advance`);
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
-  await expect(page.locator('.playlist-switch-note')).toHaveCount(0);
-  await expect(launchPrimary).toHaveText(/В эфире/);
-  await expect(launchPrimary).toBeDisabled();
-  await expect(launchPrimary).toHaveClass(/is-live/);
+  await expect(page.locator('.playlist-live-marker')).toContainText('В эфире');
+  await expect(page.locator('[data-testid="pending-switch"]')).toHaveCount(0);
+  await expect(launchPrimary).toHaveText(/Остановить эфир/);
+  await expect(launchPrimary).toBeEnabled();
+  await expect(launchPrimary).toHaveClass(/broadcast-btn--stop/);
 
   // Нижние настройки перешли на подтверждённый новый источник.
   await expect(
@@ -136,14 +139,14 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
     page.locator('.player-bar .icon-btn[aria-label*="Утренний свет"]').first(),
   ).toBeVisible();
 
-  // Остановленная станция: выбранный плейлист не зелёный.
+  // Остановленная станция: выбранный плейлист запускается зелёной кнопкой.
   await page.request.get(`${BASE}/api/mock/station?desired=stopped`);
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   await expect(page.locator('.playlist-selected-marker')).toContainText('Выбран');
   const resumePrimary = page.locator('.playlist-head__actions .playlist-air-btn');
   await expect(resumePrimary).toHaveText(/Запустить эфир/);
   await expect(resumePrimary).toBeEnabled();
-  await expect(resumePrimary).toHaveClass(/btn--primary/);
+  await expect(resumePrimary).toHaveClass(/broadcast-btn--start/);
   const playRequests: string[] = [];
   const countPlay = (request: Request) => {
     if (request.method() === 'POST' && /\/api\/admin\/stations\/vanilla-dream\/playlists\/[^/]+\/play$/.test(request.url())) {
@@ -157,11 +160,11 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
     (element as HTMLButtonElement).click();
   });
   await expect(page.locator('.playlist-switch-note')).toContainText('Переключаем на');
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире', {
+  await expect(page.locator('.playlist-live-marker')).toContainText('В эфире', {
     timeout: 10_000,
   });
-  await expect(resumePrimary).toHaveText(/В эфире/);
-  await expect(resumePrimary).toBeDisabled();
+  await expect(resumePrimary).toHaveText(/Остановить эфир/);
+  await expect(resumePrimary).toBeEnabled();
   page.off('request', countPlay);
   expect(playRequests).toHaveLength(1);
 });
@@ -172,8 +175,8 @@ test('playlist page follows status transitions without reload and never claims l
   await reset(page);
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const primary = page.locator('.playlist-head__actions .playlist-air-btn');
-  await expect(primary).toHaveText(/^В эфире$/);
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+  await expect(primary).toHaveText(/^Остановить эфир$/);
+  await expect(page.locator('.playlist-live-marker')).toContainText('В эфире');
 
   // Метка в window доказывает, что страница обновляется без перезагрузки.
   await page.evaluate(() => {
@@ -190,53 +193,59 @@ test('playlist page follows status transitions without reload and never claims l
   await expect(page.locator('.playlist-awaiting-marker')).toContainText('Эфир запускается', {
     timeout: 6000,
   });
+  await expect(primary).toHaveText(/^Запускается…$/);
+  await expect(primary).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Остановить запуск' })).toBeEnabled();
   await page.request.get(`${BASE}/api/mock/station?status=reconnecting&reason=mount_missing`);
   await expect(page.locator('.playlist-awaiting-marker')).toContainText('Переподключение', {
     timeout: 6000,
   });
-  await expect(primary).toHaveText(/^Ожидает эфира$/);
-  await expect(primary).not.toHaveClass(/is-live/);
+  await expect(primary).toHaveText(/^Запускается…$/);
+  await expect(primary).not.toHaveClass(/broadcast-btn--stop/);
   expect(await probe()).toBe('kept');
 
-  // Ошибка: красный маркер и доступное восстановление.
+  // Ошибка: красный маркер, повтор запуска и доступная остановка.
   await page.request.get(
     `${BASE}/api/mock/station?status=error&reason=engine_unavailable&bump=1`,
   );
   await expect(page.locator('.playlist-error-marker')).toContainText('Ошибка эфира', {
     timeout: 6000,
   });
-  await expect(primary).toHaveText(/^В эфир$/);
+  await expect(primary).toHaveText(/^Повторить запуск$/);
   await expect(primary).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Остановить эфир' })).toBeEnabled();
   expect(await probe()).toBe('kept');
 
   // Возврат в эфир.
   await page.request.get(`${BASE}/api/mock/station?status=on_air&reason=playing&bump=1`);
-  await expect(primary).toHaveText(/^В эфире$/, { timeout: 6000 });
-  await expect(page.locator('.playlist-live-marker')).toContainText('Сейчас в эфире');
+  await expect(primary).toHaveText(/^Остановить эфир$/, { timeout: 6000 });
+  await expect(page.locator('.playlist-live-marker')).toContainText('В эфире');
 
-  // Исчерпанный плейлист: станция вещает, но этот плейлист музыку не играет.
+  // Исчерпанный плейлист: станция вещает, плейлист остаётся текущим
+  // источником, основная кнопка останавливает всю станцию.
   await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playlist_exhausted`);
-  await expect(primary).toHaveText(/^Запустить эфир$/, { timeout: 6000 });
+  await expect(primary).toHaveText(/^Остановить эфир$/, { timeout: 6000 });
   await expect(primary).toBeEnabled();
-  await expect(primary).not.toHaveClass(/is-live/);
-  await expect(primary).not.toHaveClass(/btn--success/);
+  await expect(primary).toHaveClass(/broadcast-btn--stop/);
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   await expect(page.locator('.playlist-selected-marker')).toContainText('Плейлист завершён');
   // Станция продолжает вещать: нижняя панель показывает тот же статус.
   await expect(page.locator('.player-bar .pb-air__text')).toHaveText('Плейлист завершён');
   expect((await state(page)).desired).toBe('playing');
 
-  // Пустой плейлист: действие недоступно, но станция по-прежнему вещает.
+  // Пустой активный плейлист: кнопка остановки сохраняется.
   await page.request.get(`${BASE}/api/mock/program?playlist=p2&mode=playlist`);
   await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playlist_empty`);
   await page.goto('/admin/stations/vanilla-dream/playlists/p2');
-  await expect(primary).toHaveText(/^Запустить эфир$/);
-  await expect(primary).toBeDisabled();
-  await expect(primary).not.toHaveClass(/is-live/);
+  await expect(primary).toHaveText(/^Остановить эфир$/);
+  await expect(primary).toBeEnabled();
+  await expect(primary).toHaveClass(/broadcast-btn--stop/);
   await expect(page.locator('.playlist-live-marker')).toHaveCount(0);
   await expect(page.locator('.playlist-selected-marker')).toContainText('Пустой плейлист');
   await expect(page.locator('.player-bar .pb-air__text')).toHaveText('Пустой плейлист');
   expect((await state(page)).desired).toBe('playing');
+  await primary.click();
+  await expect.poll(async () => (await state(page)).desired).toBe('stopped');
 });
 
 test('bottom shuffle/repeat share stored settings with cards/pages, survive rapid toggles and respect rotation', async ({

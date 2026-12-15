@@ -1,22 +1,18 @@
 import { useState } from 'react';
 import { Hand } from 'lucide-react';
 import { Button } from './ui';
-import { useLive, effectiveControl } from '../lib/live';
-import { useToast } from './Toasts';
-import { api, errorMessage } from '../lib/api';
+import { useStationLifecycle } from '../lib/station-lifecycle';
 import { effectiveSourceName } from '../lib/format';
-import { notifyDataChanged } from '../lib/refresh';
 
 /**
  * Показывается только при реальном override из station/state.
  * Исчезает сразу после «Завершить переключение», не дожидаясь SSE.
  */
 export function ManualOverrideBanner({ compact = false }: { compact?: boolean }) {
-  const { now, control, reload, reloadControl } = useLive();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const lifecycle = useStationLifecycle();
   const [hiddenKey, setHiddenKey] = useState<string | null>(null);
-  const state = effectiveControl(control, now);
+  const state = lifecycle.state;
+  const busy = lifecycle.commandBusy('clear-override');
   const override = state?.override ?? null;
 
   if (!override || !override.active) return null;
@@ -31,20 +27,8 @@ export function ManualOverrideBanner({ compact = false }: { compact?: boolean })
     state?.mode === 'auto' ? 'Вернуться к расписанию' : 'Вернуться к плейлисту';
 
   const clear = async () => {
-    setHiddenKey(key);
-    setBusy(true);
-    try {
-      await api.admin.station.clearOverride();
-      toast.notify('success', 'Временное переключение завершено');
-      reload();
-      reloadControl();
-      notifyDataChanged();
-    } catch (caught) {
-      setHiddenKey(null);
-      toast.notify('error', errorMessage(caught));
-    } finally {
-      setBusy(false);
-    }
+    const ok = await lifecycle.clearOverride();
+    if (ok) setHiddenKey(key);
   };
 
   return (

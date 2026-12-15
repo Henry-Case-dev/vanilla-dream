@@ -338,6 +338,87 @@
   gap: 2px;
 }
 
+.player-bar--admin {
+  grid-template-columns: minmax(190px, 1fr) auto max-content;
+}
+
+.player-bar--admin .pb-air--status-only {
+  border-left: 0;
+  padding-left: 0;
+  gap: 0;
+}
+
+.player-bar--owner {
+  grid-template-columns: minmax(190px, 1fr) auto minmax(300px, 1fr);
+}
+
+.pb-air--owner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pb-engine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pb-engine__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+}
+
+.pb-engine__label {
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pb-engine__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.pb-engine__status-text {
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pb-engine__status--live {
+  color: #a9e6c6;
+}
+
+.pb-engine__status--pending {
+  color: var(--warning);
+}
+
+.pb-engine__status--error {
+  color: #f2a9b8;
+}
+
+.pb-engine__buttons {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
 /* ------------------------------------------------------------------ */
 /* Публичный плеер                                                     */
 /* ------------------------------------------------------------------ */
@@ -831,6 +912,15 @@
     max-width: 86px;
   }
 
+  .player-bar--owner {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .pb-air--owner {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
   .pb-local {
     border-left: 0;
     padding-left: 0;
@@ -882,6 +972,23 @@
 
   .player-bar {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .player-bar--owner {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'track'
+      'center'
+      'air';
+  }
+
+  .player-bar--owner .pb-air--owner {
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .pb-engine__status-text {
+    max-width: 80px;
   }
 
   .public {

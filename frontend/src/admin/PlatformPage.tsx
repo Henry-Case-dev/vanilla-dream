@@ -6,6 +6,7 @@ import {
   Cpu,
   HardDrive,
   RefreshCw,
+  RotateCw,
   Save,
   Server,
   Settings2,
@@ -34,7 +35,6 @@ import {
 import type {
   PlatformDiskSettings,
   PlatformResources,
-  PlatformServicesPayload,
   StationConfig,
   StationSummary,
 } from '../lib/types';
@@ -44,6 +44,8 @@ import { PlatformAnuCard } from './PlatformAnuCard';
 import { BackupsCard } from './BackupsCard';
 import { SettingsLayout } from './SettingsLayout';
 import { useUnsavedChanges } from '../lib/unsaved';
+import { usePlatformOps } from '../lib/platform-ops';
+import { RadioRestartDialog, RadioRestartStatus } from '../components/RadioRestartDialog';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -489,17 +491,13 @@ const serviceTone: Record<string, string> = {
   unknown: 'dot--idle',
 };
 
-function ServicesCard({
-  services,
-  loading,
-  error,
-  onRetry,
-}: {
-  services: PlatformServicesPayload | null;
-  loading: boolean;
-  error: string | null;
-  onRetry: () => void;
-}) {
+function ServicesCard() {
+  const ops = usePlatformOps();
+  const services = ops.services;
+  const [restartOpen, setRestartOpen] = useState(false);
+  const loading = ops.servicesLoading;
+  const error = ops.servicesError;
+
   return (
     <Panel className="settings-panel">
       <div className="panel-head">
@@ -507,63 +505,129 @@ function ServicesCard({
           <h2 className="panel-title">
             <Server size={16} aria-hidden="true" /> Общие службы
           </h2>
-          <p className="panel-subtitle">Icecast, gateway и общие компоненты платформы</p>
+          <p className="panel-subtitle">
+            Icecast, gateway, станционные службы и операции перезапуска платформы
+          </p>
         </div>
-        <Button variant="ghost" size="sm" icon={RefreshCw} onClick={onRetry} loading={loading}>
-          Обновить
-        </Button>
+        <div className="panel-head__actions services-card__actions">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RefreshCw}
+            onClick={() => void ops.refreshServices()}
+            loading={loading}
+          >
+            Обновить
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            icon={RotateCw}
+            onClick={() => setRestartOpen(true)}
+            disabled={ops.operationActive}
+            title={
+              ops.operationActive
+                ? 'Перезапуск радиоплатформы уже выполняется'
+                : 'Перезапустить gateway и общие службы всех радиостанций'
+            }
+          >
+            Перезапустить радиоплатформу
+          </Button>
+        </div>
       </div>
+      <RadioRestartStatus showLatest />
       {loading && !services ? (
         <LoadingState label="Проверяем общие службы…" rows={3} />
       ) : error && !services ? (
-        <ErrorState message={error} onRetry={onRetry} />
+        <ErrorState message={error} onRetry={() => void ops.refreshServices()} />
       ) : services && services.services.length > 0 ? (
-        <ul className="service-list">
-          {services.services.map((service) => {
-            const view = describeService(service);
-            const diagnosticIds = view.idsText;
-            return (
-              <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
-                <span
-                  className={`dot ${serviceTone[view.state] ?? 'dot--idle'}`}
-                  aria-hidden="true"
-                />
-                <span className="service-row__name">{service.label}</span>
-                <span className="service-row__state">
-                  {view.state === 'active' ? (
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                  ) : view.state === 'failed' ? (
-                    <XCircle size={14} aria-hidden="true" />
-                  ) : null}
-                  {view.stateLabel}
-                </span>
-                <span className="service-row__time">
-                  {service.lastStart
-                    ? `Последний запуск: ${formatDateTime(service.lastStart)}`
-                    : 'Запуск не зафиксирован'}
-                </span>
-                {service.detail && <span className="service-row__detail">{service.detail}</span>}
-                {(view.errorText || diagnosticIds) && (
-                  <span className="service-row__error">
-                    {view.errorText && <span>{view.errorText}</span>}
-                    {diagnosticIds && (
-                      <span className="service-row__error-id">
-                        ID ошибки: {diagnosticIds}
-                      </span>
-                    )}
+        <>
+          <ul className="service-list">
+            {services.services.map((service) => {
+              const view = describeService(service);
+              const diagnosticIds = view.idsText;
+              return (
+                <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
+                  <span
+                    className={`dot ${serviceTone[view.state] ?? 'dot--idle'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="service-row__name">{service.label}</span>
+                  <span className="service-row__state">
+                    {view.state === 'active' ? (
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                    ) : view.state === 'failed' ? (
+                      <XCircle size={14} aria-hidden="true" />
+                    ) : null}
+                    {view.stateLabel}
                   </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  <span className="service-row__time">
+                    {service.lastStart
+                      ? `Последний запуск: ${formatDateTime(service.lastStart)}`
+                      : 'Запуск не зафиксирован'}
+                  </span>
+                  {service.detail && <span className="service-row__detail">{service.detail}</span>}
+                  {(view.errorText || diagnosticIds) && (
+                    <span className="service-row__error">
+                      {view.errorText && <span>{view.errorText}</span>}
+                      {diagnosticIds && (
+                        <span className="service-row__error-id">
+                          ID ошибки: {diagnosticIds}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {services.stations.length > 0 && (
+            <ul className="service-stations" aria-label="Службы станций">
+              {services.stations.map((station) => {
+                const maintenance = station.maintenance;
+                const backend = station.backend?.status ?? 'unknown';
+                const engine = station.engine?.status ?? 'unknown';
+                const bad = backend === 'failed' || engine === 'failed';
+                const active = backend === 'active' && engine === 'active' && !maintenance;
+                return (
+                  <li key={station.id} className="service-station-row">
+                    <span
+                      className={`dot ${
+                        maintenance
+                          ? 'dot--pending'
+                          : bad
+                            ? 'dot--error'
+                            : active
+                              ? 'dot--live'
+                              : 'dot--idle'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="service-station-row__name">{station.name}</span>
+                    <span className="service-station-row__state">
+                      {maintenance ? 'Обслуживание' : bad ? 'Ошибка' : active ? 'Работает' : 'Остановлен'}
+                    </span>
+                    <span className="service-station-row__detail">
+                      backend: {backend}, движок: {engine}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+        </>
       ) : (
         <EmptyState compact title="Нет данных об общих службах" description="Сервер не вернул список служб." />
       )}
+      <RadioRestartDialog open={restartOpen} onClose={() => setRestartOpen(false)} />
     </Panel>
   );
 }
-
 
 function DiskReserveCard({
   refreshToken,
@@ -697,7 +761,7 @@ export function PlatformPage() {
   const mounted = useRef(true);
 
   const resources = useResource(() => api.platform.resources(), [], { pollMs: 30000 });
-  const services = useResource(() => api.platform.services(), [], { pollMs: 30000 });
+  const platformOps = usePlatformOps();
 
   const loadConfigs = useCallback(async () => {
     setConfigsLoading(true);
@@ -731,7 +795,7 @@ export function PlatformPage() {
   const refreshAll = () => {
     setRefreshToken((value) => value + 1);
     void resources.reload();
-    void services.reload();
+    void platformOps.refreshServices();
     void loadConfigs();
   };
 
@@ -786,12 +850,7 @@ export function PlatformPage() {
             void loadConfigs();
           }}
         />
-        <ServicesCard
-          services={services.data}
-          loading={services.loading}
-          error={services.error}
-          onRetry={() => void services.reload()}
-        />
+        <ServicesCard />
       </div>
     </SettingsLayout>
   );

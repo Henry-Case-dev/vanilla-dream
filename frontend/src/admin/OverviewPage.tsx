@@ -21,8 +21,10 @@ import { LinkList } from '../components/LinkList';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { ConfirmDialog } from '../components/Modal';
 import { SourceControl } from '../components/SourceControl';
+import { BroadcastAction } from '../components/BroadcastAction';
 import { useToast } from '../components/Toasts';
-import { useLive, effectiveControl } from '../lib/live';
+import { useLive } from '../lib/live';
+import { useStationLifecycle } from '../lib/station-lifecycle';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useResource, useTick } from '../lib/hooks';
 import { api, ApiError, errorMessage, linksByOrigin } from '../lib/api';
@@ -40,7 +42,7 @@ import { describeStationStatus } from '../lib/status';
 import { compactDiagnosticIds } from '../lib/service-diagnostics';
 import { useDataChanged } from '../lib/refresh';
 import { ManualOverrideBanner } from '../components/ManualOverrideBanner';
-import type { HistoryEntry, PassRemainderItem, PublicOrigin, QueueItem, StationStatus } from '../lib/types';
+import type { HistoryEntry, PassRemainderItem, PublicOrigin, QueueItem } from '../lib/types';
 
 function Metric({
   icon: Icon,
@@ -256,13 +258,13 @@ function mergeRemainderItems(
 }
 
 export function OverviewPage() {
-  const { now, control, loading, error, reload, queueRevision, historyRevision, stationSlug, stationInfo } = useLive();
+  const { now, loading, error, reload, queueRevision, historyRevision, stationSlug, stationInfo } = useLive();
+  const lifecycle = useStationLifecycle();
   const toast = useToast();
   const settingsStore = usePlaylistSettings();
   useTick(30000);
 
   const queue = useResource(() => api.admin.queue.get(), [], { pollMs: 30000 });
-  const runtime = useResource(() => api.admin.station.status(), [], { pollMs: 15000 });
   const links = useResource(api.admin.links, []);
   const history = useResource(() => api.admin.history(8), [], { pollMs: 60000 });
   const library = useResource(() => api.admin.tracks.list({ limit: 1 }), [], { pollMs: 60000 });
@@ -301,69 +303,28 @@ export function OverviewPage() {
   const timeZone = settings.data?.timezone ?? undefined;
   const station = now?.station ?? null;
   const track = now?.track ?? null;
-  const runtimeStatus = runtime.data;
-  // Свежий SSE-снимок приходит раньше 15-секундного опроса runtime. Остановка
-  // извне должна сразу согласовать шапку, героя и нижнюю панель, а не ждать
-  // устаревший технический ответ. После возобновления runtime может ещё
-  // показывать off — этот снимок перекрывается свежим SSE-состоянием эфира.
-  const stationStopped = station?.desired === 'stopped' || station?.status === 'off';
-  const runtimeStaleStop = Boolean(
-    station &&
-      station.status !== 'unknown' &&
-      station.status !== 'off' &&
-      runtimeStatus?.state === 'off',
-  );
-  const runtimeCurrent = !runtimeStaleStop;
-  const audioSilent =
-    !stationStopped &&
-    runtimeCurrent &&
-    runtimeStatus?.desired === 'playing' &&
-    runtimeStatus.audioReality === false;
-  const recoveryBlocked =
-    !stationStopped && runtimeCurrent && (runtimeStatus?.recoveryBlocked ?? false);
-  const recoveryPending =
-    !stationStopped && runtimeCurrent && (runtimeStatus?.recoveryPending ?? false);
-  const sourceEmpty =
-    !stationStopped &&
-    runtimeCurrent &&
-    runtimeStatus?.desired === 'playing' &&
-    runtimeStatus.sourceHasTracks === false;
-  const runtimeState =
-    runtimeStatus && runtimeStatus.state !== 'unknown' ? runtimeStatus.state : null;
-  const displayStatus: StationStatus = stationStopped
-    ? 'off'
-    : audioSilent
-      ? 'no_music'
-      : (runtimeCurrent ? runtimeState : null) ?? station?.status ?? 'unknown';
-  const displayReason = stationStopped
-    ? 'stopped_by_owner'
-    : audioSilent
-      ? 'audio_silent'
-      : runtimeCurrent
-        ? runtimeStatus?.reason ?? station?.reason ?? null
-        : station?.reason ?? null;
-  const statusView = describeStationStatus(displayStatus, displayReason);
+  const controlKind = lifecycle.control.kind;
+  const unknownState =
+    controlKind === 'unknown' || controlKind === 'forbidden' || controlKind === 'missing';
+  const stationStopped = !unknownState && (controlKind === 'stopped' || controlKind === 'empty_source');
+  const maintenance = controlKind === 'maintenance';
+  const starting = controlKind === 'starting' || controlKind === 'stopping';
+  const displayStatus = lifecycle.displayStatus;
+  const displayReason = lifecycle.displayReason;
+  const statusView = lifecycle.statusView ?? describeStationStatus('unknown', null);
   const statusError = displayStatus === 'error';
   const errorLastError = statusError
-    ? runtimeStatus?.lastError ?? (settings.data?.engineLastError || null)
+    ? lifecycle.errorLastError ?? (settings.data?.engineLastError || null)
     : null;
   const errorIds = statusError
-    ? compactDiagnosticIds(
-        runtimeStatus?.lastErrorId ?? (settings.data?.engineLastErrorId || null),
-        runtimeStatus?.lastErrorCorrelationId ??
-          (settings.data?.engineLastErrorCorrelationId || null),
+    ? lifecycle.errorIds ??
+      compactDiagnosticIds(
+        settings.data?.engineLastErrorId || null,
+        settings.data?.engineLastErrorCorrelationId || null,
       )
     : null;
-  const recoveryNote = recoveryBlocked
-    ? 'Восстановление остановлено: проверьте службу вещания.'
-    : recoveryPending
-      ? 'Эфир восстанавливается…'
-      : audioSilent
-        ? sourceEmpty
-          ? 'Источник пуст: нет доступной музыки.'
-          : 'Звук не подтверждён — проверяем эфир.'
-        : null;
-  const state = effectiveControl(control, now);
+  const recoveryNote = lifecycle.recoveryNote;
+  const state = lifecycle.state;
   const program = settingsStore.get(state?.programPlaylistId ?? null);
   const repeatOne = program?.repeatMode === 'one';
 
@@ -488,7 +449,6 @@ export function OverviewPage() {
   useEffect(() => {
     if (queueRevision === null) return;
     void queue.reload(true);
-    void runtime.reload(true);
     if (remainderOpenRef.current) void refreshRemainderRef.current(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueRevision]);
@@ -508,7 +468,6 @@ export function OverviewPage() {
   useDataChanged(() => {
     reload();
     void queue.reload(true);
-    void runtime.reload(true);
     if (remainderOpenRef.current) void refreshRemainderRef.current(true);
     void library.reload(true);
     void history.reload(true);
@@ -658,10 +617,32 @@ export function OverviewPage() {
 
   const pageTitle = stationInfo?.name ?? now?.station.name ?? 'Радиостанция';
 
+  const publicPlayerLink = (
+    <Link
+      className="btn btn--ghost btn--md overview-public-link"
+      to={stationSlug ? `/${encodeURIComponent(stationSlug)}/` : '/'}
+    >
+      Публичный плеер
+    </Link>
+  );
+
   if (loading && !now) {
     return (
       <div className="page">
-        <PageHeader title={pageTitle} subtitle="Текущее состояние эфира" />
+        <PageHeader
+          title={pageTitle}
+          subtitle={
+            <span className="page-header__status">
+              <StatusPill status="unknown" reason={null} />
+            </span>
+          }
+          actions={
+            <div className="overview-actions">
+              <BroadcastAction />
+              {publicPlayerLink}
+            </div>
+          }
+        />
         <LoadingState label="Загружаем состояние эфира…" rows={4} />
       </div>
     );
@@ -670,8 +651,29 @@ export function OverviewPage() {
   if (error && !now) {
     return (
       <div className="page">
-        <PageHeader title={pageTitle} subtitle="Текущее состояние эфира" />
-        <ErrorState message={error} onRetry={reload} />
+        <PageHeader
+          title={pageTitle}
+          subtitle={
+            <span className="page-header__status">
+              <StatusPill status="unknown" reason={null} />
+            </span>
+          }
+          actions={
+            lifecycle.missing ? (
+              <div className="overview-actions">
+                <Link className="btn btn--primary btn--md" to="/admin/all-stations">
+                  Доступные станции
+                </Link>
+              </div>
+            ) : (
+              <div className="overview-actions">
+                <BroadcastAction />
+                {publicPlayerLink}
+              </div>
+            )
+          }
+        />
+        <ErrorState message={error} onRetry={() => void lifecycle.refresh()} />
       </div>
     );
   }
@@ -694,9 +696,10 @@ export function OverviewPage() {
           </span>
         }
         actions={
-          <Link className="btn btn--ghost btn--md" to={stationSlug ? `/${encodeURIComponent(stationSlug)}/` : '/'}>
-            Публичный плеер
-          </Link>
+          <div className="overview-actions">
+            <BroadcastAction />
+            {publicPlayerLink}
+          </div>
         }
       />
 
@@ -714,23 +717,43 @@ export function OverviewPage() {
         </div>
         <div className="np-hero__info">
           <span className="eyebrow">
-            {stationStopped
+            {unknownState
               ? 'Состояние эфира'
-              : statusError
-                ? 'Ошибка эфира'
-                : audioSilent
-                  ? 'Тишина в эфире'
-                  : 'Сейчас в эфире'}
+              : maintenance
+                ? 'Обслуживание'
+                : stationStopped
+                  ? 'Состояние эфира'
+                  : statusError
+                    ? 'Ошибка эфира'
+                    : starting
+                      ? 'Запуск эфира'
+                      : displayReason === 'audio_silent'
+                        ? 'Тишина в эфире'
+                        : 'Сейчас в эфире'}
           </span>
           <h2 className="np-hero__title">
-            {statusError ? statusView.label : track?.title ?? statusView.label}
+            {unknownState
+              ? controlKind === 'forbidden'
+                ? 'Доступ отозван'
+                : controlKind === 'missing'
+                  ? 'Станция не найдена'
+                  : 'Состояние уточняется'
+              : statusError || maintenance || starting
+                ? statusView.label
+                : track?.title ?? statusView.label}
           </h2>
           <p className="np-hero__artist">
-            {statusError ? statusView.detail : track?.artist ?? statusView.detail}
+            {unknownState
+              ? 'Нет подтверждённых данных об эфире. Обновите состояние.'
+              : statusError || maintenance || starting
+                ? statusView.detail
+                : track?.artist ?? statusView.detail}
           </p>
-          {track?.album && !statusError && <p className="np-hero__album">{track.album}</p>}
+          {track?.album && !statusError && !unknownState && !maintenance && !starting && (
+            <p className="np-hero__album">{track.album}</p>
+          )}
 
-          {track && !statusError && (
+          {track && !statusError && !unknownState && !maintenance && !starting && (
             <div className="np-hero__progress">
               <ProgressBar value={progress ?? 0} label="Прогресс трека" />
               <div className="np-hero__times">
@@ -750,14 +773,18 @@ export function OverviewPage() {
           )}
 
           <MetaRow>
-            <Chip tone={audioSilent || statusError ? 'warning' : 'accent'}>
-              {statusError
-                ? 'Эфир недоступен'
-                : audioSilent
-                  ? 'Звук не подтверждён'
-                  : track
-                    ? 'Трек в эфире'
-                    : 'Нет трека'}
+            <Chip tone={displayReason === 'audio_silent' || statusError || unknownState ? 'warning' : 'accent'}>
+              {unknownState
+                ? 'Нет данных'
+                : statusError
+                  ? 'Эфир недоступен'
+                  : maintenance
+                    ? 'Обслуживание'
+                    : displayReason === 'audio_silent'
+                      ? 'Звук не подтверждён'
+                      : track
+                        ? 'Трек в эфире'
+                        : 'Нет трека'}
             </Chip>
             {station?.bitrate ? <span className="meta-item">{station.bitrate} кбит/с</span> : null}
             {track?.startedAt && (

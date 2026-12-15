@@ -1174,6 +1174,10 @@ export function effectiveControl(
       desired: publicState.desired,
       status: publicState.status,
       reason: publicState.reason,
+      maintenance: publicState.maintenance,
+      maintenanceState: publicState.maintenanceState,
+      maintenanceSince: publicState.maintenanceSince,
+      maintenanceReason: publicState.maintenanceReason,
       revision: Math.max(control.revision, publicState.revision),
     };
   }
@@ -1193,5 +1197,9 @@ export function effectiveControl(
     appliedRevision: null,
     notice: now.station.notice,
     diagnosticReason: now.station.diagnosticReason,
+    maintenance: now.station.maintenance,
+    maintenanceState: now.station.maintenanceState,
+    maintenanceSince: now.station.maintenanceSince,
+    maintenanceReason: now.station.maintenanceReason,
   };
 }

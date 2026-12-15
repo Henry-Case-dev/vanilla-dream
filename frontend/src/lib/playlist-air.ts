@@ -110,7 +110,7 @@ export function playlistAirState({
  * завершён»), поэтому здесь возвращается `null`, а не зелёное «Сейчас в эфире».
  */
 export function playlistAirMarker(air: PlaylistAirState): string | null {
-  if (air === 'live') return 'Сейчас в эфире';
+  if (air === 'live') return 'В эфире';
   if (air === 'pending') return 'Ожидает переключения';
   if (air === 'starting') return 'Эфир запускается';
   if (air === 'reconnecting') return 'Переподключение';

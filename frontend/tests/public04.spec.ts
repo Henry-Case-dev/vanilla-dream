@@ -140,8 +140,8 @@ test('stopped station gives listeners playback guidance and keeps broadcast cont
   await page.reload();
   await expect(page.locator('.public-hero__artist')).toHaveText(message);
   await page.goto(`${BASE}/admin`);
-  await expect(page.locator('.np-hero__artist')).toContainText('Запустите эфир кнопкой в нижней панели');
-  const start = page.getByRole('button', { name: 'Запустить эфир для всех слушателей' });
+  await expect(page.locator('.np-hero__artist')).toContainText('Запустите эфир кнопкой на странице обзора или выбранного плейлиста');
+  const start = page.locator('[data-testid="broadcast-main-action"]');
   await expect(start).toBeEnabled();
   if (shots) await page.screenshot({ path: `${shots}/admin-stopped.png` });
   await start.click();

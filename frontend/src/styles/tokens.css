@@ -22,6 +22,13 @@
   --accent-line: rgba(188, 161, 244, 0.32);
   --success-soft: rgba(114, 203, 160, 0.12);
   --danger-soft: rgba(229, 139, 158, 0.12);
+  --broadcast-start: #1f7f4e;
+  --broadcast-start-hover: #20804e;
+  --broadcast-start-active: #196a41;
+  --broadcast-stop: #c43d49;
+  --broadcast-stop-hover: #cf3d4a;
+  --broadcast-stop-active: #a9323d;
+  --on-broadcast: #ffffff;
   --warning-soft: rgba(224, 190, 131, 0.12);
 
   --radius-sm: 8px;

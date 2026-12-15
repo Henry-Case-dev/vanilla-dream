@@ -14,6 +14,7 @@ import { MenuButton } from './Menu';
 import { Modal } from './Modal';
 import { useToast } from './Toasts';
 import { useLive } from '../lib/live';
+import { useStationLifecycle } from '../lib/station-lifecycle';
 import { useResource } from '../lib/hooks';
 import { api, errorMessage, trackDownloadUrl } from '../lib/api';
 import { triggerDownload } from '../lib/download';
@@ -109,7 +110,14 @@ export function TrackMenu({
 }: TrackMenuProps) {
   const toast = useToast();
   const { now } = useLive();
-  const desired = now?.station.desired ?? 'stopped';
+  const lifecycle = useStationLifecycle();
+  const desired = lifecycle.state?.desired ?? now?.station.desired ?? 'stopped';
+  const airBlocked =
+    lifecycle.forbidden ||
+    lifecycle.missing ||
+    lifecycle.control.kind === 'unknown' ||
+    lifecycle.control.kind === 'maintenance';
+  const playDisabledHint = airBlocked ? 'Состояние эфира уточняется' : 'Сначала запустите эфир';
   const [addOpen, setAddOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -149,16 +157,16 @@ export function TrackMenu({
           {
             label: 'Воспроизвести сейчас',
             icon: Play,
-            disabled: desired !== 'playing',
-            hint: 'Сначала запустите эфир',
+            disabled: desired !== 'playing' || airBlocked,
+            hint: playDisabledHint,
             onSelect: () =>
               void action(() => api.admin.tracks.playNow(track.id), 'Трек отправлен в эфир'),
           },
           {
             label: 'Воспроизвести следующим',
             icon: SkipForward,
-            disabled: desired !== 'playing',
-            hint: 'Сначала запустите эфир',
+            disabled: desired !== 'playing' || airBlocked,
+            hint: playDisabledHint,
             onSelect: () =>
               void action(() => api.admin.tracks.playNext(track.id), 'Трек поставлен следующим'),
           },

@@ -19,7 +19,7 @@ async function openSilentSource(page: Page) {
   await page.request.get(`${BASE}/api/mock/station?status=no_music&reason=playback_stalled`);
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   const button = page.locator('.playlist-head__actions .playlist-air-btn');
-  await expect(button).toHaveText(/^Запустить эфир$/);
+  await expect(button).toHaveText(/^Повторить запуск$/);
   await expect(button).toBeEnabled();
   return button;
 }
@@ -125,7 +125,7 @@ test('pending по cooldown не выдаёт ограничение за усп
   await expect(page.locator('.toast')).not.toContainText(OLD_SUCCESS);
   // Тишина не стала эфиром: кнопка по-прежнему предлагает запуск.
   await expect(page.locator('.playlist-head__actions .playlist-air-btn')).toHaveText(
-    /^Запустить эфир$/,
+    /^Повторить запуск$/,
   );
 });
 
@@ -140,7 +140,7 @@ test('blocked по исчерпанному бюджету показывает 
   await expect(toast(page, 'error')).toContainText('Восстановление остановлено');
   await expect(page.locator('.toast')).not.toContainText(OLD_SUCCESS);
   await expect(page.locator('.playlist-head__actions .playlist-air-btn')).toHaveText(
-    /^Запустить эфир$/,
+    /^Повторить запуск$/,
   );
 });
 

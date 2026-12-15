@@ -18,9 +18,14 @@ import type {
   DiskSpaceStatus,
   PlatformDiskInfo,
   PlatformDiskSettings,
+  PlatformOperation,
   PlatformResources,
   PlatformService,
+  PlatformServiceStation,
+  PlatformServiceUnitStatus,
   PlatformServicesPayload,
+  RadioRestartResult,
+  StationServiceActionResult,
   ShareLinks,
   StationAnuStatus,
   StationConfig,
@@ -72,6 +77,7 @@ import type {
   PassRemainder,
   PassRemainderItem,
   PendingMatch,
+  PendingSourceCancelResult,
   PendingUpload,
   Playlist,
   PlaylistDetail,
@@ -105,6 +111,8 @@ import type {
   ServiceInfo,
   Settings,
   StationRuntimeStatus,
+  StationServiceRuntime,
+  StationServiceUnitStatuses,
   StationState,
   StationStatus,
   StorageInfo,
@@ -634,6 +642,15 @@ function normalizeOverride(raw: unknown): OverrideInfo | null {
   };
 }
 
+function maintenanceActive(data: JsonObject): boolean {
+  if (!isObject(data)) return false;
+  const state = asStringOrNull(data.maintenance_state ?? data.maintenanceState);
+  return (
+    asBoolean(data.maintenance, false) ||
+    (state !== null && state.toLowerCase() === 'maintenance')
+  );
+}
+
 export function normalizeStationState(raw: unknown): StationState {
   const data = requireObject(raw, 'состояние станции');
   const state = isObject(data.state) ? data.state : data;
@@ -656,6 +673,10 @@ export function normalizeStationState(raw: unknown): StationState {
     appliedRevision: asNumber(state.applied_revision),
     notice: asStringOrNull(state.notice),
     diagnosticReason: asStringOrNull(state.diagnostic_reason),
+    maintenance: maintenanceActive(state),
+    maintenanceState: asStringOrNull(state.maintenance_state ?? state.maintenanceState),
+    maintenanceSince: asStringOrNull(state.maintenance_since ?? state.maintenanceSince),
+    maintenanceReason: asStringOrNull(state.maintenance_reason ?? state.maintenanceReason),
   };
 }
 
@@ -706,6 +727,10 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
     audioReality: normalizeAudioReality(data.audio_reality),
     recoveryPending: asBoolean(data.recovery_pending),
     recoveryBlocked: asBoolean(data.recovery_blocked),
+    maintenance: maintenanceActive(data),
+    maintenanceState: asStringOrNull(data.maintenance_state ?? data.maintenanceState),
+    maintenanceSince: asStringOrNull(data.maintenance_since ?? data.maintenanceSince),
+    maintenanceReason: asStringOrNull(data.maintenance_reason ?? data.maintenanceReason),
     since: asStringOrNull(data.since),
     lastStart: asStringOrNull(data.last_start),
     lastError,
@@ -1189,6 +1214,10 @@ function normalizeNowStation(raw: unknown): NowStation {
     revision: asNumber(station.state_revision ?? station.revision) ?? 0,
     notice: asStringOrNull(station.notice),
     diagnosticReason: asStringOrNull(station.diagnostic_reason),
+    maintenance: maintenanceActive(station),
+    maintenanceState: asStringOrNull(station.maintenance_state ?? station.maintenanceState),
+    maintenanceSince: asStringOrNull(station.maintenance_since ?? station.maintenanceSince),
+    maintenanceReason: asStringOrNull(station.maintenance_reason ?? station.maintenanceReason),
   };
 }
 
@@ -2304,6 +2333,10 @@ export function normalizeStationSummary(raw: unknown): StationSummary | null {
     trackCount: asNumber(pickField(nested, 'track_count', 'tracks_count', 'tracks')),
     bytes: asNumber(pickField(nested, 'bytes', 'size_bytes', 'total_bytes', 'music_bytes')),
     revision: asNumber(pickField(nested, 'revision', 'config_revision')),
+    maintenance: maintenanceActive(nested),
+    maintenanceState: asStringOrNull(pickField(nested, 'maintenance_state', 'maintenanceState')),
+    maintenanceSince: asStringOrNull(pickField(nested, 'maintenance_since', 'maintenanceSince')),
+    maintenanceReason: asStringOrNull(pickField(nested, 'maintenance_reason', 'maintenanceReason')),
     raw: nested,
   };
 }
@@ -3080,6 +3113,108 @@ export function normalizeBackupEstimate(raw: unknown): BackupEstimate {
   };
 }
 
+function normalizeUnitStatus(raw: unknown): PlatformServiceUnitStatus | null {
+  if (!isObject(raw)) return null;
+  const status = asString(raw.status ?? raw.state) || 'unknown';
+  return { unit: asStringOrNull(raw.unit), status };
+}
+
+export function normalizePlatformServiceStation(raw: unknown): PlatformServiceStation | null {
+  if (!isObject(raw)) return null;
+  const id = asString(raw.id ?? raw.station_id);
+  if (!id) return null;
+  const maintenanceState = asStringOrNull(
+    raw.maintenance_state ??
+      raw.maintenanceState ??
+      (isObject(raw.status) ? raw.status.maintenance_state : undefined),
+  );
+  const maintenanceFlag = isObject(raw.maintenance)
+    ? asBoolean(raw.maintenance.active ?? raw.maintenance.enabled ?? raw.maintenance.state, true)
+    : asBoolean(raw.maintenance, false);
+  return {
+    id,
+    slug: asStringOrNull(raw.slug),
+    name: asString(raw.name, id),
+    desiredState: asStringOrNull(raw.desired_state ?? raw.desiredState),
+    observedState: asStringOrNull(raw.observed_state ?? raw.observedState),
+    backend: normalizeUnitStatus(raw.backend),
+    engine: normalizeUnitStatus(raw.engine),
+    maintenance:
+      maintenanceFlag ||
+      ['active', 'maintenance', 'stopped', 'stopping'].includes(
+        String(maintenanceState ?? '').toLowerCase(),
+      ),
+    maintenanceState,
+    maintenanceSince: asStringOrNull(raw.maintenance_since ?? raw.maintenanceSince),
+    maintenanceReason: asStringOrNull(raw.maintenance_reason ?? raw.maintenanceReason),
+    raw,
+  };
+}
+
+function stringOrObjectList(raw: unknown, ...keys: string[]): string[] {
+  let list: unknown = raw;
+  if (!Array.isArray(list) && isObject(raw)) {
+    for (const key of keys) {
+      if (Array.isArray(raw[key])) {
+        list = raw[key];
+        break;
+      }
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const values = list
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (!isObject(item)) return '';
+      return (
+        asString(item.name) ||
+        asString(item.slug) ||
+        asString(item.id) ||
+        asString(item.station_id)
+      );
+    })
+    .filter(Boolean);
+  return Array.from(new Set(values));
+}
+
+export function normalizePlatformOperation(raw: unknown): PlatformOperation | null {
+  if (!isObject(raw)) return null;
+  if (isObject(raw.operation) && !('status' in raw) && !('operation_id' in raw)) {
+    return normalizePlatformOperation(raw.operation);
+  }
+  const id = asStringOrNull(raw.operation_id ?? raw.operationId ?? raw.id);
+  const status = asString(raw.status ?? raw.state) || 'unknown';
+  const scope = asStringOrNull(raw.scope);
+  const action = asStringOrNull(raw.action ?? raw.kind);
+  const stationId = asStringOrNull(raw.station_id ?? raw.stationId);
+  const affectedStations = stringOrObjectList(raw, 'affected_stations', 'affectedStations', 'stations');
+  if (!id && !status && !scope && !action) return null;
+  return {
+    id,
+    operationId: asStringOrNull(raw.operation_id ?? raw.operationId ?? raw.id),
+    scope,
+    action,
+    status,
+    stationId,
+    affectedStations,
+    startedAt: asStringOrNull(raw.started_at ?? raw.startedAt ?? raw.created_at ?? raw.createdAt),
+    finishedAt: asStringOrNull(raw.finished_at ?? raw.finishedAt ?? raw.completed_at ?? raw.completedAt),
+    currentStep: asStringOrNull(raw.current_step ?? raw.currentStep),
+    error: asStringOrNull(raw.error ?? raw.error_message ?? raw.errorMessage),
+    errorId: diagnosticIdFrom(raw, 'error_id', 'errorId', 'last_error_id', 'lastErrorId'),
+    correlationId: diagnosticIdFrom(
+      raw,
+      'correlation_id',
+      'correlationId',
+      'last_error_correlation_id',
+      'lastErrorCorrelationId',
+    ),
+    reused: 'reused' in raw ? asBoolean(raw.reused) : undefined,
+    deduplicated: 'deduplicated' in raw ? asBoolean(raw.deduplicated) : undefined,
+    raw,
+  };
+}
+
 export function normalizePlatformServices(raw: unknown): PlatformServicesPayload {
   const data = isObject(raw) ? raw : {};
   const list = Array.isArray(raw)
@@ -3113,7 +3248,39 @@ export function normalizePlatformServices(raw: unknown): PlatformServicesPayload
       }
     })
     .filter((item): item is PlatformService => item !== null);
-  return { services, lastStart, lastError };
+  const rawStations = Array.isArray(data.stations) ? data.stations : [];
+  const stationList = rawStations
+    .map(normalizePlatformServiceStation)
+    .filter((item): item is PlatformServiceStation => item !== null);
+  const maintenanceRaw = data.maintenance;
+  const maintenanceState = asStringOrNull(
+    data.maintenance_state ??
+      data.maintenanceState ??
+      (isObject(maintenanceRaw) ? maintenanceRaw.state : undefined),
+  );
+  const maintenance = isObject(maintenanceRaw)
+    ? asBoolean(maintenanceRaw.active ?? maintenanceRaw.enabled, false)
+    : asBoolean(maintenanceRaw, ['active', 'maintenance', 'stopped', 'stopping'].includes(String(maintenanceState ?? '').toLowerCase()));
+  const maintenanceStationIds =
+    isObject(maintenanceRaw) && Array.isArray(maintenanceRaw.station_ids)
+      ? maintenanceRaw.station_ids
+          .map((item) => asString(item))
+          .filter(Boolean)
+      : stationList.filter((station) => station.maintenance).map((station) => station.id);
+  return {
+    services,
+    stations: stationList,
+    stationCount: asNumber(data.station_count ?? data.stationCount) ?? stationList.length,
+    maintenance,
+    maintenanceState,
+    maintenanceStationIds,
+    platformOperation: normalizePlatformOperation(
+      data.platform_operation ?? data.platformOperation ?? data.operation ?? null,
+    ),
+    lastStart,
+    lastError,
+    raw: data,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3505,8 +3672,96 @@ async function platformDiskUpdate(reserveBytes: number): Promise<PlatformDiskSet
   );
 }
 
-async function platformServicesGet(): Promise<PlatformServicesPayload> {
-  return normalizePlatformServices(await request<unknown>('/api/platform/services'));
+async function platformServicesGet(signal?: AbortSignal): Promise<PlatformServicesPayload> {
+  return normalizePlatformServices(await request<unknown>('/api/platform/services', { signal }));
+}
+
+function normalizeStationServiceAction(raw: unknown): StationServiceActionResult {
+  const data = requireObject(raw, 'результат управления службами станции');
+  const rawServices = isObject(data.services) ? data.services : null;
+  const services: StationServiceUnitStatuses | null = rawServices
+    ? {
+        backend: normalizeUnitStatus(rawServices.backend),
+        engine: normalizeUnitStatus(rawServices.engine),
+      }
+    : null;
+  const rawRuntime = isObject(data.runtime) ? data.runtime : null;
+  const runtime: StationServiceRuntime | null = rawRuntime
+    ? {
+        desiredState: asStringOrNull(rawRuntime.desired_state ?? rawRuntime.desiredState),
+        observedState: asStringOrNull(rawRuntime.observed_state ?? rawRuntime.observedState),
+        lastError: asStringOrNull(rawRuntime.last_error ?? rawRuntime.lastError),
+      }
+    : null;
+  const station = isObject(data.station) ? data.station : null;
+  return {
+    ok: asBoolean(data.ok, true),
+    operationId: asStringOrNull(data.operation_id ?? data.operationId),
+    correlationId: diagnosticIdFrom(data, 'correlation_id', 'correlationId'),
+    stationId: asString(data.station_id ?? data.stationId),
+    action: asString(data.action),
+    maintenance: asBoolean(data.maintenance, maintenanceActive(data)),
+    maintenanceState: asStringOrNull(data.maintenance_state ?? data.maintenanceState),
+    maintenanceSince: asStringOrNull(data.maintenance_since ?? data.maintenanceSince),
+    station,
+    services,
+    runtime,
+    errorId: diagnosticIdFrom(data, 'error_id', 'errorId'),
+    raw: data,
+  };
+}
+
+async function platformStationServiceAction(
+  stationId: string,
+  action: 'start' | 'stop' | 'restart',
+  signal?: AbortSignal,
+): Promise<StationServiceActionResult> {
+  const raw = await request<unknown>(
+    `/api/platform/stations/${encodeURIComponent(stationId)}/services/${action}`,
+    { method: 'POST', signal },
+  );
+  return normalizeStationServiceAction(raw);
+}
+
+function normalizeRadioRestart(raw: unknown): RadioRestartResult {
+  const data = requireObject(raw, 'запуск перезапуска радиоплатформы');
+  const operationId = asStringOrNull(data.operation_id ?? data.operationId);
+  if (!operationId) throw contractError('operation_id перезапуска платформы');
+  const scope = asString(data.scope) || 'all_radio';
+  return {
+    operationId,
+    scope,
+    status: asString(data.status) || 'queued',
+    affectedStations: stringOrObjectList(
+      data,
+      'affected_stations',
+      'affectedStations',
+      'stations',
+    ),
+    reused: asBoolean(data.reused, false),
+    deduplicated: asBoolean(data.deduplicated, false),
+    raw: data,
+  };
+}
+
+async function platformRadioRestart(): Promise<RadioRestartResult> {
+  const raw = await request<unknown>('/api/platform/services/radio/restart', {
+    method: 'POST',
+  });
+  return normalizeRadioRestart(raw);
+}
+
+async function platformServiceOperation(
+  operationId: string,
+  signal?: AbortSignal,
+): Promise<PlatformOperation> {
+  const raw = await request<unknown>(
+    `/api/platform/services/operations/${encodeURIComponent(operationId)}`,
+    { signal },
+  );
+  const normalized = normalizePlatformOperation(raw);
+  if (!normalized) throw contractError('статус операции платформы');
+  return normalized;
 }
 
 async function platformBackupsPolicyGet(): Promise<BackupPolicy> {
@@ -4086,15 +4341,26 @@ function normalizePlaylistRecovery(raw: unknown): PlaylistRecovery | null {
   };
 }
 
+export interface StationRequestOptions {
+  slug?: string | null;
+  signal?: AbortSignal;
+}
+
 async function playlistPlay(
   id: string,
   mode: 'now' | 'next' = 'now',
   restart = false,
+  options: StationRequestOptions = {},
 ): Promise<PlaylistPlayOutcome> {
-  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/play`), {
-    method: 'POST',
-    body: { mode, restart },
-  });
+  const slug = options.slug ?? undefined;
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/play`, slug),
+    {
+      method: 'POST',
+      body: { mode, restart },
+      signal: options.signal,
+    },
+  );
   const data = requireObject(raw, 'результат запуска плейлиста');
   const statusRaw = asString(data.status);
   const status =
@@ -4291,25 +4557,78 @@ async function queueRemainder(offset = 0, limit = 50): Promise<PassRemainder> {
 /* Станция                                                             */
 /* ------------------------------------------------------------------ */
 
-async function stationAction(action: 'start' | 'stop' | 'restart' | 'skip'): Promise<void> {
-  await request<unknown>(stationAdminPath(`/station/${action}`), { method: 'POST' });
+async function stationAction(
+  action: 'start' | 'stop' | 'restart' | 'skip',
+  options: StationRequestOptions = {},
+): Promise<void> {
+  await request<unknown>(stationAdminPath(`/station/${action}`, options.slug ?? undefined), {
+    method: 'POST',
+    signal: options.signal,
+  });
 }
 
-async function stationStateGet(): Promise<StationState> {
-  return normalizeStationState(await request<unknown>(stationAdminPath('/station/state')));
+async function stationStateGet(options: StationRequestOptions = {}): Promise<StationState> {
+  return normalizeStationState(
+    await request<unknown>(stationAdminPath('/station/state', options.slug ?? undefined), {
+      signal: options.signal,
+    }),
+  );
 }
 
-async function stationStatusGet(): Promise<StationRuntimeStatus> {
-  return normalizeStationRuntimeStatus(await request<unknown>(stationAdminPath('/station/status')));
+async function stationStatusGet(options: StationRequestOptions = {}): Promise<StationRuntimeStatus> {
+  return normalizeStationRuntimeStatus(
+    await request<unknown>(stationAdminPath('/station/status', options.slug ?? undefined), {
+      signal: options.signal,
+    }),
+  );
+}
+
+/**
+ * Отменяет только отложенное переключение источника (pending switch).
+ * Не останавливает эфир и не меняет текущий источник.
+ */
+async function stationCancelPendingSource(
+  payload: { playlistId: string; expectedRevision: number },
+  options: StationRequestOptions = {},
+): Promise<PendingSourceCancelResult> {
+  const raw = await request<unknown>(
+    stationAdminPath('/station/pending-source/cancel', options.slug ?? undefined),
+    {
+      method: 'POST',
+      body: {
+        expected_revision: payload.expectedRevision,
+        playlist_id: payload.playlistId,
+      },
+      signal: options.signal,
+    },
+  );
+  const data = isObject(raw) ? raw : {};
+  const stateRaw = isObject(data.state)
+    ? data.state
+    : isObject(data.station)
+      ? data.station
+      : 'desired' in data && 'mode' in data
+        ? data
+        : null;
+  return {
+    cancelled: typeof data.cancelled === 'boolean' ? data.cancelled : null,
+    state: stateRaw ? normalizeStationState(stateRaw) : null,
+    stateRevision: asNumber(data.state_revision ?? data.stateRevision),
+    appliedRevision: asNumber(data.applied_revision ?? data.appliedRevision),
+    engineSynced: 'engine_synced' in data ? asBoolean(data.engine_synced) : null,
+    application: asStringOrNull(data.application),
+  };
 }
 
 async function stationModeSet(
   mode: PlaybackMode,
   playlistId?: string | null,
+  options: StationRequestOptions = {},
 ): Promise<StationModeResult> {
-  const raw = await request<unknown>(stationAdminPath('/station/mode'), {
+  const raw = await request<unknown>(stationAdminPath('/station/mode', options.slug ?? undefined), {
     method: 'PUT',
     body: { mode, playlist_id: playlistId ?? undefined },
+    signal: options.signal,
   });
   const data = requireObject(raw, 'смена режима станции');
   return {
@@ -4319,22 +4638,29 @@ async function stationModeSet(
   };
 }
 
-async function setOverride(payload: {
-  playlistId: string;
-  scope?: 'until_schedule_change' | 'indefinite';
-}): Promise<void> {
-  await request<unknown>(stationAdminPath('/station/override'), {
+async function setOverride(
+  payload: {
+    playlistId: string;
+    scope?: 'until_schedule_change' | 'indefinite';
+  },
+  options: StationRequestOptions = {},
+): Promise<void> {
+  await request<unknown>(stationAdminPath('/station/override', options.slug ?? undefined), {
     method: 'POST',
     body: {
       kind: 'playlist',
       scope: payload.scope ?? 'until_schedule_change',
       playlist_id: payload.playlistId,
     },
+    signal: options.signal,
   });
 }
 
-async function clearOverride(): Promise<void> {
-  await request<unknown>(stationAdminPath('/station/override'), { method: 'DELETE' });
+async function clearOverride(options: StationRequestOptions = {}): Promise<void> {
+  await request<unknown>(stationAdminPath('/station/override', options.slug ?? undefined), {
+    method: 'DELETE',
+    signal: options.signal,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -4498,6 +4824,9 @@ export const api = {
       update: platformDiskUpdate,
     },
     services: platformServicesGet,
+    stationServiceAction: platformStationServiceAction,
+    restartRadio: platformRadioRestart,
+    serviceOperation: platformServiceOperation,
     backups: {
       policy: platformBackupsPolicyGet,
       savePolicy: platformBackupsPolicyUpdate,
@@ -4588,10 +4917,11 @@ export const api = {
       remainder: queueRemainder,
     },
     station: {
-      start: () => stationAction('start'),
-      stop: () => stationAction('stop'),
-      restart: () => stationAction('restart'),
-      skip: () => stationAction('skip'),
+      start: (options?: StationRequestOptions) => stationAction('start', options),
+      stop: (options?: StationRequestOptions) => stationAction('stop', options),
+      restart: (options?: StationRequestOptions) => stationAction('restart', options),
+      skip: (options?: StationRequestOptions) => stationAction('skip', options),
+      cancelPendingSource: stationCancelPendingSource,
       setOverride,
       clearOverride,
       state: stationStateGet,

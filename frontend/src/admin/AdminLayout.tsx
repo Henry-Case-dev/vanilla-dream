@@ -167,12 +167,14 @@ function AdminShell() {
 
   const revoked = (revokedSlug !== null && revokedSlug === routeSlug) ||
     (live.stationForbidden && live.stationSlug === routeSlug);
+  const stationMissing = !revoked && live.notFound && live.stationSlug === routeSlug;
+  const accessClosed = revoked || stationMissing;
 
   useEffect(() => {
-    if (!revoked) return;
+    if (!accessClosed) return;
     stopAudio();
     void refreshStations();
-  }, [revoked, stopAudio, refreshStations]);
+  }, [accessClosed, stopAudio, refreshStations]);
 
   const guardedNavigate = useCallback(
     (to: string) => {
@@ -296,7 +298,7 @@ function AdminShell() {
     );
   });
 
-  const showPlayer = Boolean(activeSlug && !revoked);
+  const showPlayer = Boolean(activeSlug && !accessClosed);
   const publicHref = activeSlug ? `/${encodeURIComponent(activeSlug)}/` : '/';
 
   const accountItems = [
@@ -464,13 +466,17 @@ function AdminShell() {
 
       <main className="main">
         <div className="main__inner">
-          {isStationRoute && !revoked && <ExportIndicator />}
-          {revoked ? (
+          {isStationRoute && !accessClosed && <ExportIndicator />}
+          {accessClosed ? (
             <div className="state state--error" role="alert">
               <div className="state__text">
-                <p className="state__title">Доступ к станции отозван</p>
+                <p className="state__title">
+                  {stationMissing ? 'Станция не найдена или удалена' : 'Доступ к станции отозван'}
+                </p>
                 <p className="state__desc">
-                  Управление станцией больше недоступно. Звук и обновления этой станции остановлены.
+                  {stationMissing
+                    ? 'Эта радиостанция больше недоступна. Управление и обновления остановлены.'
+                    : 'Управление станцией больше недоступно. Звук и обновления этой станции остановлены.'}
                 </p>
               </div>
               <div className="state__action">
