@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.1.1 platform and station runtime. Production deployment
+test suites for the 2.1.2 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).

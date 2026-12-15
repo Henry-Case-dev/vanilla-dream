@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.1.1 runs several independent radio stations on one
+Vanilla Dream Radio 2.1.2 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -90,8 +90,14 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   automatic restarts until explicit owner start/restart), and trigger an
   idempotent global radio recovery whose fixed root systemd oneshot restarts
   only Vanilla Dream Radio components and restores desired intent without
-  starting empty or stopped stations. The public player shows a calm «Эфир
-  временно недоступен» state while the admin panel exposes diagnostics.
+  starting empty or stopped stations. The admin UI exposes broadcast control as
+  a prominent contextual start/stop action in «Обзор» and playlist/source
+  actions backed by one server-confirmed lifecycle store, including pending
+  switch cancellation; ordinary station admins have no owner service block in
+  the DOM and make no owner-only requests, while the owner gets the compact
+  «Движок/Службы» panel and Services card with scope dialogs and durable
+  operation status. The public player shows a calm «Эфир временно недоступен»
+  state while the admin panel exposes diagnostics.
 - **Admin panel.** Station-scoped overview, library, playlists, rotation,
   weekly schedule, queue, station control and settings; plus «Все станции»
   (`/admin/all-stations`) through the station switcher. There is no separate
@@ -126,23 +132,29 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   and `full` (station database, audio and covers). Creation and restore check
   real free space against a reserve before starting and again before writing;
   archives are streamed, cancellable, and restore replaces only one station
-  (including rollback and `fix-ownership` before service start). Automatic
-  retention keeps one latest successful automatic copy per station/type; manual
-  copies are never auto-pruned. The separate daily infrastructure backup keeps
-  compact SQLite copies of the platform and station databases (no music).
+  (including rollback and `fix-ownership` before service start). Deleting an
+  active backup reports `cancelling` until removal is confirmed, and restore
+  reports the factual runtime/settings-push outcome instead of unconditional
+  success. Automatic retention keeps one latest successful automatic copy per
+  station/type; manual copies are never auto-pruned. The separate daily
+  infrastructure backup keeps compact SQLite copies of the platform and station
+  databases (no music).
 - **Operations view.** Real server resources (CPU, RAM, disk and per-station
   breakdown), shared/per-station service states, separated domain/DNS/TLS/
   page/API/broadcast monitoring that works with zero stations, and backup
   policy/estimates. One owner-configured persisted system disk reserve
-  (default 3 GiB, editable in the «Платформа» tab, applied to every station
-  immediately) protects the VPS and Adminbot; the upload dialog shows the
-  shared disk state (total, used, available for upload and reserve, plus
-  in-flight reservations), warns when selected files exceed the currently
-  available volume and reports the concrete available amount on 507, while
-  the backend ledger enforces the reserve atomically across parallel uploads,
-  multipart/staging, replacements, exports and backups. Automatic and manual
-  domain monitoring share one collector; zero, stopped or faulty stations do
-  not mark the domain unavailable.
+  (default 3 GiB, minimum 512 MiB enforced fail-safe, editable in the
+  «Платформа» tab, applied to every station immediately) protects the VPS and
+  Adminbot; the upload dialog shows the shared disk state (total, used,
+  available for upload and reserve, plus in-flight reservations), warns when
+  selected files exceed the currently available volume and reports the
+  concrete available amount on 507, while the backend ledger enforces the
+  reserve atomically across parallel uploads, multipart/staging, replacements,
+  exports and backups. Automatic and manual domain monitoring share one
+  collector; zero, stopped or faulty stations do not mark the domain
+  unavailable. The owner broadcast summary counts all ready stations including
+  hidden ones and separates declared runtime status from a lightweight stream
+  probe; the public catalog still returns only visible stations.
 - **Media library (per station).** Batch drag-and-drop upload with per-file
   progress, Mutagen tags, embedded covers, Unicode-safe metadata, search/sort/
   paging and FFmpeg decode validation. MP3, FLAC, OGG and M4A are accepted.
@@ -150,6 +162,18 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   decision; nothing is silently overwritten. Each station has an independent
   library, files, covers, exports and system playlist «Вся медиатека» — equal
   names or hashes in two stations are separate files.
+- **Truthful deletion and preview.** Removing a track marks it unavailable
+  immediately with durable `pending_delete_reason`/`at`/`mode` and removes it
+  from active library views, playlists, future queue positions, exports and
+  counters; physical purge waits for confirmed engine release and completes
+  after stop, startup, scheduler ticks, sync or retry. `mode=now` switches a
+  current track safely or reaches silence (including a single-track repeat),
+  and responses distinguish `deleted`/`pending`/`pending_reason`/`file_removed`.
+  Station delete preview separates active tracks, pending files/bytes, music,
+  covers, database, preserved backups and real occupied bytes, reports
+  `null`/unknown on read errors and rejects stale targets or active backups
+  with 409; delete-dialog, library, playlist, queue, overview, station counts
+  and cache refresh from the server outcome.
 - **Editing, replacement, downloads and exports.** Display metadata and custom
   covers live in SQLite without touching source audio; replacement validates
   audio before switching and retains the old version while in use. Single
@@ -167,8 +191,13 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   shuffle/repeat, sequential/by-count/random rotation, engine queue with
   play-now/play-next inserts and source switches, weekly schedule in the
   station's IANA timezone with overnight rules and priorities, played history
-  and manual overrides. The backend owns programming; Liquidsoap only plays the
-  prepared requests and reports real track starts through `on_track`.
+  and manual overrides. Mode/override/schedule/rotation/playlist mutations
+  return factual `engine_synced`/`application`/`state_revision` and reject
+  stale revisions with 409 `stale_state`; settings, defaults, ANU and primary
+  changes report `runtime_apply`/`apply_results` honestly, and rotation
+  refresh/conflict plus deleted-station/revoked-audio closure are handled in
+  the UI. The backend owns programming; Liquidsoap only plays the prepared
+  requests and reports real track starts through `on_track`.
 - **DNS resilience.** BIND 9 Hidden Primary holds the zone; DNSHE delegates it
   to independent secondaries le_dns and 1984 Hosting; DuckDNS is a separate
   reserve origin. Domain/DNS, HTTPS/certificate, providers, Hidden Primary and
@@ -263,7 +292,7 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.1.1` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Release | `2.1.2` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 6, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
@@ -345,7 +374,8 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
-[`tests/evidence/release-2.1.1.md`](tests/evidence/release-2.1.1.md).
+[`tests/evidence/release-2.1.2.md`](tests/evidence/release-2.1.2.md), including
+A/B/C scenario logs and UI screenshots under `tests/evidence/usability-14/`.
 
 ## Deployment, migration and rollback
 
@@ -495,6 +525,9 @@ line by hand.
 - Quantum entropy is opportunistic: ANU requires a key and quota, LfDR is an
   external free service, and `SystemRandom` is the final fallback. Logos use the
   same chain; no quantum guarantee is claimed when a fallback serves a request.
+- The complete global recovery executor relies on systemd; environments
+  without systemd (for example Docker development containers) can validate the
+  APIs, tests and UI but cannot exercise the live recovery oneshot itself.
 - The release version lives in `VERSION` and `CHANGELOG.md`; the repository
   branch/candidate and deployed production commit can differ. See Git tags,
   GitHub Releases when published, and `tests/evidence/`.

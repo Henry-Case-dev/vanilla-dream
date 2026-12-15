@@ -551,7 +551,7 @@ and error codes.
   creation cleanup stays a hidden repairable `failed` row rather than exposing a
   partial station.
 
-## Deployment (2.1.1)
+## Deployment (2.1.2)
 
 Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
 an idempotent fresh install (gateway + root provisioning worker + shared
