@@ -13,6 +13,7 @@ import { uploadTrack } from './upload';
 import type { DiskSpaceStatus, UploadBatch, UploadResponse } from './types';
 import { notifyDataChanged } from './refresh';
 import { useAuth } from './auth';
+import { useLive } from './live';
 import {
   pendingUploadBytes,
   pendingUploadItems,
@@ -100,6 +101,8 @@ export function UploadProvider({
   stationSlug?: string | null;
 }) {
   const { state: authState } = useAuth();
+  const live = useLive();
+  const terminal = live.notFound || live.stationForbidden;
   const [batch, setBatch] = useState<UploadBatch | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(() => readStoredBatch(stationSlug));
@@ -426,11 +429,15 @@ export function UploadProvider({
       batch.counts.pending > 0);
 
   useEffect(() => {
+    if (terminal) {
+      activeUpload.current?.abort();
+      return;
+    }
     if (authState !== 'authenticated' || !batchId || !stationSlug) return;
     if (!hasQueued && !batchActive) return;
     const timer = window.setInterval(() => void refresh(), 1500);
     return () => window.clearInterval(timer);
-  }, [authState, batchId, stationSlug, hasQueued, batchActive, refresh]);
+  }, [authState, batchId, stationSlug, hasQueued, batchActive, refresh, terminal]);
 
   const cancelBatch = useCallback(async () => {
     preflightSeq.current += 1;

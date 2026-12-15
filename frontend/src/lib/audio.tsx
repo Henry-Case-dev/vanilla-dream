@@ -91,7 +91,8 @@ function originWithoutSlash(origin: string): string {
 }
 
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now, setPlaybackOrigin, stationSlug, stationKey, workingOrigin } = useLive();
+  const { now, setPlaybackOrigin, stationSlug, stationKey, workingOrigin, notFound, stationForbidden } = useLive();
+  const unavailable = notFound || stationForbidden;
   const slug = stationSlug ?? now?.station.slug ?? '';
   const stationOrigins = now?.station.publicOrigins ?? [];
   const allowedOrigins = platformAllowedOrigins(stationOrigins);
@@ -106,15 +107,19 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   );
   const streamUrl = resolved.streamUrl;
   const alternativesKey = resolved.alternatives.join('|');
-  const desired = now?.station.desired ?? 'stopped';
-  const status = now?.station.status ?? 'unknown';
-  const unavailableReason = !now
-    ? 'Данные станции ещё не получены'
-    : !streamUrl
-      ? 'Ссылка на поток ещё не получена от сервера'
-      : desired !== 'playing'
-        ? 'Сначала запустите эфир'
-        : null;
+  const desired = unavailable ? 'stopped' : (now?.station.desired ?? 'stopped');
+  const status = unavailable ? 'unknown' : (now?.station.status ?? 'unknown');
+  const unavailableReason = unavailable
+    ? stationForbidden
+      ? 'Доступ к станции отозван'
+      : 'Станция удалена или недоступна'
+    : !now
+      ? 'Данные станции ещё не получены'
+      : !streamUrl
+        ? 'Ссылка на поток ещё не получена от сервера'
+        : desired !== 'playing'
+          ? 'Сначала запустите эфир'
+          : null;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot>(IDLE_SNAPSHOT);
@@ -198,6 +203,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stationKey, desired, status, streamUrl, alternativesKey]);
 
+  // Станция удалена или доступ отозван: локальное прослушивание и попытки
+  // переподключения должны прекратиться сразу, без ожидания таймера.
+  useEffect(() => {
+    if (!unavailable) return;
+    controllerRef.current?.stop();
+  }, [unavailable, stationKey]);
+
   const play = useCallback(async () => {
     controllerRef.current?.play();
   }, []);
@@ -237,7 +249,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       busy: snapshot.state === 'connecting' || snapshot.state === 'reconnecting',
       volume,
       error: snapshot.error,
-      canPlay: Boolean(streamUrl) && desired === 'playing',
+      canPlay: Boolean(streamUrl) && desired === 'playing' && !unavailable,
       unavailableReason,
       state: snapshot.state,
       intent: snapshot.intent,
@@ -255,6 +267,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       volume,
       streamUrl,
       desired,
+      unavailable,
       unavailableReason,
       play,
       stop,

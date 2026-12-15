@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
 import { Button, IconButton, Panel, Spinner } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
+import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { errorMessage, type AnuCheckOutcome } from '../lib/api';
-import type { StationAnuStatus } from '../lib/types';
+import type { RuntimeApplyResult, StationAnuStatus } from '../lib/types';
 import { formatDateTime } from '../lib/format';
 
 const KEY_MASK = '••••••••••••••••••••••••';
@@ -18,8 +19,8 @@ interface QuantumSettingsCardProps {
   /** Фактическое название/контекст станции для текста подтверждения. */
   stationName?: string;
   onCheckKey: (apiKey: string) => Promise<AnuCheckOutcome>;
-  onSaveOwn: (apiKey: string) => Promise<void>;
-  onUseShared: () => Promise<void>;
+  onSaveOwn: (apiKey: string) => Promise<RuntimeApplyResult | null | void>;
+  onUseShared: () => Promise<RuntimeApplyResult | null | void>;
   onRefresh?: () => void;
   disabled?: boolean;
 }
@@ -102,6 +103,7 @@ export function QuantumSettingsCard({
   const [localFailure, setLocalFailure] = useState<'draft' | 'saved' | null>(null);
   const [checkCached, setCheckCached] = useState(false);
   const [confirmShared, setConfirmShared] = useState(false);
+  const [applyNotice, setApplyNotice] = useState<RuntimeApplyResult | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -130,6 +132,7 @@ export function QuantumSettingsCard({
     setLocalFailure(null);
     setCheckedOk(false);
     setCheckCached(false);
+    setApplyNotice(null);
     focusSoon(() => keyInputRef.current);
   };
 
@@ -141,6 +144,7 @@ export function QuantumSettingsCard({
     setLocalFailure(null);
     setCheckedOk(false);
     setCheckCached(false);
+    setApplyNotice(null);
   };
 
   const cancelEdit = () => {
@@ -176,6 +180,7 @@ export function QuantumSettingsCard({
     setLocalFailure(null);
     setCheckedOk(false);
     setCheckCached(false);
+    setApplyNotice(null);
     void (async () => {
       try {
         const check = await onCheckKey(value);
@@ -187,14 +192,18 @@ export function QuantumSettingsCard({
           return;
         }
         setLocalCheckAt(new Date().toISOString());
-        await onSaveOwn(value);
+        const runtime = await onSaveOwn(value);
         if (!mounted.current) return;
         setDraft('');
         setReveal(false);
         setEditing(false);
         setActionError(null);
         setLocalFailure(null);
-        setCheckedOk(true);
+        const notice = runtime && (!runtime.applied || runtime.restartRequired === true)
+          ? runtime
+          : null;
+        setApplyNotice(notice);
+        setCheckedOk(notice === null);
         focusSoon(() => maskRef.current);
       } catch (caught) {
         if (!mounted.current) return;
@@ -245,7 +254,10 @@ export function QuantumSettingsCard({
     })();
   };
 
-  const applySharedSuccess = () => {
+  const applySharedSuccess = (runtime?: RuntimeApplyResult | null | void) => {
+    const notice = runtime && (!runtime.applied || runtime.restartRequired === true)
+      ? runtime
+      : null;
     setConfirmShared(false);
     setEditing(false);
     setDraft('');
@@ -254,6 +266,7 @@ export function QuantumSettingsCard({
     setLocalFailure(null);
     setCheckedOk(false);
     setCheckCached(false);
+    setApplyNotice(notice ?? null);
     setLocalCheckAt(null);
   };
 
@@ -262,11 +275,12 @@ export function QuantumSettingsCard({
     busyRef.current = true;
     setBusy('shared');
     setActionError(null);
+    setApplyNotice(null);
     void (async () => {
       try {
-        await onUseShared();
+        const runtime = await onUseShared();
         if (!mounted.current) return;
-        applySharedSuccess();
+        applySharedSuccess(runtime);
       } catch (caught) {
         if (!mounted.current) return;
         setActionError(errorMessage(caught));
@@ -344,8 +358,8 @@ export function QuantumSettingsCard({
               setBusy('shared');
               setActionError(null);
               void onUseShared()
-                .then(() => {
-                  if (mounted.current) applySharedSuccess();
+                .then((runtime) => {
+                  if (mounted.current) applySharedSuccess(runtime);
                 })
                 .catch((caught) => {
                   if (mounted.current) setActionError(errorMessage(caught));
@@ -517,6 +531,9 @@ export function QuantumSettingsCard({
         <p className="quantum-note quantum-note--error" role="alert" id={errorId}>
           {actionError}
         </p>
+      )}
+      {applyNotice && (
+        <ApplyOutcomeNotice runtimeApply={applyNotice} />
       )}
       {checkedOk && !actionError && localFailure === null && (
         <p className="quantum-note" role="status">

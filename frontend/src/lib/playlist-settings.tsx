@@ -44,7 +44,7 @@ function nextRepeat(mode: RepeatMode): RepeatMode {
  * shuffle не может перетереть более новый repeat и наоборот.
  */
 export function PlaylistSettingsProvider({ children }: { children: ReactNode }) {
-  const { revision, control, reloadControl, stationSlug } = useLive();
+  const { revision, control, reloadControl, stationSlug, notFound, stationForbidden } = useLive();
   const { state: authState } = useAuth();
   const toast = useToast();
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -74,8 +74,9 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
     setPlaylists(next);
   }, []);
 
+  const terminal = notFound || stationForbidden;
   const refresh = useCallback(async () => {
-    if (authState !== 'authenticated' || !stationSlug) {
+    if (authState !== 'authenticated' || !stationSlug || terminal) {
       setLoading(false);
       return;
     }
@@ -115,7 +116,7 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
     } finally {
       if (requestId === loadId.current) setLoading(false);
     }
-  }, [authState, stationSlug]);
+  }, [authState, stationSlug, terminal]);
 
   // Ревизия CORE-03 приходит по SSE; не опрашиваем плейлисты раз в минуту.
   useEffect(() => {
@@ -156,6 +157,7 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
   }, [applications, reloadControl]);
 
   useEffect(() => {
+    if (terminal) return;
     const timer = window.setInterval(() => void refresh(), 20000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh();
@@ -165,7 +167,7 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [refresh]);
+  }, [refresh, terminal]);
 
   const get = useCallback(
     (id: string | null | undefined): Playlist | null =>

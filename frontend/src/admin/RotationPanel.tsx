@@ -1,12 +1,40 @@
-import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Eye, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, ArrowUp, Eye, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { Button, Chip, IconButton, Panel, SelectField, Switch } from '../components/ui';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
+import { applyErrorText } from '../components/ApplyOutcomeNotice';
 import { useResource } from '../lib/hooks';
 import { api, errorMessage } from '../lib/api';
+import {
+  isFailedSync,
+  isPendingSync,
+  isStaleStateError,
+} from '../lib/apply-result';
 import { rotationModeLabel } from '../lib/format';
+import { useUnsavedChanges } from '../lib/unsaved';
 import type { Rotation, RotationMode } from '../lib/types';
+
+function cloneRotation(rotation: Rotation): Rotation {
+  return {
+    mode: rotation.mode,
+    items: rotation.items.map((item) => ({ ...item })),
+    revision: rotation.revision,
+    raw: rotation.raw,
+  };
+}
+
+function rotationFingerprint(rotation: Rotation): string {
+  return JSON.stringify({
+    mode: rotation.mode,
+    items: rotation.items.map((item, index) => ({
+      playlistId: item.playlistId,
+      enabled: item.enabled,
+      trackCount: item.trackCount,
+      position: index,
+    })),
+  });
+}
 
 /**
  * Редактор ротации: вкладка раздела «Плейлисты».
@@ -16,26 +44,71 @@ export function RotationPanel() {
   const toast = useToast();
   const playlists = useResource(() => api.admin.playlists.list(), []);
   const rotation = useResource(() => api.admin.rotation.get(), []);
+  const mounted = useRef(true);
 
   const [draft, setDraft] = useState<Rotation | null>(null);
+  const [baselineFp, setBaselineFp] = useState<string | null>(null);
+  const baselineFpRef = useRef<string | null>(null);
+  const [baselineRevision, setBaselineRevision] = useState<number | null>(null);
+  const [conflict, setConflict] = useState<{ remote: Rotation } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [addPlaylistId, setAddPlaylistId] = useState('');
 
   useEffect(() => {
-    if (rotation.data && draft === null) {
-      setDraft({
-        mode: rotation.data.mode,
-        items: rotation.data.items.map((item) => ({ ...item })),
-      });
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const draftFp = draft ? rotationFingerprint(draft) : null;
+  const dirty = Boolean(draft && baselineFp !== null && draftFp !== baselineFp);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useUnsavedChanges(Boolean(draft && dirty));
+
+  const adoptBaseline = (remote: Rotation) => {
+    const fp = rotationFingerprint(remote);
+    baselineFpRef.current = fp;
+    setBaselineFp(fp);
+    setBaselineRevision(remote.revision ?? null);
+    setDraft(cloneRotation(remote));
+  };
+
+  useEffect(() => {
+    if (!rotation.data) return;
+    const fp = rotationFingerprint(rotation.data);
+    const currentBaseline = baselineFpRef.current;
+    if (currentBaseline === null) {
+      adoptBaseline(rotation.data);
+      return;
     }
-  }, [rotation.data, draft]);
+    if (fp === currentBaseline) return;
+    if (dirtyRef.current) {
+      setConflict((current) => {
+        if (current && rotationFingerprint(current.remote) === fp) return current;
+        return { remote: cloneRotation(rotation.data as Rotation) };
+      });
+      return;
+    }
+    adoptBaseline(rotation.data);
+    setConflict(null);
+    // Реагируем только на новый ответ useResource, а не на собственные
+    // обновления baseline/draft после «Обновить»/сохранения.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rotation.data]);
 
   const playlistName = (id: string, fallback: string | null): string =>
     playlists.data?.find((playlist) => playlist.id === id)?.name ?? fallback ?? 'Плейлист удалён';
 
   const updateDraft = (updater: (current: Rotation) => Rotation) => {
+    setSyncNotice(null);
+    setError(null);
     setDraft((current) => (current ? updater(current) : current));
   };
 
@@ -77,11 +150,63 @@ export function RotationPanel() {
     setAddPlaylistId('');
   };
 
-  const save = async () => {
-    if (!draft) return;
-    setSaving(true);
+  const loadRemoteIntoDraft = (remote: Rotation) => {
+    adoptBaseline(remote);
+    setConflict(null);
+    setError(null);
+    setSyncNotice(null);
+  };
+
+  const refreshFromServer = async () => {
+    if (refreshing || saving) return;
+    setRefreshing(true);
+    setError(null);
     try {
-      await api.admin.rotation.save({
+      const fresh = await api.admin.rotation.get();
+      if (!mounted.current) return;
+      const fp = rotationFingerprint(fresh);
+      if (dirtyRef.current && baselineFp !== null && fp !== baselineFp) {
+        setConflict({ remote: fresh });
+        setError('Ротация изменена другим администратором. Черновик не перезаписан.');
+        return;
+      }
+      if (dirtyRef.current) {
+        // Сервер не менялся — черновик пользователя остаётся.
+        setConflict(null);
+        return;
+      }
+      loadRemoteIntoDraft(fresh);
+    } catch (caught) {
+      if (!mounted.current) return;
+      const message = errorMessage(caught);
+      setError(message);
+      toast.notify('error', message);
+    } finally {
+      if (mounted.current) setRefreshing(false);
+    }
+  };
+
+  const performSave = async (revisionOverride?: number | null, force = false) => {
+    if (!draft || saving) return;
+    setSaving(true);
+    setError(null);
+    setSyncNotice(null);
+    try {
+      let targetRevision = revisionOverride;
+      if (!force || targetRevision === undefined) {
+        const latest = await api.admin.rotation.get();
+        if (!mounted.current) return;
+        const fp = rotationFingerprint(latest);
+        if (baselineFp === null || fp !== baselineFp) {
+          setConflict({ remote: latest });
+          setError(
+            'Ротация изменена другим администратором. Загрузите актуальные данные или явно примените свои изменения.',
+          );
+          return;
+        }
+        targetRevision = latest.revision;
+      }
+      const result = await api.admin.rotation.save({
         mode: draft.mode,
         items: draft.items.map((item, index) => ({
           playlist_id: item.playlistId,
@@ -89,14 +214,53 @@ export function RotationPanel() {
           track_count: item.trackCount,
           position: index,
         })),
+        revision: targetRevision ?? baselineRevision,
       });
-      toast.notify('success', 'Ротация сохранена');
-      const fresh = await api.admin.rotation.get();
-      setDraft({ mode: fresh.mode, items: fresh.items });
+      if (!mounted.current) return;
+      let confirmed = result.rotation;
+      if (!confirmed) {
+        try {
+          confirmed = await api.admin.rotation.get();
+        } catch {
+          confirmed = {
+            ...cloneRotation(draft),
+            revision: result.stateRevision ?? targetRevision ?? baselineRevision,
+          };
+        }
+      }
+      if (!mounted.current) return;
+      adoptBaseline(confirmed);
+      setBaselineRevision(confirmed.revision ?? result.stateRevision ?? null);
+      setConflict(null);
+      if (isFailedSync(result)) {
+        const message = `Ротация сохранена, но движок не подтвердил применение: ${applyErrorText(result.error)}`;
+        setError(message);
+        toast.notify('error', message);
+      } else if (isPendingSync(result)) {
+        setSyncNotice('Ротация сохранена, применяется движком…');
+        toast.notify('info', 'Ротация сохранена, применяется движком…');
+      } else {
+        toast.notify('success', 'Ротация сохранена');
+      }
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (!mounted.current) return;
+      const message = errorMessage(caught);
+      if (isStaleStateError(caught)) {
+        try {
+          const fresh = await api.admin.rotation.get();
+          if (mounted.current) setConflict({ remote: fresh });
+        } catch {
+          /* черновик и сообщение конфликта сохраняются */
+        }
+        const conflictMessage = `${message} Ротация изменена другим администратором: загрузите актуальные данные или явно примените свои изменения.`;
+        setError(conflictMessage);
+        toast.notify('error', message);
+      } else {
+        setError(message);
+        toast.notify('error', message);
+      }
     } finally {
-      setSaving(false);
+      if (mounted.current) setSaving(false);
     }
   };
 
@@ -104,15 +268,16 @@ export function RotationPanel() {
     setPreviewBusy(true);
     try {
       const result = await api.admin.rotation.preview();
+      if (!mounted.current) return;
       setPreview(
         result.playlistName
           ? `Следующим по ротации будет: ${result.playlistName}`
           : 'Ротация пока не может выбрать плейлист',
       );
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (mounted.current) toast.notify('error', errorMessage(caught));
     } finally {
-      setPreviewBusy(false);
+      if (mounted.current) setPreviewBusy(false);
     }
   };
 
@@ -142,16 +307,73 @@ export function RotationPanel() {
           <Button variant="ghost" size="sm" icon={Eye} onClick={() => void checkPreview()} loading={previewBusy}>
             Что дальше
           </Button>
-          <Button variant="ghost" size="sm" icon={RefreshCw} onClick={() => void rotation.reload()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RefreshCw}
+            onClick={() => void refreshFromServer()}
+            loading={refreshing}
+            disabled={saving}
+          >
             Обновить
           </Button>
-          <Button variant="primary" size="sm" icon={RotateCw} onClick={() => void save()} loading={saving} disabled={!draft}>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={RotateCw}
+            onClick={() => void performSave()}
+            loading={saving}
+            disabled={!draft || !dirty || refreshing}
+          >
             Сохранить
           </Button>
         </div>
       </div>
 
       {preview && <p className="panel-note">{preview}</p>}
+
+      {conflict && (
+        <div className="banner banner--danger" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <div>
+            <strong>Ротация изменена другим администратором</strong>
+            <p>
+              Ваши несохранённые изменения остались в форме и не перезаписали сервер. Загрузите
+              актуальную ротацию или явно примените свои изменения поверх неё.
+            </p>
+            <div className="settings-actions">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => loadRemoteIntoDraft(conflict.remote)}
+                disabled={saving}
+              >
+                Загрузить актуальные
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void performSave(conflict.remote.revision, true)}
+                loading={saving}
+                disabled={!draft}
+              >
+                Применить мои поверх
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      {syncNotice && (
+        <p className="panel-note" role="status">
+          {syncNotice}
+        </p>
+      )}
 
       {draft ? (
         <>
@@ -161,6 +383,7 @@ export function RotationPanel() {
               value={draft.mode}
               onChange={(event) => updateDraft((current) => ({ ...current, mode: event.target.value as RotationMode }))}
               hint={rotationModeLabel(draft.mode)}
+              disabled={saving}
             >
               <option value="sequential">По порядку</option>
               <option value="by_count">По количеству треков</option>
@@ -199,6 +422,7 @@ export function RotationPanel() {
                         max={99}
                         className="input input--mini"
                         value={item.trackCount}
+                        disabled={saving}
                         onChange={(event) => {
                           const value = Math.max(1, Math.min(99, Number(event.target.value) || 1));
                           updateDraft((current) => ({
@@ -214,6 +438,7 @@ export function RotationPanel() {
                   <Switch
                     checked={item.enabled}
                     label="Включён"
+                    disabled={saving}
                     onChange={(checked) =>
                       updateDraft((current) => ({
                         ...current,
@@ -228,14 +453,14 @@ export function RotationPanel() {
                       icon={ArrowUp}
                       label="Выше"
                       size="sm"
-                      disabled={index === 0}
+                      disabled={index === 0 || saving}
                       onClick={() => move(index, -1)}
                     />
                     <IconButton
                       icon={ArrowDown}
                       label="Ниже"
                       size="sm"
-                      disabled={index === draft.items.length - 1}
+                      disabled={index === draft.items.length - 1 || saving}
                       onClick={() => move(index, 1)}
                     />
                     <IconButton
@@ -243,6 +468,7 @@ export function RotationPanel() {
                       label="Убрать из ротации"
                       size="sm"
                       tone="danger"
+                      disabled={saving}
                       onClick={() => removeItem(index)}
                     />
                   </div>
@@ -256,6 +482,7 @@ export function RotationPanel() {
               label="Добавить плейлист"
               value={addPlaylistId}
               onChange={(event) => setAddPlaylistId(event.target.value)}
+              disabled={saving}
               hint={
                 availablePlaylists.length === 0
                   ? 'Все плейлисты уже добавлены'
@@ -269,7 +496,7 @@ export function RotationPanel() {
                 </option>
               ))}
             </SelectField>
-            <Button variant="secondary" icon={Plus} onClick={addItem} disabled={!addPlaylistId}>
+            <Button variant="secondary" icon={Plus} onClick={addItem} disabled={!addPlaylistId || saving}>
               Добавить
             </Button>
           </div>

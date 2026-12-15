@@ -279,6 +279,22 @@ const state = {
   mockUser: { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true },
   mockAccounts: [],
   stationCreateLog: [],
+  rotation: { mode: 'sequential', items: [], revision: 1 },
+  scheduleRules: [],
+  scheduleRevision: 1,
+  mockC: {
+    configRuntimeApply: null,
+    defaultsApply: null,
+    anuApply: null,
+    restoreRuntime: null,
+    restorePush: null,
+    modeSync: null,
+    overrideSync: null,
+    scheduleSync: null,
+    rotationSync: null,
+    minReserveBytes: null,
+    backupHold: false,
+  },
 };
 
 const byId = new Map(tracks.map((track) => [track.id, track]));
@@ -423,6 +439,22 @@ function resetMock() {
   state.mockUser = { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true };
   state.mockAccounts = [];
   state.stationCreateLog = [];
+  state.rotation = { mode: 'sequential', items: [], revision: 1 };
+  state.scheduleRules = [];
+  state.scheduleRevision = 1;
+  state.mockC = {
+    configRuntimeApply: null,
+    defaultsApply: null,
+    anuApply: null,
+    restoreRuntime: null,
+    restorePush: null,
+    modeSync: null,
+    overrideSync: null,
+    scheduleSync: null,
+    rotationSync: null,
+    minReserveBytes: null,
+    backupHold: false,
+  };
   resetRandomness();
 }
 
@@ -1152,8 +1184,8 @@ function storagePayload() {
     bytes: tracksBytes(active),
     cover_bytes: 120000,
     db_bytes: 65536,
-    free_bytes: 41000000000,
-    total_bytes: 97000000000,
+    free_bytes: stateMedia.disk.freeBytes,
+    total_bytes: stateMedia.disk.totalBytes,
     limit_gb: 0,
   };
 }
@@ -1660,6 +1692,9 @@ function platformDiskSettingsPayload() {
     reserve_bytes: disk.systemReserveBytes,
     system_reserve_bytes: disk.systemReserveBytes,
     default_reserve_bytes: 3 * 1024 ** 3,
+    ...(state.mockC.minReserveBytes !== null && state.mockC.minReserveBytes !== undefined
+      ? { min_reserve_bytes: state.mockC.minReserveBytes }
+      : {}),
     persisted: Boolean(disk.reservePersisted),
     disk: platformDiskPayload(),
   };
@@ -1801,6 +1836,98 @@ function estimateForBackup(stationId, type) {
   };
 }
 
+function syncFields(mode) {
+  if (mode === 'pending') return { engine_synced: false, application: 'pending' };
+  if (mode === 'failed') return { engine_synced: false, application: 'error', error: 'engine_sync_failed' };
+  if (mode === 'applied') return { engine_synced: true, application: 'applied' };
+  return {};
+}
+
+function mockApplyResults(mode, rows) {
+  if (!mode) return {};
+  const stations = rows.map((station) => ({
+    id: station.id,
+    slug: station.slug,
+    name: station.name,
+  }));
+  if (mode === 'partial') {
+    const results = rows.map((station, index) => ({
+      station_id: station.id,
+      slug: station.slug,
+      name: station.name,
+      applied: rows.length < 2 || index !== rows.length - 1,
+      ...(rows.length >= 2 && index === rows.length - 1 ? { error: 'unreachable' } : {}),
+    }));
+    return {
+      affected_stations: stations,
+      affected_count: stations.length,
+      apply_results: results,
+      restart_stations: [],
+      restart_required: false,
+    };
+  }
+  if (mode === 'fail') {
+    const results = rows.map((station) => ({
+      station_id: station.id,
+      slug: station.slug,
+      name: station.name,
+      applied: false,
+      error: 'unreachable',
+    }));
+    return {
+      affected_stations: stations,
+      affected_count: stations.length,
+      apply_results: results,
+      restart_stations: [],
+      restart_required: false,
+    };
+  }
+  if (mode === 'restart') {
+    const results = rows.map((station) => ({
+      station_id: station.id,
+      slug: station.slug,
+      name: station.name,
+      applied: true,
+      restart_required: true,
+    }));
+    return {
+      affected_stations: stations,
+      affected_count: stations.length,
+      apply_results: results,
+      restart_stations: rows.map((station) => station.slug),
+      restart_required: true,
+    };
+  }
+  const results = rows.map((station) => ({
+    station_id: station.id,
+    slug: station.slug,
+    name: station.name,
+    applied: true,
+    restart_required: false,
+  }));
+  return {
+    affected_stations: stations,
+    affected_count: stations.length,
+    apply_results: results,
+    restart_stations: [],
+    restart_required: false,
+  };
+}
+
+function rotationPayload() {
+  const payload = {
+    mode: state.rotation.mode,
+    items: state.rotation.items.map((item, index) => ({
+      ...item,
+      position: index,
+      playlist_name: state.playlists[item.playlist_id]?.name ?? item.playlist_name ?? null,
+    })),
+    state_revision: state.rotation.revision,
+    revision: state.rotation.revision,
+  };
+  return { ...payload, rotation: payload };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, BASE);
   let route = url.pathname;
@@ -1817,6 +1944,36 @@ const server = http.createServer(async (req, res) => {
   }
   if (route === '/api/mock/requests') {
     return json(res, 200, { requests: stateMedia.requests });
+  }
+  if (route === '/api/mock/c') {
+    const params = url.searchParams;
+    const map = {
+      config_runtime_apply: 'configRuntimeApply',
+      defaults_apply: 'defaultsApply',
+      anu_apply: 'anuApply',
+      restore_runtime: 'restoreRuntime',
+      restore_push: 'restorePush',
+      mode_sync: 'modeSync',
+      override_sync: 'overrideSync',
+      schedule_sync: 'scheduleSync',
+      rotation_sync: 'rotationSync',
+    };
+    for (const [param, key] of Object.entries(map)) {
+      if (!params.has(param)) continue;
+      const value = params.get(param);
+      state.mockC[key] = value === '' || value === 'null' || value === 'none' ? null : value;
+    }
+    if (params.has('min_reserve_bytes')) {
+      const value = Number(params.get('min_reserve_bytes'));
+      state.mockC.minReserveBytes = Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+    }
+    if (params.has('rotation_reset')) {
+      state.rotation = { mode: 'sequential', items: [], revision: 1 };
+    }
+    if (params.has('backup_hold')) {
+      state.mockC.backupHold = params.get('backup_hold') === '1';
+    }
+    return json(res, 200, { mockC: state.mockC, rotation: rotationPayload() });
   }
   if (route === '/api/mock/station-create-log') {
     return json(res, 200, { requests: state.stationCreateLog });
@@ -2377,6 +2534,15 @@ const server = http.createServer(async (req, res) => {
       Connection: 'keep-alive',
     });
     const send = () => {
+      if (!findStation(slug)) {
+        clearInterval(timer);
+        try {
+          res.end();
+        } catch {
+          /* closed */
+        }
+        return;
+      }
       try {
         res.write(`data: ${JSON.stringify(nowPlayingForSlug(req, slug))}\n\n`);
       } catch {
@@ -2485,7 +2651,12 @@ const server = http.createServer(async (req, res) => {
       state.settings.timezone = next.schedule_timezone;
       state.settings.default_transition = next.default_transition;
       state.station.revision += 1;
-      return json(res, 200, { ...next, defaults: { ...next } });
+      return json(res, 200, {
+        ...next,
+        defaults: { ...next },
+        changed: ['bitrate', 'schedule_timezone', 'default_transition'],
+        ...mockApplyResults(state.mockC.defaultsApply, allStations()),
+      });
     }
     if (route === '/api/platform/anu' && req.method === 'GET') {
       return json(res, 200, platformAnuPayload());
@@ -2500,14 +2671,22 @@ const server = http.createServer(async (req, res) => {
       stateRandomness.secret = key;
       stateRandomness.sources.anu.configured = true;
       setRandomnessSuccess();
-      return json(res, 200, { status: platformAnuPayload(), ...platformAnuPayload() });
+      return json(res, 200, {
+        status: platformAnuPayload(),
+        ...platformAnuPayload(),
+        ...mockApplyResults(state.mockC.anuApply, allStations()),
+      });
     }
     if (route === '/api/platform/anu' && req.method === 'DELETE') {
       stateRandomness.secret = null;
       stateRandomness.sources.anu.configured = false;
       stateRandomness.sources.anu.state = 'not_configured';
       stateRandomness.sources.anu.last_error = null;
-      return json(res, 200, { status: platformAnuPayload(), ...platformAnuPayload() });
+      return json(res, 200, {
+        status: platformAnuPayload(),
+        ...platformAnuPayload(),
+        ...mockApplyResults(state.mockC.anuApply, allStations()),
+      });
     }
     if (route === '/api/platform/anu/check' && req.method === 'POST') {
       const body = await readBody(req);
@@ -2610,6 +2789,15 @@ const server = http.createServer(async (req, res) => {
           },
         });
       }
+      if (state.mockC.minReserveBytes !== null && state.mockC.minReserveBytes !== undefined && raw < state.mockC.minReserveBytes) {
+        return json(res, 422, {
+          detail: {
+            code: 'reserve_below_min',
+            message: `Системный резерв не может быть меньше ${state.mockC.minReserveBytes} байт.`,
+            fields: { reserve_bytes: 'Значение ниже допустимого минимума.' },
+          },
+        });
+      }
       stateMedia.disk.systemReserveBytes = raw;
       stateMedia.disk.reservePersisted = true;
       return json(res, 200, platformDiskSettingsPayload());
@@ -2640,6 +2828,7 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/platform/backups' && req.method === 'GET') {
       for (const backup of state.backups) {
         if (backup.status === 'running') {
+          if (state.mockC.backupHold) continue;
           backup.progress = Math.min(1, (backup.progress || 0) + 0.5);
           if (backup.progress >= 1) {
             backup.status = 'ready';
@@ -2648,6 +2837,9 @@ const server = http.createServer(async (req, res) => {
         } else if (backup.status === 'queued') {
           backup.status = 'running';
           backup.progress = 0.1;
+        } else if (backup.status === 'cancelling') {
+          if ((backup.cancelTicks ?? 0) > 0) backup.cancelTicks -= 1;
+          else backup.status = 'cancelled';
         }
       }
       return json(res, 200, {
@@ -2694,7 +2886,18 @@ const server = http.createServer(async (req, res) => {
     if (backupRestore && req.method === 'POST') {
       const backup = state.backups.find((item) => item.id === decodeURIComponent(backupRestore[1]));
       if (!backup || backup.status !== 'ready') return json(res, 409, { detail: { code: 'backup_not_ready', message: 'Копия не готова' } });
-      return json(res, 200, { ok: true });
+      const payload = { ok: true };
+      if (state.mockC.restoreRuntime === 'restart_failed') {
+        payload.runtime = { applied: false, error: 'restart_failed' };
+      } else if (state.mockC.restoreRuntime === 'applied') {
+        payload.runtime = { applied: true, restarted: true };
+      }
+      if (state.mockC.restorePush === 'failed') {
+        payload.effective_settings_push = { applied: false, error: 'unreachable' };
+      } else if (state.mockC.restorePush === 'applied') {
+        payload.effective_settings_push = { applied: true };
+      }
+      return json(res, 200, payload);
     }
     const backupCancel = route.match(/^\/api\/platform\/backups\/([^/]+)\/cancel$/);
     if (backupCancel && req.method === 'POST') {
@@ -2706,8 +2909,14 @@ const server = http.createServer(async (req, res) => {
     const backupDelete = route.match(/^\/api\/platform\/backups\/([^/]+)$/);
     if (backupDelete && req.method === 'DELETE') {
       const id = decodeURIComponent(backupDelete[1]);
+      const backup = state.backups.find((item) => item.id === id);
+      if (backup && ['queued', 'running', 'cancelling'].includes(backup.status)) {
+        if (backup.status !== 'cancelling') backup.cancelTicks = 1;
+        backup.status = 'cancelling';
+        return json(res, 202, { ok: true, cancelling: true, backup: backupPayload(backup) });
+      }
       state.backups = state.backups.filter((item) => item.id !== id);
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, deleted: true, id });
     }
     if (route === '/api/platform/admins' && req.method === 'GET') {
       return json(res, 200, platformAccountsPayload());
@@ -2977,7 +3186,29 @@ const server = http.createServer(async (req, res) => {
         }
       }
       station.revision = (station.revision || 1) + 1;
-      return json(res, 200, stationConfigPayload(station));
+      const configResponse = stationConfigPayload(station);
+      if (state.mockC.configRuntimeApply === 'unreachable') {
+        configResponse.runtime_apply = { applied: false, error: 'unreachable' };
+      } else if (state.mockC.configRuntimeApply === 'restart') {
+        configResponse.runtime_apply = {
+          applied: true,
+          restart_required: true,
+          status_code: 200,
+          response: {
+            ok: true,
+            applied: true,
+            restart_required: true,
+            revision: station.revision,
+          },
+        };
+      } else if (state.mockC.configRuntimeApply === 'applied') {
+        configResponse.runtime_apply = {
+          applied: true,
+          restart_required: false,
+          status_code: 200,
+        };
+      }
+      return json(res, 200, configResponse);
     }
     if (restPath === '/logo/random' && req.method === 'POST') {
       await randomnessDelay();
@@ -3108,7 +3339,7 @@ const server = http.createServer(async (req, res) => {
       if (restPath === '/settings' && req.method === 'GET') {
         return json(res, 200, { ...state.settings, default_playlist_id: station.default_playlist_id ?? state.settings.default_playlist_id, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
       }
-      if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: 41000000000, total_bytes: 97000000000, limit_gb: 0 });
+      if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: stateMedia.disk.freeBytes, total_bytes: stateMedia.disk.totalBytes, limit_gb: 0 });
       if (restPath === '/storage/disk') {
         if (stateMedia.disk.fail) {
           return json(res, 503, { detail: { code: 'disk_status_unavailable', message: 'Не удалось получить данные о месте на диске.' } });
@@ -4421,6 +4652,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/api/admin/station/mode' && req.method === 'PUT') {
       const body = await readBody(req);
+      if (state.mockC.modeSync === 'stale') {
+        state.mockC.modeSync = null;
+        return json(res, 409, {
+          detail: { code: 'stale_state', message: 'Состояние станции изменилось другим администратором' },
+        });
+      }
       const mode = body.mode === 'auto' ? 'auto' : 'playlist';
       state.mode = mode;
       if (mode === 'playlist') {
@@ -4437,11 +4674,19 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         ...payload,
         station: payload,
-        engine_synced: true,
+        engine_synced: state.mockC.modeSync === 'pending' || state.mockC.modeSync === 'failed' ? false : true,
+        ...(state.mockC.modeSync === 'pending' ? { application: 'pending' } : {}),
+        ...(state.mockC.modeSync === 'failed' ? { application: 'error', error: 'engine_sync_failed' } : {}),
         applied_revision: state.appliedRevision,
       });
     }
     if (route === '/api/admin/station/override' && req.method === 'POST') {
+      if (state.mockC.overrideSync === 'stale') {
+        state.mockC.overrideSync = null;
+        return json(res, 409, {
+          detail: { code: 'stale_state', message: 'Состояние станции изменилось другим администратором' },
+        });
+      }
       const body = await readBody(req);
       const playlistId = body.playlist_id || 'p2';
       state.overrideInfo = {
@@ -4451,12 +4696,22 @@ const server = http.createServer(async (req, res) => {
         until: body.scope === 'indefinite' ? null : nowIso(3600 * 1000),
       };
       state.revision += 1;
-      return json(res, 200, stationStatePayload());
+      return json(res, 200, {
+        ...stationStatePayload(),
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+        ...syncFields(state.mockC.overrideSync),
+      });
     }
     if (route === '/api/admin/station/override' && req.method === 'DELETE') {
       state.overrideInfo = null;
       state.revision += 1;
-      return json(res, 200, stationStatePayload());
+      return json(res, 200, {
+        ...stationStatePayload(),
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+        ...syncFields(state.mockC.overrideSync),
+      });
     }
     const stationAction = route.match(/^\/api\/admin\/station\/(start|stop|restart|skip)$/);
     if (stationAction) {
@@ -4490,11 +4745,117 @@ const server = http.createServer(async (req, res) => {
       state.revision += 1;
       return json(res, 200, { ok: true });
     }
-    if (route === '/api/admin/schedule') {
-      return json(res, 200, { timezone: 'Asia/Magadan', schedule_enabled: true, rules: [] });
+    if (route === '/api/admin/schedule' && req.method === 'GET') {
+      return json(res, 200, {
+        timezone: 'Asia/Magadan',
+        schedule_enabled: true,
+        rules: state.scheduleRules,
+        state_revision: state.scheduleRevision,
+      });
+    }
+    if (route === '/api/admin/schedule' && req.method === 'POST') {
+      if (state.mockC.scheduleSync === 'stale') {
+        state.mockC.scheduleSync = null;
+        return json(res, 409, {
+          detail: { code: 'stale_state', message: 'Расписание изменено другим администратором' },
+        });
+      }
+      const body = await readBody(req);
+      state.scheduleRevision += 1;
+      const rule = {
+        id: `rule_${state.scheduleRevision}`,
+        name: String(body.name || 'Правило'),
+        playlist_id: body.playlist_id ?? null,
+        use_rotation: Boolean(body.use_rotation),
+        rotation: 0,
+        days: Array.isArray(body.days) ? body.days : [0],
+        start: String(body.start || '00:00'),
+        end: String(body.end || '01:00'),
+        enabled: body.enabled !== false,
+        priority: Number(body.priority || 0),
+        transition: String(body.transition || 'after_track'),
+        state_revision: state.scheduleRevision,
+      };
+      state.scheduleRules.push(rule);
+      return json(res, 200, {
+        rule,
+        state_revision: state.scheduleRevision,
+        applied_revision: state.appliedRevision,
+        ...syncFields(state.mockC.scheduleSync),
+      });
+    }
+    const scheduleRuleMatch = route.match(/^\/api\/admin\/schedule\/([^/]+)$/);
+    if (scheduleRuleMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const id = decodeURIComponent(scheduleRuleMatch[1]);
+      const index = state.scheduleRules.findIndex((rule) => rule.id === id);
+      if (index < 0) return json(res, 404, { detail: { code: 'rule_not_found', message: 'Правило не найдено' } });
+      if (req.method === 'DELETE') {
+        state.scheduleRules.splice(index, 1);
+      } else {
+        const body = await readBody(req);
+        const current = state.scheduleRules[index];
+        state.scheduleRules[index] = {
+          ...current,
+          ...(body.name !== undefined ? { name: String(body.name) } : {}),
+          ...(body.playlist_id !== undefined ? { playlist_id: body.playlist_id } : {}),
+          ...(body.use_rotation !== undefined ? { use_rotation: Boolean(body.use_rotation) } : {}),
+          ...(body.days !== undefined ? { days: body.days } : {}),
+          ...(body.start !== undefined ? { start: String(body.start) } : {}),
+          ...(body.end !== undefined ? { end: String(body.end) } : {}),
+          ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+          ...(body.priority !== undefined ? { priority: Number(body.priority) } : {}),
+          ...(body.transition !== undefined ? { transition: String(body.transition) } : {}),
+        };
+      }
+      state.scheduleRevision += 1;
+      return json(res, 200, {
+        ok: true,
+        state_revision: state.scheduleRevision,
+        applied_revision: state.appliedRevision,
+        ...syncFields(state.mockC.scheduleSync),
+      });
     }
     if (route === '/api/admin/schedule/conflicts') return json(res, 200, { conflicts: [] });
-    if (route === '/api/admin/rotation') return json(res, 200, { mode: 'sequential', items: [] });
+    if (route === '/api/admin/rotation' && req.method === 'GET') {
+      return json(res, 200, rotationPayload());
+    }
+    if (route === '/api/admin/rotation' && req.method === 'PUT') {
+      if (state.mockC.rotationSync === 'stale') {
+        state.mockC.rotationSync = null;
+        return json(res, 409, {
+          detail: { code: 'stale_state', message: 'Ротация изменена другим администратором' },
+        });
+      }
+      const body = await readBody(req);
+      const provided = body.state_revision ?? body.revision;
+      if (provided !== undefined && provided !== null && Number(provided) !== state.rotation.revision) {
+        return json(res, 409, {
+          detail: {
+            code: 'stale_state',
+            message: 'Ротация изменена другим администратором',
+            current: rotationPayload(),
+          },
+        });
+      }
+      const items = Array.isArray(body.items) ? body.items : [];
+      state.rotation = {
+        mode: body.mode === 'by_count' || body.mode === 'random' ? body.mode : 'sequential',
+        items: items.map((item, index) => ({
+          id: item.id ?? `ri_${state.rotation.revision}_${index}`,
+          playlist_id: String(item.playlist_id || ''),
+          playlist_name: state.playlists[item.playlist_id]?.name ?? null,
+          enabled: item.enabled !== false,
+          track_count: Math.max(1, Math.min(99, Number(item.track_count) || 1)),
+          position: index,
+        })),
+        revision: state.rotation.revision + 1,
+      };
+      return json(res, 200, {
+        ...rotationPayload(),
+        applied_revision: state.appliedRevision,
+        ...syncFields(state.mockC.rotationSync),
+      });
+    }
     if (route === '/api/admin/rotation/next-preview') return json(res, 200, { playlist_id: 'library', playlist_name: 'Вся медиатека' });
 
     if (route === '/api/admin/exports' && req.method === 'POST') {

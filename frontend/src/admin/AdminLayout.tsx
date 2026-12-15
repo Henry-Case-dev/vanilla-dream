@@ -165,14 +165,24 @@ function AdminShell() {
     return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
   }, [routeSlug]);
 
+  const stationMissing = Boolean(
+    auth.state === 'authenticated' &&
+      routeSlug &&
+      !auth.stationsLoading &&
+      !auth.stations.some((station) => station.slug === routeSlug),
+  );
   const revoked = (revokedSlug !== null && revokedSlug === routeSlug) ||
     (live.stationForbidden && live.stationSlug === routeSlug);
+  const stationRemoved = !revoked && (
+    (live.notFound && live.stationSlug === routeSlug) || stationMissing
+  );
+  const unavailable = revoked || stationRemoved;
 
   useEffect(() => {
-    if (!revoked) return;
+    if (!unavailable) return;
     stopAudio();
     void refreshStations();
-  }, [revoked, stopAudio, refreshStations]);
+  }, [unavailable, stopAudio, refreshStations]);
 
   const guardedNavigate = useCallback(
     (to: string) => {
@@ -251,7 +261,7 @@ function AdminShell() {
   );
 
   const stationItemTarget = (item: NavItem): string | null => {
-    if (activeSlug) return stationUrl(activeSlug, item.path);
+    if (activeSlug && !unavailable) return stationUrl(activeSlug, item.path);
     if (item.key === 'settings') return '/admin/settings';
     return null;
   };
@@ -296,7 +306,7 @@ function AdminShell() {
     );
   });
 
-  const showPlayer = Boolean(activeSlug && !revoked);
+  const showPlayer = Boolean(activeSlug && !unavailable);
   const publicHref = activeSlug ? `/${encodeURIComponent(activeSlug)}/` : '/';
 
   const accountItems = [
@@ -464,13 +474,17 @@ function AdminShell() {
 
       <main className="main">
         <div className="main__inner">
-          {isStationRoute && !revoked && <ExportIndicator />}
-          {revoked ? (
+          {isStationRoute && !unavailable && <ExportIndicator />}
+          {unavailable ? (
             <div className="state state--error" role="alert">
               <div className="state__text">
-                <p className="state__title">Доступ к станции отозван</p>
+                <p className="state__title">
+                  {revoked ? 'Доступ к станции отозван' : 'Станция удалена или недоступна'}
+                </p>
                 <p className="state__desc">
-                  Управление станцией больше недоступно. Звук и обновления этой станции остановлены.
+                  {revoked
+                    ? 'Управление станцией больше недоступно. Звук и обновления этой станции остановлены.'
+                    : 'Эта радиостанция удалена или у вас больше нет к ней доступа. Звук и обновления остановлены.'}
                 </p>
               </div>
               <div className="state__action">

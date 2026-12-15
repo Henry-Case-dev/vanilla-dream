@@ -605,6 +605,10 @@
   color: var(--danger);
 }
 
+.save-state--warning {
+  color: var(--warning);
+}
+
 .save-state--conflict {
   align-items: center;
 }
@@ -1208,7 +1212,8 @@
 }
 
 .backup-row__status--running,
-.backup-row__status--queued {
+.backup-row__status--queued,
+.backup-row__status--cancelling {
   color: var(--warning);
 }
 

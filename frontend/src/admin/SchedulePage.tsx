@@ -25,6 +25,7 @@ import { useToast } from '../components/Toasts';
 import { useLive } from '../lib/live';
 import { useResource, useTick } from '../lib/hooks';
 import { api, errorMessage } from '../lib/api';
+import { isFailedSync, isPendingSync, isStaleStateError } from '../lib/apply-result';
 import {
   dayFullName,
   dayShortName,
@@ -289,6 +290,16 @@ export function SchedulePage() {
     setModalOpen(true);
   };
 
+  const reportScheduleError = async (caught: unknown) => {
+    const message = errorMessage(caught);
+    if (isStaleStateError(caught)) {
+      await Promise.all([schedule.reload(true), conflictsApi.reload(true)]);
+      toast.notify('error', `${message} Состояние расписания обновлено — повторите действие.`);
+    } else {
+      toast.notify('error', message);
+    }
+  };
+
   const saveRule = async () => {
     if (!form.name.trim()) {
       toast.notify('error', 'Введите название правила');
@@ -319,19 +330,23 @@ export function SchedulePage() {
     };
     setSaving(true);
     try {
-      if (editing) {
-        await api.admin.schedule.update(editing.id, payload);
-        toast.notify('success', 'Правило обновлено');
+      const result = editing
+        ? await api.admin.schedule.update(editing.id, payload)
+        : await api.admin.schedule.create(payload);
+      const actionLabel = editing ? 'Правило обновлено' : 'Правило создано';
+      if (isFailedSync(result)) {
+        toast.notify('error', `${actionLabel}, но движок не подтвердил применение`);
+      } else if (isPendingSync(result)) {
+        toast.notify('info', `${actionLabel}, применяется движком…`);
       } else {
-        await api.admin.schedule.create(payload);
-        toast.notify('success', 'Правило создано');
+        toast.notify('success', actionLabel);
       }
       setModalOpen(false);
       void schedule.reload(true);
       void conflictsApi.reload(true);
       void settings.reload(true);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportScheduleError(caught);
     } finally {
       setSaving(false);
     }
@@ -340,11 +355,16 @@ export function SchedulePage() {
   const toggleRuleEnabled = async (rule: ScheduleRule) => {
     setRuleBusy(rule.id);
     try {
-      await api.admin.schedule.update(rule.id, { enabled: !rule.enabled });
+      const result = await api.admin.schedule.update(rule.id, { enabled: !rule.enabled });
+      if (isFailedSync(result)) {
+        toast.notify('error', 'Правило сохранено, но движок не подтвердил применение');
+      } else if (isPendingSync(result)) {
+        toast.notify('info', 'Правило сохранено, применяется движком…');
+      }
       void schedule.reload(true);
       void conflictsApi.reload(true);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportScheduleError(caught);
     } finally {
       setRuleBusy(null);
     }
@@ -354,13 +374,19 @@ export function SchedulePage() {
     if (!deleteTarget) return;
     setRuleBusy(deleteTarget.id);
     try {
-      await api.admin.schedule.remove(deleteTarget.id);
-      toast.notify('success', 'Правило удалено');
+      const result = await api.admin.schedule.remove(deleteTarget.id);
+      if (isFailedSync(result)) {
+        toast.notify('error', 'Правило удалено, но движок не подтвердил применение');
+      } else if (isPendingSync(result)) {
+        toast.notify('info', 'Правило удалено, применяется движком…');
+      } else {
+        toast.notify('success', 'Правило удалено');
+      }
       setDeleteTarget(null);
       void schedule.reload(true);
       void conflictsApi.reload(true);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportScheduleError(caught);
     } finally {
       setRuleBusy(null);
     }
@@ -374,7 +400,16 @@ export function SchedulePage() {
       void settings.reload(true);
       void schedule.reload(true);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (isStaleStateError(caught)) {
+        void schedule.reload(true);
+        void settings.reload(true);
+        toast.notify(
+          'error',
+          `${errorMessage(caught)} Состояние расписания обновлено — повторите действие.`,
+        );
+      } else {
+        toast.notify('error', errorMessage(caught));
+      }
     } finally {
       setScheduleToggleBusy(false);
     }

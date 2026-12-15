@@ -2,13 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
 import { Button, IconButton, Panel, Spinner } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
+import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { api, errorMessage } from '../lib/api';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
 import { useUnsavedChanges } from '../lib/unsaved';
-import type { PlatformAnuStatus } from '../lib/types';
+import type { ApplyResultsSummary, PlatformAnuStatus } from '../lib/types';
 
 const KEY_MASK = '••••••••••••••••••••••••';
 const MASK_ONLY = /^[•\u2022]+$/;
@@ -62,6 +63,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
   const [failure, setFailure] = useState(false);
   const [checkCached, setCheckCached] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [applySummary, setApplySummary] = useState<ApplyResultsSummary | null>(null);
   useUnsavedChanges(editing && draft.trim().length > 0);
 
   useEffect(() => {
@@ -89,6 +91,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setActionError(null);
     setFailure(false);
     setCheckCached(false);
+    setApplySummary(null);
     window.setTimeout(() => {
       if (mounted.current) keyInputRef.current?.focus();
     }, 0);
@@ -101,6 +104,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setActionError(null);
     setFailure(false);
     setCheckCached(false);
+    setApplySummary(null);
     window.setTimeout(() => {
       if (mounted.current) maskRef.current?.focus();
     }, 0);
@@ -114,6 +118,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
       setActionError(null);
       setCheckCached(false);
     }
+    setApplySummary(null);
     void status.reload();
   };
 
@@ -133,6 +138,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setActionError(null);
     setFailure(false);
     setCheckCached(false);
+    setApplySummary(null);
     void (async () => {
       try {
         const check = await api.platform.anu.check(value);
@@ -143,14 +149,28 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
           setFailure(true);
           return;
         }
-        await api.platform.anu.save(value);
+        const saved = await api.platform.anu.save(value);
         if (!mounted.current) return;
         setDraft('');
         setReveal(false);
         setEditing(false);
         setFailure(false);
         setActionError(null);
-        toast.notify('success', 'Общий ключ ANU сохранён');
+        const summary = saved.applyResults;
+        const issue = summary && summary.status !== 'applied' ? summary : null;
+        setApplySummary(issue);
+        if (!issue) {
+          toast.notify('success', 'Общий ключ ANU сохранён');
+        } else if (issue.status === 'restart_required') {
+          toast.notify('info', 'Общий ключ ANU сохранён; для части станций требуется перезапуск движка');
+        } else if (issue.status === 'partial') {
+          toast.notify(
+            'error',
+            `Общий ключ ANU сохранён, но применён не на всех станциях (${issue.appliedCount} из ${issue.total})`,
+          );
+        } else {
+          toast.notify('error', 'Общий ключ ANU сохранён, но ни одна станция не получила изменения');
+        }
         await status.reload(true);
         window.setTimeout(() => {
           if (mounted.current) maskRef.current?.focus();
@@ -206,9 +226,10 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     busyRef.current = true;
     setBusy('remove');
     setActionError(null);
+    setApplySummary(null);
     void (async () => {
       try {
-        await api.platform.anu.remove();
+        const removed = await api.platform.anu.remove();
         if (!mounted.current) return;
         setConfirmRemove(false);
         setEditing(false);
@@ -216,7 +237,21 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setReveal(false);
         setFailure(false);
         setActionError(null);
-        toast.notify('success', 'Общий ключ ANU отключён');
+        const summary = removed.applyResults;
+        const issue = summary && summary.status !== 'applied' ? summary : null;
+        setApplySummary(issue);
+        if (!issue) {
+          toast.notify('success', 'Общий ключ ANU отключён');
+        } else if (issue.status === 'restart_required') {
+          toast.notify('info', 'Общий ключ ANU отключён; для части станций требуется перезапуск движка');
+        } else if (issue.status === 'partial') {
+          toast.notify(
+            'error',
+            `Общий ключ ANU отключён, но применён не на всех станциях (${issue.appliedCount} из ${issue.total})`,
+          );
+        } else {
+          toast.notify('error', 'Общий ключ ANU отключён, но ни одна станция не получила изменения');
+        }
         await status.reload(true);
       } catch (caught) {
         if (!mounted.current) return;
@@ -397,6 +432,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
               {actionError}
             </p>
           )}
+          {applySummary && <ApplyOutcomeNotice summary={applySummary} isOwner />}
           {checkCached && !actionError && !failure && (
             <p className="quantum-note" role="status">
               Ответ проверки получен из кратковременного кэша сервера, новый запрос к ANU не выполнялся.

@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom';
 import {
   ApiError,
   STATION_FORBIDDEN_EVENT,
+  STATION_REMOVED_EVENT,
   api,
   errorMessage,
   normalizeNowPlaying,
@@ -687,6 +688,30 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const markTerminal = useCallback(
+    (forSlug: string, reason: 'forbidden' | 'not_found', message: string) => {
+      if (activeSlugRef.current !== forSlug) return;
+      generationRef.current += 1;
+      revisionRef.current = 0;
+      serverTimeRef.current = null;
+      stationOriginsRef.current = [];
+      mountedControlRequest.current += 1;
+      controlRef.current = null;
+      setSnapshot({ slug: forSlug, now: null });
+      setControlState({ slug: forSlug, control: null });
+      setControlErrorState({ slug: forSlug, error: null });
+      patchStatus(forSlug, {
+        notFound: reason === 'not_found',
+        forbidden: reason === 'forbidden',
+        error: message,
+        loading: false,
+        detailResolved: true,
+        feed: 'connecting',
+      });
+    },
+    [patchStatus],
+  );
+
   const setPlaybackOrigin = useCallback((origin: string) => {
     setPlayback(origin);
     if (!origin) return;
@@ -791,11 +816,17 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       },
       onError: (caught) => {
         if (disposed.current || activeSlugRef.current !== forSlug) return;
-        const notFound = caught instanceof ApiError && (caught.status === 404 || caught.status === 410);
+        const notFound = caught instanceof ApiError && (
+          caught.status === 404 || caught.status === 410 || caught.code === 'station_not_found'
+        );
+        if (notFound) {
+          markTerminal(forSlug, 'not_found', 'Станция удалена или недоступна');
+          return;
+        }
         patchStatus(forSlug, {
           error: errorMessage(caught),
           loading: false,
-          notFound,
+          notFound: false,
         });
       },
     });
@@ -815,7 +846,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       feed.dispose();
       if (feedRef.current === feed) feedRef.current = null;
     };
-  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin]);
+  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin, markTerminal]);
 
   const loadOnce = useCallback((): Promise<void> => {
     return feedRef.current?.request() ?? Promise.resolve();
@@ -955,13 +986,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         if (cancelled || controller.signal.aborted || requestId !== sequence) return;
         if (caught instanceof DOMException && caught.name === 'AbortError') return;
         if (activeSlugRef.current !== forSlug) return;
-        if (caught instanceof ApiError && (caught.status === 404 || caught.status === 410)) {
-          patchStatus(forSlug, {
-            notFound: true,
-            loading: false,
-            error: 'Радиостанция не найдена',
-            detailResolved: true,
-          });
+        if (caught instanceof ApiError && (caught.status === 404 || caught.status === 410 || caught.code === 'station_not_found')) {
+          markTerminal(forSlug, 'not_found', 'Радиостанция не найдена');
           return;
         }
         // Сетевой сбой: не блокируем now-playing и повторяем с backoff.
@@ -982,23 +1008,27 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       active?.abort();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
-  }, [slug, needsPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin]);
+  }, [slug, needsPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin, markTerminal]);
 
-  // Отзыв доступа к станции из админки: закрыть подписки и очистить данные.
+  // Отзыв доступа или удаление станции: закрыть подписки и очистить данные.
   useEffect(() => {
     const onForbidden = (event: Event) => {
       const detail = (event as CustomEvent<{ slug?: string }>).detail;
       if (!detail?.slug || detail.slug !== activeSlugRef.current) return;
-      const forSlug = detail.slug;
-      generationRef.current += 1;
-      setSnapshot({ slug: forSlug, now: null });
-      setControlState({ slug: forSlug, control: null });
-      setControlErrorState({ slug: forSlug, error: null });
-      patchStatus(forSlug, { forbidden: true, error: 'Доступ к станции отозван', loading: false });
+      markTerminal(detail.slug, 'forbidden', 'Доступ к станции отозван');
+    };
+    const onRemoved = (event: Event) => {
+      const detail = (event as CustomEvent<{ slug?: string }>).detail;
+      if (!detail?.slug || detail.slug !== activeSlugRef.current) return;
+      markTerminal(detail.slug, 'not_found', 'Станция удалена или недоступна');
     };
     window.addEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
-    return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
-  }, [patchStatus]);
+    window.addEventListener(STATION_REMOVED_EVENT, onRemoved);
+    return () => {
+      window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+      window.removeEventListener(STATION_REMOVED_EVENT, onRemoved);
+    };
+  }, [markTerminal]);
 
   const reloadControl = useCallback(async () => {
     if (authState !== 'authenticated') return;
@@ -1021,42 +1051,40 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       if (disposed.current || requestId !== mountedControlRequest.current) return;
       if (requestGeneration !== generationRef.current) return;
       if (activeSlugRef.current !== forSlug) return;
-      if (caught instanceof ApiError && caught.status === 404) {
-        setControlState({ slug: forSlug, control: null });
-        setControlErrorState({ slug: forSlug, error: null });
+      if (caught instanceof ApiError && (caught.status === 404 || caught.status === 410 || caught.code === 'station_not_found')) {
+        markTerminal(forSlug, 'not_found', 'Станция удалена или недоступна');
         return;
       }
       if (caught instanceof ApiError && caught.status === 403) {
-        patchStatus(forSlug, { forbidden: true, error: 'Доступ к станции отозван', loading: false });
-        setSnapshot({ slug: forSlug, now: null });
+        markTerminal(forSlug, 'forbidden', 'Доступ к станции отозван');
         return;
       }
       setControlErrorState({ slug: forSlug, error: errorMessage(caught) });
     }
-  }, [authState, patchStatus]);
+  }, [authState, markTerminal]);
 
   useEffect(() => {
-    if (authState === 'authenticated' && (mode === 'admin-station' || mode === 'admin-global') && slug) {
+    if (authState === 'authenticated' && (mode === 'admin-station' || mode === 'admin-global') && slug && !stationForbidden && !stationNotFound) {
       void reloadControl();
     }
-  }, [authState, mode, slug, reloadControl]);
+  }, [authState, mode, slug, reloadControl, stationForbidden, stationNotFound]);
 
   const stationRevision = currentNow?.station.revision ?? 0;
   useEffect(() => {
     if (authState !== 'authenticated') return;
     if (mode !== 'admin-station' && mode !== 'admin-global') return;
-    if (!slug) return;
+    if (!slug || stationForbidden || stationNotFound) return;
     if (controlRef.current && controlRef.current.revision >= stationRevision) return;
     void reloadControl();
-  }, [authState, mode, slug, stationRevision, reloadControl]);
+  }, [authState, mode, slug, stationRevision, reloadControl, stationForbidden, stationNotFound]);
 
   useEffect(() => {
     if (authState !== 'authenticated') return;
     if (mode !== 'admin-station' && mode !== 'admin-global') return;
-    if (!slug) return;
+    if (!slug || stationForbidden || stationNotFound) return;
     const timer = window.setInterval(() => void reloadControl(), 15000);
     return () => window.clearInterval(timer);
-  }, [authState, mode, slug, reloadControl]);
+  }, [authState, mode, slug, reloadControl, stationForbidden, stationNotFound]);
 
   const reload = useCallback(() => {
     void loadOnce();
