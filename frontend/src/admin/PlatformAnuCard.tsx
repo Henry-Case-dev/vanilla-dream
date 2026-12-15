@@ -64,6 +64,8 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
   const [checkCached, setCheckCached] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [applySummary, setApplySummary] = useState<ApplyResultsSummary | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   useUnsavedChanges(editing && draft.trim().length > 0);
 
   useEffect(() => {
@@ -92,6 +94,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setFailure(false);
     setCheckCached(false);
     setApplySummary(null);
+    setRetryError(null);
     window.setTimeout(() => {
       if (mounted.current) keyInputRef.current?.focus();
     }, 0);
@@ -105,6 +108,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setFailure(false);
     setCheckCached(false);
     setApplySummary(null);
+    setRetryError(null);
     window.setTimeout(() => {
       if (mounted.current) maskRef.current?.focus();
     }, 0);
@@ -119,6 +123,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
       setCheckCached(false);
     }
     setApplySummary(null);
+    setRetryError(null);
     void status.reload();
   };
 
@@ -139,6 +144,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setFailure(false);
     setCheckCached(false);
     setApplySummary(null);
+    setRetryError(null);
     void (async () => {
       try {
         const check = await api.platform.anu.check(value);
@@ -227,6 +233,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setBusy('remove');
     setActionError(null);
     setApplySummary(null);
+    setRetryError(null);
     void (async () => {
       try {
         const removed = await api.platform.anu.remove();
@@ -264,6 +271,50 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         }
       }
     })();
+  };
+
+  const retryApply = async () => {
+    if (retrying || busyRef.current) return;
+    busyRef.current = true;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const result = await api.platform.applyEffectiveSettings();
+      if (!mounted.current) return;
+      const summary = result.applyResults;
+      const issue = summary && summary.status !== 'applied' ? summary : null;
+      if (issue) {
+        setApplySummary(issue);
+        if (issue.status === 'restart_required') {
+          toast.notify('info', 'Настройки применены; для части станций требуется перезапуск движка');
+        } else if (issue.status === 'partial') {
+          toast.notify(
+            'error',
+            `Повторное применение не удалось на части станций (${issue.appliedCount} из ${issue.total})`,
+          );
+        } else {
+          toast.notify('error', 'Повторное применение не удалось ни на одной станции');
+        }
+      } else if (!result.ok) {
+        const message = result.errorId
+          ? `Не удалось применить настройки (ID: ${result.errorId})`
+          : result.error ?? 'Не удалось применить настройки';
+        setRetryError(message);
+        toast.notify('error', message);
+      } else {
+        setApplySummary(null);
+        toast.notify('success', 'Настройки применены на всех станциях');
+      }
+      await status.reload(true);
+    } catch (caught) {
+      if (!mounted.current) return;
+      const message = errorMessage(caught);
+      setRetryError(message);
+      toast.notify('error', message);
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setRetrying(false);
+    }
   };
 
   const lastSource = data?.lastUsedSource === 'anu'
@@ -432,7 +483,15 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
               {actionError}
             </p>
           )}
-          {applySummary && <ApplyOutcomeNotice summary={applySummary} isOwner />}
+          {applySummary && (
+            <ApplyOutcomeNotice
+              summary={applySummary}
+              isOwner
+              onRetry={() => void retryApply()}
+              retrying={retrying}
+              retryError={retryError}
+            />
+          )}
           {checkCached && !actionError && !failure && (
             <p className="quantum-note" role="status">
               Ответ проверки получен из кратковременного кэша сервера, новый запрос к ANU не выполнялся.

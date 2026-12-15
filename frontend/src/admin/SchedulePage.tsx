@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -130,6 +130,20 @@ export function SchedulePage() {
   const [deleteTarget, setDeleteTarget] = useState<ScheduleRule | null>(null);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [scheduleToggleBusy, setScheduleToggleBusy] = useState(false);
+  const scheduleRevisionRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (schedule.data?.stateRevision != null) {
+      scheduleRevisionRef.current = schedule.data.stateRevision;
+    }
+  }, [schedule.data?.stateRevision]);
+
+  const currentScheduleRevision = (): number | null =>
+    scheduleRevisionRef.current ?? schedule.data?.stateRevision ?? null;
+
+  const recordScheduleRevision = (result: { stateRevision: number | null }) => {
+    if (result.stateRevision != null) scheduleRevisionRef.current = result.stateRevision;
+  };
 
   const timeZone = schedule.data?.timezone ?? settings.data?.timezone ?? 'UTC';
   const scheduleEnabled = schedule.data?.enabled ?? settings.data?.scheduleEnabled ?? true;
@@ -293,6 +307,8 @@ export function SchedulePage() {
   const reportScheduleError = async (caught: unknown) => {
     const message = errorMessage(caught);
     if (isStaleStateError(caught)) {
+      const fresh = await api.admin.schedule.get().catch(() => null);
+      if (fresh?.stateRevision != null) scheduleRevisionRef.current = fresh.stateRevision;
       await Promise.all([schedule.reload(true), conflictsApi.reload(true)]);
       toast.notify('error', `${message} Состояние расписания обновлено — повторите действие.`);
     } else {
@@ -330,9 +346,11 @@ export function SchedulePage() {
     };
     setSaving(true);
     try {
+      const revision = currentScheduleRevision();
       const result = editing
-        ? await api.admin.schedule.update(editing.id, payload)
-        : await api.admin.schedule.create(payload);
+        ? await api.admin.schedule.update(editing.id, payload, revision)
+        : await api.admin.schedule.create(payload, revision);
+      recordScheduleRevision(result);
       const actionLabel = editing ? 'Правило обновлено' : 'Правило создано';
       if (isFailedSync(result)) {
         toast.notify('error', `${actionLabel}, но движок не подтвердил применение`);
@@ -355,7 +373,12 @@ export function SchedulePage() {
   const toggleRuleEnabled = async (rule: ScheduleRule) => {
     setRuleBusy(rule.id);
     try {
-      const result = await api.admin.schedule.update(rule.id, { enabled: !rule.enabled });
+      const result = await api.admin.schedule.update(
+        rule.id,
+        { enabled: !rule.enabled },
+        currentScheduleRevision(),
+      );
+      recordScheduleRevision(result);
       if (isFailedSync(result)) {
         toast.notify('error', 'Правило сохранено, но движок не подтвердил применение');
       } else if (isPendingSync(result)) {
@@ -374,7 +397,8 @@ export function SchedulePage() {
     if (!deleteTarget) return;
     setRuleBusy(deleteTarget.id);
     try {
-      const result = await api.admin.schedule.remove(deleteTarget.id);
+      const result = await api.admin.schedule.remove(deleteTarget.id, currentScheduleRevision());
+      recordScheduleRevision(result);
       if (isFailedSync(result)) {
         toast.notify('error', 'Правило удалено, но движок не подтвердил применение');
       } else if (isPendingSync(result)) {

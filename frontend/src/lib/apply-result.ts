@@ -2,6 +2,7 @@ import type {
   ApplyResultItem,
   ApplyResultsSummary,
   BackupRestoreResult,
+  PlatformEffectiveApplyResult,
   RuntimeApplyResult,
   SyncMutationResult,
 } from './types';
@@ -45,10 +46,16 @@ export function normalizeRuntimeApply(raw: unknown): RuntimeApplyResult | null {
     ?? text(data.error_code)
     ?? text(response?.error)
     ?? null;
+  const errorId = text(data.error_id)
+    ?? text(data.errorId)
+    ?? text(response?.error_id)
+    ?? text(response?.errorId)
+    ?? null;
   return {
     applied: appliedRaw,
     restartRequired: typeof restartRaw === 'boolean' ? restartRaw : null,
     error,
+    errorId,
     statusCode: numberOrNull(data.status_code ?? data.statusCode),
     path: text(data.path),
     raw: data,
@@ -65,6 +72,7 @@ function normalizeApplyResultItem(raw: unknown): ApplyResultItem | null {
       applied: false,
       restartRequired: null,
       error: text(data.error) ?? 'Неизвестный результат применения',
+      errorId: text(data.error_id) ?? text(data.errorId) ?? null,
       statusCode: numberOrNull(data.status_code),
       path: text(data.path),
       stationId: text(data.station_id) ?? text(data.stationId) ?? text(data.id),
@@ -131,8 +139,10 @@ export function normalizeApplyResults(
   const affectedStations = normalizeStationRefs(
     meta.affectedStations ?? data?.affected_stations ?? data?.affectedStations,
   );
-  const failed = results.filter((item) => !item.applied);
-  const restartRequiredItems = results.filter((item) => item.applied && item.restartRequired === true);
+  const failed = results.filter((item) => !item.applied || Boolean(item.error));
+  const restartRequiredItems = results.filter(
+    (item) => item.applied && !item.error && item.restartRequired === true,
+  );
   const restartFlag = meta.restartRequired === true
     || (data?.restart_required === true)
     || restartStations.length > 0
@@ -175,6 +185,7 @@ export function normalizeSyncMutation(raw: unknown): SyncMutationResult {
 export function isPendingSync(
   result: Pick<SyncMutationResult, 'engineSynced' | 'application'>,
 ): boolean {
+  if (result.application === 'error') return false;
   return result.engineSynced === false
     || result.application === 'pending'
     || result.application === 'saved';
@@ -184,6 +195,70 @@ export function isFailedSync(
   result: Pick<SyncMutationResult, 'application' | 'error'>,
 ): boolean {
   return result.application === 'error' || Boolean(result.error);
+}
+
+export function normalizePlatformEffectiveApply(raw: unknown): PlatformEffectiveApplyResult {
+  const data = record(raw) ?? {};
+  let rawResults: unknown = data.apply_results ?? data.applyResults;
+  if (!Array.isArray(rawResults) && Array.isArray(data.failed)) {
+    rawResults = data.failed.map((entry) => {
+      const item = record(entry);
+      if (item) return { applied: false, ...item };
+      const name = text(entry);
+      return name ? { applied: false, name, error: 'apply_failed' } : { applied: false, error: 'apply_failed' };
+    });
+  }
+  const summarySource = Array.isArray(rawResults)
+    ? { ...data, apply_results: rawResults }
+    : data;
+  const summary = normalizeApplyResults(summarySource, {
+    restartStations: data.restart_stations ?? data.restartStations,
+    restartRequired: data.restart_required ?? data.restartRequired,
+    affectedStations: data.affected_stations ?? data.affectedStations,
+  });
+  const appliedRaw = data.applied_stations ?? data.appliedStations;
+  const appliedStations = Array.isArray(appliedRaw)
+    ? appliedRaw.flatMap((entry) => {
+        if (typeof entry === 'string') return entry.trim() ? [entry.trim()] : [];
+        const item = record(entry);
+        const value = item ? text(item.slug) ?? text(item.id) ?? text(item.name) : null;
+        return value ? [value] : [];
+      })
+    : summary
+      ? summary.results
+          .filter((item) => item.applied && !item.error)
+          .map((item) => item.slug ?? item.stationId ?? item.name ?? '')
+          .filter(Boolean)
+      : [];
+  const restartRequiredRaw = data.restart_required ?? data.restartRequired;
+  const restartStations = summary?.restartStations ?? [];
+  const okRaw = data.ok;
+  const ok = typeof okRaw === 'boolean'
+    ? okRaw
+    : summary
+      ? summary.failed.length === 0 && summary.total > 0
+      : false;
+  const errorId = text(data.error_id)
+    ?? text(data.errorId)
+    ?? text(data.correlation_id)
+    ?? text(data.correlationId)
+    ?? null;
+  const error = text(data.error)
+    ?? text(data.message)
+    ?? summary?.error
+    ?? (ok ? null : errorId ? `Не удалось применить настройки (ID: ${errorId})` : 'Не удалось применить настройки');
+  return {
+    ok,
+    applyResults: summary,
+    appliedStations: Array.from(new Set(appliedStations)),
+    restartRequired: typeof restartRequiredRaw === 'boolean'
+      ? restartRequiredRaw || summary?.status === 'restart_required'
+      : Boolean(summary && (summary.status === 'restart_required' || restartStations.length > 0)),
+    restartStations,
+    error,
+    errorId,
+    raw: data,
+  };
 }
 
 export function isStaleStateError(error: unknown): boolean {

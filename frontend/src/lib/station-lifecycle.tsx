@@ -718,6 +718,33 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     },
     [],
   );
+  const knownRevisionRef = useRef(0);
+  const mutationRevision = useCallback(
+    () => Math.max(stateRef.current?.revision ?? 0, knownRevisionRef.current),
+    [],
+  );
+  const recordRevision = useCallback((value: number | null | undefined) => {
+    if (typeof value === 'number' && Number.isFinite(value) && value > knownRevisionRef.current) {
+      knownRevisionRef.current = value;
+    }
+  }, []);
+  const recordConflictRevision = useCallback(
+    (caught: unknown) => {
+      if (!(caught instanceof ApiError) || caught.status !== 409 || !caught.detail) return;
+      const detail = caught.detail;
+      const direct = detail.state_revision ?? detail.stateRevision;
+      if (typeof direct === 'number' && Number.isFinite(direct)) {
+        recordRevision(direct);
+        return;
+      }
+      const nested = detail.state;
+      if (typeof nested === 'object' && nested !== null) {
+        const value = (nested as Record<string, unknown>).state_revision ?? (nested as Record<string, unknown>).revision;
+        if (typeof value === 'number' && Number.isFinite(value)) recordRevision(value);
+      }
+    },
+    [recordRevision],
+  );
   const [error, setErrorState] = useState<LifecycleError | null>(null);
   const errorRef = useRef<LifecycleError | null>(null);
   const updateError = useCallback((next: LifecycleError | null) => {
@@ -854,6 +881,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
   // поздние ответы к новой станции.
   useEffect(() => {
     generationRef.current += 1;
+    knownRevisionRef.current = 0;
     abortControllers();
     if (confirmationTimerRef.current !== null) {
       window.clearTimeout(confirmationTimerRef.current);
@@ -866,6 +894,12 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     setNotice(null);
     setRefreshing(false);
   }, [stationSlug, abortControllers, updatePending, updateCommand, updateError]);
+
+  useEffect(() => {
+    if (typeof state?.revision === 'number' && state.revision > 0) {
+      knownRevisionRef.current = Math.max(knownRevisionRef.current, state.revision);
+    }
+  }, [state?.revision, stationSlug]);
 
   const forbidden = live.stationForbidden || terminal === 'forbidden';
   const missing = live.notFound || terminal === 'missing';
@@ -1079,6 +1113,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       } = {},
     ): LifecycleError | null => {
       if (!isCurrentTarget(targetSlug, targetId, generation)) return null;
+      recordConflictRevision(caught);
       let mapped = mapLifecycleError(caught, scope, {
         retryable: options.retryable,
         stalePending: options.stalePending,
@@ -1105,7 +1140,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       }
       return mapped;
     },
-    [isCurrentTarget, reconcile, toast, updateError],
+    [isCurrentTarget, recordConflictRevision, reconcile, toast, updateError],
   );
 
   // Подтверждение операции по серверному состоянию, а не по HTTP 200/202.
@@ -1362,11 +1397,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       kind: 'start',
       stationSlug: targetSlug,
       stationId: targetId,
-      baselineRevision: stateRef.current?.revision ?? null,
+      baselineRevision: mutationRevision(),
       startedAt: Date.now(),
     };
     await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
-  }, [stationSlug, forbidden, missing, beginPending]);
+  }, [stationSlug, forbidden, missing, beginPending, mutationRevision]);
 
   const retryBroadcast = useCallback(async () => {
     if (!stationSlug) return;
@@ -1378,11 +1413,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       kind: 'retry',
       stationSlug: targetSlug,
       stationId: targetId,
-      baselineRevision: stateRef.current?.revision ?? null,
+      baselineRevision: mutationRevision(),
       startedAt: Date.now(),
     };
     await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
-  }, [stationSlug, forbidden, missing, beginPending]);
+  }, [stationSlug, forbidden, missing, beginPending, mutationRevision]);
 
   const stopBroadcast = useCallback(async () => {
     if (!stationSlug) return;
@@ -1401,11 +1436,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       kind: 'stop',
       stationSlug: targetSlug,
       stationId: targetId,
-      baselineRevision: stateRef.current?.revision ?? null,
+      baselineRevision: mutationRevision(),
       startedAt: Date.now(),
     };
     await beginPending(op, (signal) => api.admin.station.stop({ slug: targetSlug, signal }));
-  }, [stationSlug, forbidden, missing, abortControllers, updatePending, beginPending]);
+  }, [stationSlug, forbidden, missing, abortControllers, updatePending, beginPending, mutationRevision]);
 
   const startPlaylistInner = useCallback(
     async (
@@ -1421,6 +1456,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         control.kind === 'stopped' ||
         control.kind === 'empty_source';
       const generation = generationRef.current;
+      const baselineRevision = mutationRevision();
       const op: LifecyclePending = {
         kind: 'playlist',
         stationSlug: targetSlug,
@@ -1429,7 +1465,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         playlistMode: mode,
         restart,
         startedFromStopped: wasStopped && mode === 'now',
-        baselineRevision: stateRef.current?.revision ?? null,
+        baselineRevision,
         startedAt: Date.now(),
       };
       updateError(null);
@@ -1446,9 +1482,27 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         const result = await api.admin.playlists.play(playlistId, mode, restart, {
           slug: targetSlug,
           signal: controller.signal,
+          revision: baselineRevision,
         });
         if (!isCurrentTarget(targetSlug, targetId, generation)) return;
         if (pendingRef.current !== op) return;
+        recordRevision(result.stateRevision ?? result.appliedRevision);
+        if (isFailedSync(result)) {
+          const message = `Плейлист выбран, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`;
+          const mapped: LifecycleError = {
+            message,
+            scope: 'broadcast',
+            kind: 'server',
+            retryable: true,
+            actionLabel: 'Обновить состояние',
+            diagnosticIds: [],
+          };
+          updatePending(null);
+          updateError(mapped);
+          toast.notify('error', message);
+          reconcile(targetSlug, targetId);
+          return;
+        }
         const recoveryNotice = playlistRecoveryNotice(result.recovery);
         if (recoveryNotice) {
           toast.notify(recoveryNotice.kind, recoveryNotice.message);
@@ -1493,6 +1547,8 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       reconcile,
       triggerReload,
       handleMutationFailure,
+      mutationRevision,
+      recordRevision,
     ],
   );
 
@@ -1520,7 +1576,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     const targetId = stationIdRef.current;
     const generation = generationRef.current;
     const playlistId = pendingSource.playlistId;
-    const expectedRevision = currentState.revision;
+    const expectedRevision = mutationRevision();
     updateError(null);
     updateCommand({ kind: 'pending-cancel', playlistId });
     const controller = newController();
@@ -1537,6 +1593,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         { slug: targetSlug, signal: controller.signal },
       );
       if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+      recordRevision(result.stateRevision ?? result.appliedRevision);
       reconcile(targetSlug, targetId);
       if (result.cancelled === false) {
         toast.notify('info', 'Отложенное переключение уже неактивно.');
@@ -1545,6 +1602,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       }
     } catch (caught) {
       if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+      recordConflictRevision(caught);
       const stale = caught instanceof ApiError && (caught.status === 409 || caught.code === 'stale_state');
       const mapped = mapLifecycleError(caught, 'pending-cancel', {
         retryable: false,
@@ -1566,7 +1624,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         updateCommand(null);
       }
     }
-  }, [stationSlug, forbidden, missing, live, newController, releaseController, isCurrentTarget, reconcile, updateCommand, updateError, toast]);
+  }, [stationSlug, forbidden, missing, live, newController, releaseController, isCurrentTarget, reconcile, updateCommand, updateError, toast, mutationRevision, recordRevision, recordConflictRevision]);
 
   const runSimpleCommand = useCallback(
     async (
@@ -1604,6 +1662,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       try {
         const result = await action(controller.signal);
         if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+        if (result) recordRevision(result.stateRevision);
         if (result && isFailedSync(result)) {
           const message =
             options.failedMessage ??
@@ -1665,6 +1724,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       toast,
       reconcile,
       handleMutationFailure,
+      recordRevision,
     ],
   );
 
@@ -1672,9 +1732,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     async (mode: PlaybackMode, playlistId?: string): Promise<boolean> => {
       const targetSlug = stationSlug;
       if (!targetSlug) return false;
+      const revision = mutationRevision();
       return runSimpleCommand(
         'source-mode',
-        (signal) => api.admin.station.setMode(mode, playlistId, { slug: targetSlug, signal }),
+        (signal) =>
+          api.admin.station.setMode(mode, playlistId, { slug: targetSlug, signal, revision }),
         {
           scope: 'source',
           pendingMessage: 'Источник сохранён, применяется движком…',
@@ -1684,17 +1746,21 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         },
       );
     },
-    [stationSlug, runSimpleCommand],
+    [stationSlug, runSimpleCommand, mutationRevision],
   );
 
   const setOverride = useCallback(
     async (playlistId: string, scope: 'until_schedule_change' | 'indefinite' = 'until_schedule_change'): Promise<boolean> => {
       const targetSlug = stationSlug;
       if (!targetSlug) return false;
+      const revision = mutationRevision();
       return runSimpleCommand(
         'override',
         (signal) =>
-          api.admin.station.setOverride({ playlistId, scope }, { slug: targetSlug, signal }),
+          api.admin.station.setOverride(
+            { playlistId, scope },
+            { slug: targetSlug, signal, revision },
+          ),
         {
           scope: 'source',
           successMessage: 'Временное переключение включено',
@@ -1704,15 +1770,16 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         },
       );
     },
-    [stationSlug, runSimpleCommand],
+    [stationSlug, runSimpleCommand, mutationRevision],
   );
 
   const clearOverride = useCallback(async (): Promise<boolean> => {
     const targetSlug = stationSlug;
     if (!targetSlug) return false;
+    const revision = mutationRevision();
     return runSimpleCommand(
       'clear-override',
-      (signal) => api.admin.station.clearOverride({ slug: targetSlug, signal }),
+      (signal) => api.admin.station.clearOverride({ slug: targetSlug, signal, revision }),
       {
         scope: 'source',
         successMessage: 'Временное переключение завершено',
@@ -1721,7 +1788,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         staleMessage: 'Состояние источника обновлено — повторите действие.',
       },
     );
-  }, [stationSlug, runSimpleCommand]);
+  }, [stationSlug, runSimpleCommand, mutationRevision]);
 
   const skipTrack = useCallback(async (): Promise<boolean> => {
     const targetSlug = stationSlug;

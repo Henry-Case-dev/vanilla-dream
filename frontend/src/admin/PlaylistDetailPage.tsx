@@ -257,6 +257,14 @@ export function PlaylistDetailPage() {
       setCyclePending(result.stateRevision ?? state?.revision ?? -1);
       return;
     }
+    if (result.application === 'error' || result.error) {
+      setCyclePending(null);
+      toast.notify(
+        'error',
+        `Треки добавлены, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+      );
+      return;
+    }
     setCyclePending(null);
   };
 

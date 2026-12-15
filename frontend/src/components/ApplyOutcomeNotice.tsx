@@ -1,4 +1,5 @@
-import { AlertTriangle, XCircle } from 'lucide-react';
+import { AlertTriangle, RefreshCw, XCircle } from 'lucide-react';
+import { Button } from './ui';
 import type { ApplyResultItem, ApplyResultsSummary, RuntimeApplyResult } from '../lib/types';
 
 const ERROR_TEXT: Record<string, string> = {
@@ -12,6 +13,8 @@ const ERROR_TEXT: Record<string, string> = {
   engine_starting: 'движок ещё запускается',
   engine_unavailable: 'движок недоступен',
   engine_sync_failed: 'движок не подтвердил применение',
+  maintenance_active: 'станция на техническом обслуживании',
+  apply_failed: 'не удалось применить настройки на станции',
 };
 
 export function applyErrorText(code: string | null | undefined): string {
@@ -25,7 +28,10 @@ function itemName(item: ApplyResultItem): string {
 }
 
 function failedLines(items: ApplyResultItem[]): string[] {
-  return items.map((item) => `${itemName(item)} — ${applyErrorText(item.error)}`);
+  return items.map((item) => {
+    const id = item.errorId ? ` (ID: ${item.errorId})` : '';
+    return `${itemName(item)} — ${applyErrorText(item.error)}${id}`;
+  });
 }
 
 function restartNames(summary: ApplyResultsSummary): string[] {
@@ -43,15 +49,30 @@ function restartNames(summary: ApplyResultsSummary): string[] {
   return names;
 }
 
-function restartAdvice(isOwner: boolean, bitrateChanged: boolean): string {
-  if (!bitrateChanged) {
+function restartAdvice(
+  isOwner: boolean,
+  bitrateChanged: boolean,
+  stationScope: boolean,
+  stationStopped: boolean,
+): string {
+  if (stationScope) {
+    if (stationStopped) {
+      return bitrateChanged
+        ? 'Станция остановлена: новый битрейт применится при следующем запуске эфира, перезапуск не требуется.'
+        : 'Станция остановлена: изменения применятся при следующем запуске эфира.';
+    }
+    return bitrateChanged
+      ? 'Новый битрейт вступит в силу после короткого перезапуска движка этой станции. Другие станции не затрагиваются; эфир прервётся на несколько секунд, слушатели переподключатся.'
+      : 'Изменения вступят в силу после короткого перезапуска движка этой станции. Другие станции не затрагиваются.';
+  }
+  if (bitrateChanged) {
     return isOwner
-      ? 'Перезапустите движок отмеченных станций в блоке «Движок» нижней панели.'
-      : 'Обычный администратор не может перезапускать службы — попросите владельца платформы перезапустить движок затронутых станций.';
+      ? 'Новый битрейт вступит в силу после перезапуска движка отмеченных станций (блок «Движок» в нижней панели). Другие станции не затрагиваются.'
+      : 'Новый битрейт вступит в силу после перезапуска движка отмеченных станций. Другие станции не затрагиваются.';
   }
   return isOwner
-    ? 'Новый битрейт вступит в силу после перезапуска движка этой станции (блок «Движок» в нижней панели). Другие станции не затрагиваются.'
-    : 'Новый битрейт вступит в силу только после перезапуска движка станции. Обычный администратор не может перезапускать службы — попросите владельца платформы перезапустить движок этой станции.';
+    ? 'Перезапустите движок отмеченных станций в блоке «Движок» нижней панели.'
+    : 'Перезапустите движок отмеченных станций.';
 }
 
 export function ApplyOutcomeNotice({
@@ -59,16 +80,49 @@ export function ApplyOutcomeNotice({
   summary,
   isOwner = false,
   bitrateChanged = false,
+  stationStopped = false,
+  onRetry,
+  retryLabel = 'Повторить применение',
+  retrying = false,
+  retryError = null,
   className = '',
 }: {
   runtimeApply?: RuntimeApplyResult | null;
   summary?: ApplyResultsSummary | null;
   isOwner?: boolean;
   bitrateChanged?: boolean;
+  stationStopped?: boolean;
+  onRetry?: () => void;
+  retryLabel?: string;
+  retrying?: boolean;
+  retryError?: string | null;
   className?: string;
 }) {
+  const retryAction = onRetry ? (
+    <div className="banner__actions">
+      <Button
+        variant="secondary"
+        size="sm"
+        icon={RefreshCw}
+        onClick={onRetry}
+        loading={retrying}
+        disabled={retrying}
+      >
+        {retryLabel}
+      </Button>
+    </div>
+  ) : null;
+  const retryFailure = retryError ? (
+    <p className="banner__error" role="alert">
+      {retryError}
+    </p>
+  ) : null;
+  const errorIdLine = runtimeApply?.errorId ? (
+    <p className="banner__meta">ID ошибки: {runtimeApply.errorId}</p>
+  ) : null;
+
   if (runtimeApply) {
-    if (!runtimeApply.applied) {
+    if (!runtimeApply.applied || runtimeApply.error) {
       return (
         <div className={`banner banner--danger ${className}`.trim()} role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
@@ -80,8 +134,11 @@ export function ApplyOutcomeNotice({
             </strong>
             <p>
               {applyErrorText(runtimeApply.error)}. Эфир и метаданные могут оставаться старыми.
-              Повторите сохранение после восстановления связи со станцией.
+              Повторите применение после восстановления связи со станцией.
             </p>
+            {errorIdLine}
+            {retryFailure}
+            {retryAction}
           </div>
         </div>
       );
@@ -92,7 +149,10 @@ export function ApplyOutcomeNotice({
           <AlertTriangle size={16} aria-hidden="true" />
           <div>
             <strong>Сохранено, но требуется перезапуск движка</strong>
-            <p>{restartAdvice(isOwner, bitrateChanged)}</p>
+            <p>{restartAdvice(isOwner, bitrateChanged, true, stationStopped)}</p>
+            {errorIdLine}
+            {retryFailure}
+            {retryAction}
           </div>
         </div>
       );
@@ -110,7 +170,9 @@ export function ApplyOutcomeNotice({
           {names.length > 0 && (
             <p>Перезапуск движка: {names.join(', ')}.</p>
           )}
-          <p>{restartAdvice(isOwner, bitrateChanged)}</p>
+          <p>{restartAdvice(isOwner, bitrateChanged, false, stationStopped)}</p>
+          {retryFailure}
+          {retryAction}
         </div>
       </div>
     );
@@ -137,8 +199,10 @@ export function ApplyOutcomeNotice({
           </ul>
         )}
         <p>
-          Повторите сохранение после восстановления связи с указанными станциями.
+          Повторите применение после восстановления связи с указанными станциями.
         </p>
+        {retryFailure}
+        {retryAction}
       </div>
     </div>
   );

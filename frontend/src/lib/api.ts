@@ -18,6 +18,7 @@ import type {
   PlatformAnuMutationResult,
   PlatformAnuStatus,
   PlatformDefaults,
+  PlatformEffectiveApplyResult,
   DiskSpaceStatus,
   PlatformDiskInfo,
   PlatformDiskSettings,
@@ -32,6 +33,7 @@ import type {
   ShareLinks,
   StationAnuStatus,
   StationConfig,
+  StationConfigApplyResult,
   StationConfigEffective,
   StationConfigOverrides,
   StationConfigPatch,
@@ -138,6 +140,7 @@ import {
   normalizeApplyResults,
   normalizeBackupDeleteResult,
   normalizeBackupRestoreResult,
+  normalizePlatformEffectiveApply,
   normalizeRuntimeApply,
   normalizeSyncMutation,
 } from './apply-result';
@@ -648,7 +651,8 @@ function normalizeRepeatGovernedBy(value: unknown): RepeatGovernedBy {
 }
 
 function normalizeApplication(value: unknown): ApplicationState {
-  return value === 'applied' || value === 'pending' ? value : 'saved';
+  if (value === 'applied' || value === 'pending' || value === 'error') return value;
+  return 'saved';
 }
 
 function normalizePendingSource(raw: unknown): PendingSource | null {
@@ -1381,6 +1385,7 @@ export function normalizeAddTracksResult(raw: unknown): AddTracksResult {
     engineSynced: 'engine_synced' in data ? asBoolean(data.engine_synced) : null,
     stateRevision: asNumber(data.state_revision),
     appliedRevision: asNumber(data.applied_revision),
+    error: asStringOrNull(data.error) ?? asStringOrNull(data.engine_sync_error),
   };
 }
 
@@ -3681,6 +3686,48 @@ async function stationConfigGet(slug: string): Promise<StationConfig> {
   return normalizeStationConfig(raw, slug);
 }
 
+function normalizeStationConfigApply(raw: unknown, slug: string): StationConfigApplyResult {
+  const data = isObject(raw) ? raw : {};
+  const nestedStation = isObject(data.station) ? data.station : null;
+  const runtimeRaw =
+    pickField(data, 'runtime_apply', 'runtimeApply')
+    ?? (nestedStation ? pickField(nestedStation, 'runtime_apply', 'runtimeApply') : undefined);
+  const runtimeApply = normalizeRuntimeApply(runtimeRaw);
+  const okRaw = data.ok ?? data.applied;
+  const ok = typeof okRaw === 'boolean'
+    ? okRaw
+    : runtimeApply
+      ? runtimeApply.applied && !runtimeApply.error
+      : false;
+  const restartedRaw = data.restarted ?? data.restarted_engine ?? data.engine_restarted;
+  const restarted = typeof restartedRaw === 'boolean'
+    ? restartedRaw
+    : runtimeApply && typeof runtimeApply.raw.restarted === 'boolean'
+      ? (runtimeApply.raw.restarted as boolean)
+      : null;
+  const errorId =
+    diagnosticIdFrom(data, 'error_id', 'errorId', 'last_error_id', 'lastErrorId')
+    ?? runtimeApply?.errorId
+    ?? null;
+  const stationRaw = nestedStation ?? (isObject(data.config) ? data.config : null);
+  return {
+    ok,
+    runtimeApply,
+    restarted,
+    station: stationRaw ? normalizeStationConfig(stationRaw, slug) : null,
+    errorId,
+    raw: data,
+  };
+}
+
+async function stationConfigApply(slug: string): Promise<StationConfigApplyResult> {
+  const raw = await request<unknown>(stationAdminPath('/config/apply', slug), {
+    method: 'POST',
+  });
+  updateOriginPoolFromPayload(raw);
+  return normalizeStationConfigApply(raw, slug);
+}
+
 async function stationConfigUpdate(slug: string, patch: StationConfigPatch): Promise<StationConfig> {
   const body: Record<string, unknown> = { ...patch };
   if (patch.anu_mode === 'inherit') delete body.anu_key;
@@ -3806,6 +3853,14 @@ async function platformAnuDelete(): Promise<PlatformAnuMutationResult> {
     applyResults,
     affectedStations: applyResults?.affectedStations ?? [],
   };
+}
+
+async function platformEffectiveSettingsApply(): Promise<PlatformEffectiveApplyResult> {
+  return normalizePlatformEffectiveApply(
+    await request<unknown>('/api/platform/effective-settings/apply', {
+      method: 'POST',
+    }),
+  );
 }
 
 async function platformAnuCheck(apiKey: string): Promise<AnuCheckOutcome> {
@@ -4447,6 +4502,7 @@ async function playlistUpdate(id: string, patch: Record<string, unknown>): Promi
     engineSynced: asBoolean(data.engine_synced),
     stateRevision: asNumber(data.state_revision),
     appliedRevision: asNumber(data.applied_revision),
+    error: asStringOrNull(data.error) ?? asStringOrNull(data.engine_sync_error),
   };
 }
 
@@ -4546,6 +4602,8 @@ function normalizePlaylistRecovery(raw: unknown): PlaylistRecovery | null {
 export interface StationRequestOptions {
   slug?: string | null;
   signal?: AbortSignal;
+  /** Ожидаемая state_revision для оптимистичных мутаций. */
+  revision?: number | null;
 }
 
 async function playlistPlay(
@@ -4559,7 +4617,11 @@ async function playlistPlay(
     stationAdminPath(`/playlists/${encodeURIComponent(id)}/play`, slug),
     {
       method: 'POST',
-      body: { mode, restart },
+      body: {
+        mode,
+        restart,
+        state_revision: options.revision ?? null,
+      },
       signal: options.signal,
     },
   );
@@ -4571,10 +4633,13 @@ async function playlistPlay(
       : 'switching';
   const playlist = data.playlist ? normalizePlaylist(data.playlist) : null;
   if (!playlist) throw contractError('плейлист в результате запуска');
+  const sync = normalizeSyncMutation(data);
   return {
     status,
     started: asBoolean(data.started),
     engineSynced: asBoolean(data.engine_synced),
+    application: sync.application,
+    error: sync.error,
     playlist,
     station: data.station ? normalizeStationState(data.station) : null,
     stateRevision: asNumber(data.state_revision),
@@ -4583,17 +4648,28 @@ async function playlistPlay(
   };
 }
 
-async function playlistRestart(id: string): Promise<PlaylistPlayResult> {
-  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/restart`), {
-    method: 'POST',
-  });
+async function playlistRestart(
+  id: string,
+  options: StationRequestOptions = {},
+): Promise<PlaylistPlayResult> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/restart`, options.slug ?? undefined),
+    {
+      method: 'POST',
+      body: { state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
+  );
   const data = requireObject(raw, 'результат перезапуска плейлиста');
   const playlist = data.playlist ? normalizePlaylist(data.playlist) : null;
   if (!playlist) throw contractError('плейлист в результате перезапуска');
+  const sync = normalizeSyncMutation(data);
   return {
     status: 'switching',
     started: asBoolean(data.started),
     engineSynced: asBoolean(data.engine_synced),
+    application: sync.application,
+    error: sync.error,
     playlist,
     station: data.station ? normalizeStationState(data.station) : null,
     stateRevision: asNumber(data.state_revision),
@@ -4648,14 +4724,16 @@ async function rotationGet(): Promise<Rotation> {
 async function rotationSave(payload: {
   mode: RotationMode;
   items: Array<Record<string, unknown>>;
-  revision?: number | null;
+  revision: number;
 }): Promise<RotationSaveResult> {
-  const body: Record<string, unknown> = { mode: payload.mode, items: payload.items };
-  if (payload.revision !== null && payload.revision !== undefined) {
-    body.state_revision = payload.revision;
-    body.revision = payload.revision;
-  }
-  const raw = await request<unknown>(stationAdminPath('/rotation'), { method: 'PUT', body });
+  const raw = await request<unknown>(stationAdminPath('/rotation'), {
+    method: 'PUT',
+    body: {
+      mode: payload.mode,
+      items: payload.items,
+      state_revision: payload.revision,
+    },
+  });
   const data = isObject(raw) ? raw : {};
   const rotationRaw = isObject(data.rotation) ? data.rotation : data;
   const hasRotation = isObject(data.rotation) || Array.isArray(data.items) || data.mode !== undefined;
@@ -4696,24 +4774,41 @@ async function scheduleGet(): Promise<ScheduleData> {
     rules,
     timezone: asStringOrNull(data.timezone),
     enabled: 'schedule_enabled' in data ? asBoolean(data.schedule_enabled) : null,
+    stateRevision: asNumber(data.state_revision ?? data.stateRevision ?? data.revision),
   };
 }
 
-async function scheduleCreate(payload: ScheduleRuleInput): Promise<SyncMutationResult> {
+async function scheduleCreate(
+  payload: ScheduleRuleInput,
+  revision: number | null,
+): Promise<SyncMutationResult> {
   return normalizeSyncMutation(
-    await request<unknown>(stationAdminPath('/schedule'), { method: 'POST', body: payload }),
+    await request<unknown>(stationAdminPath('/schedule'), {
+      method: 'POST',
+      body: { ...payload, state_revision: revision },
+    }),
   );
 }
 
-async function scheduleUpdate(id: string, payload: Partial<ScheduleRuleInput>): Promise<SyncMutationResult> {
+async function scheduleUpdate(
+  id: string,
+  payload: Partial<ScheduleRuleInput>,
+  revision: number | null,
+): Promise<SyncMutationResult> {
   return normalizeSyncMutation(
-    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'PATCH', body: payload }),
+    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), {
+      method: 'PATCH',
+      body: { ...payload, state_revision: revision },
+    }),
   );
 }
 
-async function scheduleDelete(id: string): Promise<SyncMutationResult> {
+async function scheduleDelete(id: string, revision: number | null): Promise<SyncMutationResult> {
   return normalizeSyncMutation(
-    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), { method: 'DELETE' }),
+    await request<unknown>(stationAdminPath(`/schedule/${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+      body: { state_revision: revision },
+    }),
   );
 }
 
@@ -4859,7 +4954,11 @@ async function stationModeSet(
 ): Promise<StationModeResult> {
   const raw = await request<unknown>(stationAdminPath('/station/mode', options.slug ?? undefined), {
     method: 'PUT',
-    body: { mode, playlist_id: playlistId ?? undefined },
+    body: {
+      mode,
+      playlist_id: playlistId ?? undefined,
+      state_revision: options.revision ?? null,
+    },
     signal: options.signal,
   });
   const data = requireObject(raw, 'смена режима станции');
@@ -4888,6 +4987,7 @@ async function setOverride(
         kind: 'playlist',
         scope: payload.scope ?? 'until_schedule_change',
         playlist_id: payload.playlistId,
+        state_revision: options.revision ?? null,
       },
       signal: options.signal,
     }),
@@ -4898,6 +4998,7 @@ async function clearOverride(options: StationRequestOptions = {}): Promise<SyncM
   return normalizeSyncMutation(
     await request<unknown>(stationAdminPath('/station/override', options.slug ?? undefined), {
       method: 'DELETE',
+      body: { state_revision: options.revision ?? null },
       signal: options.signal,
     }),
   );
@@ -5040,6 +5141,7 @@ export const api = {
     config: stationConfigGet,
     trackCount: stationTracksCount,
     updateConfig: stationConfigUpdate,
+    applyConfig: stationConfigApply,
     defaultPlaylistUpdate: stationDefaultPlaylistUpdate,
     scheduleEnabledUpdate: stationScheduleEnabledUpdate,
     logoRandomDraft: stationLogoRandomDraft,
@@ -5057,6 +5159,7 @@ export const api = {
       remove: platformAnuDelete,
       check: platformAnuCheck,
     },
+    applyEffectiveSettings: platformEffectiveSettingsApply,
     domains: platformDomainsGet,
     resources: platformResourcesGet,
     disk: {

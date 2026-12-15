@@ -1377,6 +1377,26 @@ input[type='checkbox'] {
   color: var(--text-muted);
 }
 
+.banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.banner__error {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.banner__meta {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .inline-error {
   display: flex;
   align-items: flex-start;
