@@ -1,4 +1,4 @@
-"""Provision an isolated Vanilla Dream Radio 2.1.2 station runtime.
+"""Provision an isolated Vanilla Dream Radio 2.1.3 station runtime.
 
 Creates (idempotently) per-station directories, a dedicated Unix user/group
 ``vdradio-<station_id>``, private environment/config files, a station

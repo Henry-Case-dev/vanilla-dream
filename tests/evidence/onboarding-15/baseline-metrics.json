@@ -1,0 +1,5334 @@
+{
+  "base": "http://127.0.0.1:4198",
+  "captured_at": "2026-12-15T22:28:51.985Z",
+  "tree": "main 55d82d2",
+  "viewports": {
+    "overview_1920x1080": {
+      "viewport": {
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920
+      },
+      "mainOverflow": {
+        "scrollWidth": 1688,
+        "clientWidth": 1688
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 0,
+          "width": 232,
+          "height": 996,
+          "top": 0,
+          "left": 0,
+          "right": 232,
+          "bottom": 996,
+          "cssWidth": "232px",
+          "cssHeight": "996px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 296,
+          "y": 0,
+          "width": 1560,
+          "height": 1346.45,
+          "top": 0,
+          "left": 296,
+          "right": 1856,
+          "bottom": 1346.45,
+          "cssWidth": "1560px",
+          "cssHeight": "1346.45px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 322,
+          "y": 24,
+          "width": 1508,
+          "height": 60.89,
+          "top": 24,
+          "left": 322,
+          "right": 1830,
+          "bottom": 84.89,
+          "cssWidth": "1508px",
+          "cssHeight": "60.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 322,
+          "y": 24,
+          "width": 238.05,
+          "height": 29.89,
+          "top": 24,
+          "left": 322,
+          "right": 560.05,
+          "bottom": 53.89,
+          "cssWidth": "238.047px",
+          "cssHeight": "29.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 1463.44,
+          "y": 24,
+          "width": 210,
+          "height": 42,
+          "top": 24,
+          "left": 1463.44,
+          "right": 1673.44,
+          "bottom": 66,
+          "cssWidth": "210px",
+          "cssHeight": "42px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 322,
+          "y": 104.89,
+          "width": 1508,
+          "height": 60,
+          "top": 104.89,
+          "left": 322,
+          "right": 1830,
+          "bottom": 164.89,
+          "cssWidth": "1508px",
+          "cssHeight": "60px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 322,
+          "y": 178.89,
+          "width": 1508,
+          "height": 330,
+          "top": 178.89,
+          "left": 322,
+          "right": 1830,
+          "bottom": 508.89,
+          "cssWidth": "1508px",
+          "cssHeight": "330px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 343,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 343,
+          "right": 631,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 343,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 343,
+          "right": 631,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 343,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 343,
+          "right": 631,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 657,
+          "y": 199.89,
+          "width": 1152,
+          "height": 244.34,
+          "top": 199.89,
+          "left": 657,
+          "right": 1809,
+          "bottom": 444.23,
+          "cssWidth": "1152px",
+          "cssHeight": "244.344px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 657,
+          "y": 230.89,
+          "width": 1152,
+          "height": 33.59,
+          "top": 230.89,
+          "left": 657,
+          "right": 1809,
+          "bottom": 264.48,
+          "cssWidth": "1152px",
+          "cssHeight": "33.5938px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 322,
+          "y": 522.89,
+          "width": 1508,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 322,
+          "right": 1830,
+          "bottom": 614.06,
+          "cssWidth": "1508px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 322,
+          "y": 522.89,
+          "width": 494.66,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 322,
+          "right": 816.66,
+          "bottom": 614.06,
+          "cssWidth": "494.656px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 322,
+          "y": 628.06,
+          "width": 1508,
+          "height": 477.5,
+          "top": 628.06,
+          "left": 322,
+          "right": 1830,
+          "bottom": 1105.56,
+          "cssWidth": "1508px",
+          "cssHeight": "477.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 322,
+          "y": 628.06,
+          "width": 858.25,
+          "height": 393.89,
+          "top": 628.06,
+          "left": 322,
+          "right": 1180.25,
+          "bottom": 1021.95,
+          "cssWidth": "858.25px",
+          "cssHeight": "393.891px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 1194.25,
+          "y": 642.06,
+          "width": 635.75,
+          "height": 463.5,
+          "top": 642.06,
+          "left": 1194.25,
+          "right": 1830,
+          "bottom": 1105.56,
+          "cssWidth": "635.75px",
+          "cssHeight": "463.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 996,
+          "width": 1920,
+          "height": 84,
+          "top": 996,
+          "left": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "cssWidth": "1920px",
+          "cssHeight": "84px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:28"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366
+      },
+      "mainOverflow": {
+        "scrollWidth": 1134,
+        "clientWidth": 1134
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 0,
+          "width": 232,
+          "height": 684,
+          "top": 0,
+          "left": 0,
+          "right": 232,
+          "bottom": 684,
+          "cssWidth": "232px",
+          "cssHeight": "684px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 232,
+          "y": 0,
+          "width": 1134,
+          "height": 1434.95,
+          "top": 0,
+          "left": 232,
+          "right": 1366,
+          "bottom": 1434.95,
+          "cssWidth": "1134px",
+          "cssHeight": "1434.95px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 258,
+          "y": 24,
+          "width": 1082,
+          "height": 60.89,
+          "top": 24,
+          "left": 258,
+          "right": 1340,
+          "bottom": 84.89,
+          "cssWidth": "1082px",
+          "cssHeight": "60.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 258,
+          "y": 24,
+          "width": 238.05,
+          "height": 29.89,
+          "top": 24,
+          "left": 258,
+          "right": 496.05,
+          "bottom": 53.89,
+          "cssWidth": "238.047px",
+          "cssHeight": "29.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 973.44,
+          "y": 24,
+          "width": 210,
+          "height": 42,
+          "top": 24,
+          "left": 973.44,
+          "right": 1183.44,
+          "bottom": 66,
+          "cssWidth": "210px",
+          "cssHeight": "42px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 258,
+          "y": 104.89,
+          "width": 1082,
+          "height": 60,
+          "top": 104.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 164.89,
+          "cssWidth": "1082px",
+          "cssHeight": "60px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 258,
+          "y": 178.89,
+          "width": 1082,
+          "height": 330,
+          "top": 178.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 508.89,
+          "cssWidth": "1082px",
+          "cssHeight": "330px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 593,
+          "y": 199.89,
+          "width": 726,
+          "height": 244.34,
+          "top": 199.89,
+          "left": 593,
+          "right": 1319,
+          "bottom": 444.23,
+          "cssWidth": "726px",
+          "cssHeight": "244.344px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 593,
+          "y": 230.89,
+          "width": 726,
+          "height": 33.59,
+          "top": 230.89,
+          "left": 593,
+          "right": 1319,
+          "bottom": 264.48,
+          "cssWidth": "726px",
+          "cssHeight": "33.5938px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 258,
+          "y": 522.89,
+          "width": 1082,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 614.06,
+          "cssWidth": "1082px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 258,
+          "y": 522.89,
+          "width": 352.66,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 258,
+          "right": 610.66,
+          "bottom": 614.06,
+          "cssWidth": "352.656px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 258,
+          "y": 628.06,
+          "width": 1082,
+          "height": 566,
+          "top": 628.06,
+          "left": 258,
+          "right": 1340,
+          "bottom": 1194.06,
+          "cssWidth": "1082px",
+          "cssHeight": "566px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 258,
+          "y": 628.06,
+          "width": 613.53,
+          "height": 393.89,
+          "top": 628.06,
+          "left": 258,
+          "right": 871.53,
+          "bottom": 1021.95,
+          "cssWidth": "613.531px",
+          "cssHeight": "393.891px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 885.53,
+          "y": 642.06,
+          "width": 454.47,
+          "height": 552,
+          "top": 642.06,
+          "left": 885.53,
+          "right": 1340,
+          "bottom": 1194.06,
+          "cssWidth": "454.469px",
+          "cssHeight": "552px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768,
+          "cssWidth": "1366px",
+          "cssHeight": "84px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:28"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_390x844": {
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      },
+      "mainOverflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 792.2,
+          "width": 390,
+          "height": 51.8,
+          "top": 792.2,
+          "left": 0,
+          "right": 390,
+          "bottom": 844,
+          "cssWidth": "390px",
+          "cssHeight": "51.7969px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 0,
+          "y": 67,
+          "width": 390,
+          "height": 2771,
+          "top": 67,
+          "left": 0,
+          "right": 390,
+          "bottom": 2838,
+          "cssWidth": "390px",
+          "cssHeight": "2771px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 12,
+          "y": 81,
+          "width": 366,
+          "height": 169.44,
+          "top": 81,
+          "left": 12,
+          "right": 378,
+          "bottom": 250.44,
+          "cssWidth": "366px",
+          "cssHeight": "169.438px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 12,
+          "y": 81,
+          "width": 366,
+          "height": 26.44,
+          "top": 81,
+          "left": 12,
+          "right": 378,
+          "bottom": 107.44,
+          "cssWidth": "366px",
+          "cssHeight": "26.4375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 12,
+          "y": 150.44,
+          "width": 366,
+          "height": 46,
+          "top": 150.44,
+          "left": 12,
+          "right": 378,
+          "bottom": 196.44,
+          "cssWidth": "366px",
+          "cssHeight": "46px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 12,
+          "y": 270.44,
+          "width": 366,
+          "height": 142,
+          "top": 270.44,
+          "left": 12,
+          "right": 378,
+          "bottom": 412.44,
+          "cssWidth": "366px",
+          "cssHeight": "142px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 12,
+          "y": 426.44,
+          "width": 366,
+          "height": 508.38,
+          "top": 426.44,
+          "left": 12,
+          "right": 378,
+          "bottom": 934.81,
+          "cssWidth": "366px",
+          "cssHeight": "508.375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 83,
+          "y": 441.44,
+          "width": 224,
+          "height": 224,
+          "top": 441.44,
+          "left": 83,
+          "right": 307,
+          "bottom": 665.44,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 83,
+          "y": 441.44,
+          "width": 224,
+          "height": 224,
+          "top": 441.44,
+          "left": 83,
+          "right": 307,
+          "bottom": 665.44,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 83,
+          "y": 441.44,
+          "width": 224,
+          "height": 224,
+          "top": 441.44,
+          "left": 83,
+          "right": 307,
+          "bottom": 665.44,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 27,
+          "y": 683.44,
+          "width": 336,
+          "height": 236.38,
+          "top": 683.44,
+          "left": 27,
+          "right": 363,
+          "bottom": 919.81,
+          "cssWidth": "336px",
+          "cssHeight": "236.375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 27,
+          "y": 713.19,
+          "width": 336,
+          "height": 26.88,
+          "top": 713.19,
+          "left": 27,
+          "right": 363,
+          "bottom": 740.06,
+          "cssWidth": "336px",
+          "cssHeight": "26.875px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 12,
+          "y": 948.81,
+          "width": 366,
+          "height": 297.52,
+          "top": 948.81,
+          "left": 12,
+          "right": 378,
+          "bottom": 1246.33,
+          "cssWidth": "366px",
+          "cssHeight": "297.516px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 12,
+          "y": 948.81,
+          "width": 366,
+          "height": 91.17,
+          "top": 948.81,
+          "left": 12,
+          "right": 378,
+          "bottom": 1039.98,
+          "cssWidth": "366px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 12,
+          "y": 1260.33,
+          "width": 366,
+          "height": 1346.78,
+          "top": 1260.33,
+          "left": 12,
+          "right": 378,
+          "bottom": 2607.11,
+          "cssWidth": "366px",
+          "cssHeight": "1346.78px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 12,
+          "y": 1260.33,
+          "width": 366,
+          "height": 613.28,
+          "top": 1260.33,
+          "left": 12,
+          "right": 378,
+          "bottom": 1873.61,
+          "cssWidth": "366px",
+          "cssHeight": "613.281px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 12,
+          "y": 1901.61,
+          "width": 366,
+          "height": 705.5,
+          "top": 1901.61,
+          "left": 12,
+          "right": 378,
+          "bottom": 2607.11,
+          "cssWidth": "366px",
+          "cssHeight": "705.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 651.2,
+          "width": 390,
+          "height": 141,
+          "top": 651.2,
+          "left": 0,
+          "right": 390,
+          "bottom": 792.2,
+          "cssWidth": "390px",
+          "cssHeight": "141px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:28"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_320x568": {
+      "viewport": {
+        "width": 320,
+        "height": 568,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 320,
+        "clientWidth": 320
+      },
+      "mainOverflow": {
+        "scrollWidth": 320,
+        "clientWidth": 320
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 516.2,
+          "width": 320,
+          "height": 51.8,
+          "top": 516.2,
+          "left": 0,
+          "right": 320,
+          "bottom": 568,
+          "cssWidth": "320px",
+          "cssHeight": "51.7969px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 0,
+          "y": 67,
+          "width": 320,
+          "height": 2928.25,
+          "top": 67,
+          "left": 0,
+          "right": 320,
+          "bottom": 2995.25,
+          "cssWidth": "320px",
+          "cssHeight": "2928.25px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 12,
+          "y": 81,
+          "width": 296,
+          "height": 169.44,
+          "top": 81,
+          "left": 12,
+          "right": 308,
+          "bottom": 250.44,
+          "cssWidth": "296px",
+          "cssHeight": "169.438px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 12,
+          "y": 81,
+          "width": 296,
+          "height": 26.44,
+          "top": 81,
+          "left": 12,
+          "right": 308,
+          "bottom": 107.44,
+          "cssWidth": "296px",
+          "cssHeight": "26.4375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 12,
+          "y": 150.44,
+          "width": 296,
+          "height": 46,
+          "top": 150.44,
+          "left": 12,
+          "right": 308,
+          "bottom": 196.44,
+          "cssWidth": "296px",
+          "cssHeight": "46px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 12,
+          "y": 270.44,
+          "width": 296,
+          "height": 167.25,
+          "top": 270.44,
+          "left": 12,
+          "right": 308,
+          "bottom": 437.69,
+          "cssWidth": "296px",
+          "cssHeight": "167.25px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 12,
+          "y": 451.69,
+          "width": 296,
+          "height": 508.38,
+          "top": 451.69,
+          "left": 12,
+          "right": 308,
+          "bottom": 960.06,
+          "cssWidth": "296px",
+          "cssHeight": "508.375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 48,
+          "y": 466.69,
+          "width": 224,
+          "height": 224,
+          "top": 466.69,
+          "left": 48,
+          "right": 272,
+          "bottom": 690.69,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 48,
+          "y": 466.69,
+          "width": 224,
+          "height": 224,
+          "top": 466.69,
+          "left": 48,
+          "right": 272,
+          "bottom": 690.69,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 48,
+          "y": 466.69,
+          "width": 224,
+          "height": 224,
+          "top": 466.69,
+          "left": 48,
+          "right": 272,
+          "bottom": 690.69,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 27,
+          "y": 708.69,
+          "width": 266,
+          "height": 236.38,
+          "top": 708.69,
+          "left": 27,
+          "right": 293,
+          "bottom": 945.06,
+          "cssWidth": "266px",
+          "cssHeight": "236.375px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 27,
+          "y": 738.44,
+          "width": 266,
+          "height": 26.88,
+          "top": 738.44,
+          "left": 27,
+          "right": 293,
+          "bottom": 765.31,
+          "cssWidth": "266px",
+          "cssHeight": "26.875px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 12,
+          "y": 974.06,
+          "width": 296,
+          "height": 297.52,
+          "top": 974.06,
+          "left": 12,
+          "right": 308,
+          "bottom": 1271.58,
+          "cssWidth": "296px",
+          "cssHeight": "297.516px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 12,
+          "y": 974.06,
+          "width": 296,
+          "height": 91.17,
+          "top": 974.06,
+          "left": 12,
+          "right": 308,
+          "bottom": 1065.23,
+          "cssWidth": "296px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 12,
+          "y": 1285.58,
+          "width": 296,
+          "height": 1478.78,
+          "top": 1285.58,
+          "left": 12,
+          "right": 308,
+          "bottom": 2764.36,
+          "cssWidth": "296px",
+          "cssHeight": "1478.78px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 12,
+          "y": 1285.58,
+          "width": 296,
+          "height": 613.28,
+          "top": 1285.58,
+          "left": 12,
+          "right": 308,
+          "bottom": 1898.86,
+          "cssWidth": "296px",
+          "cssHeight": "613.281px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 12,
+          "y": 1926.86,
+          "width": 296,
+          "height": 837.5,
+          "top": 1926.86,
+          "left": 12,
+          "right": 308,
+          "bottom": 2764.36,
+          "cssWidth": "296px",
+          "cssHeight": "837.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 375.2,
+          "width": 320,
+          "height": 141,
+          "top": 375.2,
+          "left": 0,
+          "right": 320,
+          "bottom": 516.2,
+          "cssWidth": "320px",
+          "cssHeight": "141px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:28"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_844x390-landscape": {
+      "viewport": {
+        "width": 844,
+        "height": 390,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 844,
+        "clientWidth": 844
+      },
+      "mainOverflow": {
+        "scrollWidth": 844,
+        "clientWidth": 844
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 334,
+          "width": 844,
+          "height": 56,
+          "top": 334,
+          "left": 0,
+          "right": 844,
+          "bottom": 390,
+          "cssWidth": "844px",
+          "cssHeight": "56px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 0,
+          "y": 67,
+          "width": 844,
+          "height": 1648.97,
+          "top": 67,
+          "left": 0,
+          "right": 844,
+          "bottom": 1715.97,
+          "cssWidth": "844px",
+          "cssHeight": "1648.97px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 16,
+          "y": 85,
+          "width": 812,
+          "height": 60.89,
+          "top": 85,
+          "left": 16,
+          "right": 828,
+          "bottom": 145.89,
+          "cssWidth": "812px",
+          "cssHeight": "60.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 16,
+          "y": 85,
+          "width": 238.05,
+          "height": 29.89,
+          "top": 85,
+          "left": 16,
+          "right": 254.05,
+          "bottom": 114.89,
+          "cssWidth": "238.047px",
+          "cssHeight": "29.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 461.44,
+          "y": 85,
+          "width": 210,
+          "height": 42,
+          "top": 85,
+          "left": 461.44,
+          "right": 671.44,
+          "bottom": 127,
+          "cssWidth": "210px",
+          "cssHeight": "42px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 16,
+          "y": 165.89,
+          "width": 812,
+          "height": 60,
+          "top": 165.89,
+          "left": 16,
+          "right": 828,
+          "bottom": 225.89,
+          "cssWidth": "812px",
+          "cssHeight": "60px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 16,
+          "y": 239.89,
+          "width": 812,
+          "height": 279.63,
+          "top": 239.89,
+          "left": 16,
+          "right": 828,
+          "bottom": 519.52,
+          "cssWidth": "812px",
+          "cssHeight": "279.625px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 37,
+          "y": 260.89,
+          "width": 200,
+          "height": 200,
+          "top": 260.89,
+          "left": 37,
+          "right": 237,
+          "bottom": 460.89,
+          "cssWidth": "200px",
+          "cssHeight": "200px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 37,
+          "y": 260.89,
+          "width": 200,
+          "height": 200,
+          "top": 260.89,
+          "left": 37,
+          "right": 237,
+          "bottom": 460.89,
+          "cssWidth": "200px",
+          "cssHeight": "200px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 37,
+          "y": 260.89,
+          "width": 200,
+          "height": 200,
+          "top": 260.89,
+          "left": 37,
+          "right": 237,
+          "bottom": 460.89,
+          "cssWidth": "200px",
+          "cssHeight": "200px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 255,
+          "y": 260.89,
+          "width": 552,
+          "height": 237.63,
+          "top": 260.89,
+          "left": 255,
+          "right": 807,
+          "bottom": 498.52,
+          "cssWidth": "552px",
+          "cssHeight": "237.625px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 255,
+          "y": 291.89,
+          "width": 552,
+          "height": 26.88,
+          "top": 291.89,
+          "left": 255,
+          "right": 807,
+          "bottom": 318.77,
+          "cssWidth": "552px",
+          "cssHeight": "26.875px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 16,
+          "y": 533.52,
+          "width": 812,
+          "height": 91.17,
+          "top": 533.52,
+          "left": 16,
+          "right": 828,
+          "bottom": 624.69,
+          "cssWidth": "812px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 16,
+          "y": 533.52,
+          "width": 262.66,
+          "height": 91.17,
+          "top": 533.52,
+          "left": 16,
+          "right": 278.66,
+          "bottom": 624.69,
+          "cssWidth": "262.656px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 16,
+          "y": 638.69,
+          "width": 812,
+          "height": 842.39,
+          "top": 638.69,
+          "left": 16,
+          "right": 828,
+          "bottom": 1481.08,
+          "cssWidth": "812px",
+          "cssHeight": "842.391px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 16,
+          "y": 638.69,
+          "width": 812,
+          "height": 393.89,
+          "top": 638.69,
+          "left": 16,
+          "right": 828,
+          "bottom": 1032.58,
+          "cssWidth": "812px",
+          "cssHeight": "393.891px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 16,
+          "y": 1060.58,
+          "width": 812,
+          "height": 420.5,
+          "top": 1060.58,
+          "left": 16,
+          "right": 828,
+          "bottom": 1481.08,
+          "cssWidth": "812px",
+          "cssHeight": "420.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 233,
+          "width": 844,
+          "height": 101,
+          "top": 233,
+          "left": 0,
+          "right": 844,
+          "bottom": 334,
+          "cssWidth": "844px",
+          "cssHeight": "101px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:29"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_zoom200_683x384_dpr2": {
+      "viewport": {
+        "width": 683,
+        "height": 384,
+        "dpr": 2
+      },
+      "documentOverflow": {
+        "scrollWidth": 683,
+        "clientWidth": 683
+      },
+      "mainOverflow": {
+        "scrollWidth": 683,
+        "clientWidth": 683
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 328,
+          "width": 683,
+          "height": 56,
+          "top": 328,
+          "left": 0,
+          "right": 683,
+          "bottom": 384,
+          "cssWidth": "683px",
+          "cssHeight": "56px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 0,
+          "y": 67,
+          "width": 683,
+          "height": 2137.45,
+          "top": 67,
+          "left": 0,
+          "right": 683,
+          "bottom": 2204.45,
+          "cssWidth": "683px",
+          "cssHeight": "2137.45px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 16,
+          "y": 85,
+          "width": 651,
+          "height": 60.89,
+          "top": 85,
+          "left": 16,
+          "right": 667,
+          "bottom": 145.89,
+          "cssWidth": "651px",
+          "cssHeight": "60.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 16,
+          "y": 85,
+          "width": 238.05,
+          "height": 29.89,
+          "top": 85,
+          "left": 16,
+          "right": 254.05,
+          "bottom": 114.89,
+          "cssWidth": "238.047px",
+          "cssHeight": "29.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 300.44,
+          "y": 85,
+          "width": 210,
+          "height": 42,
+          "top": 85,
+          "left": 300.44,
+          "right": 510.44,
+          "bottom": 127,
+          "cssWidth": "210px",
+          "cssHeight": "42px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 16,
+          "y": 165.89,
+          "width": 651,
+          "height": 98,
+          "top": 165.89,
+          "left": 16,
+          "right": 667,
+          "bottom": 263.89,
+          "cssWidth": "651px",
+          "cssHeight": "98px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 16,
+          "y": 277.89,
+          "width": 651,
+          "height": 522.61,
+          "top": 277.89,
+          "left": 16,
+          "right": 667,
+          "bottom": 800.5,
+          "cssWidth": "651px",
+          "cssHeight": "522.609px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 229.5,
+          "y": 298.89,
+          "width": 224,
+          "height": 224,
+          "top": 298.89,
+          "left": 229.5,
+          "right": 453.5,
+          "bottom": 522.89,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 229.5,
+          "y": 298.89,
+          "width": 224,
+          "height": 224,
+          "top": 298.89,
+          "left": 229.5,
+          "right": 453.5,
+          "bottom": 522.89,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 229.5,
+          "y": 298.89,
+          "width": 224,
+          "height": 224,
+          "top": 298.89,
+          "left": 229.5,
+          "right": 453.5,
+          "bottom": 522.89,
+          "cssWidth": "224px",
+          "cssHeight": "224px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 37,
+          "y": 540.89,
+          "width": 609,
+          "height": 238.61,
+          "top": 540.89,
+          "left": 37,
+          "right": 646,
+          "bottom": 779.5,
+          "cssWidth": "609px",
+          "cssHeight": "238.609px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 37,
+          "y": 570.64,
+          "width": 609,
+          "height": 29.11,
+          "top": 570.64,
+          "left": 37,
+          "right": 646,
+          "bottom": 599.75,
+          "cssWidth": "609px",
+          "cssHeight": "29.1094px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 16,
+          "y": 814.5,
+          "width": 651,
+          "height": 107.67,
+          "top": 814.5,
+          "left": 16,
+          "right": 667,
+          "bottom": 922.17,
+          "cssWidth": "651px",
+          "cssHeight": "107.672px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 16,
+          "y": 814.5,
+          "width": 209,
+          "height": 107.67,
+          "top": 814.5,
+          "left": 16,
+          "right": 225,
+          "bottom": 922.17,
+          "cssWidth": "209px",
+          "cssHeight": "107.672px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 16,
+          "y": 936.17,
+          "width": 651,
+          "height": 1033.39,
+          "top": 936.17,
+          "left": 16,
+          "right": 667,
+          "bottom": 1969.56,
+          "cssWidth": "651px",
+          "cssHeight": "1033.39px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 16,
+          "y": 936.17,
+          "width": 651,
+          "height": 541.89,
+          "top": 936.17,
+          "left": 16,
+          "right": 667,
+          "bottom": 1478.06,
+          "cssWidth": "651px",
+          "cssHeight": "541.891px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 16,
+          "y": 1506.06,
+          "width": 651,
+          "height": 463.5,
+          "top": 1506.06,
+          "left": 16,
+          "right": 667,
+          "bottom": 1969.56,
+          "cssWidth": "651px",
+          "cssHeight": "463.5px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 227,
+          "width": 683,
+          "height": 101,
+          "top": 227,
+          "left": 0,
+          "right": 683,
+          "bottom": 328,
+          "cssWidth": "683px",
+          "cssHeight": "101px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:29"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "overview_admin_1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768,
+        "dpr": 1
+      },
+      "documentOverflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366
+      },
+      "mainOverflow": {
+        "scrollWidth": 1134,
+        "clientWidth": 1134
+      },
+      "overflowEls": [],
+      "rects": {
+        "sidebar": {
+          "selector": ".sidebar",
+          "x": 0,
+          "y": 0,
+          "width": 232,
+          "height": 684,
+          "top": 0,
+          "left": 0,
+          "right": 232,
+          "bottom": 684,
+          "cssWidth": "232px",
+          "cssHeight": "684px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "mainInner": {
+          "selector": ".main__inner",
+          "x": 232,
+          "y": 0,
+          "width": 1134,
+          "height": 1434.95,
+          "top": 0,
+          "left": 232,
+          "right": 1366,
+          "bottom": 1434.95,
+          "cssWidth": "1134px",
+          "cssHeight": "1434.95px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeader": {
+          "selector": ".page-header",
+          "x": 258,
+          "y": 24,
+          "width": 1082,
+          "height": 60.89,
+          "top": 24,
+          "left": 258,
+          "right": 1340,
+          "bottom": 84.89,
+          "cssWidth": "1082px",
+          "cssHeight": "60.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "pageHeaderTitle": {
+          "selector": ".page-header__title",
+          "x": 258,
+          "y": 24,
+          "width": 238.05,
+          "height": 29.89,
+          "top": 24,
+          "left": 258,
+          "right": 496.05,
+          "bottom": 53.89,
+          "cssWidth": "238.047px",
+          "cssHeight": "29.8906px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "broadcastAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "x": 973.44,
+          "y": 24,
+          "width": 210,
+          "height": 42,
+          "top": 24,
+          "left": 973.44,
+          "right": 1183.44,
+          "bottom": 66,
+          "cssWidth": "210px",
+          "cssHeight": "42px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "sourceControl": {
+          "selector": ".source-control",
+          "x": 258,
+          "y": 104.89,
+          "width": 1082,
+          "height": 60,
+          "top": 104.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 164.89,
+          "cssWidth": "1082px",
+          "cssHeight": "60px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHero": {
+          "selector": ".np-hero",
+          "x": 258,
+          "y": 178.89,
+          "width": 1082,
+          "height": 330,
+          "top": 178.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 508.89,
+          "cssWidth": "1082px",
+          "cssHeight": "330px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "npHeroCover": {
+          "selector": ".np-hero__cover",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverElement": {
+          "selector": ".np-hero__cover .cover",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "1 / 1",
+          "objectFit": "fill"
+        },
+        "coverImage": {
+          "selector": ".np-hero__cover img",
+          "x": 279,
+          "y": 199.89,
+          "width": 288,
+          "height": 288,
+          "top": 199.89,
+          "left": 279,
+          "right": 567,
+          "bottom": 487.89,
+          "cssWidth": "288px",
+          "cssHeight": "288px",
+          "aspectRatio": "auto",
+          "objectFit": "cover"
+        },
+        "coverPlaceholder": null,
+        "heroInfo": {
+          "selector": ".np-hero__info",
+          "x": 593,
+          "y": 199.89,
+          "width": 726,
+          "height": 244.34,
+          "top": 199.89,
+          "left": 593,
+          "right": 1319,
+          "bottom": 444.23,
+          "cssWidth": "726px",
+          "cssHeight": "244.344px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "heroTitle": {
+          "selector": ".np-hero__title",
+          "x": 593,
+          "y": 230.89,
+          "width": 726,
+          "height": 33.59,
+          "top": 230.89,
+          "left": 593,
+          "right": 1319,
+          "bottom": 264.48,
+          "cssWidth": "726px",
+          "cssHeight": "33.5938px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metrics": {
+          "selector": ".metrics",
+          "x": 258,
+          "y": 522.89,
+          "width": 1082,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 258,
+          "right": 1340,
+          "bottom": 614.06,
+          "cssWidth": "1082px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "metricFirst": {
+          "selector": ".metric",
+          "x": 258,
+          "y": 522.89,
+          "width": 352.66,
+          "height": 91.17,
+          "top": 522.89,
+          "left": 258,
+          "right": 610.66,
+          "bottom": 614.06,
+          "cssWidth": "352.656px",
+          "cssHeight": "91.1719px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "overviewGrid": {
+          "selector": ".overview-grid",
+          "x": 258,
+          "y": 628.06,
+          "width": 1082,
+          "height": 566,
+          "top": 628.06,
+          "left": 258,
+          "right": 1340,
+          "bottom": 1194.06,
+          "cssWidth": "1082px",
+          "cssHeight": "566px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "queuePanel": {
+          "selector": ".queue-panel",
+          "x": 258,
+          "y": 628.06,
+          "width": 613.53,
+          "height": 393.89,
+          "top": 628.06,
+          "left": 258,
+          "right": 871.53,
+          "bottom": 1021.95,
+          "cssWidth": "613.531px",
+          "cssHeight": "393.891px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "linksPanel": {
+          "selector": ".links-panel",
+          "x": 885.53,
+          "y": 642.06,
+          "width": 454.47,
+          "height": 552,
+          "top": 642.06,
+          "left": 885.53,
+          "right": 1340,
+          "bottom": 1194.06,
+          "cssWidth": "454.469px",
+          "cssHeight": "552px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        },
+        "playerBar": {
+          "selector": ".player-bar",
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768,
+          "cssWidth": "1366px",
+          "cssHeight": "84px",
+          "aspectRatio": "auto",
+          "objectFit": "fill"
+        }
+      },
+      "texts": {
+        "pageTitle": "Vanilla Dream Radio",
+        "heroEyebrow": "Сейчас в эфире",
+        "heroTitleText": "Ночной трамвай",
+        "heroArtist": "Vanilla Dream",
+        "metricLabels": [
+          "Слушатели",
+          "Треков в медиатеке",
+          "Следующее переключение"
+        ],
+        "metricValues": [
+          "3",
+          "120",
+          "Сегодня, 11:30"
+        ],
+        "metricHints": [
+          "Icecast, текущее соединение",
+          "922 МБ",
+          "Ночной эфир"
+        ]
+      }
+    },
+    "details_1366": {
+      "styles": {
+        "heroTitle": {
+          "fontSize": "30px",
+          "fontWeight": "620",
+          "lineHeight": "33.6px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 726,
+          "height": 33.6,
+          "opacity": "1"
+        },
+        "heroArtist": {
+          "fontSize": "15px",
+          "fontWeight": "400",
+          "lineHeight": "22.5px",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(170, 164, 181)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 726,
+          "height": 22.5,
+          "opacity": "1"
+        },
+        "heroAlbum": {
+          "fontSize": "12.5px",
+          "fontWeight": "400",
+          "lineHeight": "18.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 726,
+          "height": 18.8,
+          "opacity": "1"
+        },
+        "eyebrow": {
+          "fontSize": "10.5px",
+          "fontWeight": "600",
+          "lineHeight": "15.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 114.8,
+          "height": 13,
+          "opacity": "1"
+        },
+        "progressTimes": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 520,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "metricLabel": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "metricValue": {
+          "fontSize": "19px",
+          "fontWeight": "600",
+          "lineHeight": "28.5px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 28.5,
+          "opacity": "1"
+        },
+        "metricHint": {
+          "fontSize": "10.5px",
+          "fontWeight": "400",
+          "lineHeight": "14.175px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 14.2,
+          "opacity": "1"
+        },
+        "panelTitle": {
+          "fontSize": "15.5px",
+          "fontWeight": "600",
+          "lineHeight": "23.25px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 338.3,
+          "height": 23.3,
+          "opacity": "1"
+        },
+        "panelSubtitle": {
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "17.4px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 338.3,
+          "height": 17.4,
+          "opacity": "1"
+        },
+        "queueRowSub": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 431,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "queueRowTime": {
+          "fontSize": "10.5px",
+          "fontWeight": "400",
+          "lineHeight": "15.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 10.5,
+          "height": 15.8,
+          "opacity": "1"
+        },
+        "linkRow": {
+          "fontSize": "14px",
+          "fontWeight": "400",
+          "lineHeight": "21px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(188, 161, 244, 0.12)",
+          "borderColor": "rgba(188, 161, 244, 0.32)",
+          "borderWidth": "1px",
+          "borderRadius": "10px",
+          "width": 416.5,
+          "height": 140.8,
+          "opacity": "1"
+        },
+        "linkRowUrl": {
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "18px",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(170, 164, 181)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 242.9,
+          "height": 36,
+          "opacity": "1"
+        },
+        "linkRowHint": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 242.9,
+          "height": 49.5,
+          "opacity": "1"
+        },
+        "linkGroupsDetailsSummary": null,
+        "navItem": {
+          "fontSize": "13px",
+          "fontWeight": "500",
+          "lineHeight": "15.6px",
+          "color": "rgb(234, 220, 255)",
+          "background": "rgb(48, 37, 63)",
+          "borderColor": "rgb(234, 220, 255)",
+          "borderWidth": "0px",
+          "borderRadius": "8px",
+          "width": 207,
+          "height": 36,
+          "opacity": "1"
+        },
+        "mobileBarSelector": null
+      },
+      "targetSizes": [
+        {
+          "cls": "nav__item  is-active",
+          "label": "Обзор",
+          "width": 207,
+          "height": 36
+        },
+        {
+          "cls": "nav__item",
+          "label": "Медиатека",
+          "width": 207,
+          "height": 36
+        },
+        {
+          "cls": "nav__item",
+          "label": "Плейлисты",
+          "width": 207,
+          "height": 36
+        },
+        {
+          "cls": "nav__item",
+          "label": "Расписание",
+          "width": 207,
+          "height": 36
+        },
+        {
+          "cls": "nav__item",
+          "label": "Настройки",
+          "width": 207,
+          "height": 36
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn",
+          "label": "Копировать",
+          "width": 104.6,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть Прямой MP3 в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть Веб-плеер в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть M3U-плейлист в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть PLS-плейлист в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        }
+      ],
+      "queueRowHeights": [
+        52.3,
+        50.3,
+        50.3,
+        50.3,
+        49.3
+      ],
+      "linkRowRects": [
+        {
+          "width": 416.5,
+          "height": 140.8
+        },
+        {
+          "width": 416.5,
+          "height": 62.5
+        },
+        {
+          "width": 416.5,
+          "height": 80.5
+        },
+        {
+          "width": 416.5,
+          "height": 80.5
+        },
+        {
+          "width": 416.5,
+          "height": 80.5
+        }
+      ],
+      "mobileSelector": null
+    },
+    "details_320": {
+      "styles": {
+        "heroTitle": {
+          "fontSize": "24px",
+          "fontWeight": "620",
+          "lineHeight": "26.88px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 266,
+          "height": 26.9,
+          "opacity": "1"
+        },
+        "heroArtist": {
+          "fontSize": "15px",
+          "fontWeight": "400",
+          "lineHeight": "22.5px",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(170, 164, 181)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 266,
+          "height": 22.5,
+          "opacity": "1"
+        },
+        "heroAlbum": {
+          "fontSize": "12.5px",
+          "fontWeight": "400",
+          "lineHeight": "18.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 266,
+          "height": 18.8,
+          "opacity": "1"
+        },
+        "eyebrow": {
+          "fontSize": "10.5px",
+          "fontWeight": "600",
+          "lineHeight": "15.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 266,
+          "height": 15.8,
+          "opacity": "1"
+        },
+        "progressTimes": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 266,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "metricLabel": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "metricValue": {
+          "fontSize": "19px",
+          "fontWeight": "600",
+          "lineHeight": "28.5px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 28.5,
+          "opacity": "1"
+        },
+        "metricHint": {
+          "fontSize": "10.5px",
+          "fontWeight": "400",
+          "lineHeight": "14.175px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 14.2,
+          "opacity": "1"
+        },
+        "panelTitle": {
+          "fontSize": "15.5px",
+          "fontWeight": "600",
+          "lineHeight": "23.25px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 258,
+          "height": 23.3,
+          "opacity": "1"
+        },
+        "panelSubtitle": {
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "17.4px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 258,
+          "height": 34.8,
+          "opacity": "1"
+        },
+        "queueRowSub": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 150,
+          "height": 16.5,
+          "opacity": "1"
+        },
+        "queueRowTime": {
+          "fontSize": "10.5px",
+          "fontWeight": "400",
+          "lineHeight": "15.75px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 0,
+          "height": 0,
+          "opacity": "1"
+        },
+        "linkRow": {
+          "fontSize": "14px",
+          "fontWeight": "400",
+          "lineHeight": "21px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(188, 161, 244, 0.12)",
+          "borderColor": "rgba(188, 161, 244, 0.32)",
+          "borderWidth": "1px",
+          "borderRadius": "10px",
+          "width": 258,
+          "height": 174.8,
+          "opacity": "1"
+        },
+        "linkRowUrl": {
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "18px",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(170, 164, 181)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 232,
+          "height": 36,
+          "opacity": "1"
+        },
+        "linkRowHint": {
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "16.5px",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(135, 129, 145)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 232,
+          "height": 49.5,
+          "opacity": "1"
+        },
+        "linkGroupsDetailsSummary": null,
+        "navItem": {
+          "fontSize": "9px",
+          "fontWeight": "500",
+          "lineHeight": "10.8px",
+          "color": "rgb(234, 220, 255)",
+          "background": "rgb(48, 37, 63)",
+          "borderColor": "rgb(234, 220, 255)",
+          "borderWidth": "0px",
+          "borderRadius": "8px",
+          "width": 59.2,
+          "height": 40.8,
+          "opacity": "1"
+        },
+        "mobileBarSelector": {
+          "fontSize": "14px",
+          "fontWeight": "400",
+          "lineHeight": "21px",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "borderColor": "rgb(242, 239, 247)",
+          "borderWidth": "0px",
+          "borderRadius": "0px",
+          "width": 117.8,
+          "height": 50,
+          "opacity": "1"
+        }
+      },
+      "targetSizes": [
+        {
+          "cls": "nav__item nav__item--mobile is-active",
+          "label": "Обзор",
+          "width": 59.2,
+          "height": 40.8
+        },
+        {
+          "cls": "nav__item nav__item--mobile",
+          "label": "Медиатека",
+          "width": 59.2,
+          "height": 40.8
+        },
+        {
+          "cls": "nav__item nav__item--mobile",
+          "label": "Плейлисты",
+          "width": 59.2,
+          "height": 40.8
+        },
+        {
+          "cls": "nav__item nav__item--mobile",
+          "label": "Расписание",
+          "width": 59.2,
+          "height": 40.8
+        },
+        {
+          "cls": "nav__item nav__item--mobile",
+          "label": "Настройки",
+          "width": 59.2,
+          "height": 40.8
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить выше",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Переместить ниже",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--default",
+          "label": "Поставить следующим",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm icon-btn--danger",
+          "label": "Убрать из очереди",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn",
+          "label": "Копировать",
+          "width": 104.6,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть Прямой MP3 в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть Веб-плеер в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть M3U-плейлист в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "icon-btn icon-btn--sm",
+          "label": "Открыть PLS-плейлист в новой вкладке",
+          "width": 27,
+          "height": 27
+        },
+        {
+          "cls": "copy-btn  copy-btn--icon",
+          "label": "Копировать",
+          "width": 27,
+          "height": 27
+        }
+      ],
+      "queueRowHeights": [
+        52.3,
+        85.3,
+        85.3,
+        85.3,
+        84.3
+      ],
+      "linkRowRects": [
+        {
+          "width": 258,
+          "height": 174.8
+        },
+        {
+          "width": 258,
+          "height": 141
+        },
+        {
+          "width": 258,
+          "height": 141
+        },
+        {
+          "width": 258,
+          "height": 114.5
+        },
+        {
+          "width": 258,
+          "height": 159
+        }
+      ],
+      "mobileSelector": {
+        "text": "Vanilla Dream RadioВ эфире",
+        "title": null,
+        "rect": {
+          "width": 117.8,
+          "height": 50
+        }
+      }
+    }
+  },
+  "settings": {
+    "settings_owner_1920x1080": {
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      },
+      "grid": {
+        "x": 322,
+        "y": 154.39,
+        "width": 1508,
+        "height": 1494.34,
+        "top": 154.39,
+        "left": 322,
+        "right": 1830,
+        "bottom": 1648.73,
+        "cssPadding": "0px"
+      },
+      "gridColumns": "747px 747px",
+      "panels": [
+        {
+          "index": 0,
+          "className": "panel settings-panel settings-panel--about",
+          "title": "О станции",
+          "subtitle": "Название, адрес, описание и оформление",
+          "rect": {
+            "x": 322,
+            "y": 154.39,
+            "width": 747,
+            "height": 740.33,
+            "top": 154.39,
+            "left": 322,
+            "right": 1069,
+            "bottom": 894.72,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 1,
+          "className": "panel settings-panel",
+          "title": "Вещание",
+          "subtitle": "Битрейт и переход по умолчанию",
+          "rect": {
+            "x": 1083,
+            "y": 168.39,
+            "width": 747,
+            "height": 404.83,
+            "top": 168.39,
+            "left": 1083,
+            "right": 1830,
+            "bottom": 573.22,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить вещание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 2,
+          "className": "panel settings-panel",
+          "title": "Расписание",
+          "subtitle": "Часовой пояс расписания станции",
+          "rect": {
+            "x": 322,
+            "y": 922.72,
+            "width": 747,
+            "height": 270.73,
+            "top": 922.72,
+            "left": 322,
+            "right": 1069,
+            "bottom": 1193.45,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить расписание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 3,
+          "className": "panel settings-panel quantum-card",
+          "title": "Квантовое перемешивание",
+          "subtitle": null,
+          "rect": {
+            "x": 1083,
+            "y": 922.72,
+            "width": 747,
+            "height": 269.84,
+            "top": 922.72,
+            "left": 1083,
+            "right": 1830,
+            "bottom": 1192.56,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 4,
+          "className": "panel settings-panel",
+          "title": "Хранилище",
+          "subtitle": "Медиатека этой станции",
+          "rect": {
+            "x": 322,
+            "y": 1221.45,
+            "width": 747,
+            "height": 155.89,
+            "top": 1221.45,
+            "left": 322,
+            "right": 1069,
+            "bottom": 1377.34,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 5,
+          "className": "panel settings-panel",
+          "title": "Службы станции",
+          "subtitle": "Backend и движок только этой станции",
+          "rect": {
+            "x": 1083,
+            "y": 1221.45,
+            "width": 747,
+            "height": 208.14,
+            "top": 1221.45,
+            "left": 1083,
+            "right": 1830,
+            "bottom": 1429.59,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 6,
+          "className": "panel settings-panel settings-panel--danger",
+          "title": "Опасные действия",
+          "subtitle": "Удаление станции без возможности восстановления",
+          "rect": {
+            "x": 322,
+            "y": 1457.59,
+            "width": 747,
+            "height": 191.14,
+            "top": 1457.59,
+            "left": 322,
+            "right": 1069,
+            "bottom": 1648.73,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        }
+      ],
+      "about": {
+        "rect": {
+          "x": 322,
+          "y": 154.39,
+          "width": 747,
+          "height": 740.33,
+          "top": 154.39,
+          "left": 322,
+          "right": 1069,
+          "bottom": 894.72,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 341,
+          "y": 173.39,
+          "width": 709,
+          "height": 42.64,
+          "top": 173.39,
+          "left": 341,
+          "right": 1050,
+          "bottom": 216.03,
+          "cssPadding": "0px"
+        },
+        "title": "О станции",
+        "subtitle": "Название, адрес, описание и оформление",
+        "logoHint": "Меняется в черновике до сохранения",
+        "slugInputValue": "vanilla-dream",
+        "slugHint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/",
+        "slugPreview": "http://127.0.0.1:4198/vanilla-dream/",
+        "urlMatches": [
+          "http://127.0.0.1:4198/vanilla-dream/",
+          "http://127.0.0.1:4198/"
+        ],
+        "urlCountInAboutText": 2,
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ]
+      },
+      "broadcast": {
+        "rect": {
+          "x": 1083,
+          "y": 168.39,
+          "width": 747,
+          "height": 404.83,
+          "top": 168.39,
+          "left": 1083,
+          "right": 1830,
+          "bottom": 573.22,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 1102,
+          "y": 187.39,
+          "width": 709,
+          "height": 42.64,
+          "top": 187.39,
+          "left": 1102,
+          "right": 1811,
+          "bottom": 230.03,
+          "cssPadding": "0px"
+        },
+        "title": "Вещание",
+        "subtitle": "Битрейт и переход по умолчанию",
+        "chip": "Фактический битрейт: 128 кбит/с",
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить вещание",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ],
+        "hints": [
+          "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются",
+          "Если ротация и расписание не задают источник"
+        ]
+      },
+      "topEdgeAlignment": {
+        "aboutTop": 154.39,
+        "broadcastTop": 168.39,
+        "aboutLeft": 322,
+        "broadcastLeft": 1083,
+        "aboutHeight": 740.33,
+        "broadcastHeight": 404.83,
+        "rightEmptySpaceBelowBroadcast": 321.5
+      },
+      "tabs": [
+        {
+          "text": "Станция",
+          "selected": "true",
+          "rect": {
+            "x": 327,
+            "y": 103.39,
+            "width": 79.97,
+            "height": 30,
+            "top": 103.39,
+            "left": 327,
+            "right": 406.97,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Администраторы",
+          "selected": "false",
+          "rect": {
+            "x": 410.97,
+            "y": 103.39,
+            "width": 135.92,
+            "height": 30,
+            "top": 103.39,
+            "left": 410.97,
+            "right": 546.89,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Платформа",
+          "selected": "false",
+          "rect": {
+            "x": 550.89,
+            "y": 103.39,
+            "width": 98.63,
+            "height": 30,
+            "top": 103.39,
+            "left": 550.89,
+            "right": 649.52,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        }
+      ],
+      "urlOccurrencesInVisibleText": {
+        "fullBaseSlug": 2,
+        "originOccurrences": 2
+      },
+      "draftLabelVisible": true,
+      "noChangesLabelVisible": true
+    },
+    "settings_owner_1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768
+      },
+      "grid": {
+        "x": 258,
+        "y": 154.39,
+        "width": 1082,
+        "height": 1513.34,
+        "top": 154.39,
+        "left": 258,
+        "right": 1340,
+        "bottom": 1667.73,
+        "cssPadding": "0px"
+      },
+      "gridColumns": "534px 534px",
+      "panels": [
+        {
+          "index": 0,
+          "className": "panel settings-panel settings-panel--about",
+          "title": "О станции",
+          "subtitle": "Название, адрес, описание и оформление",
+          "rect": {
+            "x": 258,
+            "y": 154.39,
+            "width": 534,
+            "height": 740.33,
+            "top": 154.39,
+            "left": 258,
+            "right": 792,
+            "bottom": 894.72,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 1,
+          "className": "panel settings-panel",
+          "title": "Вещание",
+          "subtitle": "Битрейт и переход по умолчанию",
+          "rect": {
+            "x": 806,
+            "y": 168.39,
+            "width": 534,
+            "height": 420.92,
+            "top": 168.39,
+            "left": 806,
+            "right": 1340,
+            "bottom": 589.31,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить вещание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 2,
+          "className": "panel settings-panel",
+          "title": "Расписание",
+          "subtitle": "Часовой пояс расписания станции",
+          "rect": {
+            "x": 258,
+            "y": 922.72,
+            "width": 534,
+            "height": 270.73,
+            "top": 922.72,
+            "left": 258,
+            "right": 792,
+            "bottom": 1193.45,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить расписание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 3,
+          "className": "panel settings-panel quantum-card",
+          "title": "Квантовое перемешивание",
+          "subtitle": null,
+          "rect": {
+            "x": 806,
+            "y": 922.72,
+            "width": 534,
+            "height": 269.84,
+            "top": 922.72,
+            "left": 806,
+            "right": 1340,
+            "bottom": 1192.56,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 4,
+          "className": "panel settings-panel",
+          "title": "Хранилище",
+          "subtitle": "Медиатека этой станции",
+          "rect": {
+            "x": 258,
+            "y": 1221.45,
+            "width": 534,
+            "height": 227.14,
+            "top": 1221.45,
+            "left": 258,
+            "right": 792,
+            "bottom": 1448.59,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 5,
+          "className": "panel settings-panel",
+          "title": "Службы станции",
+          "subtitle": "Backend и движок только этой станции",
+          "rect": {
+            "x": 806,
+            "y": 1221.45,
+            "width": 534,
+            "height": 208.14,
+            "top": 1221.45,
+            "left": 806,
+            "right": 1340,
+            "bottom": 1429.59,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 6,
+          "className": "panel settings-panel settings-panel--danger",
+          "title": "Опасные действия",
+          "subtitle": "Удаление станции без возможности восстановления",
+          "rect": {
+            "x": 258,
+            "y": 1476.59,
+            "width": 534,
+            "height": 191.14,
+            "top": 1476.59,
+            "left": 258,
+            "right": 792,
+            "bottom": 1667.73,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        }
+      ],
+      "about": {
+        "rect": {
+          "x": 258,
+          "y": 154.39,
+          "width": 534,
+          "height": 740.33,
+          "top": 154.39,
+          "left": 258,
+          "right": 792,
+          "bottom": 894.72,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 277,
+          "y": 173.39,
+          "width": 496,
+          "height": 42.64,
+          "top": 173.39,
+          "left": 277,
+          "right": 773,
+          "bottom": 216.03,
+          "cssPadding": "0px"
+        },
+        "title": "О станции",
+        "subtitle": "Название, адрес, описание и оформление",
+        "logoHint": "Меняется в черновике до сохранения",
+        "slugInputValue": "vanilla-dream",
+        "slugHint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/",
+        "slugPreview": "http://127.0.0.1:4198/vanilla-dream/",
+        "urlMatches": [
+          "http://127.0.0.1:4198/vanilla-dream/",
+          "http://127.0.0.1:4198/"
+        ],
+        "urlCountInAboutText": 2,
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ]
+      },
+      "broadcast": {
+        "rect": {
+          "x": 806,
+          "y": 168.39,
+          "width": 534,
+          "height": 420.92,
+          "top": 168.39,
+          "left": 806,
+          "right": 1340,
+          "bottom": 589.31,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 825,
+          "y": 187.39,
+          "width": 496,
+          "height": 42.64,
+          "top": 187.39,
+          "left": 825,
+          "right": 1321,
+          "bottom": 230.03,
+          "cssPadding": "0px"
+        },
+        "title": "Вещание",
+        "subtitle": "Битрейт и переход по умолчанию",
+        "chip": "Фактический битрейт: 128 кбит/с",
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить вещание",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ],
+        "hints": [
+          "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются",
+          "Если ротация и расписание не задают источник"
+        ]
+      },
+      "topEdgeAlignment": {
+        "aboutTop": 154.39,
+        "broadcastTop": 168.39,
+        "aboutLeft": 258,
+        "broadcastLeft": 806,
+        "aboutHeight": 740.33,
+        "broadcastHeight": 420.92,
+        "rightEmptySpaceBelowBroadcast": 305.41
+      },
+      "tabs": [
+        {
+          "text": "Станция",
+          "selected": "true",
+          "rect": {
+            "x": 263,
+            "y": 103.39,
+            "width": 79.97,
+            "height": 30,
+            "top": 103.39,
+            "left": 263,
+            "right": 342.97,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Администраторы",
+          "selected": "false",
+          "rect": {
+            "x": 346.97,
+            "y": 103.39,
+            "width": 135.92,
+            "height": 30,
+            "top": 103.39,
+            "left": 346.97,
+            "right": 482.89,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Платформа",
+          "selected": "false",
+          "rect": {
+            "x": 486.89,
+            "y": 103.39,
+            "width": 98.63,
+            "height": 30,
+            "top": 103.39,
+            "left": 486.89,
+            "right": 585.52,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        }
+      ],
+      "urlOccurrencesInVisibleText": {
+        "fullBaseSlug": 2,
+        "originOccurrences": 2
+      },
+      "draftLabelVisible": true,
+      "noChangesLabelVisible": true
+    },
+    "settings_owner_390x844": {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "grid": {
+        "x": 12,
+        "y": 249.94,
+        "width": 366,
+        "height": 2834.78,
+        "top": 249.94,
+        "left": 12,
+        "right": 378,
+        "bottom": 3084.72,
+        "cssPadding": "0px"
+      },
+      "gridColumns": "366px",
+      "panels": [
+        {
+          "index": 0,
+          "className": "panel settings-panel settings-panel--about",
+          "title": "О станции",
+          "subtitle": "Название, адрес, описание и оформление",
+          "rect": {
+            "x": 12,
+            "y": 249.94,
+            "width": 366,
+            "height": 755.17,
+            "top": 249.94,
+            "left": 12,
+            "right": 378,
+            "bottom": 1005.11,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 1,
+          "className": "panel settings-panel",
+          "title": "Вещание",
+          "subtitle": "Битрейт и переход по умолчанию",
+          "rect": {
+            "x": 12,
+            "y": 1033.11,
+            "width": 366,
+            "height": 502.27,
+            "top": 1033.11,
+            "left": 12,
+            "right": 378,
+            "bottom": 1535.38,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить вещание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 2,
+          "className": "panel settings-panel",
+          "title": "Расписание",
+          "subtitle": "Часовой пояс расписания станции",
+          "rect": {
+            "x": 12,
+            "y": 1563.38,
+            "width": 366,
+            "height": 316.08,
+            "top": 1563.38,
+            "left": 12,
+            "right": 378,
+            "bottom": 1879.45,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить расписание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 3,
+          "className": "panel settings-panel quantum-card",
+          "title": "Квантовое перемешивание",
+          "subtitle": null,
+          "rect": {
+            "x": 12,
+            "y": 1907.45,
+            "width": 366,
+            "height": 307.09,
+            "top": 1907.45,
+            "left": 12,
+            "right": 378,
+            "bottom": 2214.55,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 4,
+          "className": "panel settings-panel",
+          "title": "Хранилище",
+          "subtitle": "Медиатека этой станции",
+          "rect": {
+            "x": 12,
+            "y": 2242.55,
+            "width": 366,
+            "height": 369.64,
+            "top": 2242.55,
+            "left": 12,
+            "right": 378,
+            "bottom": 2612.19,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 5,
+          "className": "panel settings-panel",
+          "title": "Службы станции",
+          "subtitle": "Backend и движок только этой станции",
+          "rect": {
+            "x": 12,
+            "y": 2640.19,
+            "width": 366,
+            "height": 208.14,
+            "top": 2640.19,
+            "left": 12,
+            "right": 378,
+            "bottom": 2848.33,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 6,
+          "className": "panel settings-panel settings-panel--danger",
+          "title": "Опасные действия",
+          "subtitle": "Удаление станции без возможности восстановления",
+          "rect": {
+            "x": 12,
+            "y": 2876.33,
+            "width": 366,
+            "height": 208.39,
+            "top": 2876.33,
+            "left": 12,
+            "right": 378,
+            "bottom": 3084.72,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        }
+      ],
+      "about": {
+        "rect": {
+          "x": 12,
+          "y": 249.94,
+          "width": 366,
+          "height": 755.17,
+          "top": 249.94,
+          "left": 12,
+          "right": 378,
+          "bottom": 1005.11,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 31,
+          "y": 268.94,
+          "width": 328,
+          "height": 42.64,
+          "top": 268.94,
+          "left": 31,
+          "right": 359,
+          "bottom": 311.58,
+          "cssPadding": "0px"
+        },
+        "title": "О станции",
+        "subtitle": "Название, адрес, описание и оформление",
+        "logoHint": "Меняется в черновике до сохранения",
+        "slugInputValue": "vanilla-dream",
+        "slugHint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/",
+        "slugPreview": "http://127.0.0.1:4198/vanilla-dream/",
+        "urlMatches": [
+          "http://127.0.0.1:4198/vanilla-dream/",
+          "http://127.0.0.1:4198/"
+        ],
+        "urlCountInAboutText": 2,
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ]
+      },
+      "broadcast": {
+        "rect": {
+          "x": 12,
+          "y": 1033.11,
+          "width": 366,
+          "height": 502.27,
+          "top": 1033.11,
+          "left": 12,
+          "right": 378,
+          "bottom": 1535.38,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 31,
+          "y": 1052.11,
+          "width": 328,
+          "height": 78.64,
+          "top": 1052.11,
+          "left": 31,
+          "right": 359,
+          "bottom": 1130.75,
+          "cssPadding": "0px"
+        },
+        "title": "Вещание",
+        "subtitle": "Битрейт и переход по умолчанию",
+        "chip": "Фактический битрейт: 128 кбит/с",
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить вещание",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ],
+        "hints": [
+          "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются",
+          "Если ротация и расписание не задают источник"
+        ]
+      },
+      "topEdgeAlignment": {
+        "aboutTop": 249.94,
+        "broadcastTop": 1033.11,
+        "aboutLeft": 12,
+        "broadcastLeft": 12,
+        "aboutHeight": 755.17,
+        "broadcastHeight": 502.27,
+        "rightEmptySpaceBelowBroadcast": -530.27
+      },
+      "tabs": [
+        {
+          "text": "Станция",
+          "selected": "true",
+          "rect": {
+            "x": 17,
+            "y": 198.94,
+            "width": 79.97,
+            "height": 30,
+            "top": 198.94,
+            "left": 17,
+            "right": 96.97,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Администраторы",
+          "selected": "false",
+          "rect": {
+            "x": 100.97,
+            "y": 198.94,
+            "width": 135.92,
+            "height": 30,
+            "top": 198.94,
+            "left": 100.97,
+            "right": 236.89,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Платформа",
+          "selected": "false",
+          "rect": {
+            "x": 240.89,
+            "y": 198.94,
+            "width": 98.63,
+            "height": 30,
+            "top": 198.94,
+            "left": 240.89,
+            "right": 339.52,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        }
+      ],
+      "urlOccurrencesInVisibleText": {
+        "fullBaseSlug": 2,
+        "originOccurrences": 2
+      },
+      "draftLabelVisible": true,
+      "noChangesLabelVisible": true
+    },
+    "settings_owner_320x568": {
+      "viewport": {
+        "width": 320,
+        "height": 568
+      },
+      "grid": {
+        "x": 12,
+        "y": 249.94,
+        "width": 296,
+        "height": 3122.3,
+        "top": 249.94,
+        "left": 12,
+        "right": 308,
+        "bottom": 3372.23,
+        "cssPadding": "0px"
+      },
+      "gridColumns": "296px",
+      "panels": [
+        {
+          "index": 0,
+          "className": "panel settings-panel settings-panel--about",
+          "title": "О станции",
+          "subtitle": "Название, адрес, описание и оформление",
+          "rect": {
+            "x": 12,
+            "y": 249.94,
+            "width": 296,
+            "height": 817.77,
+            "top": 249.94,
+            "left": 12,
+            "right": 308,
+            "bottom": 1067.7,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 1,
+          "className": "panel settings-panel",
+          "title": "Вещание",
+          "subtitle": "Битрейт и переход по умолчанию",
+          "rect": {
+            "x": 12,
+            "y": 1095.7,
+            "width": 296,
+            "height": 537.11,
+            "top": 1095.7,
+            "left": 12,
+            "right": 308,
+            "bottom": 1632.81,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить вещание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 2,
+          "className": "panel settings-panel",
+          "title": "Расписание",
+          "subtitle": "Часовой пояс расписания станции",
+          "rect": {
+            "x": 12,
+            "y": 1660.81,
+            "width": 296,
+            "height": 350.92,
+            "top": 1660.81,
+            "left": 12,
+            "right": 308,
+            "bottom": 2011.73,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить расписание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 3,
+          "className": "panel settings-panel quantum-card",
+          "title": "Квантовое перемешивание",
+          "subtitle": null,
+          "rect": {
+            "x": 12,
+            "y": 2039.73,
+            "width": 296,
+            "height": 386.69,
+            "top": 2039.73,
+            "left": 12,
+            "right": 308,
+            "bottom": 2426.42,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 4,
+          "className": "panel settings-panel",
+          "title": "Хранилище",
+          "subtitle": "Медиатека этой станции",
+          "rect": {
+            "x": 12,
+            "y": 2454.42,
+            "width": 296,
+            "height": 369.64,
+            "top": 2454.42,
+            "left": 12,
+            "right": 308,
+            "bottom": 2824.06,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 5,
+          "className": "panel settings-panel",
+          "title": "Службы станции",
+          "subtitle": "Backend и движок только этой станции",
+          "rect": {
+            "x": 12,
+            "y": 2852.06,
+            "width": 296,
+            "height": 249.14,
+            "top": 2852.06,
+            "left": 12,
+            "right": 308,
+            "bottom": 3101.2,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 6,
+          "className": "panel settings-panel settings-panel--danger",
+          "title": "Опасные действия",
+          "subtitle": "Удаление станции без возможности восстановления",
+          "rect": {
+            "x": 12,
+            "y": 3129.2,
+            "width": 296,
+            "height": 243.03,
+            "top": 3129.2,
+            "left": 12,
+            "right": 308,
+            "bottom": 3372.23,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        }
+      ],
+      "about": {
+        "rect": {
+          "x": 12,
+          "y": 249.94,
+          "width": 296,
+          "height": 817.77,
+          "top": 249.94,
+          "left": 12,
+          "right": 308,
+          "bottom": 1067.7,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 31,
+          "y": 268.94,
+          "width": 258,
+          "height": 42.64,
+          "top": 268.94,
+          "left": 31,
+          "right": 289,
+          "bottom": 311.58,
+          "cssPadding": "0px"
+        },
+        "title": "О станции",
+        "subtitle": "Название, адрес, описание и оформление",
+        "logoHint": "Меняется в черновике до сохранения",
+        "slugInputValue": "vanilla-dream",
+        "slugHint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/",
+        "slugPreview": "http://127.0.0.1:4198/vanilla-dream/",
+        "urlMatches": [
+          "http://127.0.0.1:4198/vanilla-dream/",
+          "http://127.0.0.1:4198/"
+        ],
+        "urlCountInAboutText": 2,
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ]
+      },
+      "broadcast": {
+        "rect": {
+          "x": 12,
+          "y": 1095.7,
+          "width": 296,
+          "height": 537.11,
+          "top": 1095.7,
+          "left": 12,
+          "right": 308,
+          "bottom": 1632.81,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 31,
+          "y": 1114.7,
+          "width": 258,
+          "height": 78.64,
+          "top": 1114.7,
+          "left": 31,
+          "right": 289,
+          "bottom": 1193.34,
+          "cssPadding": "0px"
+        },
+        "title": "Вещание",
+        "subtitle": "Битрейт и переход по умолчанию",
+        "chip": "Фактический битрейт: 128 кбит/с",
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить вещание",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ],
+        "hints": [
+          "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются",
+          "Если ротация и расписание не задают источник"
+        ]
+      },
+      "topEdgeAlignment": {
+        "aboutTop": 249.94,
+        "broadcastTop": 1095.7,
+        "aboutLeft": 12,
+        "broadcastLeft": 12,
+        "aboutHeight": 817.77,
+        "broadcastHeight": 537.11,
+        "rightEmptySpaceBelowBroadcast": -565.11
+      },
+      "tabs": [
+        {
+          "text": "Станция",
+          "selected": "true",
+          "rect": {
+            "x": 17,
+            "y": 198.94,
+            "width": 79.97,
+            "height": 30,
+            "top": 198.94,
+            "left": 17,
+            "right": 96.97,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Администраторы",
+          "selected": "false",
+          "rect": {
+            "x": 100.97,
+            "y": 198.94,
+            "width": 135.92,
+            "height": 30,
+            "top": 198.94,
+            "left": 100.97,
+            "right": 236.89,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        },
+        {
+          "text": "Платформа",
+          "selected": "false",
+          "rect": {
+            "x": 240.89,
+            "y": 198.94,
+            "width": 98.63,
+            "height": 30,
+            "top": 198.94,
+            "left": 240.89,
+            "right": 339.52,
+            "bottom": 228.94,
+            "cssPadding": "0px 14px"
+          }
+        }
+      ],
+      "urlOccurrencesInVisibleText": {
+        "fullBaseSlug": 2,
+        "originOccurrences": 2
+      },
+      "draftLabelVisible": true,
+      "noChangesLabelVisible": true
+    },
+    "settings_admin_1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768
+      },
+      "grid": {
+        "x": 258,
+        "y": 154.39,
+        "width": 1082,
+        "height": 1294.2,
+        "top": 154.39,
+        "left": 258,
+        "right": 1340,
+        "bottom": 1448.59,
+        "cssPadding": "0px"
+      },
+      "gridColumns": "534px 534px",
+      "panels": [
+        {
+          "index": 0,
+          "className": "panel settings-panel settings-panel--about",
+          "title": "О станции",
+          "subtitle": "Название, адрес, описание и оформление",
+          "rect": {
+            "x": 258,
+            "y": 154.39,
+            "width": 534,
+            "height": 740.33,
+            "top": 154.39,
+            "left": 258,
+            "right": 792,
+            "bottom": 894.72,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 1,
+          "className": "panel settings-panel",
+          "title": "Вещание",
+          "subtitle": "Битрейт и переход по умолчанию",
+          "rect": {
+            "x": 806,
+            "y": 168.39,
+            "width": 534,
+            "height": 420.92,
+            "top": 168.39,
+            "left": 806,
+            "right": 1340,
+            "bottom": 589.31,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить вещание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 2,
+          "className": "panel settings-panel",
+          "title": "Расписание",
+          "subtitle": "Часовой пояс расписания станции",
+          "rect": {
+            "x": 258,
+            "y": 922.72,
+            "width": 534,
+            "height": 270.73,
+            "top": 922.72,
+            "left": 258,
+            "right": 792,
+            "bottom": 1193.45,
+            "cssPadding": "18px"
+          },
+          "actions": [
+            {
+              "text": "Сохранить расписание",
+              "disabled": true
+            },
+            {
+              "text": "Отмена",
+              "disabled": true
+            }
+          ],
+          "saveStates": [
+            "Нет изменений"
+          ]
+        },
+        {
+          "index": 3,
+          "className": "panel settings-panel quantum-card",
+          "title": "Квантовое перемешивание",
+          "subtitle": null,
+          "rect": {
+            "x": 806,
+            "y": 922.72,
+            "width": 534,
+            "height": 269.84,
+            "top": 922.72,
+            "left": 806,
+            "right": 1340,
+            "bottom": 1192.56,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 4,
+          "className": "panel settings-panel",
+          "title": "Хранилище",
+          "subtitle": "Медиатека этой станции",
+          "rect": {
+            "x": 258,
+            "y": 1221.45,
+            "width": 534,
+            "height": 227.14,
+            "top": 1221.45,
+            "left": 258,
+            "right": 792,
+            "bottom": 1448.59,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        },
+        {
+          "index": 5,
+          "className": "panel settings-panel",
+          "title": "Службы станции",
+          "subtitle": "Backend и движок только этой станции",
+          "rect": {
+            "x": 806,
+            "y": 1221.45,
+            "width": 534,
+            "height": 208.14,
+            "top": 1221.45,
+            "left": 806,
+            "right": 1340,
+            "bottom": 1429.59,
+            "cssPadding": "18px"
+          },
+          "actions": [],
+          "saveStates": []
+        }
+      ],
+      "about": {
+        "rect": {
+          "x": 258,
+          "y": 154.39,
+          "width": 534,
+          "height": 740.33,
+          "top": 154.39,
+          "left": 258,
+          "right": 792,
+          "bottom": 894.72,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 277,
+          "y": 173.39,
+          "width": 496,
+          "height": 42.64,
+          "top": 173.39,
+          "left": 277,
+          "right": 773,
+          "bottom": 216.03,
+          "cssPadding": "0px"
+        },
+        "title": "О станции",
+        "subtitle": "Название, адрес, описание и оформление",
+        "logoHint": "Меняется в черновике до сохранения",
+        "slugInputValue": "vanilla-dream",
+        "slugHint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/",
+        "slugPreview": "http://127.0.0.1:4198/vanilla-dream/",
+        "urlMatches": [
+          "http://127.0.0.1:4198/vanilla-dream/",
+          "http://127.0.0.1:4198/"
+        ],
+        "urlCountInAboutText": 2,
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ]
+      },
+      "broadcast": {
+        "rect": {
+          "x": 806,
+          "y": 168.39,
+          "width": 534,
+          "height": 420.92,
+          "top": 168.39,
+          "left": 806,
+          "right": 1340,
+          "bottom": 589.31,
+          "cssPadding": "18px"
+        },
+        "headerRect": {
+          "x": 825,
+          "y": 187.39,
+          "width": 496,
+          "height": 42.64,
+          "top": 187.39,
+          "left": 825,
+          "right": 1321,
+          "bottom": 230.03,
+          "cssPadding": "0px"
+        },
+        "title": "Вещание",
+        "subtitle": "Битрейт и переход по умолчанию",
+        "chip": "Фактический битрейт: 128 кбит/с",
+        "saveStates": [
+          "Нет изменений"
+        ],
+        "actions": [
+          {
+            "text": "Сохранить вещание",
+            "disabled": true
+          },
+          {
+            "text": "Отмена",
+            "disabled": true
+          }
+        ],
+        "hints": [
+          "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются",
+          "Если ротация и расписание не задают источник"
+        ]
+      },
+      "topEdgeAlignment": {
+        "aboutTop": 154.39,
+        "broadcastTop": 168.39,
+        "aboutLeft": 258,
+        "broadcastLeft": 806,
+        "aboutHeight": 740.33,
+        "broadcastHeight": 420.92,
+        "rightEmptySpaceBelowBroadcast": 305.41
+      },
+      "tabs": [
+        {
+          "text": "Станция",
+          "selected": "true",
+          "rect": {
+            "x": 263,
+            "y": 103.39,
+            "width": 79.97,
+            "height": 30,
+            "top": 103.39,
+            "left": 263,
+            "right": 342.97,
+            "bottom": 133.39,
+            "cssPadding": "0px 14px"
+          }
+        }
+      ],
+      "urlOccurrencesInVisibleText": {
+        "fullBaseSlug": 2,
+        "originOccurrences": 2
+      },
+      "draftLabelVisible": true,
+      "noChangesLabelVisible": true
+    },
+    "zoom200": {
+      "viewport": {
+        "width": 683,
+        "height": 384,
+        "dpr": 2
+      },
+      "gridColumns": "651px",
+      "about": {
+        "x": 16,
+        "y": 215.4,
+        "width": 651,
+        "height": 740.3
+      },
+      "broadcast": {
+        "x": 16,
+        "y": 983.7,
+        "width": 651,
+        "height": 420.9
+      },
+      "overflow": {
+        "docScroll": 683,
+        "docClient": 683
+      }
+    },
+    "precise_desktop_1920": {
+      "fieldsAbout": [
+        {
+          "label": "Название станции",
+          "value": "Vanilla Dream Radio",
+          "hint": null
+        },
+        {
+          "label": "Адрес станции",
+          "value": "vanilla-dream",
+          "hint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/"
+        },
+        {
+          "label": "Описание",
+          "value": "Круглосуточный сиреневый эфир",
+          "hint": null
+        },
+        {
+          "label": "Жанр",
+          "value": "Eclectic",
+          "hint": null
+        },
+        {
+          "label": "Название в потоке",
+          "value": "",
+          "hint": "Используется в метаданных ICY вместо названия станции, если задано"
+        }
+      ],
+      "fieldsBroadcast": [
+        {
+          "label": "Битрейт",
+          "value": "__default__",
+          "hint": "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются"
+        },
+        {
+          "label": "Плейлист по умолчанию",
+          "value": "",
+          "hint": "Если ротация и расписание не задают источник"
+        },
+        {
+          "label": "Переход по умолчанию",
+          "value": "__default__",
+          "hint": null
+        }
+      ],
+      "panels": [
+        {
+          "title": "О станции",
+          "top": 154.39,
+          "left": 322,
+          "width": 747,
+          "height": 740.33,
+          "marginTop": "0px",
+          "marginBottom": "0px",
+          "position": "static"
+        },
+        {
+          "title": "Вещание",
+          "top": 168.39,
+          "left": 1083,
+          "width": 747,
+          "height": 404.83,
+          "marginTop": "14px",
+          "marginBottom": "0px",
+          "position": "static"
+        }
+      ],
+      "aboutButtons": [
+        {
+          "text": "Сохранить",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "broadcastButtons": [
+        {
+          "text": "Сохранить вещание",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "aboutHintAndPreview": {
+        "slugFieldInput": "Название станции",
+        "fullUrlMentions": 1,
+        "slugInputOccurrences": 1,
+        "allInputs": [
+          {
+            "type": "input",
+            "value": "Vanilla Dream Radio"
+          },
+          {
+            "type": "input",
+            "value": "vanilla-dream"
+          },
+          {
+            "type": "textarea",
+            "value": "Круглосуточный сиреневый эфир"
+          },
+          {
+            "type": "input",
+            "value": "Eclectic"
+          },
+          {
+            "type": "input",
+            "value": ""
+          },
+          {
+            "type": "input",
+            "value": "on"
+          }
+        ]
+      }
+    },
+    "precise_desktop_1366": {
+      "fieldsAbout": [
+        {
+          "label": "Название станции",
+          "value": "Vanilla Dream Radio",
+          "hint": null
+        },
+        {
+          "label": "Адрес станции",
+          "value": "vanilla-dream",
+          "hint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/"
+        },
+        {
+          "label": "Описание",
+          "value": "Круглосуточный сиреневый эфир",
+          "hint": null
+        },
+        {
+          "label": "Жанр",
+          "value": "Eclectic",
+          "hint": null
+        },
+        {
+          "label": "Название в потоке",
+          "value": "",
+          "hint": "Используется в метаданных ICY вместо названия станции, если задано"
+        }
+      ],
+      "fieldsBroadcast": [
+        {
+          "label": "Битрейт",
+          "value": "__default__",
+          "hint": "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются"
+        },
+        {
+          "label": "Плейлист по умолчанию",
+          "value": "",
+          "hint": "Если ротация и расписание не задают источник"
+        },
+        {
+          "label": "Переход по умолчанию",
+          "value": "__default__",
+          "hint": null
+        }
+      ],
+      "panels": [
+        {
+          "title": "О станции",
+          "top": 154.39,
+          "left": 258,
+          "width": 534,
+          "height": 740.33,
+          "marginTop": "0px",
+          "marginBottom": "0px",
+          "position": "static"
+        },
+        {
+          "title": "Вещание",
+          "top": 168.39,
+          "left": 806,
+          "width": 534,
+          "height": 420.92,
+          "marginTop": "14px",
+          "marginBottom": "0px",
+          "position": "static"
+        }
+      ],
+      "aboutButtons": [
+        {
+          "text": "Сохранить",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "broadcastButtons": [
+        {
+          "text": "Сохранить вещание",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "aboutHintAndPreview": {
+        "slugFieldInput": "Название станции",
+        "fullUrlMentions": 1,
+        "slugInputOccurrences": 1,
+        "allInputs": [
+          {
+            "type": "input",
+            "value": "Vanilla Dream Radio"
+          },
+          {
+            "type": "input",
+            "value": "vanilla-dream"
+          },
+          {
+            "type": "textarea",
+            "value": "Круглосуточный сиреневый эфир"
+          },
+          {
+            "type": "input",
+            "value": "Eclectic"
+          },
+          {
+            "type": "input",
+            "value": ""
+          },
+          {
+            "type": "input",
+            "value": "on"
+          }
+        ]
+      }
+    },
+    "precise_mobile_320": {
+      "fieldsAbout": [
+        {
+          "label": "Название станции",
+          "value": "Vanilla Dream Radio",
+          "hint": null
+        },
+        {
+          "label": "Адрес станции",
+          "value": "vanilla-dream",
+          "hint": "Полный адрес: http://127.0.0.1:4198/vanilla-dream/"
+        },
+        {
+          "label": "Описание",
+          "value": "Круглосуточный сиреневый эфир",
+          "hint": null
+        },
+        {
+          "label": "Жанр",
+          "value": "Eclectic",
+          "hint": null
+        },
+        {
+          "label": "Название в потоке",
+          "value": "",
+          "hint": "Используется в метаданных ICY вместо названия станции, если задано"
+        }
+      ],
+      "fieldsBroadcast": [
+        {
+          "label": "Битрейт",
+          "value": "__default__",
+          "hint": "Изменение битрейта применится после короткого перезапуска движка этой станции; другие станции не затрагиваются"
+        },
+        {
+          "label": "Плейлист по умолчанию",
+          "value": "",
+          "hint": "Если ротация и расписание не задают источник"
+        },
+        {
+          "label": "Переход по умолчанию",
+          "value": "__default__",
+          "hint": null
+        }
+      ],
+      "panels": [
+        {
+          "title": "О станции",
+          "top": 249.94,
+          "left": 12,
+          "width": 296,
+          "height": 817.77,
+          "marginTop": "0px",
+          "marginBottom": "0px",
+          "position": "static"
+        },
+        {
+          "title": "Вещание",
+          "top": 1095.7,
+          "left": 12,
+          "width": 296,
+          "height": 537.11,
+          "marginTop": "14px",
+          "marginBottom": "0px",
+          "position": "static"
+        }
+      ],
+      "aboutButtons": [
+        {
+          "text": "Сохранить",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "broadcastButtons": [
+        {
+          "text": "Сохранить вещание",
+          "disabled": true,
+          "background": "rgb(188, 161, 244)",
+          "color": "rgb(25, 19, 35)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        },
+        {
+          "text": "Отмена",
+          "disabled": true,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(170, 164, 181)",
+          "opacity": "0.45",
+          "border": "rgba(0, 0, 0, 0)",
+          "height": 36
+        }
+      ],
+      "aboutHintAndPreview": {
+        "slugFieldInput": "Название станции",
+        "fullUrlMentions": 1,
+        "slugInputOccurrences": 1,
+        "allInputs": [
+          {
+            "type": "input",
+            "value": "Vanilla Dream Radio"
+          },
+          {
+            "type": "input",
+            "value": "vanilla-dream"
+          },
+          {
+            "type": "textarea",
+            "value": "Круглосуточный сиреневый эфир"
+          },
+          {
+            "type": "input",
+            "value": "Eclectic"
+          },
+          {
+            "type": "input",
+            "value": ""
+          },
+          {
+            "type": "input",
+            "value": "on"
+          }
+        ]
+      }
+    }
+  },
+  "library": {
+    "withTracks": {
+      "subtitle": "120 треков · 922 МБ",
+      "headerRect": {
+        "x": 258,
+        "y": 24,
+        "width": 1082,
+        "height": 54.4
+      },
+      "tableRect": {
+        "x": 259,
+        "y": 149.4,
+        "width": 1080,
+        "height": 2292.5
+      },
+      "firstRowRect": {
+        "x": 259,
+        "y": 192.4,
+        "width": 1080,
+        "height": 45
+      },
+      "headerActions": [
+        {
+          "text": "Скачать",
+          "className": "btn btn--secondary btn--md",
+          "rect": {
+            "x": 1085.9,
+            "y": 24,
+            "width": 127.4,
+            "height": 36
+          }
+        },
+        {
+          "text": "Загрузить",
+          "className": "btn btn--primary btn--md",
+          "rect": {
+            "x": 1221.3,
+            "y": 24,
+            "width": 118.7,
+            "height": 36
+          }
+        }
+      ],
+      "toolbarRect": {
+        "x": 258,
+        "y": 98.4,
+        "width": 1082,
+        "height": 38
+      },
+      "rows": 50
+    },
+    "empty_1366x768": {
+      "subtitle": "0 треков · 0 Б",
+      "emptyTitle": "Медиатека пуста",
+      "emptyDesc": "Загрузите первые треки — они появятся в эфире и плейлистах.",
+      "emptyAction": "Загрузить музыку",
+      "toolbarVisible": true,
+      "toolbarRect": {
+        "x": 258,
+        "y": 98.4,
+        "width": 1082,
+        "height": 38
+      },
+      "headerActions": [
+        "Скачать",
+        "Загрузить"
+      ]
+    },
+    "errors_1366x768": [],
+    "empty_390x844": {
+      "subtitle": "0 треков · 0 Б",
+      "emptyTitle": "Медиатека пуста",
+      "emptyDesc": "Загрузите первые треки — они появятся в эфире и плейлистах.",
+      "emptyAction": "Загрузить музыку",
+      "toolbarVisible": true,
+      "toolbarRect": {
+        "x": 12,
+        "y": 199.9,
+        "width": 366,
+        "height": 86
+      },
+      "headerActions": [
+        "Скачать",
+        "Загрузить"
+      ]
+    },
+    "errors_390x844": [],
+    "uploadDialog": {
+      "urlAfterOpen": "/admin/stations/vanilla-dream/library",
+      "modalTitle": "Загрузка музыки",
+      "modalRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1366,
+        "height": 768
+      },
+      "dropzoneText": "Перетащите файлы сюда или выберите на диске Совпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы.",
+      "fileInputLabel": "Выбрать аудиофайлы для загрузки",
+      "bodyText": "Загрузка музыки\n\nMP3, FLAC, OGG, M4A · до 300 МБ на файл\n\nМесто на диске\nЗанято 52,2 ГБ\nДоступно для загрузки 35,2 ГБ\nСистемный резерв 3,00 ГБ\nВсего 90,3 ГБ\nФайлы ещё не выбраны\n0%\nДобавлено: 0\nТребуют решения: 0\nОшибки: 0\nПеретащите файлы сюда или выберите на диске\nСовпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы.\nВсе\nСовпадения\nДобавленные\nОшибки\n\nВыберите аудиофайлы — они появятся здесь с состоянием каждого файла."
+    }
+  },
+  "playerbar": {
+    "admin_1366x768": {
+      "className": "player-bar player-bar--admin",
+      "airText": "В ЭФИРЕ",
+      "ownerEngineControls": 0,
+      "airChildren": [
+        "span.pb-air__label"
+      ],
+      "rect": {
+        "x": 0,
+        "y": 684,
+        "width": 1366,
+        "height": 84
+      }
+    }
+  },
+  "onboarding": {
+    "inviteCreated": {
+      "status": 201,
+      "tokenPrefix": "inv-1-",
+      "can_create": true
+    },
+    "invitePage": {
+      "title": "Приглашение в Vanilla Dream Radio",
+      "subtitle": "Создайте личный аккаунт администратора.",
+      "notes": [
+        "Доступ к существующим станциям не назначен",
+        "Можно создавать собственные радиостанции",
+        "Приглашение действует до 18.12.2026, 22:30:41"
+      ],
+      "cardRect": {
+        "width": 440,
+        "height": 610
+      }
+    },
+    "mockAcceptResult": {
+      "url": "/admin/stations/vanilla-dream",
+      "pageTitle": "Vanilla Dream Radio",
+      "modalVisible": false
+    },
+    "afterAccept": {
+      "url": "/admin/all-stations",
+      "pageTitle": "Все станции",
+      "emptyTitle": "Нет доступных станций",
+      "emptyDesc": "Создайте первое радио — оно появится пустым и остановленным.",
+      "emptyAction": "Создать радио",
+      "createDialogVisible": false,
+      "sidebarNav": [
+        {
+          "text": "Обзор",
+          "className": "nav__item is-disabled"
+        },
+        {
+          "text": "Медиатека",
+          "className": "nav__item is-disabled"
+        },
+        {
+          "text": "Плейлисты",
+          "className": "nav__item is-disabled"
+        },
+        {
+          "text": "Расписание",
+          "className": "nav__item is-disabled"
+        },
+        {
+          "text": "Настройки",
+          "className": "nav__item"
+        }
+      ],
+      "sessionStorage": {},
+      "localStorageKeys": [
+        "vd-radio-volume"
+      ]
+    },
+    "noCreate": {
+      "url": "/admin/all-stations",
+      "pageTitle": "Все станции",
+      "emptyTitle": "Нет доступных станций",
+      "emptyDesc": "Владелец может предоставить доступ к радиостанциям.",
+      "emptyAction": null,
+      "headerCreateButton": [],
+      "tabs": []
+    }
+  },
+  "overviewErrors": [],
+  "overview1366Errors": [],
+  "settings1366Errors": [],
+  "adminErrors": [],
+  "libraryErrors": [],
+  "libraryUploadErrors": [],
+  "onboardingErrors": []
+}

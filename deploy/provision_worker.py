@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Narrow root provisioning worker for Vanilla Dream Radio 2.1.2.
+"""Narrow root provisioning worker for Vanilla Dream Radio 2.1.3.
 
 The platform gateway runs as the unprivileged ``vdradio`` user inside a
 systemd sandbox with ``ProtectSystem=strict`` and no write access to
