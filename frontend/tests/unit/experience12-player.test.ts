@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { normalizePublicQueue } from '../../src/lib/api';
 import {
   buildArtworkDescriptor,
+  deckPreviewSide,
   publicSheetLinkGroups,
   stationNeighbors,
 } from '../../src/public/player-utils';
+import { sheetDragAxis } from '../../src/public/useSheetController';
 import { localPlaybackView } from '../../src/public/PlayerPlayback';
 import type { AudioApi } from '../../src/lib/audio';
 import type { NowStation, NowTrack, PublicOrigin, StationSummary } from '../../src/lib/types';
@@ -123,10 +125,14 @@ describe('experience12 station deck helpers', () => {
     expect(twoFirst.next?.slug).toBe('b');
     expect(twoFirst.previews).toHaveLength(1);
     expect(twoFirst.previews[0]?.station.slug).toBe('b');
+    expect(twoFirst.singleSide).toBe('right');
 
     const twoSecond = stationNeighbors([summary('a'), summary('b')], 'b');
     expect(twoSecond.previews).toHaveLength(1);
     expect(twoSecond.previews[0]?.station.slug).toBe('a');
+    expect(twoSecond.singleSide).toBe('left');
+    expect(deckPreviewSide('next')).toBe('right');
+    expect(deckPreviewSide('prev')).toBe('left');
 
     const three = stationNeighbors([summary('a'), summary('b'), summary('c')], 'a');
     expect(three.prev?.slug).toBe('c');
@@ -138,6 +144,15 @@ describe('experience12 station deck helpers', () => {
     expect(hidden.prev?.slug).toBe('b');
     expect(hidden.next?.slug).toBe('a');
     expect(hidden.previews).toHaveLength(2);
+  });
+
+  it('locks the sheet handle gesture to the dominant axis and ignores horizontal travel', () => {
+    expect(sheetDragAxis(0, 0)).toBe('none');
+    expect(sheetDragAxis(4, 4)).toBe('none');
+    expect(sheetDragAxis(18, 2)).toBe('horizontal');
+    expect(sheetDragAxis(-18, 5)).toBe('horizontal');
+    expect(sheetDragAxis(3, 18)).toBe('vertical');
+    expect(sheetDragAxis(-2, -12)).toBe('vertical');
   });
 
   it('keys artwork by station, track identity and cover URL, and drops art for stopped stations', () => {

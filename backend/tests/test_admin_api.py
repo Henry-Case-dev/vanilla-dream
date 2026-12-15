@@ -92,13 +92,13 @@ def test_unchanged_settings_do_not_rewrite_or_restart(env, admin, monkeypatch):
     assert len(restarts) == 1
 
     writes: list[str] = []
-    original = api_admin.atomic_write_text
+    original = api_admin.write_existing_text_in_place
 
     def spy(path, text, *args, **kwargs):
         writes.append(str(path))
         return original(path, text, *args, **kwargs)
 
-    monkeypatch.setattr(api_admin, "atomic_write_text", spy)
+    monkeypatch.setattr(api_admin, "write_existing_text_in_place", spy)
     same = env.client.put(
         "/api/admin/settings",
         json={"bitrate": 160, "station_name": "Vanilla Dream Radio"},

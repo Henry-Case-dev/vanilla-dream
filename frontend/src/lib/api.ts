@@ -438,6 +438,7 @@ interface RequestOptions {
   anonymous?: boolean;
   method?: Method;
   body?: unknown;
+  headers?: Record<string, string>;
   signal?: AbortSignal;
   query?: Record<string, string | number | boolean | null | undefined>;
 }
@@ -455,7 +456,10 @@ function queryString(query: RequestOptions['query']): string {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? 'GET';
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options.headers ?? {}),
+  };
   let body: BodyInit | undefined;
 
   if (options.body instanceof FormData) {
@@ -3048,14 +3052,17 @@ async function stationsList(): Promise<StationSummary[]> {
   return normalizeStationList(raw);
 }
 
-async function stationCreate(payload: {
-  name: string;
-  slug?: string;
-  description?: string;
-  genre?: string;
-  icon?: string;
-  color?: string;
-}): Promise<StationSummary> {
+async function stationCreate(
+  payload: {
+    name: string;
+    slug?: string;
+    description?: string;
+    genre?: string;
+    icon?: string;
+    color?: string;
+  },
+  options: { idempotencyKey?: string } = {},
+): Promise<StationSummary> {
   const body: Record<string, unknown> = {
     name: payload.name,
     description: payload.description ?? '',
@@ -3064,7 +3071,14 @@ async function stationCreate(payload: {
     color: payload.color,
   };
   if (payload.slug) body.slug = payload.slug;
-  const raw = await request<unknown>('/api/admin/stations', { method: 'POST', body });
+  const idempotencyKey = options.idempotencyKey?.trim();
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+  const raw = await request<unknown>('/api/admin/stations', {
+    method: 'POST',
+    body,
+    headers,
+  });
   updateOriginPoolFromPayload(raw);
   const station = normalizeStationSummary(raw);
   if (station) return station;

@@ -112,7 +112,7 @@ def _ensure_user(station_id: str, home: Path, create_user: bool) -> tuple[int | 
 
 STATION_DIR_MODE = 0o2770
 STATION_FILE_MODE = 0o660
-STATION_ETC_DIR_MODE = 0o770
+STATION_ETC_DIR_MODE = 0o750
 
 
 def platform_group_gid(*, create_missing: bool = False) -> int:

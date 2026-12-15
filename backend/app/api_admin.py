@@ -44,7 +44,7 @@ from .public_origins import (
     safe_public_base,
 )
 from .api_public import public_base, request_public_base
-from .util import ApiError, atomic_write_text, escape_liq_string, is_relative_to, parse_iso, to_iso
+from .util import ApiError, escape_liq_string, is_relative_to, parse_iso, to_iso, write_existing_text_in_place
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_session)])
 
@@ -393,7 +393,7 @@ def _write_engine_files(settings: Settings, values: dict, changed: dict) -> None
     """
 
     if "bitrate" in changed:
-        atomic_write_text(
+        write_existing_text_in_place(
             settings.encoder_file, f"encoder_bitrate = {int(values['bitrate'])}\n"
         )
     station_keys = {"station_name", "station_description", "station_genre"}
@@ -403,7 +403,7 @@ def _write_engine_files(settings: Settings, values: dict, changed: dict) -> None
             f'station_description = "{escape_liq_string(values.get("station_description", ""))}"\n'
             f'station_genre = "{escape_liq_string(values.get("station_genre", ""))}"\n'
         )
-        atomic_write_text(settings.station_file, text)
+        write_existing_text_in_place(settings.station_file, text)
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.0.1 runs several independent radio stations on one
+Vanilla Dream Radio 2.1.0 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -39,23 +39,33 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   with SIGHUP without restarting other stations or the shared service. Every
   station encodes its own MP3 CBR stereo 44.1 kHz stream (default 128 kbps,
   configurable per station/override).
-- **Public player and direct links.** `/` is the common public player (the
+- **Premium full-screen public player.** `/` is the common public player (the
   first visible station in registration order opens by default); `/<slug>/` is
-  the station player. The player shows track, cover, progress, source,
-  listeners and history, supports previous/next/swipe across visible stations,
-  local volume and direct MP3/M3U/PLS links. Hidden stations remain directly
+  the station player. The 2.1.0 player uses a full-screen atmospheric
+  composition: crossfading artwork/background, a large cover and hero card with
+  track/artist/progress, local playback and volume. A swipeable station deck
+  supports 1:1 pointer drag, flick, previous/next arrows and keyboard with
+  cancel/commit and reduced-motion behavior; neighboring station previews are
+  lightweight and never create extra audio. A continuous bottom sheet snaps
+  collapsed/half/full with a drag handle, focus trap in full, inert collapsed
+  content, Escape handling and safe-area/zoom adaptation. Four tabs provide
+  **Links** (primary/reserve direct MP3/M3U/PLS), **Queue** (upcoming planned
+  tracks from the read-only queue API), **History** and **About**. The public
+  UI never controls server broadcast state; one `<audio>` element per tab and
+  local volume/listening intent are preserved. Hidden stations remain directly
   reachable by slug but are omitted from the public list; stopped stations stay
   visible with their stopped state.
 - **Resilient origins and explicit roles.** `VD_PUBLIC_ORIGINS` is the
-  authoritative allowlist of HTTPS origins; one persisted primary preference
-  makes `https://vanilla-dream.cc.cd` the primary and
-  `https://vanilladream.duckdns.org` the reserve (never decided by list order,
-  request host or health checks). `GET /origins.json` exposes the same resolved
-  roles for bootstrap, and the owner can change the primary atomically inside
-  the allowlist via `/api/platform/domains/primary`. Metadata, history, covers
-  and playlist links fall back between origins while keeping the selected
-  station and without reloading the page; the fallback never switches to another
-  station's music.
+  authoritative allowlist of HTTPS origins; `VD_PUBLIC_BASE_URL` is only a
+  deployment seed/fallback, not the primary authority. A persisted primary
+  preference inside the allowlist makes `https://vanilla-dream.cc.cd` primary
+  and `https://vanilladream.duckdns.org` reserve in production (never decided
+  by list order, request host or health checks). `GET /origins.json` exposes the
+  same resolved roles for bootstrap, and the owner can change the primary
+  atomically inside the allowlist via `/api/platform/domains/primary`.
+  Metadata, history, queue, covers and playlist links fall back between origins
+  while keeping the selected station and without reloading the page; the
+  fallback never switches to another station's music.
 - **Accounts, ACL and invitations.** Owner and admin roles with server-side
   sessions and CSRF protection. The owner manages all stations, platform
   settings, accounts, invitations, password resets, backups and station
@@ -108,6 +118,13 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   downloads, selected files, playlist or whole-library ZIP exports with
   `playlist.m3u8` run as snapshotted background jobs with honest missing-item
   reporting.
+- **Public queue.** `GET /api/public/stations/<slug>/queue` exposes only the
+  read-only planned upcoming positions (not the current track) with title,
+  artist, duration and cover URL. Reading it never refills, rebuilds, shuffles
+  or mutates the server queue, advances history or consumes QRNG; a stopped
+  station returns `stopped:true` and an empty list. The gateway allows only the
+  canonical station-scoped path, rewrites cover URLs for the requested origin,
+  applies the public-origin policy and sets `Cache-Control: no-store`.
 - **Playlists, rotation, queue and schedule.** Playlist ordering/covers,
   shuffle/repeat, sequential/by-count/random rotation, engine queue with
   play-now/play-next inserts and source switches, weekly schedule in the
@@ -132,6 +149,7 @@ external players once to the canonical `/<slug>/...` URLs of the station.
 | M3U / PLS playlist | `/<slug>/radio.m3u`, `/<slug>/radio.pls` |
 | Public station list | `/api/public/stations` |
 | Public station data | `/api/public/stations/<slug>/...` |
+| Public station queue | `/api/public/stations/<slug>/queue` |
 | Origin roles bootstrap | `/origins.json` |
 | Station admin panel | `/admin/stations/<slug>/...` |
 | All accessible stations | `/admin/all-stations` |
@@ -186,7 +204,10 @@ socket `0660 root:vdradio`) to the separate root
 Messages are newline-delimited JSON authenticated with an HMAC-SHA256 token
 derived from the platform secret, restricted to a fixed action allowlist and
 peer-checked; the worker validates IDs/ports/names and invokes the root-owned
-`vd-stationctl` helper with fixed argv (never a shell or arbitrary paths). Each
+`vd-stationctl` helper with fixed argv (never a shell or arbitrary paths). The
+worker writes only the account database files, its own station/systemd config
+trees, station/runtime data and socket; the platform registry/secret under
+`/var/lib` are read-only to it. Each
 station runs the existing FastAPI station runtime with one worker on a loopback
 port, its own SQLite database, directories, Unix user, systemd units and
 Liquidsoap config. The backend owns programming: library membership, playlists,
@@ -199,7 +220,7 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.0.1` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Release | `2.1.0` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 6, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
@@ -281,7 +302,7 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
-[`tests/evidence/release-2.0.1.md`](tests/evidence/release-2.0.1.md).
+[`tests/evidence/release-2.1.0.md`](tests/evidence/release-2.1.0.md).
 
 ## Deployment, migration and rollback
 

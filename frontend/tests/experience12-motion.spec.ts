@@ -276,3 +276,101 @@ test('motion evidence: drag follows pointer, cancel and commit frames, sheet tra
   if (file) writeFileSync(file, JSON.stringify(evidence, null, 2));
   await context.close();
 });
+
+test('second pointer and zoom-like cancel drags, sheet axis-locks horizontal travel and two-station previews follow direction', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/reset`);
+  await addStation(request, 'second-radio', 'Второе радио');
+  await page.goto(`${BASE}/`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+
+  // Две станции: превью следует направлению стрелки (prev входит слева -> preview слева).
+  await expect(page.locator('.player-deck__preview')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Предыдущая станция' }).click();
+  await expect(page).toHaveURL(/\/second-radio\/$/);
+  await page.waitForTimeout(380);
+  await expect(page.locator('.player-deck__preview')).toHaveCount(1);
+  await expect(page.locator('.player-deck__preview')).toHaveClass(/player-deck__preview--single-left/);
+  await expect(page.locator('.player-deck__preview')).not.toHaveClass(/player-deck__preview--single-right/);
+
+  // Следующая стрелка входит справа -> preview снова справа.
+  await page.getByRole('button', { name: 'Следующая станция' }).click();
+  await expect(page).toHaveURL(/\/vanilla-dream\/$/);
+  await page.waitForTimeout(380);
+  await expect(page.locator('.player-deck__preview')).toHaveClass(/player-deck__preview--single-right/);
+
+  // Свайп вправо (prev) переставляет preview на левую сторону ещё во время drag.
+  const stage = await page.locator('.player-deck__stage').boundingBox();
+  const center = {
+    x: (stage?.x ?? 0) + (stage?.width ?? 0) / 2,
+    y: (stage?.y ?? 0) + (stage?.height ?? 0) / 2,
+  };
+  await page.mouse.move(center.x, center.y);
+  await page.mouse.down();
+  await page.mouse.move(center.x + 140, center.y, { steps: 6, delay: 14 });
+  await expect(page.locator('.player-deck__preview')).toHaveClass(/player-deck__preview--single-left/);
+  // Второй pointer (zoom/второй палец) отменяет активный drag и возвращает карточку.
+  await page.dispatchEvent('.player-deck__stage', 'pointerdown', {
+    pointerId: 2,
+    pointerType: 'touch',
+    isPrimary: false,
+    button: 0,
+    clientX: center.x,
+    clientY: center.y,
+  });
+  await page.mouse.up();
+  await page.waitForTimeout(320);
+  await expect(page).toHaveURL(/\/vanilla-dream\/$/);
+  const restTransform = await page
+    .locator('.player-deck__slide--current')
+    .evaluate((element) => getComputedStyle(element).transform);
+  expect(restTransform === 'none' || Math.abs(matrixX(restTransform) ?? 0) < 1).toBe(true);
+  await expect(page.locator('.player-deck__stage')).not.toHaveClass(/is-dragging/);
+
+  // Шторка: горизонтальный drag по ручке не двигает её и не меняет snap.
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  const halfTop = await page
+    .locator('.player-sheet')
+    .evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  const handle = await page.locator('.player-sheet__handle').boundingBox();
+  const hx = (handle?.x ?? 0) + (handle?.width ?? 0) / 2;
+  const hy = (handle?.y ?? 0) + (handle?.height ?? 0) / 2;
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  await page.mouse.move(hx + 120, hy + 4, { steps: 6, delay: 14 });
+  const topDuringHorizontal = await page
+    .locator('.player-sheet')
+    .evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  expect(Math.abs(topDuringHorizontal - halfTop)).toBeLessThanOrEqual(1);
+  await page.mouse.up();
+  await page.waitForTimeout(380);
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  const topAfterHorizontal = await page
+    .locator('.player-sheet')
+    .evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  expect(Math.abs(topAfterHorizontal - halfTop)).toBeLessThanOrEqual(1);
+
+  // Второй pointer во время вертикального drag ручки отменяет его и возвращает snap.
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  await page.mouse.move(hx, hy - 150, { steps: 6, delay: 14 });
+  await page.dispatchEvent('.player-sheet', 'pointerdown', {
+    pointerId: 2,
+    pointerType: 'touch',
+    isPrimary: false,
+    button: 0,
+    clientX: hx,
+    clientY: hy - 60,
+  });
+  await page.mouse.up();
+  await page.waitForTimeout(420);
+  await expect(page.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
+  const topAfterCancel = await page
+    .locator('.player-sheet')
+    .evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  expect(Math.abs(topAfterCancel - halfTop)).toBeLessThanOrEqual(2);
+});

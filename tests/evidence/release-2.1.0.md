@@ -1,5 +1,8 @@
 # Release 2.1.0 — Premium public player and public queue
 
+- Product documentation for this candidate: [README](../../README.md),
+  [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),
+  [PLATFORM](../../docs/PLATFORM.md), [RUNBOOK](../../docs/RUNBOOK.md).
 - Base: 2.0.1 deployed `9d7e4e115448754c6b6e02310926b9ab5d7657d0` and review fixes
   `edb2947c3ceed5cb552e9c8b3fa81158f20828cf`.
 - Integrated candidate branch `feat/experience12-premium-player` merge

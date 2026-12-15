@@ -550,10 +550,16 @@ for (const entry of [primary, reserve]) {
     await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
     await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
     await expect(page.locator('.player-links__connected')).toContainText('резервный адрес');
+    await expect(page.locator('.player-sheet').getByText('Подключено через резервный адрес', {
+      exact: true,
+    })).toHaveCount(1);
     const connectedDetails = page.locator('.link-groups details');
     await connectedDetails.locator('summary').click();
     await expect(connectedDetails.locator('.link-row__url').first())
       .toHaveText(`${reserve}/vanilla-dream/radio.mp3`);
+    await expect(page.locator('.player-sheet').getByText('Подключено через резервный адрес', {
+      exact: true,
+    })).toHaveCount(1);
     await expect(connectedDetails.locator('.link-group__role').first()).toHaveText('Резервный адрес');
     await expect(connectedDetails.locator('[data-origin-role="reserve"][data-current-connection="true"]'))
       .toContainText(new URL(reserve).hostname);

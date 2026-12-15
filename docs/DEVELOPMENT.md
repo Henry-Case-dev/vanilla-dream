@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.0.1 platform and station runtime. Production deployment
+test suites for the 2.1.0 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).
@@ -63,11 +63,13 @@ auth/ACL/invitations, proxy/public rewrites, QRNG/logos, backups/restore,
 resources/services/domains, compatibility and runtime integration) and use
 isolated tmp directories, a fake station/Icecast ASGI transport, fake lifecycle
 runner and deterministic provider stubs. Worker IPC protocol/auth/socket
-permissions, origin-role resolution, durable pending/failed creation cleanup and
-the shared disk ledger are covered by `test_network08_deploy.py` and
-`test_platform_*.py`; station runtime changes are covered by
-`test_network08_runtime.py`, deploy/migration/Caddy/systemd/stationctl/backup_v2
-checks by `test_network08_deploy.py` and `test_deploy_update.py`. No production
+permissions, origin-role resolution, durable pending/failed creation cleanup,
+the shared disk ledger and the premium player/public queue are covered by
+`test_network08_deploy.py`, `test_platform_*.py`, `test_public_queue.py`,
+`test_platform_public_queue.py` and the Playwright `experience12-*` specs;
+station runtime changes are covered by `test_network08_runtime.py`,
+deploy/migration/Caddy/systemd/stationctl/backup_v2 checks by
+`test_network08_deploy.py` and `test_deploy_update.py`. No production
 ANU quota or network access is used. A few POSIX-only permission/ownership checks
 are skipped on non-POSIX hosts.
 
@@ -186,9 +188,11 @@ and the legacy root `/radio.*` entries to `127.0.0.1:8100`/`8101`. Canonical
 `/<slug>/radio.mp3|m3u|pls` routes are served by Caddy/gateway in production and
 on the front-door stand; the SPA routes are:
 
-- `/` and `/<slug>/` — public player (catalog from `/origins.json` + public
-  stations, visible station selection, hidden direct link, stopped/empty states,
-  history, direct links across origins);
+- `/` and `/<slug>/` — 2.1.0 premium public player (full-screen artwork/hero,
+  swipeable station deck, collapsed/half/full bottom sheet with Links/Queue/
+  History/About, catalog from `/origins.json` + public stations, hidden direct
+  link, stopped/empty states, read-only queue/history and direct links across
+  origins);
 - `/admin` — login or station index;
 - `/admin/stations/<slug>/{library,playlists,playlists/:id,schedule,settings}` —
   station panel;

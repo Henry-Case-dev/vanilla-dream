@@ -5,6 +5,7 @@ import { Modal } from '../components/Modal';
 import { StationLogo } from '../components/StationLogo';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { describeCreateStationFailure, type CreateStationFailure } from '../lib/create-station-error';
+import { createIdempotencyKey, createStationDraftFingerprint } from '../lib/idempotency';
 import { suggestSlug, validateSlug } from '../lib/slugs';
 import type { LogoChoice, StationSummary } from '../lib/types';
 
@@ -47,6 +48,12 @@ export function CreateStationDialog({
   const createBusyRef = useRef(false);
   const checkSeq = useRef(0);
   const checkAbort = useRef<AbortController | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
+  const idempotencyDraftRef = useRef<string | null>(null);
+  const invalidateIdempotency = useCallback(() => {
+    idempotencyKeyRef.current = null;
+    idempotencyDraftRef.current = null;
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -69,6 +76,7 @@ export function CreateStationDialog({
         return;
       }
       setLogo(next);
+      invalidateIdempotency();
     } catch (caught) {
       if (!mounted.current || ticket !== logoTicket.current || token !== openToken.current) return;
       setLogoError(errorMessage(caught));
@@ -78,7 +86,7 @@ export function CreateStationDialog({
         if (mounted.current) setLogoLoading(false);
       }
     }
-  }, []);
+  }, [invalidateIdempotency]);
 
   useEffect(() => {
     if (!open) {
@@ -86,6 +94,7 @@ export function CreateStationDialog({
       logoTicket.current += 1;
       logoBusyRef.current = false;
       createBusyRef.current = false;
+      invalidateIdempotency();
       checkAbort.current?.abort();
       return;
     }
@@ -103,6 +112,7 @@ export function CreateStationDialog({
     setCreateFailure(null);
     setBusy(false);
     setCreated(null);
+    invalidateIdempotency();
     logoBusyRef.current = false;
     createBusyRef.current = false;
     void loadLogo(token);
@@ -186,15 +196,32 @@ export function CreateStationDialog({
     logoTicket.current += 1;
     logoBusyRef.current = false;
     setLogoLoading(false);
+    const draft = {
+      name: name.trim(),
+      slug: slug.trim(),
+      description: description.trim(),
+      genre: '',
+      icon: logo?.icon ?? null,
+      color: logo?.color ?? null,
+    };
+    const fingerprint = createStationDraftFingerprint(draft);
+    if (!idempotencyKeyRef.current || idempotencyDraftRef.current !== fingerprint) {
+      idempotencyKeyRef.current = createIdempotencyKey();
+      idempotencyDraftRef.current = fingerprint;
+    }
+    const idempotencyKey = idempotencyKeyRef.current;
     try {
-      const station = await api.stations.create({
-        name: name.trim(),
-        slug: slug.trim(),
-        description: description.trim(),
-        genre: '',
-        icon: logo?.icon ?? undefined,
-        color: logo?.color ?? undefined,
-      });
+      const station = await api.stations.create(
+        {
+          name: draft.name,
+          slug: draft.slug,
+          description: draft.description,
+          genre: draft.genre,
+          icon: draft.icon ?? undefined,
+          color: draft.color ?? undefined,
+        },
+        { idempotencyKey },
+      );
       if (!mounted.current) return;
       setCreated(station);
       createBusyRef.current = false;
@@ -259,7 +286,10 @@ export function CreateStationDialog({
         <TextField
           label="Название"
           value={name}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            setName(event.target.value);
+            invalidateIdempotency();
+          }}
           placeholder="Например: Сиреневый маяк"
           disabled={busy}
         />
@@ -269,6 +299,7 @@ export function CreateStationDialog({
           onChange={(event) => {
             setSlugTouched(true);
             setSlug(event.target.value.toLowerCase().trim());
+            invalidateIdempotency();
             setCreateFailure(null);
           }}
           placeholder="radio-name"
@@ -293,7 +324,10 @@ export function CreateStationDialog({
           label="Описание"
           rows={2}
           value={description}
-          onChange={(event) => setDescription(event.target.value)}
+          onChange={(event) => {
+            setDescription(event.target.value);
+            invalidateIdempotency();
+          }}
           placeholder="Необязательно"
           disabled={busy}
         />

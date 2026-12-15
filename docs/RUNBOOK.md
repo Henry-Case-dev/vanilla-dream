@@ -1,6 +1,6 @@
 # Runbook
 
-Operations for Vanilla Dream Radio 2.0.1 (platform gateway, root provisioning
+Operations for Vanilla Dream Radio 2.1.0 (platform gateway, root provisioning
 worker, isolated station runtimes, shared Icecast). Architecture and API
 contracts are in [`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
@@ -23,9 +23,16 @@ and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
 The gateway has no effective sudo and cannot write `/etc`, accounts or systemd
 units. The separate root `vanilla-dream-radio-provision.service` starts before
 the gateway (`Before=vanilla-dream-radio-api.service`), runs with
-`ProtectSystem=strict` and explicit write paths for `/etc`, `/etc/systemd/system`,
-`/srv/vanilla-dream-radio`, `/run/vanilla-dream-radio` and
-`/var/lib/vanilla-dream-radio`, and serves the local UNIX socket
+`ProtectSystem=strict` and a minimal `ReadWritePaths` of exactly
+`/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/.pwd.lock`,
+`/etc/vanilla-dream-radio`, `/etc/systemd/system`, `/srv/vanilla-dream-radio`
+and `/run/vanilla-dream-radio`. `/var/lib/vanilla-dream-radio` is
+`ReadOnlyPaths` (the worker can read the platform registry/secret but cannot
+write it); `/opt/vanilla-dream-radio`, `/home` and `/root` stay read-only.
+Account/group updates use the locked in-place writer in
+`deploy/system_accounts.py` with backups under `/etc/vanilla-dream-radio`,
+because shadow-utils temp/lock siblings cannot be created in this boundary. The
+worker serves the local UNIX socket
 `/run/vanilla-dream-radio/provision.sock` (directory `0750 root:vdradio`, socket
 `0660 root:vdradio`). Requests are newline-delimited JSON with an HMAC-SHA256
 token derived from the platform secret, accepted only from the root/`vdradio`
@@ -61,6 +68,7 @@ journalctl -u "vanilla-dream-radio-station@<station_id>" -n 100 --no-pager
 journalctl -u "vanilla-dream-radio-liquidsoap@<station_id>" -n 100 --no-pager
 curl -s http://127.0.0.1:8100/api/public/stations
 curl -s http://127.0.0.1:8100/origins.json
+curl -s http://127.0.0.1:8100/api/public/stations/<slug>/queue
 ```
 
 Type the station id without shell wildcards. The gateway delegates lifecycle
@@ -180,12 +188,25 @@ and repeat are not reset.
 - Delete is owner-only. Preview (`delete-preview`) shows data size/file count,
   active stream and required exact station name; `DELETE` with matching
   `confirm_name` marks it deleting, stops/removes only its services/files/config
-  through the provisioning worker, then removes registry/ACL rows. An interrupted
-  deletion is resumed by the gateway on startup; interrupted creation cleanup is
-  also resumed on startup (`recover_pending_creations`), and failed rows stay
-  hidden/repairable until confirmed cleanup. No automatic full backup is created;
-  offer the owner a manual `full` backup/download first if needed. Deleting the
-  last/first station leaves the platform and other stations working.
+  through the provisioning worker, then removes registry/ACL rows. A cleanup
+  failure is never swallowed: the hidden tombstone keeps `deleting=1`,
+  `deleting_error_id` and `last_lifecycle_error`; the API returns
+  `delete_incomplete` with `error_id`/`correlation_id`/`stage` and
+  `repairable:true`. Retry the same owner `DELETE` with the exact
+  `confirm_name` (the route resolves the tombstone by slug even though it is
+  hidden) or let gateway startup recovery retry; keep the tombstone hidden and
+  do not clear `deleting`/`deleting_error_id` by hand. Data is not removed
+  before cleanup is confirmed. Interrupted creation cleanup is resumed on
+  startup (`recover_pending_creations`) and failed creations remain hidden/
+  repairable. No automatic full backup is created; offer the owner a manual
+  `full` backup/download first if needed. Deleting the last/first station leaves
+  the platform and other stations working.
+- Public queue read: `GET /api/public/stations/<slug>/queue` returns planned
+  future positions (`queue_revision`, `server_time`, `stopped`, `items`) and
+  excludes the current track. It is read-only: never refills/rebuilds/shuffles
+  the queue, advances history or consumes QRNG. A stopped station returns
+  `stopped:true` and no items. Use it to diagnose the player's Queue tab; the
+  canonical route is station-scoped and cached `no-store`.
 
 ### Icecast, per-mount credentials and SIGHUP
 
@@ -299,6 +320,21 @@ paste the ANU key or raw QRNG bytes.
   `GET /api/admin/stations/<slug>/station/state` (`mode`,
   `selected_playlist_id`, `effective_source`, `pending_source`), then use the UI
   actions; manual SQL edits are not required.
+
+### Premium public player (2.1.0)
+
+`/` and `/<slug>/` render the full-screen public player: crossfading artwork/
+background (or StationLogo/color fallback when a track has no cover), a
+swipeable station deck (1:1 pointer drag, flick, arrows, keyboard, cancel/
+commit, interruptible transitions, reduced motion) and a continuous bottom
+sheet snapped collapsed/half/full. The sheet has four tabs: «Ссылки»,
+«Очередь», «История», «О станции»; Queue uses the read-only public queue API,
+Links shows primary/reserve direct links, and About shows station status,
+source, bitrate and origin role. In full mode the sheet is a focus-trapped
+dialog and the hero/header are inert; Escape collapses it. The public UI has one
+`<audio>` per tab, keeps local volume/listening intent, and never controls the
+server broadcast or queue. If metadata fails over to the reserve origin, the
+Queue/History tabs use the same platform origin pool; audio keeps playing.
 
 ## Backups
 
@@ -537,7 +573,7 @@ mount, and one station's error does not mark others offline. DNSHE/DuckDNS
 policy, renewal state and BIND are shared infrastructure and are not
 duplicated per station.
 
-## Deploy / rollback (2.0.1)
+## Deploy / rollback (2.1.0)
 
 ```bash
 # from the developer machine
@@ -791,12 +827,19 @@ backups.
   root `vanilla-dream-radio-provision.service` boundary only over the
   HMAC-authenticated UNIX socket; the worker validates each request and invokes
   root `/usr/local/sbin/vd-stationctl` with fixed argv (no shell/paths/arbitrary
-  systemctl). Never add generic sudo/systemctl/shell access for the web service
-  or allow web administrators to edit Caddy/BIND files.
+  systemctl). The worker's minimal write surface is the account database files,
+  `/etc/vanilla-dream-radio`, `/etc/systemd/system`, station/run data and its
+  socket; `/var/lib/vanilla-dream-radio` is read-only to it. Never widen those
+  paths, use shadow-utils temp files or add generic sudo/systemctl/shell access
+  for the web service; never allow web administrators to edit Caddy/BIND files.
 - `/etc/vanilla-dream-radio` is `0750 root:vdradio`; legacy files and per-station
   `stations/<id>/` configs are validated as data (single-line `VD_*`
-  assignments, no shell evaluation). `encoder.liq`/`station.liq` metadata files
-  are the only writable config files for their station runtime. Both install and
+  assignments, no shell evaluation). Per-station `stations/<id>/` is `0750
+  root:station-group` (no group write) and the station unit mounts only the
+  specific `encoder.liq`/`station.liq` files writable; these includes are
+  rewritten in place by the backend without temp/rename in the directory, so
+  root-owned `env`, `liquidsoap.env.liq` and `liquidsoap.liq` cannot be replaced
+  by the station process. Both install and
   update re-install supervisor-owned units, sudoers, logrotate and tmpfiles from
   the release, validate/reload Caddy and reconcile per-station configs, so a
   stale or tampered copy is corrected on the next update; site fragments are

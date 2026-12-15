@@ -1,6 +1,6 @@
 # Platform gateway (`app.platform`)
 
-The multi-station control plane for Vanilla Dream Radio 2.0.0. It owns the
+The multi-station control plane for Vanilla Dream Radio 2.1.0. It owns the
 platform SQLite registry (`accounts`, sessions, invitations, password resets,
 stations/ACL, defaults/overrides, shared QRNG, backups, resources and routing),
 serves the public station API and station-admin proxy, and never runs inside a
@@ -112,9 +112,17 @@ contain tokens, passwords or ANU keys.
 
 ## Public endpoints
 
-- `GET /api/public/stations` → `{stations:[...]}` visible only, stable order
-  (`order_index, created_at, id`); hidden, pending and failed stations are
-  omitted.
+- `GET /origins.json` → resolved platform origin-role bootstrap
+  `{primary, primary_url, primary_id, reserve, reserve_url, reserves, allowlist,
+  origins}` with explicit `primary`/`reserve`/`role` fields. `VD_PUBLIC_ORIGINS`
+  is the authoritative allowlist; `VD_PUBLIC_BASE_URL` is only a seed/fallback
+  while no persisted `public_primary_url` exists; production resolves
+  cc.cd as primary and DuckDNS as reserve. Owner-only
+  `PUT/POST /api/platform/domains/primary {primary_url}` changes the persisted
+  preference inside the allowlist.
+- `GET /api/public/stations` → `{stations:[...]}` visible + `ready` only,
+  stable order (`order_index, created_at, id`); hidden, pending and failed
+  stations are omitted.
 - `GET /api/public/stations/{slug}` → public station object (hidden direct link
   allowed; unknown slug 404). Includes `id, slug, name, description, genre,
   stream_name, icon, color, urls, origins, primary_url, reserve_url,
@@ -129,16 +137,23 @@ contain tokens, passwords or ANU keys.
   Owner-only `PUT/POST /api/platform/domains/primary {primary_url}` validates
   against the allowlist, persists atomically and pushes effective settings to
   every ready station.
-- `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|playlist-cover/{id}`
+- `GET /api/public/stations/{slug}/now-playing|history|queue|events|cover/{id}|playlist-cover/{id}`
   proxies to the station backend `/api/public/...`. Only these exact
-  SAFE-ID paths (`now-playing`, `history`, `events`, `cover/<[A-Za-z0-9_-]+>`,
-  `playlist-cover/<[A-Za-z0-9_-]+>`) are accepted; raw path validation rejects
+  SAFE-ID paths (`now-playing`, `history`, `queue`, `events`,
+  `cover/<[A-Za-z0-9_-]+>`, `playlist-cover/<[A-Za-z0-9_-]+>`) are accepted;
+  raw path validation rejects
   `%`, backslash, NUL, empty, `.`/`..` segments before any upstream request
   (encoded traversal such as `cover/%2e%2e/%2e%2e/api/admin/...` → 404, never
   reaches the station admin API). JSON payloads have
   station identity/URLs and cover URLs rewritten to canonical station-scoped
   routes on the requested origin; SSE `data:` snapshots are rewritten line by
   line. Unknown station/sub-path → 404 JSON; station unreachable → 502 JSON.
+  `GET /api/public/stations/{slug}/queue` is a read-only projection of planned
+  future positions (`queue_revision`, `server_time`, `stopped`,
+  `items[{position,title,artist,duration,cover_url}]`), excludes the current
+  track, never mutates/refills/shuffles the queue or consumes QRNG, returns
+  empty items with `stopped:true` for a stopped station, rewrites covers for
+  the requested allowed origin and sets `Cache-Control: no-store`.
 - `GET /{slug}/radio.m3u|radio.pls`: canonical `{origin}/{slug}/radio.mp3`
   inside, using the requested allowed origin and station `stream_name` (or
   name). Content types `audio/x-mpegurl`, `audio/x-scpls`.

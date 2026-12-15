@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import stat
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -167,6 +168,14 @@ def _make_runtime_env(
     )
     kwargs.update(overrides)
     settings = Settings(**kwargs)
+    settings.encoder_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.encoder_file.write_text("encoder_bitrate = 128\n", encoding="utf-8")
+    settings.station_file.write_text(
+        'station_name = "Vanilla Dream Radio"\n'
+        'station_description = ""\n'
+        'station_genre = ""\n',
+        encoding="utf-8",
+    )
     clock = _Clock()
     engine = FakeEngine()
     icecast = FakeIcecast()
@@ -592,6 +601,82 @@ def test_effective_settings_inheritance_updates_bitrate_and_clears_anu_on_demand
         assert env.settings.encoder_file.read_text(encoding="utf-8") == (
             "encoder_bitrate = 160\n"
         )
+
+
+def test_effective_settings_writes_include_files_in_place_without_temp_or_rename(
+    tmp_path, monkeypatch
+):
+    import os
+    import tempfile
+
+    with _platform_client(tmp_path) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        encoder = env.settings.encoder_file
+        station = env.settings.station_file
+        parent = encoder.parent
+        os.chmod(encoder, 0o660)
+        os.chmod(station, 0o660)
+        encoder_inode = encoder.stat().st_ino
+        station_inode = station.stat().st_ino
+        # 0750 root:station-group in production gives the station no directory
+        # write; emulate the no-write directory (0550) so temp/rename fails.
+        os.chmod(parent, 0o550)
+        try:
+            def forbid_temp_or_rename(*_args, **_kwargs):
+                raise AssertionError("encoder/station include write used temp/rename")
+
+            monkeypatch.setattr(tempfile, "mkstemp", forbid_temp_or_rename)
+            monkeypatch.setattr(os, "replace", forbid_temp_or_rename)
+            response = env.client.post(
+                "/api/internal/platform/effective-settings",
+                json={
+                    "bitrate": 192,
+                    "name": "Новое имя",
+                    "description": "Описание",
+                    "genre": "Jazz",
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert encoder.read_text(encoding="utf-8") == "encoder_bitrate = 192\n"
+            assert station.read_text(encoding="utf-8") == (
+                'station_name = "Новое имя"\n'
+                'station_description = "Описание"\n'
+                'station_genre = "Jazz"\n'
+            )
+            # In-place write preserves the file identity and mode.
+            assert encoder.stat().st_ino == encoder_inode
+            assert station.stat().st_ino == station_inode
+            assert stat.S_IMODE(encoder.stat().st_mode) == 0o660
+            assert stat.S_IMODE(station.stat().st_mode) == 0o660
+            assert sorted(path.name for path in parent.iterdir()) == [
+                "encoder.liq",
+                "station.liq",
+            ]
+            os.chmod(parent, 0o750)
+
+            # Missing include file is an error, not silently created.
+            encoder.unlink()
+            missing = env.client.post(
+                "/api/internal/platform/effective-settings",
+                json={"bitrate": 160},
+            )
+            assert missing.status_code == 500, missing.text
+            assert missing.json()["detail"]["code"] == "engine_config_write_failed"
+            assert not encoder.exists()
+
+            # Symlink target is rejected and never followed/overwritten.
+            outside = tmp_path / "outside.liq"
+            outside.write_text("keep\n", encoding="utf-8")
+            encoder.symlink_to(outside)
+            linked = env.client.post(
+                "/api/internal/platform/effective-settings",
+                json={"bitrate": 128},
+            )
+            assert linked.status_code == 500, linked.text
+            assert linked.json()["detail"]["code"] == "engine_config_write_failed"
+            assert outside.read_text(encoding="utf-8") == "keep\n"
+        finally:
+            os.chmod(parent, 0o750)
 
 
 def test_effective_settings_validates_all_fields_before_applying(tmp_path):

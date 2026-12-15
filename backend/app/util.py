@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -212,6 +213,51 @@ def atomic_write_text(path: Path, text: str, default_mode: int = 0o640) -> None:
             os.chmod(path, mode)
         except OSError:
             pass
+
+
+def write_existing_text_in_place(path: Path, text: str) -> None:
+    """Overwrite an existing regular config file in place (no temp/rename).
+
+    Per-station ``encoder.liq``/``station.liq`` live in a ``0750
+    root:station-group`` directory. The station process may write those 0660
+    files by group permission but cannot create or rename entries in the
+    directory, so the write must not use sibling temp files or ``os.replace``.
+    Missing, symlinked or non-regular targets are rejected; the existing file
+    owner/mode is preserved by opening it with O_WRONLY|O_NOFOLLOW without
+    creating/chmod, and durability is provided by fsync.
+    """
+
+    path = Path(path)
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        raise
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+        raise OSError(
+            errno.EINVAL, "engine include path is not a regular file", str(path)
+        )
+    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or (
+            current.st_dev,
+            current.st_ino,
+        ) != (before.st_dev, before.st_ino):
+            raise OSError(
+                errno.EINVAL, "engine include path changed during write", str(path)
+            )
+        data = text.encode("utf-8")
+        offset = 0
+        while offset < len(data):
+            written = os.write(fd, data[offset:])
+            if written <= 0:
+                raise OSError(errno.EIO, "short write", str(path))
+            offset += written
+        os.ftruncate(fd, len(data))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def escape_liq_string(value: str) -> str:

@@ -1,9 +1,9 @@
-# Vanilla Dream Radio 2.0.0 — Caddy site configuration.
+# Vanilla Dream Radio 2.1.0 — Caddy site configuration.
 # Installed as /etc/caddy/sites/vanilla-dream.caddy and imported from /etc/caddy/Caddyfile.
 # Adminbot keeps its own virtual host untouched.
 #
 # Routes:
-#   /api/*                         -> platform gateway (internal API blocked)
+#   /api/*, /origins.json          -> platform gateway (internal API blocked)
 #   /<slug>/radio.mp3|m3u|pls      -> platform gateway (canonical station stream)
 #   /assets/*                      -> built SPA assets
 #   /, /<slug>/, /admin/*, ...     -> SPA index.html fallback

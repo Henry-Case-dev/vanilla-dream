@@ -273,6 +273,7 @@ const state = {
   passwordResets: [],
   mockUser: { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true },
   mockAccounts: [],
+  stationCreateLog: [],
 };
 
 const byId = new Map(tracks.map((track) => [track.id, track]));
@@ -400,6 +401,7 @@ function resetMock() {
   state.passwordResets = [];
   state.mockUser = { id: 'acc_owner', username: 'owner', role: 'owner', can_create: true };
   state.mockAccounts = [];
+  state.stationCreateLog = [];
   resetRandomness();
 }
 
@@ -1621,6 +1623,9 @@ const server = http.createServer(async (req, res) => {
   if (route === '/api/mock/requests') {
     return json(res, 200, { requests: stateMedia.requests });
   }
+  if (route === '/api/mock/station-create-log') {
+    return json(res, 200, { requests: state.stationCreateLog });
+  }
   if (route === '/api/mock/set-user') {
     const username = url.searchParams.get('username') || 'owner';
     const role = url.searchParams.get('role') === 'admin' ? 'admin' : 'owner';
@@ -2506,6 +2511,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/api/admin/stations' && req.method === 'POST') {
       const body = await readBody(req);
+      state.stationCreateLog.push({
+        idempotency_key:
+          req.headers['idempotency-key'] ?? req.headers['idempotency_key'] ?? null,
+        name: String(body.name || ''),
+        slug: String(body.slug || ''),
+        at: nowIso(),
+      });
       const name = String(body.name || '').trim();
       if (!name) return json(res, 422, { detail: { code: 'invalid_body', message: 'Укажите название' } });
       const existingSlugs = new Set(allStations().map((station) => station.slug));

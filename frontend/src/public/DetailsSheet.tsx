@@ -132,9 +132,6 @@ function SheetLinksPanel({
         <div className="link-group__role">{roleLabel(group.role)}</div>
         <div className="link-group__origin">{group.label}</div>
       </div>
-      {group.connected && (
-        <p className="link-group__connected">Подключено через резервный адрес</p>
-      )}
       <div className="link-list">
         {group.links.map((link) => (
           <div

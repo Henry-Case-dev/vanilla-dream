@@ -318,8 +318,15 @@ def test_systemd_units_topology_and_hardening():
     assert "--port ${VD_STATION_PORT}" in station
     assert "NoNewPrivileges=yes" in station
     assert "ProtectSystem=strict" in station and "ProtectHome=yes" in station
-    assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in station
-    assert "/etc/vanilla-dream-radio/stations/%i" in station
+    station_writable = next(
+        line for line in station.splitlines() if line.startswith("ReadWritePaths=")
+    ).split("=", 1)[1].split()
+    assert station_writable == [
+        "/srv/vanilla-dream-radio/stations/%i",
+        "/etc/vanilla-dream-radio/stations/%i/encoder.liq",
+        "/etc/vanilla-dream-radio/stations/%i/station.liq",
+    ]
+    assert "/etc/vanilla-dream-radio/stations/%i" not in station_writable
     assert "app.main:app" in station
 
     engine = (DEPLOY / "systemd" / "vanilla-dream-radio-liquidsoap@.service").read_text()
@@ -802,7 +809,11 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
         assert path.stat().st_gid == expected_gid
         assert (path.stat().st_mode & 0o007) == 0
     assert stat.S_IMODE(station_data.stat().st_mode) == 0o2770
+    assert stat.S_IMODE(station_etc.stat().st_mode) == 0o750
+    assert (station_etc.stat().st_mode & 0o020) == 0
     assert stat.S_IMODE((station_etc / "env").stat().st_mode) == 0o640
+    assert stat.S_IMODE((station_etc / "liquidsoap.env.liq").stat().st_mode) == 0o640
+    assert stat.S_IMODE((station_etc / "liquidsoap.liq").stat().st_mode) == 0o640
     assert stat.S_IMODE((station_etc / "encoder.liq").stat().st_mode) == 0o660
     assert (station_etc / "env").stat().st_uid == os.getuid()
     station_json = station_data / "station.json"
@@ -2030,6 +2041,87 @@ def test_system_accounts_helper_is_narrow_in_place_and_idempotent(tmp_path):
     assert "useradd" not in provision_source
     assert "groupadd" not in provision_source
     assert "userdel" not in provision_source
+
+
+def test_station_config_boundary_in_place_includes_cannot_replace_protected_files(tmp_path):
+    """Station config dir is 0750 root:station; only includes are group-writable.
+
+    The station user may rewrite encoder.liq/station.liq in place via group rw,
+    but directory permissions deny creating/renaming entries, so it cannot
+    replace root-owned env/liquidsoap.env.liq/liquidsoap.liq.
+    """
+
+    from app.util import write_existing_text_in_place
+
+    station_etc = tmp_path / "etc" / "vanilla-dream-radio" / "stations" / "st_0123456789ab"
+    station_etc.mkdir(parents=True)
+    for name, mode in (
+        ("env", 0o640),
+        ("liquidsoap.env.liq", 0o640),
+        ("liquidsoap.liq", 0o640),
+        ("encoder.liq", 0o660),
+        ("station.liq", 0o660),
+    ):
+        path = station_etc / name
+        path.write_text("original\n", encoding="utf-8")
+        os.chmod(path, mode)
+    os.chmod(station_etc, 0o750)
+    try:
+        dir_mode = stat.S_IMODE(station_etc.stat().st_mode)
+        assert dir_mode == 0o750
+        assert (dir_mode & 0o020) == 0  # no group write -> no create/rename/unlink
+        assert (dir_mode & 0o007) == 0
+        for name in ("env", "liquidsoap.env.liq", "liquidsoap.liq"):
+            mode = stat.S_IMODE((station_etc / name).stat().st_mode)
+            assert mode == 0o640 and (mode & 0o020) == 0
+        for name in ("encoder.liq", "station.liq"):
+            mode = stat.S_IMODE((station_etc / name).stat().st_mode)
+            assert mode == 0o660 and (mode & 0o060) == 0o060
+
+        # Emulate the station's group access: directory has no write (0550 is
+        # at least as strict as 0750 for a non-owner group member), while the
+        # existing group-writable include files can still be overwritten.
+        os.chmod(station_etc, 0o550)
+        encoder = station_etc / "encoder.liq"
+        station = station_etc / "station.liq"
+        encoder_inode = encoder.stat().st_ino
+        station_inode = station.stat().st_ino
+        write_existing_text_in_place(encoder, "encoder_bitrate = 192\n")
+        write_existing_text_in_place(station, 'station_name = "Updated"\n')
+        assert encoder.read_text(encoding="utf-8") == "encoder_bitrate = 192\n"
+        assert station.read_text(encoding="utf-8") == 'station_name = "Updated"\n'
+        assert encoder.stat().st_ino == encoder_inode
+        assert station.stat().st_ino == station_inode
+        assert stat.S_IMODE(encoder.stat().st_mode) == 0o660
+        assert stat.S_IMODE(station.stat().st_mode) == 0o660
+        # No temp files were created in the directory.
+        assert sorted(path.name for path in station_etc.iterdir()) == [
+            "encoder.liq",
+            "env",
+            "liquidsoap.env.liq",
+            "liquidsoap.liq",
+            "station.liq",
+        ]
+        # Replacing/creating another entry in the protected directory fails.
+        with pytest.raises(PermissionError):
+            (station_etc / "temp.tmp").write_text("x", encoding="utf-8")
+        with pytest.raises(PermissionError):
+            os.replace(encoder, station_etc / "env")
+        os.chmod(station_etc, 0o750)
+
+        # Missing/symlinked include targets are rejected, never created/followed.
+        encoder.unlink()
+        with pytest.raises(FileNotFoundError):
+            write_existing_text_in_place(encoder, "encoder_bitrate = 128\n")
+        assert not encoder.exists()
+        outside = tmp_path / "outside.liq"
+        outside.write_text("keep\n", encoding="utf-8")
+        encoder.symlink_to(outside)
+        with pytest.raises(OSError):
+            write_existing_text_in_place(encoder, "encoder_bitrate = 128\n")
+        assert outside.read_text(encoding="utf-8") == "keep\n"
+    finally:
+        os.chmod(station_etc, 0o750)
 
 def _find_icecast2() -> Path | None:
     override = os.environ.get("ICECAST2_BIN")

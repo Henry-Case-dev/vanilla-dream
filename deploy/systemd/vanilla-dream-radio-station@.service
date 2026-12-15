@@ -39,9 +39,11 @@ RestrictNamespaces=yes
 LockPersonality=yes
 # Station data (SQLite, media, covers, exports, runtime socket) is owned by
 # this station's unique UID, group vdradio (gateway backup/restore), mode 2770
-# dirs / 0660 files, other=0. Only its encoder.liq/station.liq metadata files
-# in /etc are writable by the station backend; env and liquidsoap.liq stay read-only.
-ReadWritePaths=/srv/vanilla-dream-radio/stations/%i /etc/vanilla-dream-radio/stations/%i
+# dirs / 0660 files, other=0. The station config directory is 0750 root:station
+# (no group write), so only the two specific group-writable include files are
+# mounted writable; env, liquidsoap.env.liq, liquidsoap.liq and the directory
+# itself cannot be replaced or renamed by the station process.
+ReadWritePaths=/srv/vanilla-dream-radio/stations/%i /etc/vanilla-dream-radio/stations/%i/encoder.liq /etc/vanilla-dream-radio/stations/%i/station.liq
 
 [Install]
 WantedBy=multi-user.target

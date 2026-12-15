@@ -6,7 +6,7 @@ import { StationLogo } from '../components/StationLogo';
 import { describeStationStatus } from '../lib/status';
 import { PlayerHeroCard } from './PlayerHeroCard';
 import type { HeroModel } from './PlayerHeroCard';
-import { stationNeighbors } from './player-utils';
+import { deckPreviewSide, stationNeighbors } from './player-utils';
 import type { DeckDirection } from './player-utils';
 
 interface DeckTransition {
@@ -71,6 +71,8 @@ export function PlayerDeck({
   const suppressClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
   const transitionSeq = useRef(0);
+  const internalNavRef = useRef(false);
+  const previousSlugRef = useRef(currentSlug);
   const currentModelRef = useRef(currentModel);
   const directionRef = useRef(currentSlug);
   const neighborsRef = useRef(neighbors);
@@ -85,6 +87,7 @@ export function PlayerDeck({
   reducedRef.current = reducedMotion;
 
   const [transition, setTransition] = useState<DeckTransition | null>(null);
+  const [singlePreviewSide, setSinglePreviewSide] = useState<'left' | 'right' | null>(null);
 
   const cancelRaf = useCallback(() => {
     if (rafRef.current !== null) {
@@ -112,6 +115,8 @@ export function PlayerDeck({
     for (const element of previewRefs.current.values()) {
       element.style.transform = '';
       element.style.opacity = '';
+      element.style.removeProperty('left');
+      element.style.removeProperty('right');
     }
   }, []);
 
@@ -132,12 +137,18 @@ export function PlayerDeck({
       }
       if (key.startsWith('single')) {
         if (targetSide === 'right') {
+          element.style.left = 'auto';
+          element.style.right = '0px';
           element.style.transform = `translate3d(${Math.min(0, offset) * 0.22}px, 0, 0)`;
           element.style.opacity = offset < 0 ? String(0.45 + progress * 0.4) : '0.35';
         } else if (targetSide === 'left') {
+          element.style.left = '0px';
+          element.style.right = 'auto';
           element.style.transform = `translate3d(${Math.max(0, offset) * 0.22}px, 0, 0)`;
           element.style.opacity = offset > 0 ? String(0.45 + progress * 0.4) : '0.35';
         } else {
+          element.style.removeProperty('left');
+          element.style.removeProperty('right');
           element.style.transform = '';
           element.style.opacity = '';
         }
@@ -262,6 +273,8 @@ export function PlayerDeck({
       if (!target) return;
       const outgoing = currentModelRef.current;
       const startOffset = gestureStartOffset ?? offsetRef.current;
+      internalNavRef.current = true;
+      if (info.single) setSinglePreviewSide(deckPreviewSide(direction));
       if (reducedRef.current) {
         resetVisualMotion();
         onSelectRef.current(target.slug);
@@ -348,6 +361,19 @@ export function PlayerDeck({
     applyDragVisual(0, stageRef.current?.clientWidth || 1, true);
   }, [currentModel.slug, applyDragVisual, resetVisualMotion, transition]);
 
+  // Внешняя смена станции (Back/Forward, каталог, прямой URL) возвращает
+  // стандартную сторону единственного preview; внутренний переход сохраняет
+  // сторону, соответствующую направлению свайпа/стрелки.
+  useEffect(() => {
+    if (previousSlugRef.current === currentSlug) return;
+    previousSlugRef.current = currentSlug;
+    const internal = internalNavRef.current;
+    internalNavRef.current = false;
+    const active = transitionRef.current;
+    if (active && active.targetSlug === currentSlug) return;
+    if (!internal) setSinglePreviewSide(null);
+  }, [currentSlug]);
+
   useEffect(() => {
     return () => {
       cancelRaf();
@@ -377,8 +403,43 @@ export function PlayerDeck({
     [],
   );
 
+  const cancelDragForSecondPointer = useCallback(() => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const currentOffset = offsetRef.current;
+    const wasHorizontal = drag.locked === 'horizontal';
+    endDragCleanup(drag.pointerId);
+    if (wasHorizontal) {
+      suppressClickRef.current = true;
+      scheduleSuppressReset();
+      settleCancel(reducedRef.current ? 0 : currentOffset, reducedRef.current ? 0 : 210);
+    }
+  }, [endDragCleanup, scheduleSuppressReset, settleCancel]);
+
+  // Второй палец/zoom вне stage (или на соседнем элементе) тоже отменяет drag.
+  useEffect(() => {
+    const onWindowPointerDown = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId === event.pointerId) return;
+      const target = event.target as Node | null;
+      if (target && stageRef.current?.contains(target)) return;
+      cancelDragForSecondPointer();
+    };
+    window.addEventListener('pointerdown', onWindowPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onWindowPointerDown, true);
+  }, [cancelDragForSecondPointer]);
+
   const onPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
+      const activeDrag = dragRef.current;
+      if (activeDrag) {
+        // Второй палец/повторный pointer во время уже начатого жеста отменяет
+        // активный drag и возвращает карточку, не начиная новый жест.
+        if (activeDrag.pointerId !== event.pointerId) {
+          cancelDragForSecondPointer();
+        }
+        return;
+      }
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (event.isPrimary === false) return;
       const target = event.target as Element | null;
@@ -388,15 +449,6 @@ export function PlayerDeck({
       if (event.pointerType === 'touch') {
         const margin = 24;
         if (event.clientX <= margin || event.clientX >= window.innerWidth - margin) return;
-      }
-      if (dragRef.current) {
-        // Второй палец/повторный pointer во время жеста: отменяем жест.
-        if (dragRef.current.pointerId !== event.pointerId) {
-          const startOffset = dragRef.current.offsetBase;
-          endDragCleanup(dragRef.current.pointerId);
-          settleCancel(startOffset, reducedRef.current ? 0 : 210);
-        }
-        return;
       }
       if (transitionRef.current || rafRef.current !== null) {
         cancelRaf();
@@ -420,7 +472,7 @@ export function PlayerDeck({
         target,
       };
     },
-    [cancelRaf, endDragCleanup, settleCancel],
+    [cancelDragForSecondPointer, cancelRaf],
   );
 
   const onPointerMove = useCallback(
@@ -433,6 +485,9 @@ export function PlayerDeck({
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
         if (Math.abs(dx) >= 1.25 * Math.abs(dy) && Math.abs(dx) >= 8) {
           drag.locked = 'horizontal';
+          if (neighborsRef.current.single) {
+            setSinglePreviewSide(deckPreviewSide(dx < 0 ? 'next' : 'prev'));
+          }
           const stage = stageRef.current;
           if (stage) {
             try {
@@ -513,6 +568,8 @@ export function PlayerDeck({
           offsetRef.current = 0;
           if (currentSlideRef.current) currentSlideRef.current.style.transform = '';
           resetPreviewStyles();
+          internalNavRef.current = true;
+          if (info.single) setSinglePreviewSide(deckPreviewSide(direction));
           onSelectRef.current(target.slug);
           return;
         }
@@ -534,7 +591,12 @@ export function PlayerDeck({
   const onPointerCancel = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       const drag = dragRef.current;
-      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (!drag) return;
+      if (drag.pointerId !== event.pointerId) {
+        // pointercancel второго pointer (zoom/жест браузера) отменяет активный drag.
+        cancelDragForSecondPointer();
+        return;
+      }
       const startOffset = drag.locked === 'horizontal' ? offsetRef.current : drag.offsetBase;
       const wasHorizontal = drag.locked === 'horizontal';
       endDragCleanup(event.pointerId);
@@ -544,7 +606,7 @@ export function PlayerDeck({
         settleCancel(reducedRef.current ? 0 : startOffset, reducedRef.current ? 0 : 210);
       }
     },
-    [endDragCleanup, scheduleSuppressReset, settleCancel],
+    [cancelDragForSecondPointer, endDragCleanup, scheduleSuppressReset, settleCancel],
   );
 
   // Click после drag не активирует элементы под пальцем/курсором.
@@ -650,14 +712,13 @@ export function PlayerDeck({
 
         {neighbors.previews.map((preview) => {
           const isSingle = neighbors.single;
-          const refKey = isSingle
-            ? `single-${preview.side}`
-            : preview.side;
+          const effectiveSide = isSingle ? (singlePreviewSide ?? preview.side) : preview.side;
+          const refKey = isSingle ? 'single' : preview.side;
           return (
             <div
               key={`${refKey}-${preview.station.slug}`}
-              className={`player-deck__preview player-deck__preview--${preview.side} ${
-                isSingle ? `player-deck__preview--single player-deck__preview--single-${preview.side}` : ''
+              className={`player-deck__preview player-deck__preview--${effectiveSide} ${
+                isSingle ? `player-deck__preview--single player-deck__preview--single-${effectiveSide}` : ''
               }`.trim()}
               data-no-drag
               data-preview-slug={preview.station.slug}
@@ -668,7 +729,7 @@ export function PlayerDeck({
               }}
               onClick={() => {
                 if (suppressClickRef.current) return;
-                commitDirection(preview.side === 'left' ? 'prev' : 'next');
+                commitDirection(effectiveSide === 'left' ? 'prev' : 'next');
               }}
             >
               <StationLogo

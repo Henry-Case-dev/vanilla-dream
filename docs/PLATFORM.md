@@ -1,6 +1,6 @@
-# Platform (2.0.1)
+# Platform (2.1.0)
 
-Vanilla Dream Radio 2.0.1 is a multi-station platform. A compact **platform
+Vanilla Dream Radio 2.1.0 is a multi-station platform. A compact **platform
 gateway** owns accounts, access control, the station registry, shared defaults,
 QRNG, lifecycle and backup orchestration. Every station runs an isolated copy
 of the station runtime with its own SQLite database, media, encoder and Icecast
@@ -103,7 +103,7 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)` — tokens stored hashed only; 7-day TTL.
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, provision_state ready|pending|failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name?, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, deleting_error_id, provision_state ready|pending|failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit|own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)` — ACL assignments.
 - `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every assigned slug; automatic slug generation never reuses historical names, explicit free assignment is allowed, failed creation rollback restores prior history.
 - `station_anu_state(station_id PK, last_used_source, last_used_at)` — per-station music-shuffle source; logo picks do not update it.
@@ -195,9 +195,14 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   `GET .../delete-preview` (data bytes, file count, active stream, tracks,
   `confirm_name`), then `DELETE /api/admin/stations/{slug} {confirm_name}`.
   Mismatched name → 422. The station is marked `deleting`, stopped through the
-  helper, its directories removed, then registry/ACL rows deleted. Interrupted
-  deletions resume on gateway startup. No automatic full backup is created.
-  Other stations and accounts remain intact after deleting the first/last one.
+  helper, its directories removed, then registry/ACL rows deleted. A cleanup
+  failure is never swallowed: the hidden tombstone stays `deleting=1` with
+  `deleting_error_id`/`last_lifecycle_error`, the API returns
+  `delete_incomplete` with `error_id`/`correlation_id`/`stage` and
+  `repairable:true`; a repeated owner DELETE (including by the same slug) or
+  startup recovery retries cleanup idempotently. Data is not removed before
+  cleanup is confirmed. No automatic full backup is created. Other stations and
+  accounts remain intact after deleting the first/last one.
 
 ## Settings inheritance and runtime apply
 
@@ -305,13 +310,21 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   pending/failed stations are not resolvable; unknown → 404; includes `id, slug,
   name, description, genre, stream_name, icon, color, urls, origins/roles,
   primary_url, reserve_url` and runtime status), and
-  `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|
+  `GET /api/public/stations/{slug}/now-playing|history|queue|events|cover/{id}|
   playlist-cover/{id}` proxied to the station backend with JSON/SSE identity,
   URL and cover rewrites for the requested allowed origin. Only exact safe
-  sub-paths (`now-playing`, `history`, `events`, `cover/<id>`,
+  sub-paths (`now-playing`, `history`, `queue`, `events`, `cover/<id>`,
   `playlist-cover/<id>`) are accepted; raw percent-encoded/traversal/dot/backslash
   paths are rejected with 404 before upstream forwarding. Unknown sub-path → 404
   JSON; unreachable station → 502 JSON.
+- Public queue: `GET|HEAD /api/public/stations/{slug}/queue` is a read-only
+  projection of planned future positions (`{queue_revision, server_time,
+  stopped, items:[{position,title,artist,duration,cover_url}]}`), excluding the
+  current track. It never refills/rebuilds/shuffles/mutates the queue, advances
+  history or consumes QRNG; stopped stations return `stopped:true` with empty
+  items. The gateway allows only the exact station-scoped path, rewrites covers
+  for the requested allowed origin, sets `no-store` and applies the public
+  origin/CORS policy.
 - Audio: `GET|HEAD /{slug}/radio.mp3` streams the exact Icecast mount
   `/s-<station_id>.mp3` without buffering or redirecting to HTML; missing mount
   → JSON 404/503. `GET /{slug}/radio.m3u` and `/{slug}/radio.pls` point to
@@ -366,9 +379,15 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   (not a member of `vdradio`), directory
   `/srv/vanilla-dream-radio/stations/<id>` (mode `2770`, owner
   station-user:`vdradio`, files `0660`, other=0), config directory
-  `/etc/vanilla-dream-radio/stations/<id>` (`0750 root:station-group`), env,
-  per-station Liquidsoap script/env, encoder/station metadata files and a
-  shared-Icecast mount block with unique per-mount username/password. The global
+  `/etc/vanilla-dream-radio/stations/<id>` (`0750 root:station-group`, no
+  group write on the directory), env, per-station Liquidsoap script/env,
+  encoder/station metadata files (`0640 root:station-group`; only
+  `encoder.liq`/`station.liq` are `0660` and mounted writable as specific
+  `ReadWritePaths` files in the station unit) and a shared-Icecast mount block
+  with unique per-mount username/password. The station backend rewrites those
+  two include files in place (no sibling temp/rename in the protected config
+  directory), so it cannot replace root-owned `env`, `liquidsoap.env.liq` or
+  `liquidsoap.liq`. The global
   Icecast source password is an operator-only fallback and never copied into
   station env/Liquidsoap config; legacy shared station credentials are rotated
   on refresh/update. Station directories are: `app.db`, `music/`,
@@ -526,12 +545,17 @@ converts the old single station into the ordinary first platform station:
   is a separate root systemd unit running
   `python3 -I deploy/provision_worker.py` outside the gateway mount namespace
   (so `ProtectSystem=strict` on the gateway is not inherited). It runs with
-  `ProtectSystem=strict`, `NoNewPrivileges=yes`, `PrivateTmp=yes` and
-  `ReadWritePaths` limited to `/etc`, `/etc/vanilla-dream-radio`,
-  `/etc/systemd/system`, `/srv/vanilla-dream-radio`,
-  `/run/vanilla-dream-radio` and `/var/lib/vanilla-dream-radio`;
-  `/opt/vanilla-dream-radio`, `/home` and `/root` stay read-only. It starts before the gateway (`Before=api`) and is
-  enabled and restarted by install/update before the gateway switch.
+  `ProtectSystem=strict`, `NoNewPrivileges=yes`, `PrivateTmp=yes` and a minimal
+  `ReadWritePaths` of exactly `/etc/passwd`, `/etc/shadow`, `/etc/group`,
+  `/etc/gshadow`, `/etc/.pwd.lock`, `/etc/vanilla-dream-radio`,
+  `/etc/systemd/system`, `/srv/vanilla-dream-radio` and
+  `/run/vanilla-dream-radio`. `/var/lib/vanilla-dream-radio` is explicitly
+  `ReadOnlyPaths` (the worker may read the platform registry/secret but cannot
+  write it); `/opt/vanilla-dream-radio`, `/home` and `/root` stay read-only.
+  Account updates use the locked in-place writer in
+  `deploy/system_accounts.py`; shadow-utils temp/lock siblings cannot be
+  created. The worker starts before the gateway (`Before=api`) and is enabled
+  and restarted by install/update before the gateway switch.
 - **Worker IPC authentication and permissions:** the socket path is
   `/run/vanilla-dream-radio/provision.sock`; the parent directory is
   `0750 root:vdradio` and the socket is `0660 root:vdradio`, validated for

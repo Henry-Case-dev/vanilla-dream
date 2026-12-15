@@ -18,7 +18,7 @@ from . import __version__, db, queue_engine, randomness, scheduler
 from .auth import get_conn
 from .config import DEFAULT_BITRATE, SUPPORTED_BITRATES
 from .models import TRANSITIONS
-from .util import ApiError, atomic_write_text, epoch_to_dt, escape_liq_string
+from .util import ApiError, epoch_to_dt, escape_liq_string, write_existing_text_in_place
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
@@ -564,7 +564,7 @@ async def platform_effective_settings(
             changed.append("bitrate")
         if bitrate_changed or not settings.encoder_file.exists():
             try:
-                atomic_write_text(
+                write_existing_text_in_place(
                     settings.encoder_file, f"encoder_bitrate = {int(bitrate)}\n"
                 )
             except OSError:
@@ -620,7 +620,7 @@ async def platform_effective_settings(
         )
         icy_name = stream_name or station_name
         try:
-            atomic_write_text(
+            write_existing_text_in_place(
                 settings.station_file,
                 f'station_name = "{escape_liq_string(icy_name)}"\n'
                 f'station_description = "{escape_liq_string(description)}"\n'

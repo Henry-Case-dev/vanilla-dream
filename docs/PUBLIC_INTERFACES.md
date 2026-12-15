@@ -2,7 +2,7 @@
 
 This document describes the externally visible HTTP/stream surface, origin and
 fallback behavior, authentication boundaries and client limitations for the
-2.0.0 multi-station platform. Queue internals are in
+2.1.0 multi-station platform. Queue internals are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); platform internals are in
 [`PLATFORM.md`](PLATFORM.md); DNS/provider rollout is in [`DNS.md`](DNS.md).
 
@@ -27,8 +27,9 @@ station-scoped paths from the same VPS:
 | `/<slug>/radio.mp3` | gateway → shared Icecast | Exact station mount `/s-<station_id>.mp3`, flush streaming proxy, never HTML |
 | `/<slug>/radio.m3u` | gateway | `audio/x-mpegurl` pointing to `/<slug>/radio.mp3` on requested allowed origin |
 | `/<slug>/radio.pls` | gateway | `audio/x-scpls` pointing to `/<slug>/radio.mp3` on requested allowed origin |
-| `/api/public/stations` | gateway | Visible station list in stable order |
-| `/api/public/stations/<slug>` and `/api/public/stations/<slug>/{now-playing,history,events,cover/...,playlist-cover/...}` | gateway → station backend | Canonical public API/SSE/covers |
+| `/api/public/stations` | gateway | Visible ready station list in stable order |
+| `/api/public/stations/<slug>` and `/api/public/stations/<slug>/{now-playing,history,queue,events,cover/...,playlist-cover/...}` | gateway → station backend | Canonical public API/SSE/covers; queue is read-only |
+| `/origins.json` | gateway | Resolved primary/reserve/allowlist bootstrap |
 | `/api/auth/*` | gateway | Login/logout/me/change-password |
 | `/api/invitations/<token>` | gateway | Public invitation info/accept |
 | `/api/password-reset/<token>` | gateway | Public password-reset info/consume |
@@ -39,8 +40,8 @@ station-scoped paths from the same VPS:
 | `/api/internal/*`, `/internal/*` | not routed | Loopback + service token only |
 
 **Legacy routes are intentionally not served.** `/radio.mp3`, `/radio.m3u`,
-`/radio.pls`, `/api/public/now-playing`, `/api/public/history` and other old
-single-station root paths return 404 (Caddy also rejects any other
+`/radio.pls`, `/api/public/queue`, `/api/public/now-playing`,
+`/api/public/history` and other old single-station root paths return 404 (Caddy also rejects any other
 `*.mp3|m3u|pls` path and redirects only non-audio plain HTTP requests to HTTPS).
 No redirects to a first station, historical aliases or bypass routes exist.
 Existing third-party player URLs must be updated once to `/<slug>/...`.
@@ -58,8 +59,9 @@ redirect to HTTPS.
   `invite`, `static`, `platform`, etc.) are rejected. It is unique and can be
   changed by a station admin/owner with current `revision`; the old slug stops
   resolving immediately (404) with no redirect or reuse as an alias.
-- `GET /api/public/stations` returns only `visible` stations (not `deleting`)
-  in stable registration order (`order_index`, `created_at`, `id`). A hidden
+- `GET /api/public/stations` returns only `visible`, `ready` stations (not
+  `deleting`, pending or failed) in stable registration order
+  (`order_index`, `created_at`, `id`). A hidden
   station is still reachable directly via `GET /api/public/stations/<slug>` and
   its player/stream links; hiding is not a privacy/auth boundary.
 - Stopped stations remain listed/visible with their stopped state; they never
@@ -67,10 +69,12 @@ redirect to HTTPS.
   an empty list and the root player shows an honest empty state.
 - Public station objects include `id, slug, name, description, genre,
   stream_name, icon, color, visible, status/desired/observed`, runtime fields
-  when available, `urls` and `origins`. Generated links use the requested
-  allowed origin when `Host` matches `VD_PUBLIC_ORIGINS`, otherwise the primary
-  origin; M3U/PLS use the station's `stream_name` or `name` and point only to
-  the same station on the requested origin.
+  when available, `urls`, `origins` entries with explicit
+  `primary`/`reserve`/`role`, plus `primary_url` and `reserve_url`. Generated
+  links use the requested allowed origin when `Host` matches
+  `VD_PUBLIC_ORIGINS`, otherwise the resolved primary; M3U/PLS use the station's
+  `stream_name` or `name` and point only to the same station on the requested
+  origin.
 
 ## Public read API
 
@@ -109,6 +113,32 @@ Recent playback history of that station (`limit` clamped to 1..100, default
 20): `items` with track id/title/artist/album, start/end timestamps, source and
 cover URL, plus `data_generation` and `server_time`. History belongs only to
 the requested station.
+
+### `GET /api/public/stations/<slug>/queue`
+
+Read-only public projection of the **planned future** queue positions for the
+station. It does not include the current track and never refills, rebuilds,
+shuffles or mutates the server queue, advances history or consumes QRNG
+entropy/quota. Response:
+
+```json
+{
+  "queue_revision": 42,
+  "server_time": "2026-12-15T12:00:00+00:00",
+  "stopped": false,
+  "items": [
+    {"position": 0, "title": "Next track", "artist": "Artist",
+     "duration": 183.2, "cover_url": "https://origin/api/public/stations/slug/cover/id"}
+  ]
+}
+```
+
+A stopped station returns `stopped:true` and an empty `items` list. `position`
+is the zero-based order in this projection; `duration` may be `null`. The
+gateway allows only the exact station-scoped queue path, rewrites cover URLs for
+the requested allowed origin, does not expose internal queue fields and sets
+`Cache-Control: no-store`. Unknown station/sub-path → 404 JSON;
+station-unreachable → 502 JSON. `HEAD` is supported without a body.
 
 ### `GET /api/public/stations/<slug>/events`
 
@@ -201,19 +231,29 @@ of different stations are never shared.
 
 ## Origin policy and web player fallback
 
-Configured public origins come from `VD_PUBLIC_BASE_URL` (primary) and
-`VD_PUBLIC_ORIGINS` (comma-separated HTTPS hostnames). An explicit
-`VD_PUBLIC_ORIGINS` is authoritative and must include the primary; when omitted,
-older installations keep the legacy DuckDNS default plus their seed. Every
-request Host must match one of those origins (loopback dev hosts allowed only
-from local peers); unknown hosts receive 421 `untrusted_host`.
+`VD_PUBLIC_ORIGINS` is the authoritative allowlist of HTTPS origins.
+`VD_PUBLIC_BASE_URL` is only a legacy deployment seed/fallback: it is not the
+primary authority when a validated persisted `public_primary_url` preference
+exists inside the allowlist. Domain roles come from the single platform
+resolver; production uses `https://vanilla-dream.cc.cd` as primary and
+`https://vanilladream.duckdns.org` as reserve, never list order, request Host,
+health checks or the current audio/data origin. `GET /origins.json` exposes the
+resolved `primary`/`reserve`/`allowlist` and per-origin roles; only the owner can
+change the primary within the allowlist via
+`PUT/POST /api/platform/domains/primary`. Every request Host must match one of
+those origins (loopback dev hosts allowed only from local peers); unknown hosts
+receive 421 `untrusted_host`.
 
-- Cross-origin public GET reads (station catalog/now-playing/history/covers)
-  are allowed between configured origins only without cookies, authorization or
-  CSRF headers; others receive 403 `untrusted_origin`. They carry
-  `Vary: Origin` and an `Access-Control-Allow-Origin` matching the allowed
+- Cross-origin public GET reads (station catalog/now-playing/history/queue/
+  covers/M3U/PLS) are allowed between configured origins only without cookies,
+  authorization or CSRF headers; others receive 403 `untrusted_origin`. They
+  carry `Vary: Origin` and an `Access-Control-Allow-Origin` matching the allowed
   origin. SSE, auth and admin APIs are same-origin only.
-- The React public player keeps one selected slug from the URL/tab and uses a
+- The 2.1.0 React public player uses the full-screen artwork/hero, swipeable
+  station deck and collapsed/half/full bottom sheet (Links, Queue, History,
+  About); the Queue tab loads the read-only station-scoped queue endpoint using
+  the same origin-fallback rules as metadata/history. The player keeps one
+  selected slug from the URL/tab and uses a
   single-flight polling loop across ordered origin candidates (current working
   origin, page origin, other configured origins), with an independent 3.5 s
   timeout per attempt and no cancellation by periodic polls/visibility changes.

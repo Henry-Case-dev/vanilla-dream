@@ -13,6 +13,14 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** Ось жеста ручки: горизонтальное движение не должно двигать шторку. */
+export function sheetDragAxis(dx: number, dy: number): 'none' | 'horizontal' | 'vertical' {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (Math.max(absX, absY) < 6) return 'none';
+  return absX > absY ? 'horizontal' : 'vertical';
+}
+
 export interface SheetMetrics {
   height: number;
   collapsed: number;
@@ -67,6 +75,7 @@ function snapForHeight(height: number, metrics: SheetMetrics): SheetSnap {
 
 interface DragSession {
   pointerId: number;
+  startX: number;
   startY: number;
   startVisible: number;
   startSnap: SheetSnap;
@@ -74,6 +83,7 @@ interface DragSession {
   lastT: number;
   velocityUp: number;
   moved: boolean;
+  axis: 'none' | 'vertical' | 'horizontal';
   captured: Element | null;
   target: Element | null;
 }
@@ -96,6 +106,7 @@ export function useSheetController({
   const suppressClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
   const handleRef = useRef<HTMLButtonElement | null>(null);
+  const grabRef = useRef<HTMLDivElement | null>(null);
   const reducedRef = useRef(reducedMotion);
   reducedRef.current = reducedMotion;
 
@@ -287,10 +298,33 @@ export function useSheetController({
     [animateTo],
   );
 
+  const cancelActiveDrag = useCallback(() => {
+    const session = dragRef.current;
+    if (!session) return;
+    const moved = session.moved;
+    const horizontal = session.axis === 'horizontal';
+    detachWindowDrag();
+    if (moved) {
+      suppressNextClick();
+      settleFromDrag(session, 0, true);
+    } else if (horizontal) {
+      suppressNextClick();
+    }
+  }, [detachWindowDrag, settleFromDrag, suppressNextClick]);
+
   const onWindowPointerMove = useCallback(
     (event: PointerEvent) => {
       const session = dragRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
+      const dx = event.clientX - session.startX;
+      const dyFromStart = event.clientY - session.startY;
+      if (session.axis === 'none') {
+        const axis = sheetDragAxis(dx, dyFromStart);
+        if (axis === 'none') return;
+        session.axis = axis;
+        if (axis === 'horizontal') return;
+      }
+      if (session.axis !== 'vertical') return;
       const now = performance.now();
       const dt = Math.max(1, now - session.lastT);
       const dy = event.clientY - session.lastY;
@@ -334,10 +368,20 @@ export function useSheetController({
   const finishDrag = useCallback(
     (event: PointerEvent, canceled: boolean) => {
       const session = dragRef.current;
-      if (!session || session.pointerId !== event.pointerId) return;
+      if (!session) return;
+      if (session.pointerId !== event.pointerId) {
+        if (canceled) cancelActiveDrag();
+        return;
+      }
       const velocity = session.velocityUp;
       const moved = session.moved;
+      const horizontal = session.axis === 'horizontal';
       detachWindowDrag();
+      if (horizontal) {
+        // Горизонтальный жест не двигает шторку и не считается кликом по ручке.
+        suppressNextClick();
+        return;
+      }
       if (moved) {
         suppressNextClick();
         settleFromDrag(session, velocity, canceled);
@@ -345,7 +389,7 @@ export function useSheetController({
         // Клик по ручке обработает сама кнопка (или строка).
       }
     },
-    [detachWindowDrag, settleFromDrag, suppressNextClick],
+    [cancelActiveDrag, detachWindowDrag, settleFromDrag, suppressNextClick],
   );
 
   const onWindowPointerUp = useCallback(
@@ -356,31 +400,31 @@ export function useSheetController({
   onWindowPointerUpRef.current = onWindowPointerUp;
 
   const onWindowPointerCancel = useCallback(
-    (event: PointerEvent) => finishDrag(event, true),
-    [finishDrag],
+    (event: PointerEvent) => {
+      const session = dragRef.current;
+      if (session && session.pointerId !== event.pointerId) {
+        cancelActiveDrag();
+        return;
+      }
+      finishDrag(event, true);
+    },
+    [cancelActiveDrag, finishDrag],
   );
   const onWindowPointerCancelRef = useRef(onWindowPointerCancel);
   onWindowPointerCancelRef.current = onWindowPointerCancel;
 
-  const cancelActiveDrag = useCallback(() => {
-    const session = dragRef.current;
-    if (!session) return;
-    detachWindowDrag();
-    if (session.moved) {
-      settleFromDrag(session, 0, true);
-    }
-  }, [detachWindowDrag, settleFromDrag]);
-
   const onGrabPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
+      const activeDrag = dragRef.current;
+      if (activeDrag) {
+        // Второй pointer (zoom/второй палец) отменяет уже начатый drag.
+        if (activeDrag.pointerId !== event.pointerId) cancelActiveDrag();
+        return;
+      }
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (event.isPrimary === false) return;
       const target = event.target as Element | null;
       if (target?.closest('button') && !target.closest('.player-sheet__handle')) {
-        return;
-      }
-      if (dragRef.current) {
-        cancelActiveDrag();
         return;
       }
       if (event.pointerType === 'touch') {
@@ -390,6 +434,7 @@ export function useSheetController({
       cancelRaf();
       dragRef.current = {
         pointerId: event.pointerId,
+        startX: event.clientX,
         startY: event.clientY,
         startVisible: visibleRef.current,
         startSnap: snapRef.current,
@@ -397,6 +442,7 @@ export function useSheetController({
         lastT: performance.now(),
         velocityUp: 0,
         moved: false,
+        axis: 'none',
         captured: event.currentTarget,
         target,
       };
@@ -406,6 +452,20 @@ export function useSheetController({
     },
     [cancelActiveDrag, cancelRaf],
   );
+
+  // Второй pointer в любом месте экрана (в т.ч. zoom) отменяет активный drag.
+  useEffect(() => {
+    const onSecondPointerDown = (event: PointerEvent) => {
+      const session = dragRef.current;
+      if (!session || session.pointerId === event.pointerId) return;
+      const target = event.target as Node | null;
+      // События внутри ручки обрабатывает onGrabPointerDown; здесь — остальной экран/zoom.
+      if (target && grabRef.current?.contains(target)) return;
+      cancelActiveDrag();
+    };
+    window.addEventListener('pointerdown', onSecondPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onSecondPointerDown, true);
+  }, [cancelActiveDrag]);
 
   // Начальные размеры и CSS-переменные.
   useLayoutEffect(() => {

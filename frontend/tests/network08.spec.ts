@@ -414,12 +414,14 @@ test('station creation failure keeps the draft and logo, shows compact error_id 
   await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
 
   let createAttempts = 0;
+  const createKeys: Array<string | null> = [];
   await page.route('**/api/admin/stations', async (route) => {
     if (route.request().method() !== 'POST') {
       await route.continue();
       return;
     }
     createAttempts += 1;
+    createKeys.push(route.request().headers()['idempotency-key'] ?? null);
     if (createAttempts === 1) {
       await route.fulfill({
         status: 409,
@@ -508,6 +510,9 @@ test('station creation failure keeps the draft and logo, shows compact error_id 
   await createButton.click();
   await expect(page).toHaveURL(/\/admin\/stations\/retry-radio$/, { timeout: 10_000 });
   expect(createAttempts).toBe(3);
+  expect(createKeys).toHaveLength(3);
+  expect(createKeys[0]).toBeTruthy();
+  expect(new Set(createKeys).size).toBe(1);
   await expect(page.getByRole('heading', { name: 'Черновик после сбоя' })).toBeVisible();
   const config = await stationConfig(page, 'retry-radio');
   expect(config.name).toBe('Черновик после сбоя');
@@ -519,6 +524,133 @@ test('station creation failure keeps the draft and logo, shows compact error_id 
     stations: Array<{ slug: string }>;
   };
   expect(publicStations.stations.filter((station) => station.slug === 'retry-radio')).toHaveLength(1);
+});
+
+test('idempotency key survives retries, changes with draft and handles slug conflict after repairable failure', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+
+  let attempts = 0;
+  const seenKeys: string[] = [];
+  await page.route('**/api/admin/stations', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    attempts += 1;
+    seenKeys.push(String(route.request().headers()['idempotency-key'] ?? ''));
+    if (attempts === 1) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: {
+            code: 'station_start_failed',
+            message: 'Не удалось запустить службу станции.',
+            error_id: 'err_repair1',
+            correlation_id: 'req_repair1',
+            repairable: true,
+            cancelled: false,
+          },
+        }),
+      });
+      return;
+    }
+    if (attempts === 2) {
+      // Повтор того же ключа после repairable/потерянного ответа может
+      // сообщить, что станция с таким slug уже существует.
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: {
+            code: 'slug_taken',
+            message: 'Этот адрес станции уже занят.',
+            fields: { slug: 'Адрес уже используется.' },
+          },
+        }),
+      });
+      return;
+    }
+    if (attempts === 3) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: {
+            code: 'station_health_failed',
+            message: 'Станция не ответила на проверку готовности.',
+            error_id: 'err_repair2',
+            correlation_id: 'req_repair2',
+            repairable: true,
+            cancelled: false,
+          },
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: 'Создать радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  const nameField = dialog.getByLabel('Название', { exact: true });
+  const slugField = dialog.getByLabel('Адрес станции');
+  const descriptionField = dialog.getByLabel('Описание');
+  await nameField.fill('Радио после починки');
+  await slugField.fill('repaired-radio');
+  await descriptionField.fill('Черновик сохраняется');
+  const createButton = dialog.getByRole('button', { name: 'Создать радио' });
+  await expect(createButton).toBeEnabled();
+  const failure = dialog.locator('.create-station-error');
+
+  await createButton.click();
+  await expect(failure).toContainText('Не удалось создать радио. Повторите попытку.');
+  await expect(failure).toContainText('err_repair1');
+  expect(attempts).toBe(1);
+  const firstKey = seenKeys[0];
+  expect(firstKey).toBeTruthy();
+
+  // Системный retry без изменения черновика использует тот же ключ.
+  await createButton.click();
+  expect(attempts).toBe(2);
+  expect(seenKeys[1]).toBe(firstKey);
+  await expect(dialog.locator('.field__error')).toContainText('Этот адрес станции уже занят.');
+  await expect(failure).toHaveCount(0);
+  await expect(dialog).not.toContainText('Не удалось создать радио. Повторите попытку.');
+  await expect(nameField).toHaveValue('Радио после починки');
+  await expect(slugField).toHaveValue('repaired-radio');
+  await expect(descriptionField).toHaveValue('Черновик сохраняется');
+
+  // Изменение существенного черновика создаёт новую операцию и новый ключ.
+  await nameField.fill('Радио после починки 2');
+  await slugField.fill('repaired-radio-2');
+  await expect(dialog.getByText(/Полный адрес: .*repaired-radio-2\//)).toBeVisible();
+  await expect(createButton).toBeEnabled();
+  await createButton.click();
+  await expect(failure).toContainText('err_repair2');
+  expect(attempts).toBe(3);
+  const changedKey = seenKeys[2];
+  expect(changedKey).toBeTruthy();
+  expect(changedKey).not.toBe(firstKey);
+
+  // Повтор изменённого черновика снова сохраняет ключ и успешно создаёт станцию.
+  await createButton.click();
+  expect(attempts).toBe(4);
+  expect(seenKeys[3]).toBe(changedKey);
+  await expect(page).toHaveURL(/\/admin\/stations\/repaired-radio-2$/, { timeout: 10_000 });
+  const config = await stationConfig(page, 'repaired-radio-2');
+  expect(config.name).toBe('Радио после починки 2');
+  expect(config.description).toBe('Черновик сохраняется');
+  const log = (await (await request.get(`${BASE}/api/mock/station-create-log`)).json()) as {
+    requests: Array<{ idempotency_key: string | null; name: string; slug: string }>;
+  };
+  const last = log.requests[log.requests.length - 1];
+  expect(last?.idempotency_key).toBe(changedKey);
+  expect(last?.slug).toBe('repaired-radio-2');
 });
 
 test('station about settings: draft logo, metadata, slug warning, visibility and canonical redirect', async ({

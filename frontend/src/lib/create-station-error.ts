@@ -23,9 +23,10 @@ function isSlugConflict(error: ApiError): boolean {
     return false;
   }
   if (hasSlugField(error)) return true;
-  // Совместимость со старым ответом без code/fields: конфликт адреса,
-  // но не конфликт состояния/публикации.
-  return /адрес/i.test(error.message) && !/состоян/i.test(error.message);
+  // Совместимость со старым ответом без code/fields: конфликт адреса/slug,
+  // но не конфликт состояния/публикации/идемпотентности.
+  return /(адрес|slug)/i.test(error.message)
+    && !/(состоян|публикац|idempotency|идемпотент|идентичн)/i.test(error.message);
 }
 
 function isSlugValidationError(error: ApiError): boolean {

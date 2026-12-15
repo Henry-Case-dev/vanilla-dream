@@ -75,6 +75,11 @@ export interface DeckNeighbors {
   previews: Array<{ station: StationSummary; side: 'left' | 'right' }>;
 }
 
+/** Сторона единственного preview для двух станций совпадает с направлением перехода. */
+export function deckPreviewSide(direction: DeckDirection): 'left' | 'right' {
+  return direction === 'next' ? 'right' : 'left';
+}
+
 export function stationNeighbors(
   visible: StationSummary[],
   currentSlug: string,

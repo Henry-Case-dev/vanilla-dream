@@ -136,7 +136,7 @@ def settings(tmp_path: Path) -> Settings:
     music = tmp_path / "music"
     covers = tmp_path / "covers"
     engine_dir = tmp_path / "run"
-    return Settings(
+    values = Settings(
         db_path=tmp_path / "app.db",
         music_dir=music,
         cover_dir=covers,
@@ -166,6 +166,17 @@ def settings(tmp_path: Path) -> Settings:
         scheduler_enabled=False,
         lfdr_api_url="",
     )
+    # Provisioned station directories always contain these include files; the
+    # station user can only rewrite them in place inside a 0750 config dir.
+    values.encoder_file.parent.mkdir(parents=True, exist_ok=True)
+    values.encoder_file.write_text("encoder_bitrate = 128\n", encoding="utf-8")
+    values.station_file.write_text(
+        'station_name = "Vanilla Dream Radio"\n'
+        'station_description = ""\n'
+        'station_genre = ""\n',
+        encoding="utf-8",
+    )
+    return values
 
 
 @pytest.fixture

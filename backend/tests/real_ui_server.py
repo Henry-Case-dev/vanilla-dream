@@ -243,6 +243,14 @@ def main() -> None:
         lfdr_api_url="",
     )
     settings.ensure_directories()
+    settings.encoder_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.encoder_file.write_text("encoder_bitrate = 128\n", encoding="utf-8")
+    settings.station_file.write_text(
+        'station_name = "Vanilla Dream Radio"\n'
+        'station_description = ""\n'
+        'station_genre = ""\n',
+        encoding="utf-8",
+    )
     db.init_db(settings)
     conn = db.open_db(settings)
     try:

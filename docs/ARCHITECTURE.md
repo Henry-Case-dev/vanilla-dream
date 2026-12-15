@@ -76,7 +76,7 @@ hardcoding or automatic fallback target. The platform works with zero stations.
 | `backend/app/media.py`, `uploads.py`, `exports.py`, `api_exports.py` | Streaming upload, SHA-256 dedupe, Mutagen tags/covers, concrete version holds, two-phase import, replacement, snapshotted background exports |
 | `backend/app/liquidsoap.py`, `radio/liquidsoap.liq` | Engine queue file + `vd_sync` command, full/partial ACK parsing, skip, `on_track` callback; per-station rendered script uses `/s-<station_id>.mp3` |
 | `backend/app/api_admin.py`, `api_public.py`, `api_internal.py`, `auth.py`, `public_origins.py` | Station-scoped runtime APIs and internal callbacks; in platform mode accepts the per-station HMAC-derived gateway token and never trusts client headers; legacy server-side routes remain internal/test-compatible |
-| `frontend/src/` | One React SPA: public player `/` and `/<slug>/`, station admin `/admin/stations/<slug>/...`, all stations, platform, admins, invite/reset pages; station-scoped API client and origin fallback |
+| `frontend/src/` | One React SPA: 2.1.0 premium full-screen public player `/` and `/<slug>/` (artwork/hero, station deck, collapsed/half/full sheet with Links/Queue/History/About), station admin `/admin/stations/<slug>/...`, all stations, platform, admins, invite/reset pages; station-scoped API client, public queue client and origin fallback |
 | `deploy/provision_worker.py` | Root provisioning/lifecycle IPC worker outside gateway sandbox: HMAC-authenticated UNIX socket, peer UID check, fixed action allowlist and validated fixed-argv helper invocation |
 | `deploy/stationctl.sh`, `station_provision.py`, `icecast_config.py` | Root-owned fixed-argument lifecycle/provisioning helper, per-station directories/users/env/Liquidsoap rendering, per-mount Icecast credentials and SIGHUP rendering |
 | `deploy/migrate_v2.py`, `platform_env.py`, `backup_v2.py` | 1.5.1 → 2.0.0 migration/rollback manifest, env key preservation, compact infrastructure DB backup |
@@ -392,8 +392,12 @@ snapshot). This flow is described in detail in [Platform](PLATFORM.md).
 Caddy is the only public HTTP/HTTPS listener; the gateway, station backends and
 Icecast bind to localhost only, and Liquidsoap's command socket is a local UNIX
 socket. Canonical routes, origin fallback and authentication boundaries are
-specified in [Public interfaces](PUBLIC_INTERFACES.md). An explicit
-``VD_PUBLIC_ORIGINS` list is authoritative and the single platform origin
+specified in [Public interfaces](PUBLIC_INTERFACES.md). The 2.1.0 public player
+is a full-screen hero/artwork composition with a swipeable station deck and a
+collapsed/half/full bottom sheet; its Queue tab uses the read-only
+`GET /api/public/stations/<slug>/queue` projection of planned future positions
+(no current track, no queue mutation/refill/shuffle, no QRNG consumption).
+An explicit `VD_PUBLIC_ORIGINS` list is authoritative and the single platform origin
 resolver assigns explicit roles: `https://vanilla-dream.cc.cd` is primary and
 `https://vanilladream.duckdns.org` is reserve (persisted primary preference
 inside the allowlist, `GET /origins.json` bootstrap, owner-only validated
@@ -474,7 +478,7 @@ and error codes.
   `error_id`/`correlation_id`, and incomplete station creation cleanup stays a
   hidden repairable `failed` row rather than exposing a partial station.
 
-## Deployment (2.0.1)
+## Deployment (2.1.0)
 
 Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
 an idempotent fresh install (gateway + root provisioning worker + shared
