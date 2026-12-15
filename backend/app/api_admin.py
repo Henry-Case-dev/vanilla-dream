@@ -96,7 +96,9 @@ def _sync(request: Request, conn) -> bool:
     return _sync_once(request, conn)
 
 
-def _engine_sync_error(request: Request, conn, message: str) -> ApiError:
+def _engine_sync_error(
+    request: Request, conn, message: str, *, extra: dict | None = None
+) -> ApiError:
     """Honest error for a failed sync, distinguishing a starting engine."""
 
     station = request.app.state.station
@@ -106,8 +108,92 @@ def _engine_sync_error(request: Request, conn, message: str) -> ApiError:
             "engine_starting",
             "Источник применён, движок запускается. Очередь подтвердится "
             "автоматически, повторять действие не нужно.",
+            extra=extra,
         )
-    return ApiError(502, "engine_sync_failed", message)
+    return ApiError(502, "engine_sync_failed", message, extra=extra)
+
+
+def _single_pending_delete_extra(
+    request: Request,
+    conn: sqlite3.Connection,
+    track_id: str,
+    path_hint: str | None,
+    *,
+    mode: str,
+    current: bool,
+    skipped: bool = False,
+) -> dict:
+    """Structured pending-delete state for a failed delete mutation.
+
+    A sync/skip failure happens after the track is already excluded from the
+    library, so the client must refresh and show the real pending outcome
+    instead of treating the HTTP error as "nothing changed".
+    """
+
+    status = media.track_delete_status(
+        conn,
+        _settings(request),
+        track_id,
+        path_hint=path_hint,
+    )
+    return {
+        "track_id": track_id,
+        "deleted": bool(status["deleted"]),
+        "pending": bool(status["pending"]),
+        "pending_reason": status["pending_reason"],
+        "pending_reason_code": status["pending_reason_code"],
+        "file_removed": bool(status["file_removed"]),
+        "shared_file": bool(status["shared_file"]),
+        "mode": mode,
+        "current": bool(current),
+        "skipped": bool(skipped),
+    }
+
+
+def _bulk_pending_delete_extra(
+    request: Request,
+    conn: sqlite3.Connection,
+    track_ids: list[str],
+    path_hints: dict[str, str | None],
+    *,
+    mode: str,
+    current: list[str],
+    skipped: bool = False,
+) -> dict:
+    settings = _settings(request)
+    statuses = {
+        track_id: media.track_delete_status(
+            conn, settings, track_id, path_hint=path_hints.get(track_id)
+        )
+        for track_id in track_ids
+    }
+    return {
+        "marked": list(track_ids),
+        "track_ids": list(track_ids),
+        "deleted": [],
+        "pending": list(track_ids),
+        "pending_reasons": {
+            track_id: statuses[track_id]["pending_reason"]
+            for track_id in track_ids
+            if statuses[track_id]["pending_reason"]
+        },
+        "pending_reason_codes": {
+            track_id: statuses[track_id]["pending_reason_code"]
+            for track_id in track_ids
+            if statuses[track_id]["pending_reason_code"]
+        },
+        "file_removed": {
+            track_id: bool(statuses[track_id]["file_removed"])
+            for track_id in track_ids
+        },
+        "shared_files": {
+            track_id: bool(statuses[track_id]["shared_file"])
+            for track_id in track_ids
+        },
+        "mode": mode,
+        "current": list(current),
+        "skipped": bool(skipped),
+    }
 
 
 def _queue_sync(request: Request, conn) -> bool:
@@ -872,6 +958,14 @@ def delete_track(
                 request,
                 conn,
                 "Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.",
+                extra=_single_pending_delete_extra(
+                    request,
+                    conn,
+                    track_id,
+                    path_hint,
+                    mode=mode,
+                    current=True,
+                ),
             )
         current_position = conn.execute(
             "SELECT position_id FROM playback_state WHERE singleton = 1"
@@ -883,10 +977,20 @@ def delete_track(
         )
         try:
             request.app.state.station.skip(conn)
-        except ApiError:
+        except ApiError as exc:
             media.mark_pending_reason(conn, track_id, "skip_failed", now=now)
             conn.commit()
             request.app.state.scheduler.wake()
+            exc.extra.update(
+                _single_pending_delete_extra(
+                    request,
+                    conn,
+                    track_id,
+                    path_hint,
+                    mode=mode,
+                    current=True,
+                )
+            )
             raise
         skipped = True
         if skip_position_id:
@@ -950,6 +1054,14 @@ def bulk_delete(
                 request,
                 conn,
                 "Не удалось подтвердить очередь перед удалением. Треки исключены и будут удалены позже.",
+                extra=_bulk_pending_delete_extra(
+                    request,
+                    conn,
+                    result["marked"],
+                    path_hints,
+                    mode=mode,
+                    current=result["current"],
+                ),
             )
         current_position = conn.execute(
             "SELECT position_id FROM playback_state WHERE singleton = 1"
@@ -961,11 +1073,21 @@ def bulk_delete(
         )
         try:
             request.app.state.station.skip(conn)
-        except ApiError:
+        except ApiError as exc:
             for track_id in result["marked"]:
                 media.mark_pending_reason(conn, track_id, "skip_failed", now=now)
             conn.commit()
             request.app.state.scheduler.wake()
+            exc.extra.update(
+                _bulk_pending_delete_extra(
+                    request,
+                    conn,
+                    result["marked"],
+                    path_hints,
+                    mode=mode,
+                    current=result["current"],
+                )
+            )
             raise
         skipped = True
         if skip_position_id:
@@ -992,6 +1114,10 @@ def bulk_delete(
         track_id: bool(statuses[track_id]["file_removed"])
         for track_id in result["marked"]
     }
+    shared_files = {
+        track_id: bool(statuses[track_id]["shared_file"])
+        for track_id in result["marked"]
+    }
     request.app.state.scheduler.wake()
     return {
         **result,
@@ -1000,6 +1126,7 @@ def bulk_delete(
         "pending": pending,
         "pending_reasons": pending_reasons,
         "file_removed": file_removed,
+        "shared_files": shared_files,
         "mode": mode,
         "skipped": skipped,
     }

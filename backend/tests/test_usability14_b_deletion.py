@@ -409,6 +409,16 @@ def test_delete_now_sync_failure_retries_skip_automatically(env, admin):
         "DELETE", f"/api/admin/tracks/{first['id']}", json={"mode": "now"}
     )
     assert failed.status_code in (409, 502), failed.text
+    failed_body = failed.json()
+    detail = failed_body["detail"]
+    assert detail["pending"] is True
+    assert detail["deleted"] is False
+    assert detail["track_id"] == first["id"]
+    assert detail["pending_reason_code"] == "queue_sync_failed"
+    assert "Движок" in detail["pending_reason"]
+    assert detail["file_removed"] is False
+    assert detail["message"]
+    assert detail["current"] is True
     assert path.exists()
     row = _conn_row(
         env,
@@ -420,8 +430,25 @@ def test_delete_now_sync_failure_retries_skip_automatically(env, admin):
     assert row["pending_delete_reason"] == "queue_sync_failed"
     assert env.engine.skip_calls == skips_before
 
+    # Already excluded from active library, counters and future queue.
+    listing = env.client.get("/api/admin/tracks").json()
+    assert listing["total"] == 1
+    assert [item["id"] for item in listing["items"]] == [second["id"]]
+    assert listing["library"]["pending_delete_count"] == 1
+    queue = env.client.get("/api/admin/queue").json()
+    assert all(item["track"]["id"] != first["id"] for item in queue["items"])
+
+    # Retry after sync recovers re-arms the skip once and completes the purge
+    # after the engine confirms the next track.
     env.engine.sync_ok = True
-    env.app.state.scheduler.tick()
+    retried = env.client.request(
+        "DELETE", f"/api/admin/tracks/{first['id']}", json={"mode": "now"}
+    )
+    assert retried.status_code == 200, retried.text
+    retried_body = retried.json()
+    assert retried_body["deleted"] is False
+    assert retried_body["pending"] is True
+    assert retried_body["skipped"] is True
     assert env.engine.skip_calls == skips_before + 1
     assert path.exists()
     # Duplicate ticks before callback do not skip twice.
@@ -435,6 +462,86 @@ def test_delete_now_sync_failure_retries_skip_automatically(env, admin):
     env.app.state.scheduler.tick()
     _assert_gone(path)
     assert _conn_row(env, "SELECT 1 FROM tracks WHERE id = ?", (first["id"],)) is None
+
+
+def test_bulk_delete_now_sync_failure_reports_pending_maps_without_side_effect_loss(env, admin):
+    current = _upload(env, "bulksync-a", title="Текущий bulk")
+    following = _upload(env, "bulksync-b", title="Следующий bulk")
+    extra = _upload(env, "bulksync-c", title="Лишний bulk")
+    playlist = make_playlist(
+        env.client, "BulkSync", [current["id"], following["id"], extra["id"]], repeat_mode="all"
+    )
+    _play(env, playlist["id"], "now")
+    assert play_next(env)["track"]["id"] == current["id"]
+    extra_path = _track_path(env, extra["id"])
+    current_path = _track_path(env, current["id"])
+    env.engine.sync_ok = False
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_sync_error", env.clock.now().isoformat())
+        conn.commit()
+    finally:
+        conn.close()
+    skips_before = env.engine.skip_calls
+    failed = env.client.post(
+        "/api/admin/tracks/bulk-delete",
+        json={"ids": [current["id"], extra["id"]], "mode": "now"},
+    )
+    assert failed.status_code in (409, 502), failed.text
+    detail = failed.json()["detail"]
+    assert detail["pending"] == [current["id"], extra["id"]]
+    assert detail["marked"] == [current["id"], extra["id"]]
+    assert detail["file_removed"][current["id"]] is False
+    assert detail["file_removed"][extra["id"]] is False
+    assert detail["pending_reasons"][current["id"]]
+    assert env.engine.skip_calls == skips_before
+    # Both are excluded logically; files stay until the engine confirms.
+    listing = env.client.get("/api/admin/tracks").json()
+    assert [item["id"] for item in listing["items"]] == [following["id"]]
+    assert listing["library"]["pending_delete_count"] == 2
+    assert current_path.exists() and extra_path.exists()
+    rows = _conn_row(
+        env,
+        "SELECT COUNT(*) FROM tracks WHERE id IN (?, ?) AND pending_delete = 1",
+        (current["id"], extra["id"]),
+    )
+    assert rows[0] == 2
+    stopped = env.client.post("/api/admin/station/stop")
+    assert stopped.status_code == 200, stopped.text
+    _assert_gone(current_path)
+    _assert_gone(extra_path)
+    assert env.client.get("/api/admin/tracks").json()["total"] == 1
+
+
+def test_delete_now_sync_failure_then_stop_purges_pending(env, admin):
+    first = _upload(env, "nowstop-a", title="Текущий стоп")
+    second = _upload(env, "nowstop-b", title="Следующий стоп")
+    playlist = make_playlist(env.client, "NowStop", [first["id"], second["id"]], repeat_mode="all")
+    _play(env, playlist["id"], "now")
+    assert play_next(env)["track"]["id"] == first["id"]
+    path = _track_path(env, first["id"])
+    env.engine.sync_ok = False
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_sync_error", env.clock.now().isoformat())
+        conn.commit()
+    finally:
+        conn.close()
+    failed = env.client.request(
+        "DELETE", f"/api/admin/tracks/{first['id']}", json={"mode": "now"}
+    )
+    assert failed.status_code in (409, 502), failed.text
+    assert failed.json()["detail"]["pending"] is True
+    assert path.exists()
+    assert _conn_row(env, "SELECT pending_delete FROM tracks WHERE id = ?", (first["id"],))[0] == 1
+
+    stopped = env.client.post("/api/admin/station/stop")
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["desired"] == "stopped"
+    _assert_gone(path)
+    assert _conn_row(env, "SELECT 1 FROM tracks WHERE id = ?", (first["id"],)) is None
+    remaining = env.client.get("/api/admin/tracks").json()
+    assert [item["id"] for item in remaining["items"]] == [second["id"]]
 
 
 def _restart_app(env) -> TestClient:
@@ -768,12 +875,20 @@ def test_shared_audio_and_cover_are_preserved_until_last_reference(env, admin):
     body = first_delete.json()
     assert body["deleted"] is True
     assert body["pending"] is False
+    assert body["pending_reason"] is None
     assert body["file_removed"] is False
     assert body["shared_file"] is True
     assert first_path.exists()
     assert (env.settings.cover_dir / shared_cover).exists()
     assert _conn_row(env, "SELECT 1 FROM tracks WHERE id = ?", (first["id"],)) is None
     assert _conn_row(env, "SELECT 1 FROM tracks WHERE id = ?", (second["id"],)) is not None
+    # The library row is gone; retrying the same delete is a 404 and must not
+    # touch the shared file still referenced by the other track.
+    retry = env.client.request(
+        "DELETE", f"/api/admin/tracks/{first['id']}", json={"mode": "now"}
+    )
+    assert retry.status_code == 404
+    assert first_path.exists()
 
     second_delete = env.client.request(
         "DELETE", f"/api/admin/tracks/{second['id']}", json={"mode": "now"}
@@ -1065,6 +1180,90 @@ def test_delete_preview_active_pending_bytes_backups_and_tombstone(tmp_path, mon
         assert env.client.get(
             f"/api/admin/stations/{station['slug']}/delete-preview"
         ).status_code == 404
+
+
+def test_delete_preview_revision_rejects_stale_station_delete_without_side_effects(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env, name="Stale Target", slug="stale-target", icon="Orbit", color="#B9A5E8"
+        )["station"]
+        preview = env.client.get(
+            f"/api/admin/stations/{station['slug']}/delete-preview"
+        )
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["station_id"] == station["id"]
+        assert data["revision"] == int(station["revision"])
+        old_revision = int(data["revision"])
+
+        # Another owner changes the station between preview and delete.
+        changed = env.client.put(
+            f"/api/admin/stations/{station['slug']}/config",
+            headers=env.owner_headers,
+            json={"revision": old_revision, "description": "Изменено после preview"},
+        )
+        assert changed.status_code == 200, changed.text
+        fresh_preview = env.client.get(
+            f"/api/admin/stations/{station['slug']}/delete-preview"
+        ).json()
+        assert fresh_preview["station_id"] == station["id"]
+        assert int(fresh_preview["revision"]) > old_revision
+
+        directory = env.settings.data_dir / station["id"]
+        assert directory.is_dir()
+        stale = env.client.request(
+            "DELETE",
+            f"/api/admin/stations/{station['slug']}",
+            headers=env.owner_headers,
+            json={
+                "confirm_name": "Stale Target",
+                "station_id": data["station_id"],
+                "revision": old_revision,
+            },
+        )
+        assert stale.status_code == 409, stale.text
+        stale_detail = stale.json()["detail"]
+        assert stale_detail["code"] == "station_changed"
+        assert stale_detail["current_revision"] == int(fresh_preview["revision"])
+        # No side effects: row remains active, not tombstoned, files still there.
+        conn = platform_db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT deleting FROM stations WHERE id = ?", (station["id"],)
+            ).fetchone()
+            assert row is not None and int(row["deleting"] or 0) == 0
+        finally:
+            conn.close()
+        assert directory.is_dir()
+        assert all(action != "stop" for action, _sid in env.runner.calls)
+
+        # A second stale station_id is also rejected before any side effect.
+        wrong_target = env.client.request(
+            "DELETE",
+            f"/api/admin/stations/{station['slug']}",
+            headers=env.owner_headers,
+            json={
+                "confirm_name": "Stale Target",
+                "station_id": "st_other000000",
+                "revision": fresh_preview["revision"],
+            },
+        )
+        assert wrong_target.status_code == 409
+        assert wrong_target.json()["detail"]["code"] == "station_changed"
+
+        deleted = env.client.request(
+            "DELETE",
+            f"/api/admin/stations/{station['slug']}",
+            headers=env.owner_headers,
+            json={
+                "confirm_name": "Stale Target",
+                "station_id": fresh_preview["station_id"],
+                "revision": fresh_preview["revision"],
+            },
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_station_id"] == station["id"]
+        _assert_gone(directory)
 
 
 def test_platform_stop_reconciles_station_backend_and_purges_pending(tmp_path, monkeypatch):
