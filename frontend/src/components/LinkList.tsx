@@ -49,7 +49,8 @@ function GroupRows({ group, title }: { group: RadioLinkGroup; title?: string }) 
 }
 
 export function LinkList({ links, groups, emptyHint = 'Сервер ещё не сформировал ссылки' }: LinkListProps) {
-  const { connectionOrigin } = useLive();
+  const { metadataOrigin, audioOrigin } = useLive();
+  const isCurrent = (origin: string) => origin === metadataOrigin || origin === audioOrigin;
   const primaryGroup = groups?.find((group) => group.origin.primary) ?? null;
   const reserveGroups = groups?.filter((group) => !group.origin.primary) ?? [];
   if (groups && groups.length > 0) {
@@ -59,7 +60,7 @@ export function LinkList({ links, groups, emptyHint = 'Сервер ещё не 
           <section
             aria-label="Основной адрес"
             data-origin-role="primary"
-            data-current-connection={primaryGroup.origin.origin === connectionOrigin ? 'true' : undefined}
+            data-current-connection={isCurrent(primaryGroup.origin.origin) ? 'true' : undefined}
           >
             <div className="link-group__role">Основной адрес</div>
             <div className="link-group__origin">{primaryGroup.origin.label}</div>
@@ -74,11 +75,11 @@ export function LinkList({ links, groups, emptyHint = 'Сервер ещё не 
                 key={group.origin.origin}
                 aria-label="Резервный адрес"
                 data-origin-role="reserve"
-                data-current-connection={group.origin.origin === connectionOrigin ? 'true' : undefined}
+                data-current-connection={isCurrent(group.origin.origin) ? 'true' : undefined}
               >
                 <div className="link-group__reserve-role">Резервный адрес</div>
                 <GroupRows group={group} title={group.origin.label} />
-                {group.origin.origin === connectionOrigin && (
+                {isCurrent(group.origin.origin) && (
                   <p className="link-group__connection">Текущее соединение</p>
                 )}
               </section>

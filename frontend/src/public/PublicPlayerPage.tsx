@@ -24,6 +24,7 @@ import { DetailsSheet } from './DetailsSheet';
 import { localPlaybackView } from './PlayerPlayback';
 import { useSheetController } from './useSheetController';
 import { buildArtworkDescriptor } from './player-utils';
+import { resolveOriginRole } from '../lib/origins';
 
 function StationSwitcher({
   visible,
@@ -282,9 +283,10 @@ export function PublicPlayerPage() {
     historyRevision,
     feed,
     originPool,
-    workingOrigin,
-    connectionOrigin,
-    noteWorkingOrigin,
+    metadataOrigin,
+    audioOrigin,
+    lastWorkingOrigin,
+    noteMetadataOrigin,
   } = live;
 
   const visible = useMemo(
@@ -334,22 +336,13 @@ export function PublicPlayerPage() {
     [station, stationInfo, currentSlug, track, stationStopped],
   );
 
-  let connectionRole: 'primary' | 'reserve' | null = null;
-  if (connectionOrigin) {
-    const entry = station?.publicOrigins.find((item) => item.origin === connectionOrigin);
-    if (entry) {
-      connectionRole = entry.primary ? 'primary' : 'reserve';
-    } else if (station?.originRoles?.primary === connectionOrigin) {
-      connectionRole = 'primary';
-    } else if (station?.originRoles?.reserve.includes(connectionOrigin)) {
-      connectionRole = 'reserve';
-    } else if (originPool.primary === connectionOrigin) {
-      connectionRole = 'primary';
-    } else if (originPool.reserve.includes(connectionOrigin)) {
-      connectionRole = 'reserve';
-    }
-  }
-  const connectedViaReserve = connectionRole === 'reserve';
+  const roleStation = station ?? stationInfo ?? null;
+  const metadataRole = metadataOrigin
+    ? resolveOriginRole(metadataOrigin, roleStation, originPool)
+    : null;
+  const audioRole = audioOrigin
+    ? resolveOriginRole(audioOrigin, roleStation, originPool)
+    : null;
   const progress = useMemo(() => {
     if (!track) return null;
     if (typeof track.progress === 'number' && track.progress >= 0) {
@@ -559,6 +552,11 @@ export function PublicPlayerPage() {
       className="public player"
       ref={rootRef}
       data-reduced-motion={reducedMotion ? '1' : '0'}
+      data-metadata-origin={metadataOrigin}
+      data-metadata-origin-role={metadataRole ?? ''}
+      data-audio-origin={audioOrigin}
+      data-audio-origin-role={audioRole ?? ''}
+      data-last-working-origin={lastWorkingOrigin}
     >
       <PlayerBackground descriptor={artwork} reducedMotion={reducedMotion} />
       <div className="player__bottom-vignette" aria-hidden="true" />
@@ -583,11 +581,6 @@ export function PublicPlayerPage() {
         </div>
         <div className="public__top-right player__top-right">
           {stale && <span className="player__stale-badge">Нет связи</span>}
-          {connectedViaReserve && (
-            <span className="public-connection-note player__connection-note" role="status">
-              Подключено через резервный адрес
-            </span>
-          )}
           {showStatusPill && (
             <StatusPill
               surface="public"
@@ -614,9 +607,10 @@ export function PublicPlayerPage() {
           statusView={statusView}
           audio={audio}
           publicOrigin={publicOrigin}
-          workingOrigin={workingOrigin}
-          connectionOrigin={connectionOrigin}
-          noteWorkingOrigin={noteWorkingOrigin}
+          lastWorkingOrigin={lastWorkingOrigin}
+          metadataOrigin={metadataOrigin}
+          audioOrigin={audioOrigin}
+          noteMetadataOrigin={noteMetadataOrigin}
           originPool={originPool}
           queueRevision={queueRevision}
           historyRevision={historyRevision}

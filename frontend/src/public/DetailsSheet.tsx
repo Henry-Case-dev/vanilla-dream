@@ -35,6 +35,7 @@ import type { useSheetController } from './useSheetController';
 import { usePublicHistory, usePublicQueue } from './useSheetData';
 import { publicSheetLinkGroups, formatOriginHost, buildArtworkDescriptor } from './player-utils';
 import type { SheetTab } from './player-utils';
+import { resolveOriginRole } from '../lib/origins';
 import type { OriginPool } from '../lib/origins';
 
 const TAB_STORAGE_KEY = 'vd-radio:public-sheet-tab';
@@ -89,16 +90,20 @@ function SheetLinksPanel({
   slug,
   station,
   stationStopped,
-  connectionOrigin,
+  metadataOrigin,
+  audioOrigin,
+  originPool,
 }: {
   slug: string;
   station: NowStation | null;
   stationStopped: boolean;
-  connectionOrigin: string;
+  metadataOrigin: string;
+  audioOrigin: string;
+  originPool: OriginPool;
 }) {
   const groups = useMemo(
-    () => publicSheetLinkGroups(station, slug, connectionOrigin),
-    [station, slug, connectionOrigin],
+    () => publicSheetLinkGroups(station, slug, { metadataOrigin, audioOrigin }, originPool),
+    [station, slug, metadataOrigin, audioOrigin, originPool],
   );
   if (!station) {
     return (
@@ -197,8 +202,8 @@ function SheetQueuePanel({
   now,
   track,
   publicOrigin,
-  workingOrigin,
-  onWorkingOrigin,
+  lastWorkingOrigin,
+  noteMetadataOrigin,
   queueRevision,
   feed,
   active,
@@ -210,8 +215,8 @@ function SheetQueuePanel({
   now: NowPlaying | null;
   track: NowTrack | null;
   publicOrigin: string;
-  workingOrigin: string;
-  onWorkingOrigin: (origin: string) => void;
+  lastWorkingOrigin: string;
+  noteMetadataOrigin: (origin: string) => void;
   queueRevision: number | null;
   feed: FeedState;
   active: boolean;
@@ -222,8 +227,8 @@ function SheetQueuePanel({
     station,
     stationStopped,
     publicOrigin,
-    workingOrigin,
-    onOrigin: onWorkingOrigin,
+    workingOrigin: lastWorkingOrigin,
+    onOrigin: noteMetadataOrigin,
     queueRevision,
     feed,
   });
@@ -328,8 +333,8 @@ function SheetHistoryPanel({
   station,
   stationInfo,
   publicOrigin,
-  workingOrigin,
-  onWorkingOrigin,
+  lastWorkingOrigin,
+  noteMetadataOrigin,
   historyRevision,
   active,
 }: {
@@ -337,8 +342,8 @@ function SheetHistoryPanel({
   station: NowStation | null;
   stationInfo: StationSummary | null;
   publicOrigin: string;
-  workingOrigin: string;
-  onWorkingOrigin: (origin: string) => void;
+  lastWorkingOrigin: string;
+  noteMetadataOrigin: (origin: string) => void;
   historyRevision: number | null;
   active: boolean;
 }) {
@@ -347,8 +352,8 @@ function SheetHistoryPanel({
     active,
     station,
     publicOrigin,
-    workingOrigin,
-    onOrigin: onWorkingOrigin,
+    workingOrigin: lastWorkingOrigin,
+    onOrigin: noteMetadataOrigin,
     historyRevision,
   });
   const makeDescriptor = (entry: HistoryEntry, index: number) => ({
@@ -427,7 +432,9 @@ function SheetAboutPanel({
   now,
   stationStopped,
   statusView,
-  connectionOrigin,
+  metadataOrigin,
+  audioOrigin,
+  lastWorkingOrigin,
   originPool,
   stationTitle,
   stationIcon,
@@ -439,7 +446,9 @@ function SheetAboutPanel({
   now: NowPlaying | null;
   stationStopped: boolean;
   statusView: ReturnType<typeof describeStationStatus>;
-  connectionOrigin: string;
+  metadataOrigin: string;
+  audioOrigin: string;
+  lastWorkingOrigin: string;
   originPool: OriginPool;
   stationTitle: string;
   stationIcon: string | null;
@@ -450,28 +459,26 @@ function SheetAboutPanel({
   const source = effectiveSourceName(now?.source);
   const listeners = now?.listeners;
   const listenerKnown = Boolean(listeners?.available && listeners.count !== null);
-  const connectedOrigin =
-    connectionOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
-  const origins = station?.publicOrigins ?? [];
-  const connectedOriginInfo = origins.find((item) => item.origin === connectedOrigin) ?? null;
-  let connectionRole: 'primary' | 'reserve' | null = null;
-  if (connectedOrigin) {
-    if (connectedOriginInfo) {
-      connectionRole = connectedOriginInfo.primary ? 'primary' : 'reserve';
-    } else if (station?.originRoles?.primary === connectedOrigin) {
-      connectionRole = 'primary';
-    } else if (station?.originRoles?.reserve.includes(connectedOrigin)) {
-      connectionRole = 'reserve';
-    } else if (originPool.primary === connectedOrigin) {
-      connectionRole = 'primary';
-    } else if (originPool.reserve.includes(connectedOrigin)) {
-      connectionRole = 'reserve';
-    }
-  }
+  const roleStation = station;
+  const metadataRole = metadataOrigin
+    ? resolveOriginRole(metadataOrigin, roleStation, originPool)
+    : null;
+  const audioRole = audioOrigin
+    ? resolveOriginRole(audioOrigin, roleStation, originPool)
+    : null;
+  const roleSuffix = (role: 'primary' | 'reserve' | null) =>
+    role === 'primary' ? ' · основной' : role === 'reserve' ? ' · резервный' : '';
   const statusLabel = stationStopped ? 'Эфир остановлен' : statusView.label;
   const statusDetail = stationStopped ? 'Вещание приостановлено.' : statusView.detail;
   return (
-    <div className="station-about">
+    <div
+      className="station-about"
+      data-metadata-origin={metadataOrigin}
+      data-metadata-origin-role={metadataRole ?? ''}
+      data-audio-origin={audioOrigin}
+      data-audio-origin-role={audioRole ?? ''}
+      data-last-working-origin={lastWorkingOrigin}
+    >
       <div className="station-about__head">
         <StationLogo icon={stationIcon} color={stationColor} size={68} />
         <div className="station-about__title-text">
@@ -505,20 +512,33 @@ function SheetAboutPanel({
               : 'нет данных'}
           </dd>
         </div>
-        {connectedOrigin && (
+        {metadataOrigin && (
           <div
             className="station-about__fact"
-            data-origin-role={connectionRole ?? undefined}
+            data-origin-kind="metadata"
+            data-origin-role={metadataRole ?? undefined}
+            data-metadata-origin={metadataOrigin}
             data-current-connection="true"
           >
-            <dt>Адрес подключения</dt>
+            <dt>Метаданные</dt>
             <dd>
-              {formatOriginHost(connectedOrigin)}
-              {connectionRole === 'primary'
-                ? ' · основной'
-                : connectionRole === 'reserve'
-                  ? ' · резервный'
-                  : ''}
+              {formatOriginHost(metadataOrigin)}
+              {roleSuffix(metadataRole)}
+            </dd>
+          </div>
+        )}
+        {audioOrigin && (
+          <div
+            className="station-about__fact"
+            data-origin-kind="audio"
+            data-origin-role={audioRole ?? undefined}
+            data-audio-origin={audioOrigin}
+            data-current-connection="true"
+          >
+            <dt>Аудиопоток</dt>
+            <dd>
+              {formatOriginHost(audioOrigin)}
+              {roleSuffix(audioRole)}
             </dd>
           </div>
         )}
@@ -539,9 +559,10 @@ export function DetailsSheet({
   statusView,
   audio,
   publicOrigin,
-  workingOrigin,
-  connectionOrigin,
-  noteWorkingOrigin,
+  lastWorkingOrigin,
+  metadataOrigin,
+  audioOrigin,
+  noteMetadataOrigin,
   originPool,
   queueRevision,
   historyRevision,
@@ -560,9 +581,10 @@ export function DetailsSheet({
   statusView: ReturnType<typeof describeStationStatus>;
   audio: AudioApi;
   publicOrigin: string;
-  workingOrigin: string;
-  connectionOrigin: string;
-  noteWorkingOrigin: (origin: string) => void;
+  lastWorkingOrigin: string;
+  metadataOrigin: string;
+  audioOrigin: string;
+  noteMetadataOrigin: (origin: string) => void;
   originPool: OriginPool;
   queueRevision: number | null;
   historyRevision: number | null;
@@ -820,7 +842,9 @@ export function DetailsSheet({
                 slug={slug}
                 station={station}
                 stationStopped={stationStopped}
-                connectionOrigin={connectionOrigin}
+                metadataOrigin={metadataOrigin}
+                audioOrigin={audioOrigin}
+                originPool={originPool}
               />
             )}
             {tab === 'queue' && (
@@ -833,8 +857,8 @@ export function DetailsSheet({
                 now={now}
                 track={track}
                 publicOrigin={publicOrigin}
-                workingOrigin={workingOrigin}
-                onWorkingOrigin={noteWorkingOrigin}
+                lastWorkingOrigin={lastWorkingOrigin}
+                noteMetadataOrigin={noteMetadataOrigin}
                 queueRevision={queueRevision}
                 feed={feed}
                 active={sheetOpen && tab === 'queue'}
@@ -847,8 +871,8 @@ export function DetailsSheet({
                 station={station}
                 stationInfo={stationInfo}
                 publicOrigin={publicOrigin}
-                workingOrigin={workingOrigin}
-                onWorkingOrigin={noteWorkingOrigin}
+                lastWorkingOrigin={lastWorkingOrigin}
+                noteMetadataOrigin={noteMetadataOrigin}
                 historyRevision={historyRevision}
                 active={sheetOpen && tab === 'history'}
               />
@@ -862,7 +886,9 @@ export function DetailsSheet({
                 now={now}
                 stationStopped={stationStopped}
                 statusView={statusView}
-                connectionOrigin={connectionOrigin}
+                metadataOrigin={metadataOrigin}
+                audioOrigin={audioOrigin}
+                lastWorkingOrigin={lastWorkingOrigin}
                 originPool={originPool}
                 stationTitle={stationTitle}
                 stationIcon={stationIcon}

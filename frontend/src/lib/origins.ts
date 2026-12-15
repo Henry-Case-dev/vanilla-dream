@@ -685,6 +685,72 @@ export function bootstrapOriginPool(): Promise<OriginPool> {
   return bootstrapPromise;
 }
 
+export type OriginRole = 'primary' | 'reserve';
+
+export interface OriginRoleSource {
+  publicOrigins?: Array<{ origin: string; primary?: boolean }>;
+  originRoles?: OriginRoles;
+}
+
+function sameOriginValue(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const left = normalizePublicOrigin(a) ?? a;
+  const right = normalizePublicOrigin(b) ?? b;
+  return left === right;
+}
+
+/**
+ * Роль домена только по серверным `public_origins`/`originRoles`/пулу.
+ *
+ * Ни порядок списка, ни текущий Host, ни last/working origin роль не задают.
+ * Неизвестный origin получает null, а не «резерв».
+ */
+export function resolveOriginRole(
+  origin: string | null | undefined,
+  station: OriginRoleSource | null | undefined,
+  pool: OriginPool = getOriginPool(),
+): OriginRole | null {
+  const canonical = normalizePublicOrigin(origin);
+  if (!canonical) return null;
+  for (const entry of station?.publicOrigins ?? []) {
+    if (!sameOriginValue(entry.origin, canonical)) continue;
+    if (typeof entry.primary === 'boolean') return entry.primary ? 'primary' : 'reserve';
+  }
+  if (station?.originRoles) {
+    const roles = station.originRoles;
+    if (sameOriginValue(roles.primary, canonical)) return 'primary';
+    if (roles.reserve.some((item) => sameOriginValue(item, canonical))) return 'reserve';
+    if (
+      roles.primary &&
+      roles.allowlist.some((item) => sameOriginValue(item, canonical))
+    ) {
+      return 'reserve';
+    }
+  }
+  if (sameOriginValue(pool.primary, canonical)) return 'primary';
+  if (pool.reserve.some((item) => sameOriginValue(item, canonical))) return 'reserve';
+  if (pool.primary && pool.origins.some((item) => sameOriginValue(item, canonical))) {
+    return 'reserve';
+  }
+  return null;
+}
+
+/** Основной адрес станции/платформы строго из серверных ролей. */
+export function serverPrimaryOrigin(
+  station: OriginRoleSource | null | undefined,
+  pool: OriginPool = getOriginPool(),
+): string | null {
+  const fromRoles = normalizePublicOrigin(station?.originRoles?.primary);
+  if (fromRoles) return fromRoles;
+  for (const entry of station?.publicOrigins ?? []) {
+    if (entry.primary === true) {
+      const origin = normalizePublicOrigin(entry.origin);
+      if (origin) return origin;
+    }
+  }
+  return normalizePublicOrigin(pool.primary);
+}
+
 /** Сброс памяти/кэша (используется тестами и при смене конфигурации). */
 export function resetOriginPoolCache(): void {
   pool = { ...EMPTY_POOL };

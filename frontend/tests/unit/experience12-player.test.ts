@@ -223,19 +223,36 @@ describe('experience12 station deck helpers', () => {
     expect(stopped.key).not.toBe(base.key);
   });
 
-  it('keeps primary origin first and marks reserve connection without changing roles', () => {
-    const groups = publicSheetLinkGroups(station(), 'one', 'https://reserve.example');
-    expect(groups.map((group) => group.role)).toEqual(['primary', 'reserve']);
-    expect(groups[0]?.origin?.origin).toBe('https://primary.example');
-    expect(groups[0]?.connected).toBe(false);
-    expect(groups[1]?.connected).toBe(true);
-    expect(groups[0]?.links.map((link) => link.key)).toEqual(['mp3', 'm3u', 'pls', 'player']);
-    expect(groups[1]?.links.find((link) => link.key === 'mp3')?.url).toBe(
+  it('keeps primary origin first and marks only actual metadata/audio origins without changing roles', () => {
+    const idle = publicSheetLinkGroups(station(), 'one', {});
+    expect(idle.map((group) => group.role)).toEqual(['primary', 'reserve']);
+    expect(idle.every((group) => !group.connected)).toBe(true);
+
+    const metadataReserve = publicSheetLinkGroups(station(), 'one', {
+      metadataOrigin: 'https://reserve.example',
+      audioOrigin: '',
+    });
+    expect(metadataReserve.map((group) => group.role)).toEqual(['primary', 'reserve']);
+    expect(metadataReserve[0]?.origin?.origin).toBe('https://primary.example');
+    expect(metadataReserve[0]?.connected).toBe(false);
+    expect(metadataReserve[1]?.connected).toBe(true);
+    expect(metadataReserve[0]?.links.map((link) => link.key)).toEqual(['mp3', 'm3u', 'pls', 'player']);
+    expect(metadataReserve[1]?.links.find((link) => link.key === 'mp3')?.url).toBe(
       'https://reserve.example/one/radio.mp3',
     );
-    expect(groups[0]?.links.find((link) => link.key === 'player')?.url).toBe(
+    expect(metadataReserve[0]?.links.find((link) => link.key === 'player')?.url).toBe(
       'https://primary.example/one/',
     );
+
+    // Метаданные вернулись на primary, а активный аудиопоток ещё идёт с reserve.
+    const mixed = publicSheetLinkGroups(station(), 'one', {
+      metadataOrigin: 'https://primary.example',
+      audioOrigin: 'https://reserve.example',
+    });
+    expect(mixed[0]?.connected).toBe(true);
+    expect(mixed[1]?.connected).toBe(true);
+    expect(mixed[0]?.role).toBe('primary');
+    expect(mixed[1]?.role).toBe('reserve');
   });
 });
 

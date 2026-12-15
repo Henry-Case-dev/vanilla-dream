@@ -19,6 +19,8 @@ import {
   bootstrapOriginPool,
   normalizePublicOrigin,
   platformAllowedOrigins,
+  resolveOriginRole,
+  serverPrimaryOrigin,
   updateOriginPoolFromPayload,
   useOriginPool,
   type OriginPool,
@@ -48,6 +50,12 @@ export const PUBLIC_API_TIMEOUT_MS = 3500;
  * После успешного ответа задержка сбрасывается.
  */
 export const PUBLIC_FEED_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000] as const;
+
+/**
+ * Паузы лёгкой проверки основного адреса, пока метаданные идут с резерва.
+ * Проверка не прерывает текущий поток и не создаёт параллельных попыток.
+ */
+export const PUBLIC_ORIGIN_RECHECK_MS = [5000, 10000, 20000, 30000] as const;
 
 /** Попытка не уложилась в отведённое время; переходим к следующему origin. */
 export class PublicFeedTimeoutError extends Error {
@@ -349,15 +357,16 @@ interface LiveContextValue {
   catalogError: string | null;
   reloadCatalog: () => void;
   reserveEntry: string | null;
-  playbackOrigin: string;
+  /** Фактический origin подтверждённого аудиопотока; пусто без локального звука. */
+  audioOrigin: string;
+  /** Фактический origin, откуда получены показанные метаданные станции. */
+  metadataOrigin: string;
+  /** Предпочтительный рабочий origin для новых запросов и health policy. */
+  lastWorkingOrigin: string;
   setPlaybackOrigin: (origin: string) => void;
   /** Общеплатформенный пул разрешённых origins (primary/reserve/allowlist). */
   originPool: OriginPool;
-  /** Последний успешно ответивший origin (сохраняется при смене станции). */
-  workingOrigin: string;
-  /** Текущий origin данных/потока для пометки соединения через резерв. */
-  connectionOrigin: string;
-  noteWorkingOrigin: (origin: string) => void;
+  noteMetadataOrigin: (origin: string) => void;
   publicOrigin: string;
   now: NowPlaying | null;
   control: StationState | null;
@@ -513,18 +522,23 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     error: null,
   });
 
-  const [playbackOrigin, setPlayback] = useState('');
+  const [audioOrigin, setAudioOrigin] = useState('');
   const [reserveEntry, setReserveEntry] = useState<string | null>(null);
-  const [dataOrigin, setDataOrigin] = useState('');
+  const [metadataOrigin, setMetadataOrigin] = useState('');
+  const [detailToken, setDetailToken] = useState(0);
   const initialOrigin = normalizePublicOrigin(window.location.origin) ?? window.location.origin;
-  const [workingOrigin, setWorkingOrigin] = useState(initialOrigin);
+  const [lastWorkingOrigin, setLastWorkingOrigin] = useState(initialOrigin);
 
   const activeSlugRef = useRef<string | null>(slug);
   activeSlugRef.current = slug;
   const modeRef = useRef<LiveMode>(mode);
   modeRef.current = mode;
-  const workingOriginRef = useRef(workingOrigin);
-  workingOriginRef.current = workingOrigin;
+  const lastWorkingOriginRef = useRef(lastWorkingOrigin);
+  lastWorkingOriginRef.current = lastWorkingOrigin;
+  const metadataOriginRef = useRef(metadataOrigin);
+  metadataOriginRef.current = metadataOrigin;
+  const catalogOriginRef = useRef('');
+  const detailOriginRef = useRef('');
   const stationOriginsRef = useRef<string[]>([]);
   const revisionRef = useRef(0);
   const serverTimeRef = useRef<string | null>(null);
@@ -543,21 +557,24 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     () => (currentNowRaw && slug ? mergeNowWithInfo(currentNowRaw, stationInfo, slug) : null),
     [currentNowRaw, stationInfo, slug],
   );
-  const publicOrigin = dataOrigin !== window.location.origin &&
-    currentNow?.station.publicOrigins.some((item) => item.origin === dataOrigin) ? dataOrigin : '';
-  const connectionOrigin = playbackOrigin || dataOrigin || workingOrigin || window.location.origin;
+  const publicOrigin = metadataOrigin && metadataOrigin !== window.location.origin &&
+    currentNow?.station.publicOrigins.some((item) => item.origin === metadataOrigin)
+    ? metadataOrigin
+    : '';
   const publicOriginRef = useRef(publicOrigin);
   publicOriginRef.current = publicOrigin;
 
-  const noteWorkingOrigin = useCallback((origin: string) => {
+  const noteMetadataOrigin = useCallback((origin: string) => {
     const canonical = normalizePublicOrigin(origin || window.location.origin);
     if (!canonical) return;
-    workingOriginRef.current = canonical;
-    setWorkingOrigin((previous) => (previous === canonical ? previous : canonical));
+    metadataOriginRef.current = canonical;
+    setMetadataOrigin((previous) => (previous === canonical ? previous : canonical));
+    lastWorkingOriginRef.current = canonical;
+    setLastWorkingOrigin((previous) => (previous === canonical ? previous : canonical));
   }, []);
 
   const preferredWorkingArg = useCallback((): string => {
-    const current = workingOriginRef.current;
+    const current = lastWorkingOriginRef.current;
     return current && current !== window.location.origin ? current : '';
   }, []);
 
@@ -603,7 +620,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             load: (origin, signal) =>
               api.public.stations(origin || window.location.origin, signal),
             onOrigin: (origin) => {
-              if (!cancelled && requestId === sequence) noteWorkingOrigin(origin);
+              if (!cancelled && requestId === sequence) {
+                catalogOriginRef.current = normalizePublicOrigin(origin || window.location.origin) ?? '';
+                noteMetadataOrigin(origin);
+              }
             },
           },
         );
@@ -643,7 +663,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       window.removeEventListener('online', onOnline);
     };
-  }, [isPublicSurface, catalogToken, noteWorkingOrigin, requestCandidates]);
+  }, [isPublicSurface, catalogToken, noteMetadataOrigin, requestCandidates]);
 
   const statusCurrent: KeyedStatus = status.slug === slug
     ? status
@@ -712,16 +732,13 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     [patchStatus],
   );
 
+  // Аудиопоток фиксирует только собственный подтверждённый origin и не
+  // подменяет origin метаданных/предпочтительный рабочий адрес.
   const setPlaybackOrigin = useCallback((origin: string) => {
-    setPlayback(origin);
-    if (!origin) return;
-    const canonical = normalizePublicOrigin(origin);
-    if (!canonical) return;
-    noteWorkingOrigin(canonical);
-    if (canonical !== window.location.origin) {
-      setDataOrigin(canonical);
-    }
-  }, [noteWorkingOrigin]);
+    const canonical = origin ? normalizePublicOrigin(origin) : null;
+    const next = canonical ?? '';
+    setAudioOrigin((previous) => (previous === next ? previous : next));
+  }, []);
 
   // Смена станции: очищаем только станционные снимки. Пул origins и
   // последний рабочий origin (health policy) остаются общеплатформенными.
@@ -732,8 +749,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     stationOriginsRef.current = [];
     controlRef.current = null;
     mountedControlRequest.current += 1;
-    setDataOrigin('');
-    setPlayback('');
+    metadataOriginRef.current = '';
+    setMetadataOrigin('');
+    setAudioOrigin('');
+    catalogOriginRef.current = '';
+    detailOriginRef.current = '';
     setReserveEntry(null);
     setStatus({
       slug,
@@ -811,8 +831,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       },
       onOrigin: (origin) => {
         if (activeSlugRef.current !== forSlug) return;
-        setDataOrigin(origin);
-        noteWorkingOrigin(origin);
+        noteMetadataOrigin(origin);
       },
       onError: (caught) => {
         if (disposed.current || activeSlugRef.current !== forSlug) return;
@@ -846,7 +865,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       feed.dispose();
       if (feedRef.current === feed) feedRef.current = null;
     };
-  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin, markTerminal]);
+  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus, requestCandidates, noteMetadataOrigin, markTerminal]);
 
   const loadOnce = useCallback((): Promise<void> => {
     return feedRef.current?.request() ?? Promise.resolve();
@@ -879,7 +898,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       if (activeSlugRef.current !== forSlug) return;
       if (
         publicOriginRef.current ||
-        (workingOriginRef.current && workingOriginRef.current !== window.location.origin)
+        (lastWorkingOriginRef.current && lastWorkingOriginRef.current !== window.location.origin)
       ) {
         patchStatus(forSlug, { feed: 'polling' });
         startPolling();
@@ -905,7 +924,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         try {
           const parsed = normalizeNowPlaying(JSON.parse(event.data) as unknown);
           if (applySnapshotRef.current(parsed, '', forSlug)) {
-            noteWorkingOrigin('');
+            noteMetadataOrigin('');
             patchStatus(forSlug, { feed: 'live' });
             stopPolling();
           }
@@ -938,7 +957,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       stopPolling();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
-  }, [slug, publicOrigin, workingOrigin, stationForbidden, stationNotFound, waitingPublicDetail, loadOnce, patchStatus, noteWorkingOrigin]);
+  }, [slug, publicOrigin, lastWorkingOrigin, stationForbidden, stationNotFound, waitingPublicDetail, loadOnce, patchStatus, noteMetadataOrigin]);
 
   // Детальная карточка нужна для прямой ссылки на скрытую/неизвестную станцию.
   useEffect(() => {
@@ -968,7 +987,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             load: (origin, signal) =>
               api.public.station(forSlug, origin || window.location.origin, signal),
             onOrigin: (origin) => {
-              if (!cancelled && requestId === sequence) noteWorkingOrigin(origin);
+              if (!cancelled && requestId === sequence) {
+                detailOriginRef.current = normalizePublicOrigin(origin || window.location.origin) ?? '';
+                noteMetadataOrigin(origin);
+              }
             },
           },
         );
@@ -1008,7 +1030,119 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       active?.abort();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
-  }, [slug, needsPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin, markTerminal]);
+  }, [slug, needsPublicDetail, patchStatus, requestCandidates, noteMetadataOrigin, markTerminal, detailToken]);
+
+  // Основной адрес можно восстановить, даже если текущие метаданные идут с
+  // резерва: лёгкая одиночная проверка без перезапуска локального аудиопотока.
+  const roleStation = currentNow?.station ?? detailInfo ?? catalogInfo ?? authInfo ?? null;
+  const primaryOrigin = mode === 'public' && slug ? serverPrimaryOrigin(roleStation, originPool) : null;
+  const metadataRole = metadataOrigin
+    ? resolveOriginRole(metadataOrigin, roleStation, originPool)
+    : null;
+  const workingRole = resolveOriginRole(lastWorkingOrigin, roleStation, originPool);
+  const shouldRecheckPrimary = Boolean(
+    mode === 'public' &&
+    slug &&
+    primaryOrigin &&
+    !stationForbidden &&
+    !stationNotFound &&
+    !waitingPublicDetail &&
+    (metadataRole === 'reserve' || workingRole === 'reserve'),
+  );
+
+  useEffect(() => {
+    if (!shouldRecheckPrimary || !slug || !primaryOrigin) return;
+    const forSlug = slug;
+    const primary = primaryOrigin;
+    let cancelled = false;
+    let timer: number | null = null;
+    let active: AbortController | null = null;
+    let inFlight = false;
+    let backoffIndex = 0;
+
+    const nextDelay = () => PUBLIC_ORIGIN_RECHECK_MS[
+      Math.min(backoffIndex, PUBLIC_ORIGIN_RECHECK_MS.length - 1)
+    ] ?? 5000;
+
+    const schedule = (delay: number) => {
+      if (cancelled) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void attempt();
+      }, delay);
+    };
+
+    const attempt = async (): Promise<void> => {
+      if (cancelled || inFlight) return;
+      if (activeSlugRef.current !== forSlug) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        backoffIndex += 1;
+        schedule(nextDelay());
+        return;
+      }
+      inFlight = true;
+      const controller = new AbortController();
+      active = controller;
+      const timeoutTimer = window.setTimeout(() => controller.abort(), PUBLIC_API_TIMEOUT_MS);
+      try {
+        const originArg = primary === window.location.origin ? '' : primary;
+        const snapshot = await api.public.nowPlaying(forSlug, originArg, controller.signal);
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          activeSlugRef.current !== forSlug
+        ) {
+          return;
+        }
+        const accepted = applySnapshotRef.current(snapshot, primary, forSlug);
+        if (accepted) {
+          noteMetadataOrigin(primary);
+          if (catalogOriginRef.current && catalogOriginRef.current !== primary) {
+            setCatalogToken((value) => value + 1);
+          }
+          if (detailOriginRef.current && detailOriginRef.current !== primary) {
+            setDetailToken((value) => value + 1);
+          }
+          return;
+        }
+        backoffIndex += 1;
+        schedule(nextDelay());
+      } catch {
+        if (cancelled) return;
+        backoffIndex += 1;
+        schedule(nextDelay());
+      } finally {
+        window.clearTimeout(timeoutTimer);
+        if (active === controller) active = null;
+        inFlight = false;
+      }
+    };
+
+    const onOnline = () => {
+      if (cancelled || inFlight) return;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      backoffIndex = 0;
+      void attempt();
+    };
+
+    schedule(nextDelay());
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', onOnline);
+      active?.abort();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [
+    shouldRecheckPrimary,
+    slug,
+    primaryOrigin,
+    noteMetadataOrigin,
+  ]);
 
   // Отзыв доступа или удаление станции: закрыть подписки и очистить данные.
   useEffect(() => {
@@ -1120,12 +1254,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       catalogError,
       reloadCatalog,
       reserveEntry,
-      playbackOrigin,
+      audioOrigin,
+      metadataOrigin,
+      lastWorkingOrigin,
       setPlaybackOrigin,
       originPool,
-      workingOrigin,
-      connectionOrigin,
-      noteWorkingOrigin,
+      noteMetadataOrigin,
       publicOrigin,
       now: currentNow,
       control,
@@ -1151,12 +1285,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       catalogError,
       reloadCatalog,
       reserveEntry,
-      playbackOrigin,
+      audioOrigin,
+      metadataOrigin,
+      lastWorkingOrigin,
       setPlaybackOrigin,
       originPool,
-      workingOrigin,
-      connectionOrigin,
-      noteWorkingOrigin,
+      noteMetadataOrigin,
       publicOrigin,
       currentNow,
       control,

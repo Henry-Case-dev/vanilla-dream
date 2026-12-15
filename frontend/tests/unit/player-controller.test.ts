@@ -604,4 +604,62 @@ describe('station switch isolation', () => {
     expect(ctx.snapshot.state).toBe('idle');
     expect(ctx.snapshot.intent).toBe('idle');
   });
+
+  it('keeps the active source when a recovered primary changes station streamUrl, and uses it for a new play', async () => {
+    const primary = 'https://primary.example/one/radio.mp3';
+    const reserve = 'https://reserve.example/one/radio.mp3';
+    const ctx = setup(station({
+      stationKey: 'station:one',
+      streamUrl: reserve,
+      alternatives: [primary],
+    }));
+    ctx.controller.play();
+    await flush();
+    expect(ctx.adapter.sources).toEqual([reserve]);
+    ctx.adapter.playing = true;
+    ctx.controller.notify('playing');
+    ctx.adapter.time = 42;
+
+    // Метаданные вернулись на primary: streamUrl/alternatives изменились,
+    // но активный/подключаемый поток не должен сбрасываться.
+    ctx.setStation(station({
+      stationKey: 'station:one',
+      streamUrl: primary,
+      alternatives: [reserve],
+    }));
+    expect(ctx.adapter.sources).toEqual([reserve]);
+    expect(ctx.adapter.resetCalls).toBe(0);
+    expect(ctx.snapshot.confirmedUrl).toBe(reserve);
+    expect(ctx.adapter.time).toBe(42);
+
+    // Новый явный локальный запуск уже использует основной адрес.
+    ctx.controller.stop();
+    ctx.adapter.playing = false;
+    ctx.controller.play();
+    await flush();
+    expect(ctx.adapter.sources).toEqual([reserve, primary]);
+  });
+
+  it('does not reset a connecting source when only the preferred origin changes', () => {
+    const primary = 'https://primary.example/one/radio.mp3';
+    const reserve = 'https://reserve.example/one/radio.mp3';
+    const ctx = setup(station({
+      stationKey: 'station:one',
+      streamUrl: reserve,
+      alternatives: [primary],
+    }));
+    ctx.adapter.playImpl = () => new Promise(() => undefined);
+    ctx.controller.play();
+    expect(ctx.adapter.sources).toEqual([reserve]);
+    expect(ctx.snapshot.state).toBe('connecting');
+
+    ctx.setStation(station({
+      stationKey: 'station:one',
+      streamUrl: primary,
+      alternatives: [reserve],
+    }));
+    expect(ctx.adapter.sources).toEqual([reserve]);
+    expect(ctx.adapter.resetCalls).toBe(0);
+    expect(ctx.snapshot.state).toBe('connecting');
+  });
 });

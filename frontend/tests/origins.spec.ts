@@ -647,8 +647,10 @@ test('open primary follows a primary change; reloaded previous primary is select
     await expect(reloadedDetails.locator('[data-origin-role="reserve"][data-current-connection="true"]'))
       .toHaveCount(1);
     if (path === '/') {
-      await expect(page.locator('.public-connection-note'))
-        .toHaveText('Подключено через резервный адрес');
+      await expect(page.locator('.public-connection-note')).toHaveCount(0);
+      await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin', 'https://radio.example');
+      await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin-role', 'reserve');
+      await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', '');
     }
   }
   if (shots) await page.screenshot({ path: `${shots}/primary-migration-reload.png`, fullPage: true });
@@ -680,7 +682,9 @@ for (const entry of [primary, reserve]) {
       if (url.pathname === '/api/public/stations/vanilla-dream/history') {
         return route.fulfill({ headers: cors, json: { items: [{ title: url.hostname }] } });
       }
-      if (url.origin !== entry) unexpected.push(url.href);
+      if (url.origin !== entry && !url.pathname.startsWith('/api/public/')) {
+        unexpected.push(url.href);
+      }
       const response = await page.request.get(local + url.pathname + url.search);
       return route.fulfill({ response });
     });
@@ -702,7 +706,8 @@ for (const entry of [primary, reserve]) {
     await page.locator('.player-volume__toggle').click();
     await page.locator('.public-hero__controls .play-fab').click();
     await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', { timeout: 18000 });
-    await expect(page.locator('.public-hero__title')).toHaveText('reserve.example', { timeout: 12000 });
+    // Метаданные остаются/возвращаются на primary, даже если локальный звук идёт с reserve.
+    await expect(page.locator('.public-hero__title')).toHaveText('radio.example', { timeout: 12000 });
 
     await openPublicLinks(page);
     await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
@@ -719,10 +724,11 @@ for (const entry of [primary, reserve]) {
       exact: true,
     })).toHaveCount(1);
     await expect(connectedDetails.locator('.link-group__role').first()).toHaveText('Резервный адрес');
-    await expect(connectedDetails.locator('[data-origin-role="reserve"][data-current-connection="true"]'))
+    await expect(connectedDetails.locator('[data-origin-role="reserve"][data-current-connection="true"]')
+      .filter({ hasText: new URL(reserve).hostname }))
       .toContainText(new URL(reserve).hostname);
     await page.getByRole('tab', { name: 'История' }).click();
-    await expect(page.locator('.public-history__title').first()).toHaveText('reserve.example', { timeout: 10000 });
+    await expect(page.locator('.public-history__title').first()).toHaveText('radio.example', { timeout: 10000 });
     await page.getByRole('tab', { name: 'Ссылки' }).click();
     const backDetails = page.locator('.link-groups details');
     if ((await backDetails.getAttribute('open')) === null) {
@@ -730,7 +736,8 @@ for (const entry of [primary, reserve]) {
     }
     await expect(page.locator('.link-groups details')).toHaveAttribute('open', '');
     await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
-    await expect(page.locator('.link-groups details [data-origin-role="reserve"][data-current-connection="true"]'))
+    await expect(page.locator('.link-groups details [data-origin-role="reserve"][data-current-connection="true"]')
+      .filter({ hasText: new URL(reserve).hostname }))
       .toContainText(new URL(reserve).hostname);
 
     snapshot.station.public_origins = origins.map((item) => ({ ...item, primary: item.origin === extra }));
@@ -743,7 +750,8 @@ for (const entry of [primary, reserve]) {
     });
     await expect(page.locator('.link-groups details')).toHaveAttribute('open', '');
     await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
-    await expect(page.locator('.link-groups details [data-origin-role="reserve"][data-current-connection="true"]'))
+    await expect(page.locator('.link-groups details [data-origin-role="reserve"][data-current-connection="true"]')
+      .filter({ hasText: new URL(reserve).hostname }))
       .toContainText(new URL(reserve).hostname);
     await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир');
     expect(await page.locator('audio').evaluate((el: HTMLAudioElement) => el.volume)).toBeCloseTo(0.79);
@@ -850,8 +858,10 @@ test('bootstrap origins: /origins.json cache carries the pool to a direct link w
   });
   await fresh.goto(`${primary}/second-radio/`);
   await expect(fresh.locator('.public-hero__title')).toHaveText('Трек B');
-  await expect(fresh.locator('.public-connection-note'))
-    .toHaveText('Подключено через резервный адрес');
+  await expect(fresh.locator('.public-connection-note')).toHaveCount(0);
+  await expect(fresh.locator('.public')).toHaveAttribute('data-metadata-origin', reserve);
+  await expect(fresh.locator('.public')).toHaveAttribute('data-metadata-origin-role', 'reserve');
+  await expect(fresh.locator('.public')).toHaveAttribute('data-audio-origin', '');
   await openPublicHistory(fresh);
   await expect(fresh.locator('.public-history__title').first()).toHaveText('История B');
   expect(abortedPrimary).toContain(`${primary}/origins.json`);
@@ -894,10 +904,6 @@ test('primary loss: station A via reserve and swipe A→B load B metadata/histor
       await route.abort('failed');
       return;
     }
-    if (url.pathname.includes('/second-radio')) {
-      bOrigins.push(url.origin);
-      bPaths.push(url.pathname);
-    }
     if (url.pathname.startsWith('/api/public/stations/second-radio/cover/')) {
       coverUrls.push(url.href);
     }
@@ -906,6 +912,10 @@ test('primary loss: station A via reserve and swipe A→B load B metadata/histor
     )) {
       await route.abort('failed');
       return;
+    }
+    if (url.pathname.includes('/second-radio')) {
+      bOrigins.push(url.origin);
+      bPaths.push(url.pathname);
     }
     if (url.pathname.endsWith('/radio.mp3')) {
       streamUrls.push(url.href);
@@ -930,8 +940,11 @@ test('primary loss: station A via reserve and swipe A→B load B metadata/histor
 
   primaryDead = true;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect(page.locator('.public-connection-note'))
-    .toHaveText('Подключено через резервный адрес', { timeout: 8000 });
+  await expect(page.locator('.public-connection-note')).toHaveCount(0);
+  await expect(page.locator('.public'))
+    .toHaveAttribute('data-metadata-origin', reserve, { timeout: 8000 });
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin-role', 'reserve');
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', '');
   await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
 
   const audioEl = page.locator('audio');
@@ -939,6 +952,8 @@ test('primary loss: station A via reserve and swipe A→B load B metadata/histor
   await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', {
     timeout: 18_000,
   });
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', reserve);
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin-role', 'reserve');
   await expect
     .poll(async () => audioEl.evaluate((el: HTMLAudioElement) => el.currentSrc || el.src))
     .toMatch(/^https:\/\/reserve\.example\/vanilla-dream\/radio\.mp3/);
@@ -947,8 +962,8 @@ test('primary loss: station A via reserve and swipe A→B load B metadata/histor
   await expect(page).toHaveURL(/\/second-radio\/$/);
   await expect(page.locator('.public-switcher__name')).toHaveText('Второе радио');
   await expect(page.locator('.public-hero__title')).toHaveText('Трек B');
-  await expect(page.locator('.public-connection-note'))
-    .toHaveText('Подключено через резервный адрес');
+  await expect(page.locator('.public-connection-note')).toHaveCount(0);
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin', reserve);
   await expect(page.locator('.public-hero__cover img')).toHaveAttribute(
     'src',
     /^https:\/\/reserve\.example\/api\/public\/stations\/second-radio\/cover\//,
@@ -1030,6 +1045,204 @@ test('stale response from previous station is ignored after switching to the las
   await expect(page.locator('.public-switcher__name')).toHaveText('Второе радио');
   await expect(page.locator('.public-hero__title')).toHaveText('Трек B');
   expect(staleSnapshot).toBeTruthy();
+});
+
+test('healthy primary shows actual primary metadata without reserve banner or false About reserve', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${local}/api/mock/reset`);
+  await request.get(`${local}/api/mock/origins`);
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/events')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: ': connected\n\n',
+      });
+      return;
+    }
+    if (url.origin === primary) {
+      await proxyRouteToMock(page, route, 'radio.example');
+      return;
+    }
+    if (url.origin === reserve) {
+      await proxyRouteToMock(page, route, 'reserve.example');
+      return;
+    }
+    await route.abort('failed');
+  });
+  await page.goto(`${primary}/`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+  await expect(page.locator('.public-connection-note')).toHaveCount(0);
+  await expect(page.locator('.public__top')).not.toContainText('Подключено через резервный адрес');
+  const root = page.locator('.public');
+  await expect(root).toHaveAttribute('data-metadata-origin', primary);
+  await expect(root).toHaveAttribute('data-metadata-origin-role', 'primary');
+  await expect(root).toHaveAttribute('data-audio-origin', '');
+  await expect(root).toHaveAttribute('data-audio-origin-role', '');
+  await expect(root).toHaveAttribute('data-last-working-origin', primary);
+
+  await openPublicLinks(page);
+  await expect(page.locator('.player-links__connected')).toHaveCount(0);
+  await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
+  await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
+  await page.getByRole('tab', { name: 'О станции' }).click();
+  const about = page.locator('.station-about');
+  await expect(about).toHaveAttribute('data-metadata-origin', primary);
+  await expect(about).toHaveAttribute('data-metadata-origin-role', 'primary');
+  await expect(about).toHaveAttribute('data-audio-origin', '');
+  await expect(about).toHaveAttribute('data-audio-origin-role', '');
+  await expect(about).toHaveAttribute('data-last-working-origin', primary);
+  await expect(about.locator('[data-origin-kind="metadata"]')).toHaveAttribute('data-origin-role', 'primary');
+  await expect(about.locator('[data-origin-kind="metadata"]')).toContainText('radio.example');
+  await expect(about.locator('[data-origin-kind="metadata"]')).toContainText('основной');
+  await expect(about.locator('[data-origin-kind="audio"]')).toHaveCount(0);
+  await expect(about.locator('[data-origin-role="reserve"]')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('primary recovery returns metadata to primary without restarting reserve audio', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${local}/api/mock/reset`);
+  await request.get(`${local}/api/mock/origins`);
+  const audio = silentMpeg();
+  let primaryDown = false;
+  const primaryHits: string[] = [];
+  await page.route('**/*', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== primary && url.origin !== reserve) {
+      await route.abort('failed');
+      return;
+    }
+    if (url.pathname.endsWith('/events')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: ': connected\n\n',
+      });
+      return;
+    }
+    if (url.origin === primary) {
+      if (
+        primaryDown &&
+        (url.pathname === '/origins.json' ||
+          url.pathname.startsWith('/api/public') ||
+          url.pathname.endsWith('/radio.mp3'))
+      ) {
+        primaryHits.push(url.pathname);
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: '{"detail":"primary_unavailable"}',
+          headers: { 'access-control-allow-origin': primary },
+        });
+        return;
+      }
+      if (url.pathname.endsWith('/radio.mp3')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'audio/mpeg',
+          body: audio,
+          headers: { 'access-control-allow-origin': primary },
+        });
+        return;
+      }
+      await proxyRouteToMock(page, route, 'radio.example');
+      return;
+    }
+    if (url.pathname.endsWith('/radio.mp3')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'audio/mpeg',
+        body: audio,
+        headers: { 'access-control-allow-origin': primary },
+      });
+      return;
+    }
+    await proxyRouteToMock(page, route, 'reserve.example', primary);
+  });
+
+  await page.goto(`${primary}/`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin', primary);
+
+  primaryDown = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin', reserve, {
+    timeout: 10_000,
+  });
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin-role', 'reserve');
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', '');
+  await expect(page.locator('.public-connection-note')).toHaveCount(0);
+
+  await page.locator('.public-hero__controls .play-fab').click();
+  await expect(page.locator('.public-hero__controls-title')).toHaveText('Слушаете эфир', {
+    timeout: 18_000,
+  });
+  const audioEl = page.locator('audio');
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', reserve);
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin-role', 'reserve');
+  await expect
+    .poll(async () => audioEl.evaluate((el: HTMLAudioElement) => el.currentSrc || el.src))
+    .toMatch(/^https:\/\/reserve\.example\/vanilla-dream\/radio\.mp3/);
+  await expect.poll(async () => audioEl.evaluate((el: HTMLAudioElement) => el.currentTime))
+    .toBeGreaterThan(0.2);
+  const before = await audioEl.evaluate((el: HTMLAudioElement) => ({
+    src: el.src,
+    currentSrc: el.currentSrc,
+    time: el.currentTime,
+    paused: el.paused,
+  }));
+
+  primaryDown = false;
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin', primary, {
+    timeout: 15_000,
+  });
+  await expect(page.locator('.public')).toHaveAttribute('data-last-working-origin', primary);
+  await expect(page.locator('.public')).toHaveAttribute('data-metadata-origin-role', 'primary');
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', reserve);
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin-role', 'reserve');
+  const after = await audioEl.evaluate((el: HTMLAudioElement) => ({
+    src: el.src,
+    currentSrc: el.currentSrc,
+    time: el.currentTime,
+    paused: el.paused,
+  }));
+  expect(after.src).toBe(before.src);
+  expect(after.currentSrc).toBe(before.currentSrc);
+  expect(after.paused).toBe(false);
+  expect(after.time).toBeGreaterThanOrEqual(before.time);
+  await expect(page.locator('audio')).toHaveCount(1);
+
+  await openPublicLinks(page);
+  await page.getByRole('tab', { name: 'О станции' }).click();
+  const about = page.locator('.station-about');
+  await expect(about).toHaveAttribute('data-metadata-origin', primary);
+  await expect(about).toHaveAttribute('data-metadata-origin-role', 'primary');
+  await expect(about).toHaveAttribute('data-audio-origin', reserve);
+  await expect(about).toHaveAttribute('data-audio-origin-role', 'reserve');
+  await expect(about).toHaveAttribute('data-last-working-origin', primary);
+  await expect(about.locator('[data-origin-kind="metadata"]')).toContainText('radio.example');
+  await expect(about.locator('[data-origin-kind="metadata"]')).toContainText('основной');
+  await expect(about.locator('[data-origin-kind="audio"]')).toContainText('reserve.example');
+  await expect(about.locator('[data-origin-kind="audio"]')).toContainText('резервный');
+
+  // Новый локальный запуск после восстановления primary использует основной адрес.
+  await page.locator('.player-sheet__header .play-fab').click();
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', '');
+  await page.locator('.player-sheet__header .play-fab').click();
+  await expect(page.locator('.public')).toHaveAttribute('data-audio-origin', primary, {
+    timeout: 18_000,
+  });
+  await expect
+    .poll(async () => audioEl.evaluate((el: HTMLAudioElement) => el.currentSrc || el.src))
+    .toMatch(/^https:\/\/radio\.example\/vanilla-dream\/radio\.mp3/);
+  expect(primaryHits).toContain('/api/public/stations/vanilla-dream/now-playing');
 });
 
 test('M3U and PLS follow the requested allowed origin', async ({ request }) => {

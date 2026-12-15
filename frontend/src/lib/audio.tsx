@@ -91,13 +91,16 @@ function originWithoutSlash(origin: string): string {
 }
 
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now, setPlaybackOrigin, stationSlug, stationKey, workingOrigin, notFound, stationForbidden } = useLive();
+  const { now, setPlaybackOrigin, stationSlug, stationKey, lastWorkingOrigin, notFound, stationForbidden } = useLive();
   const unavailable = notFound || stationForbidden;
   const slug = stationSlug ?? now?.station.slug ?? '';
   const stationOrigins = now?.station.publicOrigins ?? [];
   const allowedOrigins = platformAllowedOrigins(stationOrigins);
   const origins = allowedOrigins.map((origin) => ({ origin }));
-  const preferredOrigin = workingOrigin || window.location.origin;
+  // Предпочтение применяется к новым подключениям. Уже идущий/подключаемый
+  // поток остаётся на своём source: PlaybackController.setStation не меняет
+  // src при смене streamUrl той же станции.
+  const preferredOrigin = lastWorkingOrigin || window.location.origin;
 
   const resolved = stationStreamUrls(
     slug,
@@ -140,7 +143,15 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   stationRef.current = station;
   useEffect(() => {
     const confirmed = snapshot.confirmedUrl;
-    setPlaybackOrigin(confirmed ? new URL(confirmed, window.location.href).origin : '');
+    let origin = '';
+    if (confirmed) {
+      try {
+        origin = new URL(confirmed, window.location.href).origin;
+      } catch {
+        origin = '';
+      }
+    }
+    setPlaybackOrigin(origin);
   }, [snapshot.confirmedUrl, setPlaybackOrigin]);
 
   useEffect(() => {

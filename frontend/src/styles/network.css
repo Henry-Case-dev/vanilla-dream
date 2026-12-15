@@ -1546,11 +1546,6 @@
   color: var(--text-secondary);
 }
 
-.public-connection-note {
-  margin: 0 0 8px;
-  color: var(--text-secondary);
-}
-
 .share-links__details,
 .domain-list__reserves {
   border-top: 1px solid var(--border-soft);
