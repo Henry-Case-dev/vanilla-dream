@@ -844,3 +844,219 @@ def test_proxy_stream_wire_utf8_bytes_no_buffering_and_disconnect_close(tmp_path
             assert captured["headers"]["accept-encoding"] == "identity"
 
         asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Reviewer 2.0.1 #2: delete cleanup errors remain repairable and visible
+# ---------------------------------------------------------------------------
+
+
+class _DeprovisionFailRunner(FakeRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_deprovision = True
+        self.deprovision_calls = 0
+
+    def deprovision(self, station_id):
+        self.deprovision_calls += 1
+        if self.fail_deprovision:
+            raise RuntimeError("deprovision failed")
+        self.calls.append(("deprovision", station_id))
+        return {"ok": True}
+
+
+def test_delete_cleanup_failure_keeps_tombstone_and_retry_succeeds(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = _create_station(
+            env,
+            {
+                "name": "Delete Me",
+                "slug": "delete-me",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        ).json()["station"]
+        other = _create_station(
+            env,
+            {
+                "name": "Keep Me",
+                "slug": "keep-me",
+                "icon": "Star",
+                "color": "#93D18D",
+            },
+        ).json()["station"]
+        station_dir = Path(env.settings.data_dir / station["id"])
+        assert station_dir.is_dir()
+
+        # Stop failure must not be hidden and must not delete the row/data.
+        env.runner.fail_actions.add("stop")
+        failed = env.client.request(
+            "DELETE",
+            "/api/admin/stations/delete-me",
+            headers=env.owner_headers,
+            json={"confirm_name": "Delete Me"},
+        )
+        assert failed.status_code == 500, failed.text
+        detail = failed.json()["detail"]
+        assert detail["code"] == "delete_incomplete"
+        assert detail.get("error_id") and detail.get("correlation_id")
+        assert detail.get("repairable") is True
+        assert "boom" not in json.dumps(detail)
+        conn = db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM stations WHERE id = ?", (station["id"],)
+            ).fetchone()
+            assert row is not None
+            assert int(row["deleting"]) == 1
+            assert row["deleting_error_id"] == detail["error_id"]
+            assert row["last_lifecycle_error"] == "station_delete_stop_failed"
+            assert conn.execute(
+                "SELECT 1 FROM stations WHERE id = ?", (other["id"],)
+            ).fetchone() is not None
+        finally:
+            conn.close()
+        assert station_dir.is_dir()
+        assert env.client.get("/api/public/stations/delete-me").status_code == 404
+        assert [
+            item["slug"]
+            for item in env.client.get("/api/admin/stations").json()["stations"]
+        ] == ["keep-me"]
+
+        # Retry with the same owner DELETE after the fault clears.
+        env.runner.fail_actions.clear()
+        retried = env.client.request(
+            "DELETE",
+            "/api/admin/stations/delete-me",
+            headers=env.owner_headers,
+            json={"confirm_name": "Delete Me"},
+        )
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["deleted_station_id"] == station["id"]
+        assert not station_dir.exists()
+        conn = db.open_db(env.settings)
+        try:
+            assert conn.execute(
+                "SELECT 1 FROM stations WHERE id = ?", (station["id"],)
+            ).fetchone() is None
+            assert conn.execute(
+                "SELECT 1 FROM stations WHERE id = ?", (other["id"],)
+            ).fetchone() is not None
+        finally:
+            conn.close()
+        assert env.client.get("/api/admin/stations/keep-me/config").status_code == 200
+
+
+def test_delete_deprovision_failure_preserves_data_until_confirmed(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = _create_station(
+            env,
+            {
+                "name": "Deprovision Fail",
+                "slug": "deprovision-fail",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        ).json()["station"]
+        runner = _DeprovisionFailRunner()
+        env.app.state.runtime_runner = runner
+        station_dir = Path(env.settings.data_dir / station["id"])
+        failed = env.client.request(
+            "DELETE",
+            "/api/admin/stations/deprovision-fail",
+            headers=env.owner_headers,
+            json={"confirm_name": "Deprovision Fail"},
+        )
+        assert failed.status_code == 500, failed.text
+        detail = failed.json()["detail"]
+        assert detail["code"] == "delete_incomplete"
+        assert detail["stage"] == "deprovision"
+        assert detail.get("error_id") and detail.get("correlation_id")
+        assert runner.deprovision_calls == 1
+        conn = db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM stations WHERE id = ?", (station["id"],)
+            ).fetchone()
+            assert row is not None and int(row["deleting"]) == 1
+            assert row["deleting_error_id"] == detail["error_id"]
+            assert row["last_lifecycle_error"] == "station_delete_deprovision_failed"
+        finally:
+            conn.close()
+        # Data is not removed while cleanup is unconfirmed.
+        assert station_dir.is_dir()
+        assert (station_dir / "station.json").is_file()
+
+        runner.fail_deprovision = False
+        retried = env.client.request(
+            "DELETE",
+            "/api/admin/stations/deprovision-fail",
+            headers=env.owner_headers,
+            json={"confirm_name": "Deprovision Fail"},
+        )
+        assert retried.status_code == 200, retried.text
+        assert runner.deprovision_calls == 2
+        assert not station_dir.exists()
+        conn = db.open_db(env.settings)
+        try:
+            assert conn.execute(
+                "SELECT 1 FROM stations WHERE id = ?", (station["id"],)
+            ).fetchone() is None
+        finally:
+            conn.close()
+
+
+def test_recover_pending_deletions_records_failures_and_retries(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = _create_station(
+            env,
+            {
+                "name": "Recover Fail",
+                "slug": "recover-fail",
+                "icon": "Orbit",
+                "color": "#B9A5E8",
+            },
+        ).json()["station"]
+        station_id = station["id"]
+        station_dir = Path(env.settings.data_dir / station_id)
+        conn = db.open_db(env.settings)
+        try:
+            with db.transaction(conn):
+                conn.execute(
+                    "UPDATE stations SET deleting = 1, deleting_started_at = ? "
+                    "WHERE id = ?",
+                    ("2026-12-14T10:00:00Z", station_id),
+                )
+        finally:
+            conn.close()
+        env.runner.fail_actions.add("stop")
+        recovered = registry.recover_pending_deletions(
+            env.settings, env.clock, env.runner
+        )
+        assert recovered == 0
+        conn = db.open_db(env.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM stations WHERE id = ?", (station_id,)
+            ).fetchone()
+            assert row is not None and int(row["deleting"]) == 1
+            assert row["deleting_error_id"]
+            assert row["last_lifecycle_error"] == "station_delete_stop_failed"
+            error_id = row["deleting_error_id"]
+        finally:
+            conn.close()
+        assert station_dir.is_dir()
+
+        env.runner.fail_actions.clear()
+        recovered = registry.recover_pending_deletions(
+            env.settings, env.clock, env.runner
+        )
+        assert recovered == 1
+        assert not station_dir.exists()
+        conn = db.open_db(env.settings)
+        try:
+            assert conn.execute(
+                "SELECT 1 FROM stations WHERE id = ?", (station_id,)
+            ).fetchone() is None
+        finally:
+            conn.close()

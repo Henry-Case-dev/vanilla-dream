@@ -28,12 +28,14 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 LockPersonality=yes
 RestrictRealtime=yes
-# Explicit write surface. /etc is writable because useradd/groupadd create
-# temporary, lock and backup files in /etc; the concrete station/systemd
-# targets are listed too. The worker never accepts paths and only runs the
-# fixed stationctl vocabulary. Release tree (/opt), /home, /root and /tmp stay
-# read-only/isolated.
-ReadWritePaths=/etc /etc/vanilla-dream-radio /etc/systemd/system /srv/vanilla-dream-radio /run/vanilla-dream-radio /var/lib/vanilla-dream-radio
+# Minimal explicit write surface: only the account database files (updated in
+# place under /etc/.pwd.lock by deploy/system_accounts.py), station/systemd
+# config and station/runtime data. /etc as a directory is NOT writable, so
+# shadow-utils temp/lock sibling files cannot be created; /var/lib is read-only
+# (only platform.secret/DB reads are needed); release tree (/opt), home, root
+# and tmp stay read-only/isolated.
+ReadWritePaths=/etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/.pwd.lock /etc/vanilla-dream-radio /etc/systemd/system /srv/vanilla-dream-radio /run/vanilla-dream-radio
+ReadOnlyPaths=/var/lib/vanilla-dream-radio
 
 [Install]
 WantedBy=multi-user.target

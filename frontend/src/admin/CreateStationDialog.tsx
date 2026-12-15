@@ -4,6 +4,7 @@ import { Button, Spinner, TextAreaField, TextField } from '../components/ui';
 import { Modal } from '../components/Modal';
 import { StationLogo } from '../components/StationLogo';
 import { api, ApiError, errorMessage } from '../lib/api';
+import { describeCreateStationFailure, type CreateStationFailure } from '../lib/create-station-error';
 import { suggestSlug, validateSlug } from '../lib/slugs';
 import type { LogoChoice, StationSummary } from '../lib/types';
 
@@ -35,7 +36,7 @@ export function CreateStationDialog({
   const [slugCheck, setSlugCheck] = useState<SlugCheck>('idle');
   const [slugMessage, setSlugMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
+  const [createFailure, setCreateFailure] = useState<CreateStationFailure | null>(null);
   const [created, setCreated] = useState<StationSummary | null>(null);
 
   const existingKey = existingSlugs.join('|');
@@ -99,7 +100,7 @@ export function CreateStationDialog({
     setLogoError(null);
     setSlugCheck('idle');
     setSlugMessage(null);
-    setCreateError(null);
+    setCreateFailure(null);
     setBusy(false);
     setCreated(null);
     logoBusyRef.current = false;
@@ -166,8 +167,8 @@ export function CreateStationDialog({
   const slugError =
     slugCheck === 'invalid' || slugCheck === 'taken'
       ? slugMessage
-      : createError && /адрес|slug/i.test(createError)
-        ? createError
+      : createFailure?.slugField
+        ? createFailure.message
         : null;
   const canCreate =
     Boolean(name.trim()) &&
@@ -181,7 +182,7 @@ export function CreateStationDialog({
     if (!canCreate || createBusyRef.current || busy) return;
     createBusyRef.current = true;
     setBusy(true);
-    setCreateError(null);
+    setCreateFailure(null);
     logoTicket.current += 1;
     logoBusyRef.current = false;
     setLogoLoading(false);
@@ -203,13 +204,12 @@ export function CreateStationDialog({
       if (!mounted.current) return;
       createBusyRef.current = false;
       setBusy(false);
-      if (caught instanceof ApiError && caught.status === 409) {
+      const failure = describeCreateStationFailure(caught);
+      if (failure.slugTaken) {
         setSlugCheck('taken');
-        setSlugMessage(caught.message || 'Адрес уже занят');
-        setCreateError('Адрес уже занят. Измените адрес станции и повторите.');
-      } else {
-        setCreateError(errorMessage(caught));
+        setSlugMessage(failure.message || 'Адрес уже занят');
       }
+      setCreateFailure(failure);
     }
   };
 
@@ -269,7 +269,7 @@ export function CreateStationDialog({
           onChange={(event) => {
             setSlugTouched(true);
             setSlug(event.target.value.toLowerCase().trim());
-            setCreateError(null);
+            setCreateFailure(null);
           }}
           placeholder="radio-name"
           spellCheck={false}
@@ -323,10 +323,15 @@ export function CreateStationDialog({
           </div>
         </div>
 
-        {createError && !slugError && (
-          <p className="form-error" role="alert">
-            {createError}
-          </p>
+        {createFailure && !slugError && (
+          <div className="form-error create-station-error" role="alert">
+            <span>{createFailure.message}</span>
+            {createFailure.ids.length > 0 && (
+              <span className="create-station-error__id">
+                ID ошибки: {createFailure.ids.join(' · ')}
+              </span>
+            )}
+          </div>
         )}
         {busy && (
           <p className="muted inline-loading" role="status">

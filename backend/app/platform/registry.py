@@ -2083,6 +2083,129 @@ def delete_preview(conn, settings, station_row) -> dict:
         "warning": "Удаление необратимо. Музыка, история и настройки станции будут удалены.",
     }
 
+class _DeletionCleanupError(Exception):
+    def __init__(
+        self,
+        code: str,
+        stage: str,
+        cause: BaseException | None = None,
+        correlation_id: str | None = None,
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.stage = stage
+        self.cause = cause
+        self.correlation_id = correlation_id
+
+
+def _deletion_cleanup(settings, runner, station_id: str) -> dict:
+    """Stop/deprovision/remove one station; never suppress cleanup errors."""
+
+    from .runtime import make_runner, run_lifecycle
+
+    correlation_id: str | None = None
+    try:
+        effective_runner = make_runner(settings, runner)
+    except Exception as exc:  # noqa: BLE001
+        raise _DeletionCleanupError(
+            "station_delete_stop_failed", "stop", exc
+        ) from exc
+    try:
+        result = run_lifecycle(effective_runner, station_id, "stop")
+        if isinstance(result, dict) and result.get("correlation_id"):
+            correlation_id = str(result["correlation_id"])
+    except Exception as exc:  # noqa: BLE001
+        extra = getattr(exc, "extra", None)
+        if isinstance(extra, dict) and extra.get("correlation_id"):
+            correlation_id = str(extra["correlation_id"])
+        raise _DeletionCleanupError(
+            "station_delete_stop_failed", "stop", exc, correlation_id
+        ) from exc
+    deprovision = getattr(effective_runner, "deprovision", None)
+    if callable(deprovision):
+        try:
+            result = deprovision(station_id)
+            if isinstance(result, dict):
+                if result.get("correlation_id"):
+                    correlation_id = str(result["correlation_id"])
+                if result.get("ok") is False:
+                    raise RuntimeError("deprovision rejected")
+        except Exception as exc:  # noqa: BLE001
+            corr = getattr(exc, "correlation_id", None) or correlation_id
+            raise _DeletionCleanupError(
+                "station_delete_deprovision_failed",
+                "deprovision",
+                exc,
+                corr,
+            ) from exc
+    try:
+        directory = station_dir(settings, station_id)
+        if directory.exists():
+            shutil.rmtree(directory)
+    except (OSError, ApiError) as exc:
+        raise _DeletionCleanupError(
+            "station_delete_files_failed", "files", exc, correlation_id
+        ) from exc
+    return {
+        "ok": True,
+        "correlation_id": correlation_id or new_correlation_id(),
+    }
+
+
+def _record_delete_failure(
+    conn,
+    clock: Clock,
+    station_id: str,
+    slug: str,
+    actor_id: str | None,
+    failure: _DeletionCleanupError,
+    *,
+    recovery: bool = False,
+) -> dict:
+    error_id = new_error_id()
+    correlation_id = failure.correlation_id or new_correlation_id()
+    reason = type(failure.cause).__name__ if failure.cause is not None else failure.code
+    LOGGER.warning(
+        "station delete cleanup incomplete station_id=%s error_id=%s correlation_id=%s stage=%s code=%s error=%s",
+        station_id,
+        error_id,
+        correlation_id,
+        failure.stage,
+        failure.code,
+        reason,
+    )
+    stamp = now_iso(clock)
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE stations SET deleting = 1, "
+            "deleting_started_at = COALESCE(deleting_started_at, ?), "
+            "deleting_error_id = ?, last_lifecycle_error = ?, updated_at = ?, "
+            "revision = revision + 1 WHERE id = ? AND deleting = 1",
+            (stamp, error_id, failure.code, stamp, station_id),
+        )
+        db.log_audit(
+            conn,
+            stamp,
+            None if recovery else actor_id,
+            "station.delete.recover_failed" if recovery else "station.delete.failed",
+            station_id,
+            {
+                "slug": slug,
+                "stage": failure.stage,
+                "code": failure.code,
+                "reason": reason,
+                "error_id": error_id,
+                "correlation_id": correlation_id,
+            },
+        )
+    return {
+        "error_id": error_id,
+        "correlation_id": correlation_id,
+        "stage": failure.stage,
+        "code": failure.code,
+    }
+
+
 def delete_station(
     conn,
     settings,
@@ -2107,46 +2230,65 @@ def delete_station(
     now_text = now_iso(clock)
     with db.transaction(conn):
         conn.execute(
-            "UPDATE stations SET deleting = 1, deleting_started_at = ?, updated_at = ?, "
+            "UPDATE stations SET deleting = 1, "
+            "deleting_started_at = COALESCE(deleting_started_at, ?), "
+            "deleting_error_id = NULL, updated_at = ?, "
             "revision = revision + 1 WHERE id = ? AND deleting = 0",
             (now_text, now_text, station_id),
         )
-        db.log_audit(conn, now_text, actor_id, "station.delete.begin", station_id, {"slug": slug})
+        db.log_audit(
+            conn,
+            now_text,
+            actor_id,
+            "station.delete.begin",
+            station_id,
+            {"slug": slug},
+        )
     try:
-        from .runtime import make_runner, run_lifecycle
-
-        effective_runner = make_runner(settings, runner)
-        run_lifecycle(effective_runner, station_id, "stop")
-        deprovision = getattr(effective_runner, "deprovision", None)
-        if callable(deprovision):
-            try:
-                deprovision(station_id)
-            except Exception:  # noqa: BLE001 - stop already removed deleting station
-                pass
-    except Exception:
-        with db.transaction(conn):
-            conn.execute(
-                "UPDATE stations SET deleting = 0, deleting_started_at = NULL WHERE id = ?",
-                (station_id,),
-            )
-        raise
-    directory = station_dir(settings, station_id)
-    try:
-        if directory.exists():
-            shutil.rmtree(directory)
-    except OSError:
+        cleanup = _deletion_cleanup(settings, runner, station_id)
+    except _DeletionCleanupError as failure:
+        info = _record_delete_failure(
+            conn, clock, station_id, slug, actor_id, failure
+        )
         raise ApiError(
             500,
             "delete_incomplete",
-            "Не удалось полностью удалить данные станции. Повторите операцию позже.",
-        ) from None
+            "Не удалось полностью удалить станцию. Повторите попытку.",
+            extra={
+                "error_id": info["error_id"],
+                "correlation_id": info["correlation_id"],
+                "stage": info["stage"],
+                "repairable": True,
+            },
+        ) from failure.cause
+    correlation_id = cleanup.get("correlation_id")
     with db.transaction(conn):
         finish_stamp = now_iso(clock)
+        current = conn.execute(
+            "SELECT * FROM stations WHERE id = ? AND deleting = 1", (station_id,)
+        ).fetchone()
+        if current is None:
+            # Already removed by recovery; treat as idempotent completion.
+            return {"ok": True, "deleted_station_id": station_id, "slug": slug}
         record_slug_history(conn, slug, station_id, finish_stamp, release=True)
-        conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
         conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
-        db.log_audit(conn, finish_stamp, actor_id, "station.delete.complete", station_id, {"slug": slug})
-    return {"ok": True, "deleted_station_id": station_id, "slug": slug}
+        conn.execute(
+            "DELETE FROM stations WHERE id = ? AND deleting = 1", (station_id,)
+        )
+        db.log_audit(
+            conn,
+            finish_stamp,
+            actor_id,
+            "station.delete.complete",
+            station_id,
+            {"slug": slug, "correlation_id": correlation_id},
+        )
+    return {
+        "ok": True,
+        "deleted_station_id": station_id,
+        "slug": slug,
+        "correlation_id": correlation_id,
+    }
 
 
 def recover_pending_creations(settings, clock: Clock, runner) -> int:
@@ -2181,10 +2323,8 @@ def recover_pending_creations(settings, clock: Clock, runner) -> int:
         conn.close()
 
 
-def recover_pending_deletions(settings, clock, runner) -> int:
-    """Resume interrupted station deletions safely at startup."""
-
-    from .runtime import make_runner, run_lifecycle
+def recover_pending_deletions(settings, clock: Clock, runner) -> int:
+    """Resume interrupted station deletions; keep failures repairable."""
 
     conn = db.open_db(settings)
     recovered = 0
@@ -2194,28 +2334,48 @@ def recover_pending_deletions(settings, clock, runner) -> int:
         ).fetchall()
         for row in rows:
             station_id = row["id"]
+            slug = str(row["slug"] or "")
             try:
-                run_lifecycle(make_runner(settings, runner), station_id, "stop")
-            except Exception:
+                cleanup = _deletion_cleanup(settings, runner, station_id)
+            except _DeletionCleanupError as failure:
+                if failure.correlation_id is None:
+                    failure.correlation_id = new_correlation_id()
+                _record_delete_failure(
+                    conn,
+                    clock,
+                    station_id,
+                    slug,
+                    None,
+                    failure,
+                    recovery=True,
+                )
                 continue
-            directory = station_dir(settings, station_id)
-            try:
-                if directory.exists():
-                    shutil.rmtree(directory)
-            except OSError:
-                continue
+            correlation_id = cleanup.get("correlation_id")
             with db.transaction(conn):
+                current = conn.execute(
+                    "SELECT * FROM stations WHERE id = ? AND deleting = 1",
+                    (station_id,),
+                ).fetchone()
+                if current is None:
+                    continue
                 recover_stamp = now_iso(clock)
-                record_slug_history(conn, row["slug"], station_id, recover_stamp, release=True)
-                conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
-                conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
+                record_slug_history(
+                    conn, slug, station_id, recover_stamp, release=True
+                )
+                conn.execute(
+                    "DELETE FROM station_admins WHERE station_id = ?", (station_id,)
+                )
+                conn.execute(
+                    "DELETE FROM stations WHERE id = ? AND deleting = 1",
+                    (station_id,),
+                )
                 db.log_audit(
                     conn,
                     recover_stamp,
                     None,
                     "station.delete.recover",
                     station_id,
-                    {"slug": row["slug"]},
+                    {"slug": slug, "correlation_id": correlation_id},
                 )
             recovered += 1
         return recovered

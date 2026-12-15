@@ -603,7 +603,14 @@ async def delete_station_endpoint(
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    row = require_station_by_slug(conn, slug)
+    row = get_station_by_slug(conn, slug)
+    if row is None:
+        # Owner retry of a previously incomplete deletion (tombstone).
+        row = get_station_by_slug(conn, slug, include_deleting=True)
+        if row is not None and not int(row["deleting"] or 0):
+            row = None
+    if row is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
     body = await _json_body_optional(request)
     result = await asyncio.to_thread(
         delete_station,

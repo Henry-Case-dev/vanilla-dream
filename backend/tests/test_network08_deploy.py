@@ -1776,15 +1776,27 @@ def test_worker_unit_sandbox_boundary_and_gateway_has_no_etc_write():
     assert "PrivateTmp=yes" in worker
     worker_rw = next(line for line in worker.splitlines() if line.startswith("ReadWritePaths="))
     worker_paths = worker_rw.split("=", 1)[1].split()
+    # Reviewer 2.0.1 #4: no broad /etc and no /var/lib write surface.
+    assert "/etc" not in worker_paths
+    assert "/var/lib/vanilla-dream-radio" not in worker_paths
+    assert all(path not in {"/", "/etc", "/var", "/var/lib"} for path in worker_paths)
     for path in (
-        "/etc",
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/.pwd.lock",
         "/etc/vanilla-dream-radio",
         "/etc/systemd/system",
         "/srv/vanilla-dream-radio",
         "/run/vanilla-dream-radio",
-        "/var/lib/vanilla-dream-radio",
     ):
         assert path in worker_paths
+    worker_ro = next(
+        (line for line in worker.splitlines() if line.startswith("ReadOnlyPaths=")),
+        "",
+    )
+    assert "/var/lib/vanilla-dream-radio" in worker_ro
     assert "/opt/vanilla-dream-radio" not in worker_rw
     assert "provision_worker.py" in worker
     assert "vanilla-dream-radio-api.service" not in worker.split("[Service]", 1)[1]
@@ -1796,7 +1808,16 @@ def test_worker_unit_sandbox_boundary_and_gateway_has_no_etc_write():
         assert "deploy/systemd/vanilla-dream-radio-provision.service" in text or "vanilla-dream-radio-$unit.service" in text
         assert "provision.sock" in text
         assert "systemctl enable vanilla-dream-radio-provision.service" in text
-    assert "ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /var/backups/vanilla-dream-radio /run/vanilla-dream-radio /srv/vanilla-dream-radio/stations" in api
+    api_paths = api_rw.split("=", 1)[1].split()
+    for path in (
+        "/var/lib/vanilla-dream-radio",
+        "/var/log/vanilla-dream-radio",
+        "/var/backups/vanilla-dream-radio",
+        "/run/vanilla-dream-radio",
+        "/srv/vanilla-dream-radio/stations",
+    ):
+        assert path in api_paths
+    assert "/etc" not in api_paths and "/opt/vanilla-dream-radio" not in api_paths
     assert "old_station_liq_env_sha" in update
     tmpfiles = (DEPLOY / "tmpfiles" / "vanilla-dream-radio.conf").read_text()
     assert "d /run/vanilla-dream-radio 0750 root vdradio -" in tmpfiles
@@ -1905,6 +1926,110 @@ def test_station_credentials_rotate_from_shared_legacy_and_stay_idempotent(tmp_p
     assert result.returncode == 0, result.stderr
     assert radio_env.load(str(station_etc / "env"))["VD_ICECAST_SOURCE_PASSWORD"] == rotated["VD_ICECAST_SOURCE_PASSWORD"]
 
+
+
+def _make_account_fixture(root: Path) -> Path:
+    etc = root / "etc"
+    etc.mkdir()
+    (etc / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\n", encoding="utf-8")
+    (etc / "shadow").write_text("root:*:19000:0:99999:7:::\n", encoding="utf-8")
+    (etc / "group").write_text("root:x:0:\n", encoding="utf-8")
+    (etc / "gshadow").write_text("root:*:::\n", encoding="utf-8")
+    (etc / ".pwd.lock").write_text("", encoding="utf-8")
+    (etc / "login.defs").write_text(
+        "SYS_UID_MIN 100\nSYS_UID_MAX 999\nSYS_GID_MIN 100\nSYS_GID_MAX 999\n"
+        "PASS_MAX_DAYS 99999\nPASS_WARN_AGE 7\n",
+        encoding="utf-8",
+    )
+    os.chmod(etc / "passwd", 0o644)
+    os.chmod(etc / "shadow", 0o640)
+    os.chmod(etc / "group", 0o644)
+    os.chmod(etc / "gshadow", 0o640)
+    os.chmod(etc / ".pwd.lock", 0o600)
+    return etc
+
+
+def test_system_accounts_helper_is_narrow_in_place_and_idempotent(tmp_path):
+    accounts = _load_module("system_accounts_test", DEPLOY / "system_accounts.py")
+    etc = _make_account_fixture(tmp_path)
+    before_entries = sorted(path.name for path in etc.iterdir())
+    first_name = "vdradio-st_0123456789ab"
+    second_name = "vdradio-st_0123456789cd"
+
+    uid1, gid1 = accounts.ensure_user_group(
+        first_name,
+        "/srv/vanilla-dream-radio/stations/st_0123456789ab",
+        etc_dir=etc,
+    )
+    assert 100 <= uid1 <= 999 and 100 <= gid1 <= 999
+    passwd = (etc / "passwd").read_text().splitlines()
+    shadow = (etc / "shadow").read_text().splitlines()
+    group = (etc / "group").read_text().splitlines()
+    gshadow = (etc / "gshadow").read_text().splitlines()
+    assert any(line.startswith(f"{first_name}:x:{uid1}:{gid1}:") for line in passwd)
+    assert any(line.startswith(f"{first_name}:!:") for line in shadow)
+    assert f"{first_name}:x:{gid1}:" in group
+    assert f"{first_name}:!::" in gshadow
+    assert passwd[0] == "root:x:0:0:root:/root:/bin/bash"
+    assert shadow[0] == "root:*:19000:0:99999:7:::"
+    # Modes are preserved and no shadow-utils sibling temp/lock files appear
+    # in /etc (writes are in place to the existing files only).
+    assert stat.S_IMODE((etc / "passwd").stat().st_mode) == 0o644
+    assert stat.S_IMODE((etc / "shadow").stat().st_mode) == 0o640
+    assert stat.S_IMODE((etc / "group").stat().st_mode) == 0o644
+    assert stat.S_IMODE((etc / "gshadow").stat().st_mode) == 0o640
+    created = sorted(path.name for path in etc.iterdir())
+    assert created == sorted(before_entries + ["vanilla-dream-radio"])
+    backups = etc / "vanilla-dream-radio" / "account-backups"
+    assert backups.is_dir() and stat.S_IMODE(backups.stat().st_mode) == 0o700
+    assert stat.S_IMODE((backups / "passwd.bak").stat().st_mode) == 0o600
+    assert first_name not in (backups / "passwd.bak").read_text()
+
+    snapshot = {name: (etc / name).read_bytes() for name in ("passwd", "shadow", "group", "gshadow")}
+    assert accounts.ensure_user_group(
+        first_name,
+        "/srv/vanilla-dream-radio/stations/st_0123456789ab",
+        etc_dir=etc,
+    ) == (uid1, gid1)
+    for name, content in snapshot.items():
+        assert (etc / name).read_bytes() == content
+
+    uid2, gid2 = accounts.ensure_user_group(
+        second_name,
+        "/srv/vanilla-dream-radio/stations/st_0123456789cd",
+        etc_dir=etc,
+    )
+    assert (uid2, gid2) != (uid1, gid1)
+    assert uid1 != uid2 and gid1 != gid2
+    platform_gid = accounts.ensure_system_group("vdradio", etc_dir=etc)
+    assert 100 <= platform_gid <= 999
+    assert accounts.ensure_system_group("vdradio", etc_dir=etc) == platform_gid
+    assert f"vdradio:x:{platform_gid}:" in (etc / "group").read_text().splitlines()
+
+    # Removing one station removes only that station's user/group entries.
+    assert accounts.remove_user_group(first_name, etc_dir=etc) is True
+    for name in ("passwd", "shadow", "group", "gshadow"):
+        text = (etc / name).read_text()
+        assert first_name not in text
+        assert second_name in text
+        assert text.startswith("root:")
+    assert accounts.remove_user_group(first_name, etc_dir=etc) is False
+
+    # Symlinked account database files are refused.
+    outside = tmp_path / "outside-group"
+    outside.write_bytes((etc / "group").read_bytes())
+    outside_before = outside.read_bytes()
+    (etc / "group").unlink()
+    (etc / "group").symlink_to(outside)
+    with pytest.raises(accounts.AccountError):
+        accounts.ensure_system_group("another", etc_dir=etc)
+    assert outside.read_bytes() == outside_before
+    assert "another" not in outside.read_text()
+    # station_provision no longer invokes shadow-utils from inside the sandbox.
+    provision_source = STATION_PROVISION.read_text()
+    assert "useradd" not in provision_source
+    assert "groupadd" not in provision_source
+    assert "userdel" not in provision_source
 
 def _find_icecast2() -> Path | None:
     override = os.environ.get("ICECAST2_BIN")
@@ -2031,3 +2156,175 @@ def test_real_icecast_mount_source_credentials_are_isolated(tmp_path):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+def test_stationctl_deprovision_removes_mount_and_sighups_icecast_not_restart(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    env_file = _make_platform_env(tmp_path)
+    etc = env_file.parent
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n"
+        "case \"$1\" in is-active) echo active; exit 0;; esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake, 0o755)
+    env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_SYSTEMCTL": str(fake),
+        "VDR_PYTHON": sys.executable,
+        "VDR_RELEASE_DIR": str(ROOT),
+    }
+    first = "st_0123456789ab"
+    second = "st_0123456789cd"
+    for sid, slug, port in ((first, "radio-one", 8201), (second, "radio-two", 8202)):
+        result = _run(
+            [bash, STATIONCTL, "provision", sid, slug, str(port), f"Radio {sid}"],
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+    xml_path = etc / "icecast.xml"
+    xml_before = xml_path.read_text(encoding="utf-8")
+    assert f"/s-{first}.mp3" in xml_before and f"/s-{second}.mp3" in xml_before
+
+    log.write_text("", encoding="utf-8")
+    result = _run([bash, STATIONCTL, "deprovision", first], env=env)
+    assert result.returncode == 0, result.stderr
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    assert not (station_root / first).exists()
+    assert not (etc / "stations" / first).exists()
+    xml_after = xml_path.read_text(encoding="utf-8")
+    assert f"/s-{first}.mp3" not in xml_after
+    assert f"/s-{second}.mp3" in xml_after
+    lines = [line for line in log.read_text().splitlines() if line]
+    assert "kill -s HUP vanilla-dream-radio-icecast.service" in lines
+    assert not any("restart" in line and "icecast" in line for line in lines)
+    assert not any("stop vanilla-dream-radio-icecast.service" in line for line in lines)
+
+
+def test_stationctl_deprovision_and_stop_deleting_propagate_cleanup_failure(tmp_path):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    env_file = _make_platform_env(tmp_path)
+    etc = env_file.parent
+    log = tmp_path / "systemctl.log"
+    fake = tmp_path / "fake-systemctl"
+
+    def write_fake(*, fail_hup: bool) -> None:
+        fake.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n"
+            + (
+                'if [[ "$*" == *"kill -s HUP"* ]]; then exit 1; fi\n'
+                if fail_hup
+                else ""
+            )
+            + "case \"$1\" in is-active) echo active; exit 0;; esac\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        os.chmod(fake, 0o755)
+
+    write_fake(fail_hup=False)
+    env = {
+        **os.environ,
+        "VDR_PREFIX": str(tmp_path),
+        "VDR_SYSTEMCTL": str(fake),
+        "VDR_PYTHON": sys.executable,
+        "VDR_RELEASE_DIR": str(ROOT),
+    }
+    station_id = "st_0123456789ef"
+    result = _run(
+        [bash, STATIONCTL, "provision", station_id, "radio-fail", "8201", "Fail Radio"],
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    xml_path = etc / "icecast.xml"
+    assert f"/s-{station_id}.mp3" in xml_path.read_text(encoding="utf-8")
+
+    # HUP failure must fail deprovision (no swallowed remove error). The XML
+    # file was rendered before the failed reload; a retry still SIGHUPs.
+    write_fake(fail_hup=True)
+    log.write_text("", encoding="utf-8")
+    failed = _run([bash, STATIONCTL, "deprovision", station_id], env=env)
+    assert failed.returncode != 0, failed.stdout
+    assert "kill -s HUP vanilla-dream-radio-icecast.service" in log.read_text()
+    assert f"/s-{station_id}.mp3" not in xml_path.read_text(encoding="utf-8")
+
+    write_fake(fail_hup=False)
+    log.write_text("", encoding="utf-8")
+    retried = _run([bash, STATIONCTL, "deprovision", station_id], env=env)
+    assert retried.returncode == 0, retried.stderr
+    assert "kill -s HUP vanilla-dream-radio-icecast.service" in log.read_text()
+
+    # The stop branch for a deleting station must also propagate removal
+    # failure instead of `|| true`.
+    other = "st_0123456789aa"
+    result = _run(
+        [bash, STATIONCTL, "provision", other, "radio-stop-fail", "8202", "Stop Fail"],
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    state = tmp_path / "var" / "lib" / "vanilla-dream-radio"
+    db_path = state / "platform.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS stations(id TEXT PRIMARY KEY, deleting INTEGER NOT NULL DEFAULT 0)"
+    )
+    conn.execute("INSERT OR REPLACE INTO stations VALUES(?, 1)", (other,))
+    conn.commit()
+    conn.close()
+    write_fake(fail_hup=True)
+    log.write_text("", encoding="utf-8")
+    stop_failed = _run([bash, STATIONCTL, "stop", other], env=env)
+    assert stop_failed.returncode != 0, stop_failed.stdout
+    assert "kill -s HUP vanilla-dream-radio-icecast.service" in log.read_text()
+
+
+def test_provision_worker_deprovision_removes_mount_and_sighups_icecast(tmp_path):
+    proc, sock, log, station_root = _start_worker(tmp_path)
+    try:
+        token = _worker_token()
+        station_id = "st_0123456789ab"
+        provisioned = _call_worker(
+            sock,
+            {
+                "token": token,
+                "action": "provision",
+                "station_id": station_id,
+                "slug": "radio-remove",
+                "port": 8201,
+                "name": "Radio Remove",
+            },
+        )
+        assert provisioned["ok"] is True, provisioned
+        etc = tmp_path / "etc" / "vanilla-dream-radio"
+        xml_path = etc / "icecast.xml"
+        assert f"/s-{station_id}.mp3" in xml_path.read_text(encoding="utf-8")
+        log.write_text("", encoding="utf-8")
+        removed = _call_worker(
+            sock,
+            {
+                "token": token,
+                "action": "deprovision",
+                "station_id": station_id,
+            },
+        )
+        assert removed["ok"] is True and removed["code"] == "ok", removed
+        assert not (station_root / station_id).exists()
+        assert not (etc / "stations" / station_id).exists()
+        assert f"/s-{station_id}.mp3" not in xml_path.read_text(encoding="utf-8")
+        lines = [line for line in log.read_text().splitlines() if line]
+        assert "kill -s HUP vanilla-dream-radio-icecast.service" in lines
+        assert not any("restart" in line and "icecast" in line for line in lines)
+    finally:
+        stderr = _stop_worker(proc)
+        _cleanup_worker_socket(sock)
+    assert "deprovision" in stderr

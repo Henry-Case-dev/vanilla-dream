@@ -1524,3 +1524,11 @@
   margin: 8px 0 4px;
   color: var(--text-secondary);
 }
+
+.create-station-error__id {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

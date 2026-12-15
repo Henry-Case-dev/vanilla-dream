@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS stations (
     revision INTEGER NOT NULL DEFAULT 1,
     deleting INTEGER NOT NULL DEFAULT 0,
     deleting_started_at TEXT,
+    deleting_error_id TEXT,
     provision_state TEXT NOT NULL DEFAULT 'ready',
     provision_error_id TEXT,
     provision_started_at TEXT,
