@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers import short_temp_dir
+
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "update.sh"
 DEPLOY_PS1 = Path(__file__).resolve().parents[2] / "deploy" / "deploy.ps1"
 
@@ -324,12 +326,11 @@ def test_config_stage_is_group_readable_before_liquidsoap_check():
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership/mode semantics only")
 def test_config_stage_group_reader_can_traverse_and_open():
     import pwd
-    import tempfile
 
     # Use a world-traversable parent (/tmp) like /opt/vanilla-dream-radio in
     # production; pytest's own tmp root is often 0700 and would block the
     # non-owner child before it reaches the 0750 stage.
-    stage_root = Path(tempfile.mkdtemp(prefix="vdr-config-stage-", dir="/tmp"))
+    stage_root = short_temp_dir("vdr-config-stage-")
     try:
         os.chmod(stage_root, 0o755)
         stage = stage_root / "stage"

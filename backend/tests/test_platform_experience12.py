@@ -10,7 +10,6 @@ import os
 import shutil
 import socket
 import sqlite3
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -22,6 +21,7 @@ from app.platform import accounts, db, origins, registry
 from app.platform.app import create_platform_app
 from app.platform.proxy import _safe_header_value
 from app.platform.runtime import RuntimeCommandError, RuntimeRunner, make_runner
+from tests.helpers import short_temp_dir
 from tests.test_platform_support import (
     FakeClock,
     FakeRunner,
@@ -114,10 +114,11 @@ class _FakeWorker:
 def test_runtime_runner_worker_ipc_auth_actions_and_errors(tmp_path):
     secret = bytes(range(32))
     (tmp_path / "platform.secret").write_bytes(secret)
-    socket_dir = Path(tempfile.mkdtemp(prefix="vd-worker-", dir="/tmp/opencode"))
+    socket_dir = short_temp_dir("vd-worker-")
     socket_path = socket_dir / "provision.sock"
-    worker = _FakeWorker(socket_path, secret)
+    worker = None
     try:
+        worker = _FakeWorker(socket_path, secret)
         settings = make_settings(
             tmp_path,
             provision_socket=str(socket_path),
@@ -166,7 +167,8 @@ def test_runtime_runner_worker_ipc_auth_actions_and_errors(tmp_path):
         assert excinfo.value.code == "command_failed"
         assert excinfo.value.correlation_id
     finally:
-        worker.close()
+        if worker is not None:
+            worker.close()
         shutil.rmtree(socket_dir, ignore_errors=True)
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 from pathlib import Path
 
 from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1
@@ -10,6 +12,23 @@ from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1
 MP3_FRAME_LENGTH = 417
 SAMPLES_PER_FRAME = 1152
 SAMPLE_RATE = 44100
+
+
+def short_temp_dir(prefix: str = "vd-") -> Path:
+    """Create a short temporary directory suitable for AF_UNIX socket paths.
+
+    ``sun_path`` is limited to about 108 bytes, so prefer a short POSIX /tmp
+    base over a long per-user temporary root. Fall back to
+    ``tempfile.gettempdir()`` where /tmp is unavailable. The caller owns cleanup.
+    """
+    base: str | None = None
+    if (
+        os.name == "posix"
+        and os.path.isdir("/tmp")
+        and os.access("/tmp", os.W_OK | os.X_OK)
+    ):
+        base = "/tmp"
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
 
 
 def silent_mp3_bytes(seconds: float = 1.0) -> bytes:

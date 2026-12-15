@@ -26,11 +26,12 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import pytest
+
+from tests.helpers import short_temp_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
@@ -1611,7 +1612,7 @@ def _worker_socket_path(root: Path) -> Path:
     if len(str(candidate)) <= 90:
         return candidate
     # UNIX sun_path is limited (~108 bytes); pytest tmp_path can be long.
-    short = Path(tempfile.mkdtemp(prefix="vdw-", dir="/tmp"))
+    short = short_temp_dir("vdw-")
     return short / "provision.sock"
 
 
