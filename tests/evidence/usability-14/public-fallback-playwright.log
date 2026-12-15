@@ -1,0 +1,226 @@
+[WebServer]
+[WebServer] (!) Some chunks are larger than 500 kB after minification. Consider:
+[WebServer] - Using dynamic import() to code-split the application
+[WebServer] - Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+[WebServer] - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+
+
+Running 213 tests using 1 worker
+
+[1/213] tests/admin13-nav.spec.ts:71:1 › sidebar keeps only primary sections, playlists and account on desktop and mobile
+[2/213] tests/admin13-nav.spec.ts:112:1 › owner switches settings tabs with URL state, history, refresh, legacy redirects and reserve card
+[3/213] tests/admin13-nav.spec.ts:204:1 › ordinary admin gets only Station tab, no owner content or owner API, and empty station state without global tabs
+[4/213] tests/admin13-nav.spec.ts:274:1 › owner without stations can open all settings tabs, legacy links and the empty Station state
+[5/213] tests/admin13-nav.spec.ts:334:1 › unsaved changes guard covers station settings and owner platform drafts across tabs and navigation
+[6/213] tests/admin13-nav.spec.ts:384:1 › selected station and local audio survive switching between Station, Platform and Admins tabs
+[7/213] tests/admin13-nav.spec.ts:440:1 › station selector supports many stations: search, empty result, long names, scroll and viewport bounds
+[8/213] tests/admin13-nav.spec.ts:526:1 › station selector mobile layout, Escape/outside, create gating and empty station state
+[9/213] tests/auth-redirect.spec.ts:9:1 › successful login navigates from /admin/login to the overview
+[10/213] tests/auth-redirect.spec.ts:21:1 › login returns to the protected route stored in location.state.from
+[11/213] tests/auth-redirect.spec.ts:33:1 › visiting /admin/login with a valid session redirects immediately
+[12/213] tests/auth-redirect.spec.ts:41:1 › logout returns to login and the next /admin visit is guarded
+[13/213] tests/auth-redirect.spec.ts:55:1 › upload panel is keyboard reachable and the file input has an accessible name
+[14/213] tests/core03-live.spec.ts:11:1 › stale HTTP now-playing never overwrites a newer SSE revision
+[15/213] tests/core03-live.spec.ts:36:1 › SSE down keeps polling as a fallback
+[16/213] tests/core03-live.spec.ts:44:1 › local player shows connecting/reconnecting, can cancel and never changes the global station
+[17/213] tests/core03-live.spec.ts:61:1 › public player recovers on the same stream and offers cancel/reconnect
+[18/213] tests/core03-live.spec.ts:75:1 › queue revision refetches the nearest queue on a real track start
+[19/213] tests/core03-live.spec.ts:93:1 › settings change in another tab does not steal focus or typing
+[20/213] tests/core03.spec.ts:33:1 › overview source control, real override, queue editing and one-shot shuffle
+[21/213] tests/core03.spec.ts:77:1 › playlist page distinguishes active, pending, selected and in-flight without false success
+[22/213] tests/core03.spec.ts:172:1 › playlist page follows status transitions without reload and never claims live during technical silence
+[23/213] tests/core03.spec.ts:251:1 › bottom shuffle/repeat share stored settings with cards/pages, survive rapid toggles and respect rotation
+[24/213] tests/core03.spec.ts:343:1 › pending playlist setting is shown as saved/applying, not as applied
+[25/213] tests/core03.spec.ts:355:1 › shared track menu exists everywhere, row play works and delete offers after/now
+[26/213] tests/dns09-web-fixes.spec.ts:31:1 › an already listening visitor can stop after an external station shutdown
+[27/213] tests/dns09-web-fixes.spec.ts:108:1 › an already open admin overview follows an external shutdown without reload
+[28/213] tests/dns09-web-fixes.spec.ts:162:1 › an open admin overview drops a stale runtime stop after the station resumes
+[29/213] tests/dns09-web-fixes.spec.ts:245:1 › stale or failed autorenew checks are not presented as a current fact
+[30/213] tests/dns09-web-fixes.spec.ts:320:1 › registration states separate an automatic renewal from a blocking problem
+[31/213] tests/experience12-motion.spec.ts:69:1 › motion evidence: drag follows pointer, cancel and commit frames, sheet travel and reduced motion
+[32/213] tests/experience12-motion.spec.ts:280:1 › second pointer and zoom-like cancel drags, sheet axis-locks horizontal travel and two-station previews follow direction
+[33/213] tests/experience12-player.spec.ts:76:1 › fullscreen composition fits viewport, keeps controls visible and sheet has three snap states
+[34/213] tests/experience12-player.spec.ts:163:1 › single, two, three, zero and hidden stations have honest deck and catalog behavior
+[35/213] tests/experience12-player.spec.ts:222:1 › station selector menu is visible and clickable by real pointer over hero and sheet on desktop/mobile
+[36/213] tests/experience12-player.spec.ts:369:1 › artwork fallback, no-cover, 404, light/black rectangular cover and long text keep layout stable
+[37/213] tests/experience12-player.spec.ts:470:1 › deck drag cancel, commit, flick, arrows, keyboard and fast A→B→C keep one stream
+[38/213] tests/experience12-player.spec.ts:563:1 › local playback keeps one audio, preserves volume and intent across stations; pause does not autoplay
+[39/213] tests/experience12-player.spec.ts:636:1 › autoplay blocked and stopped station states stay honest and actionable
+[40/213] tests/experience12-player.spec.ts:680:1 › sheet click, keyboard, drag, pointercancel, escape, focus trap and reduced motion
+[41/213] tests/experience12-player.spec.ts:763:1 › low viewport skips half, and resize keeps the sheet meaningful and on screen
+[42/213] tests/experience12-player.spec.ts:790:1 › tabs: links origin/copy, queue live updates/errors, history time/load-more/errors, about facts
+[43/213] tests/experience12-player.spec.ts:869:1 › queue and history empty/error/load-more and station switch reset stale data
+[44/213] tests/experience12-player.spec.ts:950:1 › sheet tabs persist per browser tab and queue/history requests stop while closed
+[45/213] tests/experience12-player.spec.ts:985:1 › late cover A is ignored after switching to B and background keeps at most two layers
+[46/213] tests/experience12-player.spec.ts:1024:1 › about shows unknown listeners without converting them to zero
+[47/213] tests/experience12-player.spec.ts:1046:1 › primary failure after A works, switching to B uses reserve for metadata, history, queue and links
+[48/213] tests/experience12-player.spec.ts:1117:1 › 20 station switches with sheet open/close do not accumulate audio, layers or DOM
+[49/213] tests/hotfix07-recovery.spec.ts:52:1 › already_active без recovery от старой сборки остаётся информационным
+[50/213] tests/hotfix07-recovery.spec.ts:59:1 › recovery none не выдумывает восстановление
+[51/213] tests/hotfix07-recovery.spec.ts:70:1 › restarted честно сообщает о перезапуске и перечитывает состояние
+[52/213] tests/hotfix07-recovery.spec.ts:104:1 › reconciled сообщает о синхронизации движка
+[53/213] tests/hotfix07-recovery.spec.ts:116:1 › pending по cooldown не выдаёт ограничение за успех
+[54/213] tests/hotfix07-recovery.spec.ts:132:1 › blocked по исчерпанному бюджету показывает ограничение, не успех
+[55/213] tests/hotfix07-recovery.spec.ts:147:1 › failed (502 engine_restart_failed) показывает ошибку и перечитывает состояние
+[56/213] tests/media.spec.ts:32:1 › upload dialog shows per-file states, filters, decisions apply only to undecided and the indicator reopens the batch
+[57/213] tests/media.spec.ts:137:1 › track editor keeps focus and typed values, previews covers without saving and applies changes
+[58/213] tests/media.spec.ts:207:1 › library and playlist downloads open the export dialog, archives poll to ready and duplicate badges are visible
+[59/213] tests/media03.spec.ts:73:1 › three decisions per match, replace explanation only when selected, target picker and identical state
+[60/213] tests/media03.spec.ts:156:1 › batch replace selects only unambiguous targets, reports conflicts and applies exactly once
+[61/213] tests/media03.spec.ts:226:1 › stale match keeps the old track, requires re-confirmation and refreshes library, playlist and queue without reload
+[62/213] tests/media03.spec.ts:299:1 › failed replace keeps the row and allows a retry with the same target
+[63/213] tests/media03.spec.ts:330:1 › mixed apply keeps the successful replacement and retries only the failed file
+[64/213] tests/media03.spec.ts:366:1 › replace uses the explicitly chosen non-first candidate, follows it in the comparison and exposes the replaced filter
+[65/213] tests/media03.spec.ts:414:1 › mock rejects a replace target outside the candidate list and keeps the match intact
+[66/213] tests/media03.spec.ts:471:1 › replace without an available target shows a visible reason, not only a tooltip
+[67/213] tests/media03.spec.ts:485:1 › replace versions the library cover from track timestamps and the browser loads the new image
+[68/213] tests/media03.spec.ts:525:1 › background refresh keeps the modal, search focus, typed text and list scroll
+[69/213] tests/media03.spec.ts:557:3 › narrow layout › three decision buttons wrap and the target picker fits the dialog
+[70/213] tests/media03.spec.ts:588:1 › visual snapshots at 1920x1080, 1366x768 and 390x844
+[71/213] tests/modal-focus.spec.ts:88:1 › modal keeps focus per keystroke, traps Tab, restores opener and saves typed values
+[72/213] tests/modal-focus.spec.ts:191:1 › add-tracks, metadata, password and confirm dialogs use the same focus contract
+[73/213] tests/modal-focus.spec.ts:246:1 › Escape restores focus to the real opener for create and add dialogs
+tests/modal-focus.spec.ts:246:1 › Escape restores focus to the real opener for create and add dialogs
+FOCUS_TRANSCRIPT [{"field":"playlist-name","key":"initial","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"cleared","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"start","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"С","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"и","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"р","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"е","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"н","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"е","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"в","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"ы","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"й","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":" ","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"р","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"а","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"с","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"с","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"в","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"е","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"т","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"cursor-middle","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"backspace","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"delete","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"end-left","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"suffix","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"playlist-name","key":"shift-tab","activeTag":"BUTTON","activeId":null,"activePlaceholder":null},{"field":"playlist-description","key":"tab-forward","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"cleared","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"start","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"П","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"е","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"р","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"в","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"а","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"я","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":" ","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"с","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"т","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"р","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"о","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"к","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"а","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"enter","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"start","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"В","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"т","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"о","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"р","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"а","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"я","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":" ","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"с","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"т","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"р","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"о","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"к","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"а","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"multiline-edit","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"paste","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"during-live-update","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"playlist-description","key":"after-live-update","activeTag":"TEXTAREA","activeId":":rl:","activePlaceholder":""},{"field":"add-tracks-search","key":"start","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"с","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"и","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"р","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"е","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"н","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"add-tracks-search","key":"ь","activeTag":"INPUT","activeId":":rj:","activePlaceholder":"Название, исполнитель, альбом"},{"field":"metadata-title","key":"cleared","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"start","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"Н","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"о","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"в","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"о","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"е","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":" ","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"н","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"а","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"з","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"в","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"а","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"н","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"и","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"metadata-title","key":"е","activeTag":"INPUT","activeId":":r3i:","activePlaceholder":""},{"field":"password-current","key":"start","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"П","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"а","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"р","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"о","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"л","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-current","key":"ь","activeTag":"INPUT","activeId":":rk:","activePlaceholder":""},{"field":"password-new","key":"start","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"П","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"а","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"р","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"о","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"л","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"ь","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"password-new","key":"2","activeTag":"INPUT","activeId":":rl:","activePlaceholder":""},{"field":"create-dialog","key":"before-trigger-click","activeTag":"BODY","activeId":null,"activePlaceholder":"vanilla dreamRADIOVanilla Dream RadioВ эфиреОбзорМедиатекаПлейлистыРасписаниеНас"},{"field":"create-dialog","key":"after-open","activeTag":"INPUT","activeId":":rb:","activePlaceholder":""},{"field":"create-dialog","key":"tab-forward","activeTag":"TEXTAREA","activeId":":rc:","activePlaceholder":""},{"field":"create-dialog","key":"shift-tab-back","activeTag":"INPUT","activeId":":rb:","activePlaceholder":""},{"field":"create-dialog","key":"after-escape","activeTag":"BUTTON","activeId":null,"activePlaceholder":"Создать плейлист"},{"field":"add-tracks-dialog","key":"before-trigger-click","activeTag":"BODY","activeId":null,"activePlaceholder":"vanilla dreamRADIOVanilla Dream RadioВ эфиреОбзорМедиатекаПлейлистыРасписаниеНас"},{"field":"add-tracks-dialog","key":"after-open","activeTag":"INPUT","activeId":":rj:","activePlaceholder":""},{"field":"add-tracks-dialog","key":"tab-forward","activeTag":"INPUT","activeId":null,"activePlaceholder":"Выбрать все треки в текущей выборке"},{"field":"add-tracks-dialog","key":"shift-tab-back","activeTag":"INPUT","activeId":":rj:","activePlaceholder":""},{"field":"add-tracks-dialog","key":"after-escape","activeTag":"BUTTON","activeId":null,"activePlaceholder":"Добавить треки"}]
+
+[74/213] tests/network08.spec.ts:97:1 › public player switches two stations with canonical identity, links, history, volume and stopped state
+[75/213] tests/network08.spec.ts:215:1 › hidden station opens by direct link without entering the public catalog and unknown slug is 404
+[76/213] tests/network08.spec.ts:266:1 › station selector switches stations, preserves section and guards unsaved changes
+[77/213] tests/network08.spec.ts:333:1 › creating a radio uses a draft logo, stays busy once and opens the empty stopped overview
+[78/213] tests/network08.spec.ts:413:1 › station creation failure keeps the draft and logo, shows compact error_id and allows retry
+[79/213] tests/network08.spec.ts:533:1 › idempotency key survives retries, changes with draft and handles slug conflict after repairable failure
+[80/213] tests/network08.spec.ts:660:1 › station about settings: draft logo, metadata, slug warning, visibility and canonical redirect
+[81/213] tests/network08.spec.ts:740:1 › station broadcast and schedule overrides show inherited defaults and reset independently
+[82/213] tests/network08.spec.ts:789:1 › default playlist saves via narrow station endpoint and other settings stay on config API
+[83/213] tests/network08.spec.ts:867:1 › station ANU inherits platform default and can override then return to shared
+[84/213] tests/network08.spec.ts:899:1 › station settings 409 conflict keeps the draft and explicit reapply preserves another admin change
+[85/213] tests/network08.spec.ts:947:1 › background config refresh preserves focus, draft, open details and scroll
+[86/213] tests/network08.spec.ts:993:1 › all stations lists accessible radios and owner deletes with name confirmation
+[87/213] tests/network08.spec.ts:1038:1 › owner invites, revokes and sees invitation states; non-owner loses owner-only controls
+[88/213] tests/network08.spec.ts:1105:1 › invite links follow API primary/reserve roles and keep the same token
+[89/213] tests/network08.spec.ts:1165:1 › invitation acceptance creates an account once, reset link works once, owner can reset and revoke
+[90/213] tests/network08.spec.ts:1262:1 › expired and unknown invite/reset links show clear states
+[91/213] tests/network08.spec.ts:1294:1 › platform defaults inherit to stations and resources/services show actual data
+[92/213] tests/network08.spec.ts:1407:1 › engine failure shows admin diagnostics with error ids and never fake live state
+[93/213] tests/network08.spec.ts:1452:1 › engine control failure toast keeps error_id and correlation_id
+[94/213] tests/network08.spec.ts:1478:1 › backups are off by default, manual copy shows estimates and completes lifecycle
+[95/213] tests/network08.spec.ts:1539:1 › backup policy requires a station, shows future estimates, saves and turns off preserving archives
+[96/213] tests/network08.spec.ts:1576:1 › public, admin, platform and global pages fit 390/1366/1920 without overflow or console errors
+[97/213] tests/origins.spec.ts:104:3 › links, manual DNS check, empty/error states and draft at 1920
+[98/213] tests/origins.spec.ts:104:3 › links, manual DNS check, empty/error states and draft at 1366
+[99/213] tests/origins.spec.ts:104:3 › links, manual DNS check, empty/error states and draft at 390
+[100/213] tests/origins.spec.ts:345:3 › domains are config-only and a reserve becomes primary only from server config at 1366
+[101/213] tests/origins.spec.ts:345:3 › domains are config-only and a reserve becomes primary only from server config at 390
+[102/213] tests/origins.spec.ts:455:1 › API and certificate failures stay distinct and broadcast is independent
+[103/213] tests/origins.spec.ts:570:1 › expanded link groups remain open when live metadata advances in public player and admin overview
+[104/213] tests/origins.spec.ts:596:1 › open primary follows a primary change; reloaded previous primary is selected as reserve
+[105/213] tests/origins.spec.ts:660:3 › real media playback on reserve from https://radio.example
+[106/213] tests/origins.spec.ts:660:3 › real media playback on reserve from https://reserve.example
+[107/213] tests/origins.spec.ts:766:1 › bootstrap origins: /origins.json cache carries the pool to a direct link when primary API fails
+[108/213] tests/origins.spec.ts:873:1 › primary loss: station A via reserve and swipe A→B load B metadata/history/cover/audio via reserve
+[109/213] tests/origins.spec.ts:997:1 › stale response from previous station is ignored after switching to the last selected station
+[110/213] tests/origins.spec.ts:1050:1 › healthy primary shows actual primary metadata without reserve banner or false About reserve
+[111/213] tests/origins.spec.ts:1106:1 › primary recovery returns metadata to primary without restarting reserve audio
+[112/213] tests/origins.spec.ts:1248:1 › M3U and PLS follow the requested allowed origin
+[113/213] tests/origins.spec.ts:1268:1 › clipboard feedback is shown only after a successful copy
+[114/213] tests/pass-remainder.spec.ts:37:1 › collapsed remainder line expands into a paginated read-only list without shuffle
+[115/213] tests/pass-remainder.spec.ts:77:1 › pagination walks increasing offsets and loads all 240 rows without truncation
+[116/213] tests/pass-remainder.spec.ts:114:1 › a failed page keeps loaded rows and offers retry without silent truncation
+[117/213] tests/pass-remainder.spec.ts:143:1 › the remainder viewport is keyboard focusable and scrollable
+[118/213] tests/pass-remainder.spec.ts:171:1 › repeat one marks the ordinary remainder as after the repeat
+[119/213] tests/pass-remainder.spec.ts:184:1 › remainder count and items refresh live without losing expansion or scroll
+[120/213] tests/pass-remainder.spec.ts:212:1 › a new upload updates the library counter without dropping the active filter
+[121/213] tests/pass-remainder.spec.ts:239:1 › a position that already started refreshes the queue with an honest note
+[122/213] tests/pass-remainder.spec.ts:253:1 › blocked recovery and silent audio are shown honestly, not as healthy air
+[123/213] tests/pass-remainder.spec.ts:281:1 › remainder and recovery fit desktop and mobile without console errors
+[124/213] tests/public-player-source.spec.ts:67:1 › public now-playing shows the actual track source during a pending switch
+[125/213] tests/public04.spec.ts:60:3 › public history renders in the visitor timezone UTC
+[126/213] tests/public04.spec.ts:60:3 › public history renders in the visitor timezone Europe/Moscow
+[127/213] tests/public04.spec.ts:60:3 › public history renders in the visitor timezone Europe/Amsterdam
+[128/213] tests/public04.spec.ts:60:3 › public history renders in the visitor timezone Asia/Almaty
+[129/213] tests/public04.spec.ts:60:3 › public history renders in the visitor timezone Asia/Kamchatka
+[130/213] tests/public04.spec.ts:89:1 › history updates on a real track start without reloading the page
+[131/213] tests/public04.spec.ts:115:1 › stopped station gives listeners playback guidance and keeps broadcast controls in admin
+[132/213] tests/public04.spec.ts:156:1 › unavailable broadcast shows listener-friendly state instead of technical engine reason
+[133/213] tests/public04.spec.ts:199:1 › public page drops local-playback wording and the top admin link
+[134/213] tests/public04.spec.ts:234:1 › footer admin entry leads to the existing login
+[135/213] tests/public04.spec.ts:244:1 › no top admin link is rendered while the stream state is loading or unavailable
+[136/213] tests/public04.spec.ts:267:1 › public player shows the listening label and a stop tooltip while playing
+[137/213] tests/public04.spec.ts:286:1 › admin factual timestamps are local while the schedule keeps the station timezone
+[138/213] tests/quantum-settings.spec.ts:108:1 › inherit not configured: own-key draft, show/hide, single check+save and no key leaks
+[139/213] tests/quantum-settings.spec.ts:237:1 › config load failure ends in a terminal error and both retry paths refetch
+[140/213] tests/quantum-settings.spec.ts:297:1 › own configured: mask, explicit replace mode, failed replace keeps draft and successful replace
+[141/213] tests/quantum-settings.spec.ts:512:1 › a pasted mask is never sent as an API key
+[142/213] tests/quantum-settings.spec.ts:530:1 › a cached check result is shown honestly, not as a fresh ANU request
+[143/213] tests/quantum-settings.spec.ts:556:1 › saved-key check failure is honest, preserves the mask and clears on a fresh valid status
+[144/213] tests/quantum-settings.spec.ts:588:1 › status labels and the last completed source match the server facts
+[145/213] tests/quantum-settings.spec.ts:670:1 › saving station settings neither sends nor resets the ANU draft
+[146/213] tests/quantum-settings.spec.ts:741:1 › keyboard: Escape clears the draft, Enter connects and replaces, Tab reaches the reveal control
+[147/213] tests/quantum-settings.spec.ts:790:1 › background status refresh keeps the draft, focus and the open confirmation
+[148/213] tests/quantum-settings.spec.ts:888:1 › the last-source line reflects a completed shuffle, not a key check, and refreshes by itself
+[149/213] tests/quantum-settings.spec.ts:919:1 › station last source is per-station shuffle, independent of gateway/logo source
+[150/213] tests/quantum-settings.spec.ts:953:1 › platform ANU keeps draft, reveal and local error when status refreshes
+[151/213] tests/quantum-settings.spec.ts:991:1 › a stale status response cannot overwrite a completed switch to shared key
+[152/213] tests/quantum-settings.spec.ts:1043:1 › settings card fits desktop and mobile without horizontal overflow and no console errors
+[153/213] tests/quantum-settings.spec.ts:1145:1 › not-configured state screenshots at three viewports
+[154/213] tests/quantum-settings.spec.ts:1167:1 › visual states: loading, connected, replace mode and check error on desktop and mobile
+[155/213] tests/quantum-settings.spec.ts:1228:1 › no QRNG labels or badges appear in the player, queue, media, playlists or public page
+[156/213] tests/replenish.spec.ts:42:1 › added tracks update active playlist, card, queue and report sync honestly
+[157/213] tests/replenish.spec.ts:90:1 › re-adding existing tracks is honest and does not reset the queue view
+[158/213] tests/replenish.spec.ts:104:1 › pending engine sync is shown and resolved automatically
+[159/213] tests/replenish.spec.ts:118:1 › an unconfirmed engine sync keeps the honest pending note and no success toast
+[160/213] tests/replenish.spec.ts:132:1 › a small batch keeps the player instance and updates the composition
+[161/213] tests/storage13.spec.ts:32:1 › upload dialog shows shared disk state above the progress bar, segments and refreshes
+[162/213] tests/storage13.spec.ts:75:1 › upload dialog warns before upload and shows concrete 507 available volume
+[163/213] tests/storage13.spec.ts:133:1 › preflight recalculates the warning when more files are added before confirmation
+[164/213] tests/storage13.spec.ts:182:1 › preflight starts uploads automatically when selected files fit
+[165/213] tests/storage13.spec.ts:204:1 › server-recorded 507 keeps the concrete available volume in the batch error row
+[166/213] tests/storage13.spec.ts:235:1 › middleware 507 on an existing batch keeps the local error row and available volume
+[167/213] tests/storage13.spec.ts:298:1 › single middleware 507 without batch keeps local error row and clears warning
+[168/213] tests/storage13.spec.ts:341:1 › preflight includes ready queued files when a new file is added
+[169/213] tests/storage13.spec.ts:398:1 › live warning excludes uploading file already accounted by server available and updates
+[170/213] tests/storage13.spec.ts:433:1 › upload dialog shows honest unavailable state with retry instead of fake zeros
+[171/213] tests/storage13.spec.ts:450:1 › unavailable disk status never fakes space or blocks uploads in preflight
+[172/213] tests/storage13.spec.ts:470:1 › upload dialog refreshes disk state on selection and periodic polling
+[173/213] tests/storage13.spec.ts:503:1 › owner changes shared system reserve in platform UI and station upload sees it
+[174/213] tests/storage13.spec.ts:534:1 › upload disk indicator is compact and readable on 390 and 320 widths
+[175/213] tests/storage13.spec.ts:562:1 › upload preflight warning and confirmation fit 390 and 320 widths without console errors
+[176/213] tests/storage13.spec.ts:597:1 › mobile 507 error text with available volume is fully visible without clipping
+[177/213] tests/usability14-a.spec.ts:55:1 › overview contextual action follows the broadcast state matrix and confirms by server state
+[178/213] tests/usability14-a.spec.ts:230:1 › overview unknown state offers refresh and recovers; access closure hides controls and stops local sound
+[179/213] tests/usability14-a.spec.ts:322:1 › playlist page starts exactly the chosen playlist, stops the station, and shows system/auto/empty contracts
+[180/213] tests/usability14-a.spec.ts:408:1 › pending source switch shows current/target/moment, cancels only switch and handles stale 409
+[181/213] tests/usability14-a.spec.ts:505:1 › ordinary admin has no owner engine block in the DOM and makes no owner API requests
+[182/213] tests/usability14-a.spec.ts:563:1 › owner engine controls act on services only, warn about target and preserve broadcast intent
+[183/213] tests/usability14-a.spec.ts:696:1 › owner global radio restart waits for durable operation and services, handles 409 and errors
+[184/213] tests/usability14-a.spec.ts:884:1 › Platform services card offers owner global restart with zero stations and shows operation status
+[185/213] tests/usability14-a.spec.ts:910:1 › network/validation errors reconcile honestly, stale station responses are discarded and tabs converge
+[186/213] tests/usability14-a.spec.ts:1027:1 › mobile and desktop layouts, touch target, keyboard focus, contrast and overflow stay usable
+[187/213] tests/usability14-b-ui.spec.ts:56:1 › physical track delete updates library, playlists, overview, storage, stations and preview
+[188/213] tests/usability14-b-ui.spec.ts:99:1 › pending track delete is reported honestly and station preview refreshes active and pending counters
+[189/213] tests/usability14-b-ui.spec.ts:176:1 › delete station preview shows unknown instead of zero and recovers from read errors
+[190/213] tests/usability14-b-ui.spec.ts:249:1 › delete station preview ignores a late stale response from the previous open
+[191/213] tests/usability14-b-ui.spec.ts:304:1 › delete station incomplete, forbidden, tombstone and conflict errors stay honest and retryable
+[192/213] tests/usability14-b-ui.spec.ts:404:1 › delete station 409 refreshes preview and 404 is reported without success
+[193/213] tests/usability14-b-ui.spec.ts:485:1 › track unlink error shows diagnostic and retries without stuck busy state
+[194/213] tests/usability14-b-ui.spec.ts:535:1 › bulk delete reports purged, pending, not found and current without double counting
+[195/213] tests/usability14-b-ui.spec.ts:585:1 › bulk delete error keeps selection and retries cleanly
+[196/213] tests/usability14-b-ui.spec.ts:640:1 › all stations count hides stale values, handles errors and invalidates after changes
+[197/213] tests/usability14-b-ui.spec.ts:721:1 › stale library response does not resurrect a deleted track
+[198/213] tests/usability14-b-ui.spec.ts:777:1 › delete dialogs have no horizontal overflow at desktop and mobile sizes with screenshots
+[199/213] tests/usability14-c-ui.spec.ts:62:1 › C-1 deleted station in open admin tab stops audio, hides controls and sends no mutations
+[200/213] tests/usability14-c-ui.spec.ts:116:1 › C-1 public player stops local audio when station is deleted and shows a stable not-found state
+[201/213] tests/usability14-c-ui.spec.ts:148:1 › C-1 revoked station access closes controls, stops audio and offers a safe transition
+[202/213] tests/usability14-c-ui.spec.ts:177:1 › C-2 station settings show runtime_apply failure instead of a false saved success
+[203/213] tests/usability14-c-ui.spec.ts:197:1 › C-2 bitrate restart_required is explained honestly for owner and admin
+[204/213] tests/usability14-c-ui.spec.ts:229:1 › C-2 station ANU save surfaces runtime_apply failure and does not claim verified success
+[205/213] tests/usability14-c-ui.spec.ts:243:1 › C-2 platform defaults and global ANU show partial/restart apply_results with station names
+[206/213] tests/usability14-c-ui.spec.ts:282:1 › C-2 disk reserve minimum and Settings storage warning use server values
+[207/213] tests/usability14-c-ui.spec.ts:307:1 › C-2 server validation error for disk reserve is displayed
+[208/213] tests/usability14-c-ui.spec.ts:323:1 › C-3 rotation refresh updates a clean draft, guards unsaved changes and resolves conflicts explicitly
+[209/213] tests/usability14-c-ui.spec.ts:395:1 › C-3 rotation save handles 409 stale_state without overwriting and shows engine pending
+[210/213] tests/usability14-c-ui.spec.ts:423:1 › C-5 deleting an active backup shows cancelling then deletes after confirmation
+[211/213] tests/usability14-c-ui.spec.ts:456:1 › C-5 restore reports runtime failure and settings push failure without success
+[212/213] tests/usability14-c-ui.spec.ts:484:1 › C-4 source mode, temporary override and schedule show engine pending and stale conflicts
+[213/213] tests/usability14-c-ui.spec.ts:533:1 › C UI notices fit desktop and narrow viewports without horizontal overflow or console errors
+  213 passed (9.6m)

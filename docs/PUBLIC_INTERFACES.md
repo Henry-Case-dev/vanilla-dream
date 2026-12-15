@@ -402,14 +402,22 @@ receive 421 `untrusted_host`.
   links preserved instead of exposing technical headers; intentionally stopped
   or empty stations keep their own states. The player keeps one
   selected slug from the URL/tab and uses a
-  single-flight polling loop across ordered origin candidates (current working
+  single-flight polling loop across ordered origin candidates (last working
   origin, page origin, other configured origins), with an independent 3.5 s
   timeout per attempt and no cancellation by periodic polls/visibility changes.
   Metadata, current track, cover, progress, station state, listeners, links and
-  history move to the working origin together for the same station; stale
+  history move to the metadata origin together for the same station; stale
   snapshots are rejected by station slug, data generation, revision and
-  `serverTime`. If all origins are unavailable the player shows an honest error
-  with backoff/retry and never displays (or plays) another station's state.
+  `serverTime`. Domain roles come only from server `origins.json`/station
+  `publicOrigins`/`originRoles` payloads, never list order, request Host or the
+  current connection. Metadata origin, confirmed audio origin and preferred
+  last working origin are separate state: the top reserve banner is not
+  rendered, and Links/About show the factual metadata and audio origins with
+  their server roles. While metadata is served from reserve, the player lightly
+  rechecks primary (5/10/20/30 s backoff and `online`) and returns metadata,
+  queue and history to primary without interrupting an active audio stream. If
+  all origins are unavailable the player shows an honest error with
+  backoff/retry and never displays (or plays) another station's state.
   In admin views, lifecycle failures expose compact `error_id`/`correlation_id`
   for support while the public surface stays human-readable.
 - Audio uses one `<audio>` element per tab with the preferred origin's

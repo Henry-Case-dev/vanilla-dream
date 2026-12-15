@@ -63,9 +63,16 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   by list order, request host or health checks). `GET /origins.json` exposes the
   same resolved roles for bootstrap, and the owner can change the primary
   atomically inside the allowlist via `/api/platform/domains/primary`.
-  Metadata, history, queue, covers and playlist links fall back between origins
-  while keeping the selected station and without reloading the page; the
-  fallback never switches to another station's music.
+  Public origin roles come only from server payloads, never list order, Host or
+  the current connection. Metadata origin, confirmed audio origin and the
+  preferred last working origin are tracked separately: Links and About show
+  the actual metadata/audio addresses and roles, the top reserve banner is not
+  rendered, and while metadata runs from reserve the player lightly rechecks
+  primary (5–30 s backoff and `online`) and returns metadata/queue/history to
+  primary without interrupting active audio. Metadata, history, queue, covers
+  and playlist links still fall back between origins while keeping the selected
+  station and without reloading the page; the fallback never switches to
+  another station's music.
 - **Accounts, ACL and invitations.** Owner and admin roles with server-side
   sessions and CSRF protection. The owner manages all stations, platform
   settings, accounts, invitations, password resets, backups and station
@@ -121,8 +128,11 @@ external players once to the canonical `/<slug>/...` URLs of the station.
 - **Defaults and overrides.** Platform defaults for bitrate, schedule timezone
   and default transition are inherited by stations unless overridden locally.
   Changing a default updates only inheriting stations and warns when a bitrate
-  change requires an engine restart for affected stations. Global infrastructure
-  and secrets are owner-only.
+  change requires an engine restart for affected stations. Partial push
+  failures stay visible as `apply_results` and can be retried with owner
+  `POST /api/platform/effective-settings/apply` without re-entering values or
+  keys and without restarting broadcasts. Global infrastructure and secrets are
+  owner-only.
 - **Quantum randomness and logos.** Every station uses one shuffle chain:
   ANU (when configured and reachable) → LfDR → local `SystemRandom`;
   shuffle-off consumes no entropy. The shared gateway QRNG service applies
@@ -197,12 +207,16 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   play-now/play-next inserts and source switches, weekly schedule in the
   station's IANA timezone with overnight rules and priorities, played history
   and manual overrides. Mode/override/schedule/rotation/playlist mutations
-  return factual `engine_synced`/`application`/`state_revision` and reject
-  stale revisions with 409 `stale_state`; settings, defaults, ANU and primary
-  changes report `runtime_apply`/`apply_results` honestly, and rotation
-  refresh/conflict plus deleted-station/revoked-audio closure are handled in
-  the UI. The backend owns programming; Liquidsoap only plays the prepared
-  requests and reports real track starts through `on_track`.
+  require the current `state_revision` (missing/invalid 422, stale 409
+  `stale_state` before side effects) and return factual `engine_synced`/
+  `application` (`error` with `engine_sync_failed` on a recorded sync failure)/
+  `state_revision`; settings, defaults, ANU and primary changes report
+  `runtime_apply`/`apply_results` honestly and can be retried without editing
+  via assigned-admin `POST .../config/apply` (bitrate restart only that station;
+  a stopped station never starts) or owner effective-settings apply, and
+  rotation refresh/conflict plus deleted-station/revoked-audio closure are
+  handled in the UI. The backend owns programming; Liquidsoap only plays the
+  prepared requests and reports real track starts through `on_track`.
 - **DNS resilience.** BIND 9 Hidden Primary holds the zone; DNSHE delegates it
   to independent secondaries le_dns and 1984 Hosting; DuckDNS is a separate
   reserve origin. Domain/DNS, HTTPS/certificate, providers, Hidden Primary and

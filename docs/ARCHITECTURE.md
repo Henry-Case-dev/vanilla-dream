@@ -220,13 +220,17 @@ A switch writes the new state, rebuilds and confirms the engine queue, and only
 then moves the playback (`now`) or schedules it for the end of the current track
 (`next`, stored as `pending_source`). Every state change bumps `state_revision`,
 so a late result cannot roll the station back to an older selection. Mode,
-override, schedule, rotation and related playlist programming mutations accept
-an optional optimistic `state_revision`; a stale value returns 409
-`stale_state` with the current `detail.state`/`state_revision` (and
+override, schedule, rotation and related playlist programming mutations require
+the current `state_revision` in the request body; `GET .../schedule` and
+`GET .../rotation` expose top-level `state_revision`/`applied_revision`
+(rotation also nests them). A missing/null revision returns 422
+`state_revision_required`, an invalid type 422 `invalid_revision`, and a stale
+value 409 `stale_state` with the current `detail.state`/`state_revision` (and
 `current` resource for schedule/rotation) before any mutation. Their responses
-always report the actual `engine_synced`/`application` (saved/applied/pending),
-`state_revision` and `applied_revision`, so a saved-but-unconfirmed change is
-never presented as an engine-confirmed application.
+always report the actual `engine_synced`/`application` (`saved`/`applied`/
+`pending`, or `error` with `error:"engine_sync_failed"` when a recorded engine
+sync failed), `state_revision` and `applied_revision`, so a saved-but-unconfirmed
+or failed change is never presented as an engine-confirmed application.
 
 The engine instance is identified by the station Liquidsoap unit's start
 timestamp: a station-backend-only restart keeps `prepared` positions, an engine
@@ -421,9 +425,16 @@ Platform defaults (bitrate, schedule timezone, default transition) live in the
 platform registry. A station row stores nullable overrides; the gateway computes
 effective values and pushes them to the station backend's internal
 `/api/internal/station/effective-settings` endpoint after save, after default
-changes for inheriting stations and after station start/restart. The station
-applies metadata/ICY name, visibility, timezone, transition and bitrate; a
-bitrate change rewrites only that station's encoder config and reports
+changes for inheriting stations, after station start/restart and on explicit
+retry. Saved settings can be re-pushed without editing via
+`POST /api/admin/stations/{slug}/config/apply` (session + CSRF + fresh ACL;
+playing bitrate `restart_required` performs a bounded product restart of only
+that station, stopped stations are never started, maintenance blocks engine
+action with 409) or owner `POST /api/platform/effective-settings/apply` (all
+ready non-deleting stations, no broadcast restart, returns `apply_results`/
+`applied_stations`/`failed`/`restart_stations`). The station applies
+metadata/ICY name, visibility, timezone, transition and bitrate; a bitrate
+change rewrites only that station's encoder config and reports
 `restart_required`, never resetting active playlist/shuffle/repeat. Station
 settings `revision` gives optimistic concurrency (stale save → 409 with current
 snapshot). This flow is described in detail in [Platform](PLATFORM.md).
@@ -443,6 +454,11 @@ resolver assigns explicit roles: `https://vanilla-dream.cc.cd` is primary and
 `https://vanilladream.duckdns.org` is reserve (persisted primary preference
 inside the allowlist, `GET /origins.json` bootstrap, owner-only validated
 change). Both map to the same VPS and serve identical station-scoped paths.
+The public player takes roles only from server payloads, tracks metadata and
+confirmed audio origins separately from the preferred last working origin,
+shows the factual metadata/audio origins in Links and About, rechecks primary
+without restarting active reserve audio, and preserves multi-origin fallback
+across both domains.
 
 A Hidden Primary BIND 9 instance holds the authoritative zone while le_dns and
 1984 Hosting act as independent secondaries delegated by DNSHE; DuckDNS remains
