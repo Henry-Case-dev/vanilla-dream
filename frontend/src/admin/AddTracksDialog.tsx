@@ -7,6 +7,8 @@ import { EmptyState, ErrorState, InlineError } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useDebounced, useResource } from '../lib/hooks';
 import { api, errorMessage } from '../lib/api';
+import { isStaleStateError } from '../lib/apply-result';
+import { useStationRevisionBaseline } from '../lib/station-lifecycle';
 import { formatDuration } from '../lib/format';
 import { notifyDataChanged } from '../lib/refresh';
 import {
@@ -58,7 +60,9 @@ export function AddTracksDialog({
   onAdded,
 }: AddTracksDialogProps) {
   const toast = useToast();
+  const revisionBaseline = useStationRevisionBaseline();
   const [search, setSearch] = useState('');
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const query = useDebounced(search, 350);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -88,6 +92,7 @@ export function AddTracksDialog({
     if (open && !wasOpen.current) {
       setSearch('');
       setSelected(new Set());
+      setSubmitError(null);
       setExtraItems({ query: '', items: [] });
     }
     wasOpen.current = open;
@@ -168,8 +173,14 @@ export function AddTracksDialog({
   const submit = async () => {
     if (!playlistId || selected.size === 0) return;
     setBusy(true);
+    setSubmitError(null);
     try {
-      const result = await api.admin.playlists.addTracks(playlistId, Array.from(selected));
+      const result = await api.admin.playlists.addTracks(
+        playlistId,
+        Array.from(selected),
+        { revision: revisionBaseline.current() },
+      );
+      revisionBaseline.record(result.stateRevision);
       if (result.added > 0) {
         toast.notify('success', `Добавлено треков: ${result.added}`);
       } else if (result.skipped > 0 && result.unavailable === 0) {
@@ -180,11 +191,26 @@ export function AddTracksDialog({
           `Добавлено: ${result.added} · пропущено: ${result.skipped} · недоступно: ${result.unavailable}`,
         );
       }
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Треки добавлены, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      }
       notifyDataChanged();
       onAdded(result);
       onClose();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      const message = errorMessage(caught);
+      if (isStaleStateError(caught)) {
+        await revisionBaseline.refresh();
+        const conflict = `${message} Данные обновлены — проверьте выбор и повторите добавление.`;
+        setSubmitError(conflict);
+        toast.notify('error', conflict);
+      } else {
+        setSubmitError(message);
+        toast.notify('error', message);
+      }
     } finally {
       setBusy(false);
     }
@@ -259,6 +285,11 @@ export function AddTracksDialog({
         </div>
       </div>
       {scopeIds.error && <InlineError message={scopeIds.error} />}
+      {submitError && (
+        <p className="form-error" role="alert">
+          {submitError}
+        </p>
+      )}
 
       {firstPage.loading && !firstPage.data ? (
         <div className="dialog-loading">

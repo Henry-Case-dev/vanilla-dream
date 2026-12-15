@@ -12,6 +12,7 @@ import {
   normalizePlaylist,
   normalizePlaylistDetail,
   normalizeQueueSnapshot,
+  normalizeRemoveTrackResult,
   normalizeServices,
   normalizeSettings,
   normalizeStationRuntimeStatus,
@@ -369,6 +370,30 @@ describe('bulk add and ids', () => {
     expect(result.skipped).toBe(1);
     expect(result.unavailable).toBe(2);
     expect(result.playlist.trackCount).toBe(4);
+  });
+
+  it('keeps revision and sync outcome for playlist track removal', () => {
+    const result = normalizeRemoveTrackResult({
+      removed: true,
+      playlist: {
+        ...playlistDetailPayload.playlist,
+        tracks: undefined,
+        tracks_total: undefined,
+        track_count: 2,
+      },
+      application: 'error',
+      engine_synced: false,
+      state_revision: 17,
+      applied_revision: 15,
+      error: 'engine_sync_failed',
+    });
+    expect(result.removed).toBe(true);
+    expect(result.playlist.trackCount).toBe(2);
+    expect(result.application).toBe('error');
+    expect(result.engineSynced).toBe(false);
+    expect(result.stateRevision).toBe(17);
+    expect(result.appliedRevision).toBe(15);
+    expect(result.error).toBe('engine_sync_failed');
   });
 
   it('deduplicates ids and validates total', () => {

@@ -718,13 +718,13 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     },
     [],
   );
-  const knownRevisionRef = useRef(0);
+  const knownRevisionRef = useRef<number | null>(null);
   const mutationRevision = useCallback(
-    () => Math.max(stateRef.current?.revision ?? 0, knownRevisionRef.current),
+    () => knownRevisionRef.current ?? stateRef.current?.revision ?? 0,
     [],
   );
   const recordRevision = useCallback((value: number | null | undefined) => {
-    if (typeof value === 'number' && Number.isFinite(value) && value > knownRevisionRef.current) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
       knownRevisionRef.current = value;
     }
   }, []);
@@ -881,7 +881,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
   // поздние ответы к новой станции.
   useEffect(() => {
     generationRef.current += 1;
-    knownRevisionRef.current = 0;
+    knownRevisionRef.current = null;
     abortControllers();
     if (confirmationTimerRef.current !== null) {
       window.clearTimeout(confirmationTimerRef.current);
@@ -896,8 +896,8 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
   }, [stationSlug, abortControllers, updatePending, updateCommand, updateError]);
 
   useEffect(() => {
-    if (typeof state?.revision === 'number' && state.revision > 0) {
-      knownRevisionRef.current = Math.max(knownRevisionRef.current, state.revision);
+    if (typeof state?.revision === 'number' && Number.isFinite(state.revision)) {
+      knownRevisionRef.current = state.revision;
     }
   }, [state?.revision, stationSlug]);
 
@@ -1912,4 +1912,46 @@ export function useStationLifecycle(): StationLifecycleValue {
   const context = useContext(StationLifecycleContext);
   if (!context) throw new Error('StationLifecycleProvider отсутствует в дереве компонентов');
   return context;
+}
+
+/**
+ * Локальный baseline state_revision для playlist CRUD и других UI-мутаций.
+ * Принимает актуальную серверную ревизию, включая понижение после rollback,
+ * и обновляется после успешного ответа/409 без вечного сохранения старшего числа.
+ */
+export function useStationRevisionBaseline(): {
+  current: () => number;
+  record: (value: number | null | undefined) => void;
+  refresh: () => Promise<number | null>;
+  revision: number;
+} {
+  const lifecycle = useStationLifecycle();
+  const live = useLive();
+  const serverRevision = lifecycle.state?.revision ?? live.revision ?? 0;
+  const baselineRef = useRef<number | null>(null);
+  useEffect(() => {
+    baselineRef.current = serverRevision;
+  }, [serverRevision]);
+  const current = useCallback(
+    () => baselineRef.current ?? serverRevision,
+    [serverRevision],
+  );
+  const record = useCallback((value: number | null | undefined) => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      baselineRef.current = value;
+    }
+  }, []);
+  const refresh = useCallback(async (): Promise<number | null> => {
+    try {
+      const fresh = await api.admin.station.state();
+      baselineRef.current = fresh.revision;
+      return fresh.revision;
+    } catch {
+      return null;
+    }
+  }, []);
+  return useMemo(
+    () => ({ current, record, refresh, revision: current() }),
+    [current, record, refresh],
+  );
 }

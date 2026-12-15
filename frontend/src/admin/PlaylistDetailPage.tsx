@@ -44,12 +44,13 @@ import { InlineError } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useResource } from '../lib/hooks';
 import { useLive } from '../lib/live';
-import { useStationLifecycle } from '../lib/station-lifecycle';
+import { useStationLifecycle, useStationRevisionBaseline } from '../lib/station-lifecycle';
 import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { describeStationStatus } from '../lib/status';
 import { api, errorMessage } from '../lib/api';
+import { isStaleStateError } from '../lib/apply-result';
 import { formatDuration, formatLongDuration, repeatLabel, tracksLabel } from '../lib/format';
 import { useStationPath } from '../lib/routes';
 import type { AddTracksResult, ExportComposition, Track } from '../lib/types';
@@ -67,6 +68,7 @@ export function PlaylistDetailPage() {
   const toast = useToast();
   const { now, revision, reloadControl } = useLive();
   const lifecycle = useStationLifecycle();
+  const revisionBaseline = useStationRevisionBaseline();
   const settingsStore = usePlaylistSettings();
 
   const detail = useResource(
@@ -94,6 +96,8 @@ export function PlaylistDetailPage() {
   const [cyclePending, setCyclePending] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
@@ -141,6 +145,30 @@ export function PlaylistDetailPage() {
     notifyDataChanged();
   };
 
+  const recoverStaleState = async () => {
+    await revisionBaseline.refresh();
+    reloadControl();
+    void detail.reload(true);
+    void settingsStore.refresh();
+    notifyDataChanged();
+  };
+
+  const reportPlaylistError = async (
+    caught: unknown,
+    onError?: (message: string | null) => void,
+  ): Promise<void> => {
+    const message = errorMessage(caught);
+    if (isStaleStateError(caught)) {
+      await recoverStaleState();
+      const conflict = `${message} Данные обновлены — проверьте изменения и повторите действие.`;
+      onError?.(conflict);
+      toast.notify('error', conflict);
+      return;
+    }
+    onError?.(message);
+    toast.notify('error', message);
+  };
+
   const startPlaylistAction = async (mode: 'now' | 'next' = 'now', restart = false) => {
     if (!playlist || playlist.trackCount === 0) return;
     await lifecycle.startPlaylist(playlist.id, mode, restart);
@@ -161,11 +189,21 @@ export function PlaylistDetailPage() {
     if (!playlist) return;
     setActionBusy('rotation');
     try {
-      await api.admin.playlists.toRotation(playlist.id);
-      toast.notify('success', 'Плейлист добавлен в ротацию');
+      const result = await api.admin.playlists.toRotation(playlist.id, {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Плейлист добавлен в ротацию, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Плейлист добавлен в ротацию');
+      }
       notifyDataChanged();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportPlaylistError(caught);
     } finally {
       setActionBusy(null);
     }
@@ -178,12 +216,24 @@ export function PlaylistDetailPage() {
     setOrdered(next);
     setSavingOrder(true);
     try {
-      await api.admin.playlists.reorder(playlist.id, next.map((track) => track.id));
-      toast.notify('success', 'Порядок треков сохранён');
+      const result = await api.admin.playlists.reorder(
+        playlist.id,
+        next.map((track) => track.id),
+        { revision: revisionBaseline.current() },
+      );
+      revisionBaseline.record(result.stateRevision);
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Порядок сохранён, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Порядок треков сохранён');
+      }
       refresh();
     } catch (caught) {
       setOrdered(previous);
-      toast.notify('error', errorMessage(caught));
+      await reportPlaylistError(caught);
     } finally {
       setSavingOrder(false);
     }
@@ -229,18 +279,29 @@ export function PlaylistDetailPage() {
     if (!playlist || playlist.system) return;
     setRemovingId(track.id);
     try {
-      await api.admin.playlists.removeTrack(playlist.id, track.id);
+      const result = await api.admin.playlists.removeTrack(playlist.id, track.id, {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
       setOrdered((current) => current.filter((item) => item.id !== track.id));
-      toast.notify('success', 'Трек убран из плейлиста');
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Трек убран из плейлиста, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Трек убран из плейлиста');
+      }
       refresh();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportPlaylistError(caught);
     } finally {
       setRemovingId(null);
     }
   };
 
   const onTracksAdded = (result: AddTracksResult) => {
+    revisionBaseline.record(result.stateRevision);
     if (result.added === 0) return;
     void detail.reload(true);
     void settingsStore.refresh();
@@ -272,6 +333,7 @@ export function PlaylistDetailPage() {
     if (!playlist) return;
     setEditName(playlist.name);
     setEditDescription(playlist.description ?? '');
+    setEditError(null);
     setEditOpen(true);
   };
 
@@ -286,16 +348,30 @@ export function PlaylistDetailPage() {
       return;
     }
     setFormBusy(true);
+    setEditError(null);
     try {
-      await api.admin.playlists.update(playlist.id, {
-        name: editName.trim(),
-        description: editDescription.trim() || null,
-      });
-      toast.notify('success', 'Плейлист обновлён');
+      const result = await api.admin.playlists.update(
+        playlist.id,
+        {
+          name: editName.trim(),
+          description: editDescription.trim() || null,
+        },
+        { revision: revisionBaseline.current() },
+      );
+      revisionBaseline.record(result.stateRevision);
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Плейлист обновлён, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Плейлист обновлён');
+      }
       setEditOpen(false);
+      setEditError(null);
       refresh();
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportPlaylistError(caught, setEditError);
     } finally {
       setFormBusy(false);
     }
@@ -304,13 +380,24 @@ export function PlaylistDetailPage() {
   const confirmDelete = async () => {
     if (!playlist || playlist.system) return;
     setFormBusy(true);
+    setDeleteError(null);
     try {
-      await api.admin.playlists.remove(playlist.id);
-      toast.notify('success', 'Плейлист удалён');
+      const result = await api.admin.playlists.remove(playlist.id, {
+        revision: revisionBaseline.current(),
+      });
+      revisionBaseline.record(result.stateRevision);
+      if (result.application === 'error' || result.error) {
+        toast.notify(
+          'error',
+          `Плейлист удалён, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`,
+        );
+      } else {
+        toast.notify('success', 'Плейлист удалён');
+      }
       notifyDataChanged();
       navigate(stationPath('/playlists'));
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      await reportPlaylistError(caught, setDeleteError);
       setFormBusy(false);
     }
   };
@@ -790,7 +877,10 @@ export function PlaylistDetailPage() {
                         icon: Trash2,
                         danger: true,
                         separatorBefore: true,
-                        onSelect: () => setDeleteOpen(true),
+                        onSelect: () => {
+                          setDeleteError(null);
+                          setDeleteOpen(true);
+                        },
                       },
                     ]),
               ]}
@@ -1043,7 +1133,11 @@ export function PlaylistDetailPage() {
 
       <Modal
         open={editOpen}
-        onClose={() => (formBusy || coverBusy ? undefined : setEditOpen(false))}
+        onClose={() => {
+          if (formBusy || coverBusy) return;
+          setEditError(null);
+          setEditOpen(false);
+        }}
         title={isSystem ? 'Обложка системного плейлиста' : 'Изменить плейлист'}
         description={
           isSystem
@@ -1052,7 +1146,14 @@ export function PlaylistDetailPage() {
         }
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditOpen(false)} disabled={formBusy || coverBusy}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setEditError(null);
+                setEditOpen(false);
+              }}
+              disabled={formBusy || coverBusy}
+            >
               {isSystem ? 'Закрыть' : 'Отмена'}
             </Button>
             {!isSystem && (
@@ -1130,6 +1231,11 @@ export function PlaylistDetailPage() {
               />
             </>
           )}
+          {editError && (
+            <p className="form-error" role="alert">
+              {editError}
+            </p>
+          )}
         </div>
       </Modal>
 
@@ -1141,13 +1247,21 @@ export function PlaylistDetailPage() {
             <>
               Плейлист «{playlist.name}» будет удалён. Треки останутся в медиатеке, но исчезнут из
               плейлиста и будущей очереди, собранной из него.
+              {deleteError && (
+                <span className="form-error" role="alert" style={{ display: 'block', marginTop: 8 }}>
+                  {deleteError}
+                </span>
+              )}
             </>
           }
           confirmLabel="Удалить"
           danger
           busy={formBusy}
           onConfirm={() => void confirmDelete()}
-          onCancel={() => setDeleteOpen(false)}
+          onCancel={() => {
+            setDeleteError(null);
+            setDeleteOpen(false);
+          }}
         />
       )}
 

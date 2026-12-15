@@ -56,11 +56,18 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
   >({});
   const itemsRef = useRef<Playlist[] | null>(null);
   const revisionRef = useRef(revision);
+  const liveEpochRef = useRef(0);
+  const revisionRequestSeq = useRef(0);
   const loadId = useRef(0);
   const inFlight = useRef(0);
   const fieldSeq = useRef<Record<string, { shuffle: number; repeat: number }>>({});
 
-  revisionRef.current = Math.max(revisionRef.current, revision);
+  useEffect(() => {
+    // Принимаем серверную ревизию как есть, включая понижение после
+    // восстановления/rollback; устаревшие HTTP-ответы защищены epoch/seq.
+    revisionRef.current = revision;
+    liveEpochRef.current += 1;
+  }, [revision]);
 
   itemsRef.current = playlists;
 
@@ -194,13 +201,15 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
     ) => {
       const token = sequence(id, field);
       const key = `${id}:${field}`;
+      const requestSeq = ++revisionRequestSeq.current;
       inFlight.current += 1;
       setBusy((current) => ({ ...current, [key]: field }));
       apply(id, optimistic);
       try {
         const send = (stateRevision: number) =>
-          api.admin.playlists.update(id, { ...patch, state_revision: stateRevision });
+          api.admin.playlists.update(id, { ...patch }, { revision: stateRevision });
         let result: PlaylistUpdateResult;
+        let epochAtSend = liveEpochRef.current;
         try {
           result = await send(revisionRef.current);
         } catch (caught) {
@@ -210,8 +219,9 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
             caught.code === 'stale_state';
           if (!stale || !isCurrent(id, field, token)) throw caught;
           const fresh = await api.admin.station.state();
-          revisionRef.current = Math.max(revisionRef.current, fresh.revision);
           if (!isCurrent(id, field, token)) return;
+          revisionRef.current = fresh.revision;
+          epochAtSend = liveEpochRef.current;
           result = await send(revisionRef.current);
           reloadControl();
         }
@@ -227,7 +237,14 @@ export function PlaylistSettingsProvider({ children }: { children: ReactNode }) 
             updatedAt: updated.updatedAt,
           });
         }
-        revisionRef.current = Math.max(revisionRef.current, result.stateRevision ?? 0);
+        if (
+          requestSeq === revisionRequestSeq.current &&
+          epochAtSend === liveEpochRef.current &&
+          typeof result.stateRevision === 'number' &&
+          Number.isFinite(result.stateRevision)
+        ) {
+          revisionRef.current = result.stateRevision;
+        }
         setApplications((current) => ({
           ...current,
           [id]: { application: result.application, revision: result.stateRevision },

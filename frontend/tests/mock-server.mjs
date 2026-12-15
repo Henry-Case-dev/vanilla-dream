@@ -875,6 +875,11 @@ function detailPayload(id) {
   };
 }
 
+function currentPlaylistPayload(id) {
+  if (id === 'library') return playlistPayload('library');
+  return state.playlists[id] ? playlistPayload(id) : null;
+}
+
 function playlistRecord(id) {
   if (id === 'library') {
     return {
@@ -1969,39 +1974,62 @@ function syncFields(mode) {
 }
 
 function parseStateRevision(body) {
-  const invalid = (message) => ({ error: message });
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !('state_revision' in body)) {
-    return invalid('Передайте state_revision в теле запроса.');
-  }
+  const missing =
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    !('state_revision' in body) ||
+    body.state_revision === null ||
+    body.state_revision === undefined;
+  if (missing) return { missing: true };
   const raw = body.state_revision;
-  if (raw === null || raw === undefined || typeof raw === 'boolean') {
-    return invalid('Некорректная ревизия состояния.');
-  }
+  if (typeof raw === 'boolean') return { invalid: true };
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 0) return invalid('Некорректная ревизия состояния.');
+    if (!Number.isInteger(raw) || raw < 0) return { invalid: true };
     return { value: raw };
   }
-  if (typeof raw === 'string' && raw.trim() !== '') {
-    const value = Number(raw);
-    if (Number.isInteger(value) && value >= 0) return { value };
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text || !/^\+?\d+$/.test(text)) return { invalid: true };
+    const value = Number(text);
+    if (!Number.isInteger(value) || value < 0) return { invalid: true };
+    return { value };
   }
-  return invalid('Некорректная ревизия состояния.');
+  return { invalid: true };
 }
 
-function checkRequiredRevision(res, body, current, options) {
+function checkRequiredRevision(res, body, current, options = {}) {
   const parsed = parseStateRevision(body);
-  if (parsed.error) {
-    json(res, 422, { detail: { code: 'invalid_revision', message: parsed.error } });
+  if (parsed.missing) {
+    json(res, 422, {
+      detail: {
+        code: 'state_revision_required',
+        message: 'Передайте актуальную ревизию состояния.',
+        fields: { state_revision: 'Обязательное поле.' },
+      },
+    });
+    return false;
+  }
+  if (parsed.invalid) {
+    json(res, 422, {
+      detail: {
+        code: 'invalid_revision',
+        message: 'Некорректная ревизия состояния.',
+      },
+    });
     return false;
   }
   if (parsed.value !== current) {
     json(res, 409, {
       detail: {
         code: 'stale_state',
-        message: options.message,
+        message:
+          options.message ??
+          'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
         state_revision: current,
-        ...(options.state ? { state: options.state } : {}),
-        ...(options.current ? { current: options.current } : {}),
+        state: options.state ?? stationStatePayload(),
+        applied_revision: state.appliedRevision,
+        ...(options.current !== undefined ? { current: options.current } : {}),
       },
     });
     return false;
@@ -2441,6 +2469,16 @@ const server = http.createServer(async (req, res) => {
       state.liquidsoapServiceStateLabel =
         url.searchParams.get('service_state_label') || null;
     }
+    return json(res, 200, { state: stationStatePayload() });
+  }
+  if (route === '/api/mock/revision' || route === '/api/mock/rollback-revision') {
+    const raw = url.searchParams.get('value') ?? url.searchParams.get('revision');
+    const value = raw === null ? NaN : Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+      return json(res, 400, { detail: { code: 'invalid_revision', message: 'Укажите неотрицательную ревизию' } });
+    }
+    state.revision = value;
+    if (state.appliedRevision > value) state.appliedRevision = value;
     return json(res, 200, { state: stationStatePayload() });
   }
   if (route === '/api/mock/program') {
@@ -4708,17 +4746,23 @@ const server = http.createServer(async (req, res) => {
     }
     const playlistMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)$/);
     if (playlistMatch && req.method === 'GET') {
-      return json(res, 200, detailPayload(decodeURIComponent(playlistMatch[1])));
+      const id = decodeURIComponent(playlistMatch[1]);
+      if (id !== 'library' && !state.playlists[id]) {
+        return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      }
+      return json(res, 200, detailPayload(id));
     }
     if (playlistMatch && req.method === 'PATCH') {
       const id = decodeURIComponent(playlistMatch[1]);
       const body = await readBody(req);
       if (state.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, state.delayMs));
-      const providedRevision = body.state_revision === undefined ? null : Number(body.state_revision);
-      if (providedRevision !== null && providedRevision < state.revision) {
-        return json(res, 409, {
-          detail: { code: 'stale_state', message: 'Состояние изменилось. Обновите страницу.' },
-        });
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: currentPlaylistPayload(id),
+        })
+      ) {
+        return;
       }
       const playlist = state.playlists[id];
       let changed = false;
@@ -4743,6 +4787,8 @@ const server = http.createServer(async (req, res) => {
           playlist.repeat_mode = body.repeat_mode;
         }
         playlist.updated_at = nowIso();
+      } else {
+        return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
       }
       const isActive = state.programPlaylistId === id && state.desired === 'playing';
       let application = 'saved';
@@ -4763,18 +4809,50 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (playlistMatch && req.method === 'DELETE') {
-      delete state.playlists[decodeURIComponent(playlistMatch[1])];
-      return json(res, 200, { deleted: true });
+      const id = decodeURIComponent(playlistMatch[1]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: currentPlaylistPayload(id),
+        })
+      ) {
+        return;
+      }
+      if (id === 'library' || !state.playlists[id]) {
+        return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      }
+      delete state.playlists[id];
+      const rotationBefore = state.rotation.items.length;
+      state.rotation.items = state.rotation.items.filter((item) => item.playlist_id !== id);
+      if (state.rotation.items.length !== rotationBefore) state.rotation.revision += 1;
+      state.revision += 1;
+      return json(res, 200, {
+        deleted: true,
+        application: 'saved',
+        engine_synced: false,
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+      });
     }
 
     const tracksMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/tracks$/);
     if (tracksMatch && req.method === 'POST') {
       const id = decodeURIComponent(tracksMatch[1]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: currentPlaylistPayload(id),
+        })
+      ) {
+        return;
+      }
       if (id === 'library') {
         return json(res, 409, { detail: { code: 'system_playlist', message: 'Системный плейлист изменяется автоматически' } });
       }
-      const body = await readBody(req);
       const playlist = state.playlists[id];
+      if (!playlist) return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
       let added = 0;
       let skipped = 0;
       let unavailable = 0;
@@ -4829,16 +4907,72 @@ const server = http.createServer(async (req, res) => {
     const removeMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/tracks\/([^/]+)$/);
     if (removeMatch && req.method === 'DELETE') {
       const id = decodeURIComponent(removeMatch[1]);
-      state.playlists[id]?.membership.delete(decodeURIComponent(removeMatch[2]));
-      return json(res, 200, { removed: true, playlist: playlistPayload(id) });
+      const trackId = decodeURIComponent(removeMatch[2]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: currentPlaylistPayload(id),
+        })
+      ) {
+        return;
+      }
+      if (id === 'library') {
+        return json(res, 409, { detail: { code: 'system_playlist', message: 'Системный плейлист изменяется автоматически' } });
+      }
+      const playlist = state.playlists[id];
+      if (!playlist) return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      playlist.membership.delete(trackId);
+      const isActive = state.programPlaylistId === id && state.desired === 'playing';
+      state.revision += 1;
+      const application = isActive
+        ? state.pendingSyncOnAdd
+          ? 'pending'
+          : 'applied'
+        : 'saved';
+      if (application === 'applied') state.appliedRevision = state.revision;
+      return json(res, 200, {
+        removed: true,
+        playlist: playlistPayload(id),
+        application,
+        engine_synced: application === 'applied',
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+      });
     }
     const orderMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/order$/);
     if (orderMatch && req.method === 'PUT') {
       const id = decodeURIComponent(orderMatch[1]);
       const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: currentPlaylistPayload(id),
+        })
+      ) {
+        return;
+      }
+      if (id === 'library') {
+        return json(res, 409, { detail: { code: 'system_playlist', message: 'Системный плейлист изменяется автоматически' } });
+      }
       const playlist = state.playlists[id];
-      if (playlist) playlist.membership = new Set(body.track_ids || []);
-      return json(res, 200, { playlist: playlistPayload(id) });
+      if (!playlist) return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      playlist.membership = new Set(body.track_ids || []);
+      const isActive = state.programPlaylistId === id && state.desired === 'playing';
+      state.revision += 1;
+      const application = isActive
+        ? state.pendingSyncOnAdd
+          ? 'pending'
+          : 'applied'
+        : 'saved';
+      if (application === 'applied') state.appliedRevision = state.revision;
+      return json(res, 200, {
+        playlist: playlistPayload(id),
+        application,
+        engine_synced: application === 'applied',
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+      });
     }
     const playMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/play$/);
     if (playMatch && req.method === 'POST') {
@@ -4969,7 +5103,43 @@ const server = http.createServer(async (req, res) => {
       }
     }
     const rotationMatch = route.match(/^\/api\/admin\/playlists\/([^/]+)\/rotation$/);
-    if (rotationMatch && req.method === 'POST') return json(res, 200, { ok: true });
+    if (rotationMatch && req.method === 'POST') {
+      const id = decodeURIComponent(rotationMatch[1]);
+      const body = await readBody(req);
+      if (
+        !checkRequiredRevision(res, body, state.revision, {
+          message: 'Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите.',
+          current: rotationPayload(),
+        })
+      ) {
+        return;
+      }
+      if (id !== 'library' && !state.playlists[id]) {
+        return json(res, 404, { detail: { code: 'playlist_not_found', message: 'Плейлист не найден' } });
+      }
+      const existing = state.rotation.items.find((item) => item.playlist_id === id);
+      if (existing) {
+        existing.enabled = true;
+      } else {
+        state.rotation.items.push({
+          id: `ri_${state.rotation.revision}_${state.rotation.items.length}`,
+          playlist_id: id,
+          playlist_name: id === 'library' ? 'Вся медиатека' : state.playlists[id]?.name ?? null,
+          enabled: true,
+          track_count: 1,
+        });
+      }
+      state.rotation.revision += 1;
+      state.revision += 1;
+      const payload = rotationPayload();
+      return json(res, 200, {
+        rotation: payload.rotation,
+        application: 'saved',
+        engine_synced: false,
+        state_revision: state.revision,
+        applied_revision: state.appliedRevision,
+      });
+    }
 
     if (route === '/api/admin/queue') return json(res, 200, queueResult());
     if (route === '/api/admin/queue/shuffle' && req.method === 'POST') {

@@ -542,6 +542,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const stationOriginsRef = useRef<string[]>([]);
   const revisionRef = useRef(0);
   const serverTimeRef = useRef<string | null>(null);
+  const snapshotSeqRef = useRef(0);
   const generationRef = useRef(0);
   const controlRef = useRef<StationState | null>(null);
   const mountedControlRequest = useRef(0);
@@ -770,28 +771,43 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     setControlErrorState({ slug, error: null });
   }, [slug]);
 
-  const applySnapshot = useCallback((parsed: NowPlaying, source: string, forSlug: string): boolean => {
+  const applySnapshot = useCallback((
+    parsed: NowPlaying,
+    source: string,
+    forSlug: string,
+    options: { stream?: boolean } = {},
+  ): boolean => {
     if (activeSlugRef.current !== forSlug) return false;
     if (parsed.station.slug && parsed.station.slug !== forSlug) return false;
-    if (
-      isStaleSnapshot(
-        { revision: revisionRef.current, serverTime: serverTimeRef.current },
-        { revision: parsed.station.revision, serverTime: parsed.serverTime },
-      )
-    ) {
-      return false;
-    }
+    const previousRevision = revisionRef.current;
     const currentTime = serverTimeMs(serverTimeRef.current);
     const incomingTime = serverTimeMs(parsed.serverTime);
-    if (
-      currentTime !== null &&
-      incomingTime !== null &&
-      incomingTime > currentTime &&
-      parsed.station.revision < revisionRef.current
-    ) {
+    const stale = isStaleSnapshot(
+      { revision: previousRevision, serverTime: serverTimeRef.current },
+      { revision: parsed.station.revision, serverTime: parsed.serverTime },
+    );
+    // Ordered SSE stream без server_time: меньшее поколение после restore/rollback
+    // является новым состоянием, а не устаревшим HTTP-ответом.
+    const streamRollback =
+      Boolean(options.stream) &&
+      parsed.station.revision < previousRevision &&
+      !parsed.serverTime &&
+      !serverTimeRef.current;
+    if (stale && !streamRollback) {
+      return false;
+    }
+    const rollback =
+      parsed.station.revision < previousRevision &&
+      ((currentTime !== null &&
+        incomingTime !== null &&
+        incomingTime > currentTime) ||
+        streamRollback);
+    if (rollback) {
       generationRef.current += 1;
       controlRef.current = null;
+      setControlState({ slug: forSlug, control: null });
     }
+    snapshotSeqRef.current += 1;
     revisionRef.current = parsed.station.revision;
     serverTimeRef.current = parsed.serverTime;
     const stationOrigins = parsed.station.publicOrigins.map((item) => item.origin);
@@ -923,7 +939,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         if (!event.data || activeSlugRef.current !== forSlug || source !== next) return;
         try {
           const parsed = normalizeNowPlaying(JSON.parse(event.data) as unknown);
-          if (applySnapshotRef.current(parsed, '', forSlug)) {
+          if (applySnapshotRef.current(parsed, '', forSlug, { stream: true })) {
             noteMetadataOrigin('');
             patchStatus(forSlug, { feed: 'live' });
             stopPolling();
@@ -1171,13 +1187,26 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     if (!forSlug) return;
     const requestId = ++mountedControlRequest.current;
     const requestGeneration = generationRef.current;
+    const snapshotSeq = snapshotSeqRef.current;
     try {
       const next = await api.admin.station.state();
       if (disposed.current || requestId !== mountedControlRequest.current) return;
       if (requestGeneration !== generationRef.current) return;
       if (activeSlugRef.current !== forSlug) return;
-      if (isStaleHttp(revisionRef.current, next.revision)) return;
-      revisionRef.current = Math.max(revisionRef.current, next.revision);
+      // Более свежий публичный снимок мог изменить поколение данных, пока
+      // запрос был в полёте. Тогда принимаем только совпавшую с ним ревизию.
+      if (snapshotSeq !== snapshotSeqRef.current && next.revision !== revisionRef.current) return;
+      // Последний запрос состояния — источник истины, в том числе после
+      // восстановления/rollback с меньшим поколением state_revision.
+      const previousRevision = revisionRef.current;
+      revisionRef.current = next.revision;
+      if (next.revision < previousRevision) {
+        // Публичный снимок с прежней большей ревизией уже неактуален:
+        // не даём effectiveControl поднять ревизию обратно до rollback-ответа.
+        // serverTimeRef сохраняем, чтобы более старый HTTP-снимок всё ещё отбрасывался.
+        snapshotSeqRef.current += 1;
+        setSnapshot({ slug: forSlug, now: null });
+      }
       controlRef.current = next;
       setControlState({ slug: forSlug, control: next });
       setControlErrorState({ slug: forSlug, error: null });

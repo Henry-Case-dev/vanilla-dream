@@ -1394,6 +1394,11 @@ export function normalizeRemoveTrackResult(raw: unknown): RemoveTrackResult {
   return {
     removed: asBoolean(data.removed),
     playlist: normalizePlaylist(data.playlist),
+    application: 'application' in data ? normalizeApplication(data.application) : null,
+    engineSynced: 'engine_synced' in data ? asBoolean(data.engine_synced) : null,
+    stateRevision: asNumber(data.state_revision),
+    appliedRevision: asNumber(data.applied_revision),
+    error: asStringOrNull(data.error) ?? asStringOrNull(data.engine_sync_error),
   };
 }
 
@@ -4542,11 +4547,21 @@ async function playlistCreate(payload: { name: string; description?: string }): 
   return playlist;
 }
 
-async function playlistUpdate(id: string, patch: Record<string, unknown>): Promise<PlaylistUpdateResult> {
-  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}`), {
-    method: 'PATCH',
-    body: patch,
-  });
+async function playlistUpdate(
+  id: string,
+  patch: Record<string, unknown>,
+  options: StationRequestOptions = {},
+): Promise<PlaylistUpdateResult> {
+  const body: Record<string, unknown> = { ...patch };
+  if (options.revision !== undefined) body.state_revision = options.revision;
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}`, options.slug ?? undefined),
+    {
+      method: 'PATCH',
+      body,
+      signal: options.signal,
+    },
+  );
   const data = requireObject(raw, 'обновление плейлиста');
   return {
     playlist: normalizePlaylist(data.playlist ?? data),
@@ -4558,31 +4573,70 @@ async function playlistUpdate(id: string, patch: Record<string, unknown>): Promi
   };
 }
 
-async function playlistDelete(id: string): Promise<void> {
-  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}`), { method: 'DELETE' });
+async function playlistDelete(
+  id: string,
+  options: StationRequestOptions = {},
+): Promise<SyncMutationResult> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}`, options.slug ?? undefined),
+    {
+      method: 'DELETE',
+      body: { state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
+  );
+  return normalizeSyncMutation(raw);
 }
 
-async function playlistAddTracks(id: string, trackIds: string[]): Promise<AddTracksResult> {
-  const raw = await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/tracks`), {
-    method: 'POST',
-    body: { track_ids: trackIds },
-  });
+async function playlistAddTracks(
+  id: string,
+  trackIds: string[],
+  options: StationRequestOptions = {},
+): Promise<AddTracksResult> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/tracks`, options.slug ?? undefined),
+    {
+      method: 'POST',
+      body: { track_ids: trackIds, state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
+  );
   return normalizeAddTracksResult(raw);
 }
 
-async function playlistRemoveTrack(id: string, trackId: string): Promise<RemoveTrackResult> {
+async function playlistRemoveTrack(
+  id: string,
+  trackId: string,
+  options: StationRequestOptions = {},
+): Promise<RemoveTrackResult> {
   const raw = await request<unknown>(
-    stationAdminPath(`/playlists/${encodeURIComponent(id)}/tracks/${encodeURIComponent(trackId)}`),
-    { method: 'DELETE' },
+    stationAdminPath(
+      `/playlists/${encodeURIComponent(id)}/tracks/${encodeURIComponent(trackId)}`,
+      options.slug ?? undefined,
+    ),
+    {
+      method: 'DELETE',
+      body: { state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
   );
   return normalizeRemoveTrackResult(raw);
 }
 
-async function playlistReorder(id: string, trackIds: string[]): Promise<void> {
-  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/order`), {
-    method: 'PUT',
-    body: { track_ids: trackIds },
-  });
+async function playlistReorder(
+  id: string,
+  trackIds: string[],
+  options: StationRequestOptions = {},
+): Promise<SyncMutationResult> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/order`, options.slug ?? undefined),
+    {
+      method: 'PUT',
+      body: { track_ids: trackIds, state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
+  );
+  return normalizeSyncMutation(raw);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4748,8 +4802,19 @@ async function playlistResetCover(id: string): Promise<Playlist> {
   return normalizePlaylist(data.playlist ?? data);
 }
 
-async function playlistToRotation(id: string): Promise<void> {
-  await request<unknown>(stationAdminPath(`/playlists/${encodeURIComponent(id)}/rotation`), { method: 'POST' });
+async function playlistToRotation(
+  id: string,
+  options: StationRequestOptions = {},
+): Promise<SyncMutationResult> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/playlists/${encodeURIComponent(id)}/rotation`, options.slug ?? undefined),
+    {
+      method: 'POST',
+      body: { state_revision: options.revision ?? null },
+      signal: options.signal,
+    },
+  );
+  return normalizeSyncMutation(raw);
 }
 
 function normalizeRotationPayload(raw: unknown): Rotation {

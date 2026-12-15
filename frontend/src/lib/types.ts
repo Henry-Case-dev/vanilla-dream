@@ -398,6 +398,11 @@ export interface AddTracksResult {
 export interface RemoveTrackResult {
   removed: boolean;
   playlist: Playlist;
+  application: ApplicationState | null;
+  engineSynced: boolean | null;
+  stateRevision: number | null;
+  appliedRevision: number | null;
+  error: string | null;
 }
 
 export interface TrackIdPage {
