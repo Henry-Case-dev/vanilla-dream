@@ -15,6 +15,7 @@ import { SettingsPage } from './admin/SettingsPage';
 import { AllStationsPage } from './admin/AllStationsPage';
 import { PlatformPage } from './admin/PlatformPage';
 import { AdminsPage } from './admin/AdminsPage';
+import { SettingsIndexRedirect, StationSettingsRoute } from './admin/SettingsHub';
 import { InviteAcceptPage } from './admin/InviteAcceptPage';
 import { ResetPasswordPage } from './admin/ResetPasswordPage';
 import { PublicPlayerPage } from './public/PublicPlayerPage';
@@ -92,8 +93,10 @@ export function App() {
                       <Route path="settings" element={<SettingsPage />} />
                     </Route>
                     <Route path="/admin/all-stations" element={<AllStationsPage />} />
+                    <Route path="/admin/settings" element={<SettingsIndexRedirect />} />
+                    <Route path="/admin/settings/station" element={<StationSettingsRoute />} />
                     <Route
-                      path="/admin/admins"
+                      path="/admin/settings/admins"
                       element={
                         <RequireOwner>
                           <AdminsPage />
@@ -101,12 +104,17 @@ export function App() {
                       }
                     />
                     <Route
-                      path="/admin/platform/*"
+                      path="/admin/settings/platform"
                       element={
                         <RequireOwner>
                           <PlatformPage />
                         </RequireOwner>
                       }
+                    />
+                    <Route path="/admin/admins" element={<Navigate to="/admin/settings/admins" replace />} />
+                    <Route
+                      path="/admin/platform/*"
+                      element={<Navigate to="/admin/settings/platform" replace />}
                     />
                   </Route>
                   <Route path="/invite/:token" element={<InviteAcceptPage />} />

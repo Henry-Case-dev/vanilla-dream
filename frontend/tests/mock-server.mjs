@@ -1319,6 +1319,15 @@ function allStations() {
   );
 }
 
+function accessibleStations() {
+  const user = state.mockUser;
+  if (!user || user.role === 'owner' || !Array.isArray(user.station_slugs)) {
+    return allStations();
+  }
+  const allowed = new Set(user.station_slugs);
+  return allStations().filter((station) => allowed.has(station.slug));
+}
+
 function findStation(slug) {
   return allStations().find((station) => station.slug === slug) || null;
 }
@@ -1760,10 +1769,28 @@ const server = http.createServer(async (req, res) => {
   if (route === '/api/mock/set-user') {
     const username = url.searchParams.get('username') || 'owner';
     const role = url.searchParams.get('role') === 'admin' ? 'admin' : 'owner';
+    const stationsParam = url.searchParams.get('stations');
+    const stationSlugs = stationsParam === null
+      ? undefined
+      : stationsParam.split(',').map((slug) => slug.trim()).filter(Boolean);
     state.mockUser = role === 'owner'
       ? { id: 'acc_owner', username: username === 'owner' ? 'owner' : username, role: 'owner', can_create: true }
-      : { id: 'acc_admin', username, role: 'admin', can_create: url.searchParams.get('can_create') === '1' };
+      : {
+          id: 'acc_admin',
+          username,
+          role: 'admin',
+          can_create: url.searchParams.get('can_create') === '1',
+          ...(stationSlugs !== undefined ? { station_slugs: stationSlugs } : {}),
+        };
     return json(res, 200, { user: state.mockUser });
+  }
+  if (route === '/api/mock/empty-stations') {
+    if (url.searchParams.get('empty') === '0') {
+      state.deletedStationIds = [];
+    } else {
+      state.deletedStationIds = allStations().map((station) => station.id);
+    }
+    return json(res, 200, { ok: true });
   }
   if (route === '/api/mock/station-extra') {
     const params = url.searchParams;
@@ -2146,7 +2173,7 @@ const server = http.createServer(async (req, res) => {
       authenticated: true,
       csrf_token: 'csrf-test',
       user: state.mockUser,
-      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+      stations: accessibleStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
     });
   }
   if (route === '/api/auth/login' && req.method === 'POST') {
@@ -2707,7 +2734,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, randomLogo());
     }
     if (route === '/api/admin/stations' && req.method === 'GET') {
-      return json(res, 200, { stations: allStations().map((station) => publicStationPayload(station)) });
+      return json(res, 200, { stations: accessibleStations().map((station) => publicStationPayload(station)) });
     }
     if (route === '/api/admin/stations' && req.method === 'POST') {
       const body = await readBody(req);
@@ -2768,6 +2795,13 @@ const server = http.createServer(async (req, res) => {
     const restPath = stationMatch[2] || '';
     const station = findStation(stationSlug);
     if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
+    if (
+      state.mockUser.role !== 'owner' &&
+      Array.isArray(state.mockUser.station_slugs) &&
+      !state.mockUser.station_slugs.includes(stationSlug)
+    ) {
+      return json(res, 403, { detail: { code: 'station_forbidden', message: 'Доступ к станции отсутствует' } });
+    }
     if (restPath === '/delete-preview' && req.method === 'GET') {
       const primary = isPrimaryStation(station);
       return json(res, 200, {

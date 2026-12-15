@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   UserX,
 } from 'lucide-react';
-import { Button, PageHeader, Panel, SelectField, Switch } from '../components/ui';
+import { Button, Panel, SelectField, Switch } from '../components/ui';
 import { ConfirmDialog, Modal } from '../components/Modal';
 import { CopyButton } from '../components/CopyButton';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
@@ -19,6 +19,7 @@ import { useAuth } from '../lib/auth';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
 import { getOriginPool, originFromServerUrl } from '../lib/origins';
+import { SettingsLayout } from './SettingsLayout';
 import type {
   AdminAccount,
   InvitationCreated,
@@ -579,17 +580,15 @@ export function AdminsPage() {
   };
 
   return (
-    <div className="page page--admins">
-      <PageHeader
-        title="Администраторы"
-        subtitle="Доступы, приглашения и сброс паролей"
-        actions={
-          <Button variant="primary" icon={Plus} onClick={() => setInviteOpen(true)}>
-            Пригласить
-          </Button>
-        }
-      />
-
+    <SettingsLayout
+      activeTab="admins"
+      subtitle="Доступы, приглашения и сброс паролей"
+      actions={
+        <Button variant="primary" icon={Plus} onClick={() => setInviteOpen(true)}>
+          Пригласить
+        </Button>
+      }
+    >
       <div className="tabs" role="tablist" aria-label="Администраторы и приглашения">
         <button
           type="button"
@@ -864,6 +863,6 @@ export function AdminsPage() {
         onConfirm={() => void confirmRevoke()}
         onCancel={() => setRevokeTarget(null)}
       />
-    </div>
+    </SettingsLayout>
   );
 }

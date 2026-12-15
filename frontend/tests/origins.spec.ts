@@ -403,7 +403,7 @@ for (const [width, height] of [[1366, 768], [390, 844]]) {
     await expect(card.locator('.domain-row').first()).toContainText('Основной адрес');
     await expect(card.locator('.domain-row').nth(1)).toContainText('radio.example');
     await expect(card.locator('.domain-row').nth(1)).toContainText('Резервный адрес');
-    await expect(page).toHaveURL(/\/admin\/platform$/);
+    await expect(page).toHaveURL(/\/admin\/settings\/platform$/);
     await checkWidth(page);
     expect(errors).toEqual([]);
   });

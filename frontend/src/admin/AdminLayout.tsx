@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3,
   CalendarClock,
   KeyRound,
-  Layers,
   LayoutDashboard,
   Library,
   ListMusic,
   LogOut,
   Radio,
   Settings,
-  ShieldCheck,
   UserRound,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -127,10 +124,10 @@ function AdminShell() {
   const isStationRoute = Boolean(routeSlug);
   const isGlobalRoute = !isStationRoute;
   const activeSlug = live.stationSlug ?? routeSlug;
-  const currentStation = activeSlug
-    ? auth.stations.find((station) => station.slug === activeSlug) ?? null
-    : null;
-  void currentStation;
+  const onSettingsRoute =
+    location.pathname === '/admin/settings' ||
+    location.pathname.startsWith('/admin/settings/') ||
+    /^\/admin\/stations\/[^/]+\/settings(?:\/|$)/.test(location.pathname);
 
   useEffect(() => {
     if (!routeSlug) return;
@@ -187,7 +184,9 @@ function AdminShell() {
   );
 
   const preservedSection = (() => {
-    if (!isStationRoute) return '';
+    if (!isStationRoute) {
+      return location.pathname.startsWith('/admin/settings') ? '/settings' : '';
+    }
     const first = (routeSection || '').split('/').filter(Boolean)[0] ?? '';
     return ['library', 'playlists', 'schedule', 'settings'].includes(first) ? `/${first}` : '';
   })();
@@ -224,18 +223,14 @@ function AdminShell() {
     await auth.logout();
   };
 
-  const managementItems = useMemo(() => {
-    const items: Array<{ to: string; label: string; icon: LucideIcon }> = [
-      { to: '/admin/all-stations', label: 'Все станции', icon: Layers },
-    ];
-    if (auth.isOwner) {
-      items.push({ to: '/admin/admins', label: 'Администраторы', icon: ShieldCheck });
-      items.push({ to: '/admin/platform', label: 'Платформа', icon: BarChart3 });
-    }
-    return items;
-  }, [auth.isOwner]);
-
-  const navLink = (to: string, label: string, Icon: LucideIcon, end = false, extraClass = '') => (
+  const navLink = (
+    to: string,
+    label: string,
+    Icon: LucideIcon,
+    end = false,
+    extraClass = '',
+    forceActive = false,
+  ) => (
     <NavLink
       key={to}
       to={to}
@@ -247,7 +242,7 @@ function AdminShell() {
         }
       }}
       className={({ isActive }) =>
-        `nav__item ${extraClass} ${isActive ? 'is-active' : ''}`.trim()
+        `nav__item ${extraClass} ${isActive || forceActive ? 'is-active' : ''}`.trim()
       }
     >
       <Icon size={18} aria-hidden="true" />
@@ -255,9 +250,15 @@ function AdminShell() {
     </NavLink>
   );
 
+  const stationItemTarget = (item: NavItem): string | null => {
+    if (activeSlug) return stationUrl(activeSlug, item.path);
+    if (item.key === 'settings') return '/admin/settings';
+    return null;
+  };
+
   const stationLinks = stationNavItems.map((item) => {
-    const to = activeSlug ? stationUrl(activeSlug, item.path) : '#';
-    if (!activeSlug) {
+    const to = stationItemTarget(item);
+    if (!to) {
       return (
         <span key={item.key} className="nav__item is-disabled" aria-disabled="true" title="Выберите радио">
           <item.icon size={18} aria-hidden="true" />
@@ -265,11 +266,19 @@ function AdminShell() {
         </span>
       );
     }
-    return navLink(to, item.label, item.icon, item.key === 'overview');
+    return navLink(
+      to,
+      item.label,
+      item.icon,
+      item.key === 'overview',
+      '',
+      item.key === 'settings' && onSettingsRoute,
+    );
   });
 
   const mobileStationLinks = stationNavItems.map((item) => {
-    if (!activeSlug) {
+    const to = stationItemTarget(item);
+    if (!to) {
       return (
         <span key={item.key} className="nav__item nav__item--mobile is-disabled">
           <item.icon size={17} aria-hidden="true" />
@@ -277,12 +286,15 @@ function AdminShell() {
         </span>
       );
     }
-    return navLink(stationUrl(activeSlug, item.path), item.label, item.icon, item.key === 'overview', 'nav__item--mobile');
+    return navLink(
+      to,
+      item.label,
+      item.icon,
+      item.key === 'overview',
+      'nav__item--mobile',
+      item.key === 'settings' && onSettingsRoute,
+    );
   });
-
-  const mobileGlobalLinks = managementItems.map((item) =>
-    navLink(item.to, item.label, item.icon, false, 'nav__item--mobile'),
-  );
 
   const showPlayer = Boolean(activeSlug && !revoked);
   const publicHref = activeSlug ? `/${encodeURIComponent(activeSlug)}/` : '/';
@@ -419,17 +431,6 @@ function AdminShell() {
         )}
 
         {!isMobile && (
-        <div className="sidebar__management">
-          <div className="sidebar__section-head">
-            <span>Управление</span>
-          </div>
-          {managementItems.map((item) =>
-            navLink(item.to, item.label, item.icon, false, 'nav__item--management'),
-          )}
-        </div>
-        )}
-
-        {!isMobile && (
         <div className="sidebar__footer">
           <div className="sidebar__account">
             <span className="sidebar__account-info">
@@ -456,7 +457,7 @@ function AdminShell() {
         )}
         {isMobile && (
           <nav className="nav nav--mobile" aria-label="Разделы панели">
-            {isStationRoute ? mobileStationLinks : mobileGlobalLinks}
+            {mobileStationLinks}
           </nav>
         )}
       </aside>

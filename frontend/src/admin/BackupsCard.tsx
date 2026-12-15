@@ -20,6 +20,7 @@ import { ConfirmDialog, Modal } from '../components/Modal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { notifyDataChanged } from '../lib/refresh';
+import { useUnsavedChanges } from '../lib/unsaved';
 import { api, ApiError, errorMessage, normalizePlatformDiskInfo } from '../lib/api';
 import { useResource } from '../lib/hooks';
 import { formatBytes, formatDateTime } from '../lib/format';
@@ -249,6 +250,7 @@ export function BackupsCard({
         JSON.stringify([...draft.stationIds].sort()) !==
           JSON.stringify(policyDraftFrom(policy.data, stations).stationIds.sort())),
   );
+  useUnsavedChanges(policyDirty);
 
   const savePolicy = async () => {
     if (!draft || !policy.data || policyBusyRef.current) return;

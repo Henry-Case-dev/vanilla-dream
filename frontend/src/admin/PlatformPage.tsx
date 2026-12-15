@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   Button,
-  PageHeader,
   Panel,
   ProgressBar,
   SelectField,
@@ -43,6 +42,8 @@ import { bytesToGib, gibToBytes } from '../lib/disk-space';
 import { DomainsCard } from './DomainsCard';
 import { PlatformAnuCard } from './PlatformAnuCard';
 import { BackupsCard } from './BackupsCard';
+import { SettingsLayout } from './SettingsLayout';
+import { useUnsavedChanges } from '../lib/unsaved';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -113,6 +114,7 @@ function DefaultsCard({
         draft.timezone !== defaults.data.timezone ||
         draft.transition !== defaults.data.transition),
   );
+  useUnsavedChanges(dirty);
   const hasRawStations = Array.isArray(defaults.data?.raw?.stations);
   const affectedLoading = configsLoading && !hasRawStations;
 
@@ -586,6 +588,7 @@ function DiskReserveCard({
   const parsed = Number(value.replace(',', '.'));
   const parsedValid = Number.isFinite(parsed) && parsed >= 0;
   const nextBytes = parsedValid ? gibToBytes(parsed) : null;
+  useUnsavedChanges(dirty);
 
   const save = async () => {
     if (saving || !settings.data) return;
@@ -738,17 +741,15 @@ export function PlatformPage() {
   }, [resources]);
 
   return (
-    <div className="page page--platform">
-      <PageHeader
-        title="Платформа"
-        subtitle="Глобальные настройки, инфраструктура и обслуживание"
-        actions={
-          <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
-            Обновить
-          </Button>
-        }
-      />
-
+    <SettingsLayout
+      activeTab="platform"
+      subtitle="Глобальные настройки, инфраструктура и обслуживание"
+      actions={
+        <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
+          Обновить
+        </Button>
+      }
+    >
       <div className="settings-grid">
         <DefaultsCard
           stations={auth.stations}
@@ -792,6 +793,6 @@ export function PlatformPage() {
           onRetry={() => void services.reload()}
         />
       </div>
-    </div>
+    </SettingsLayout>
   );
 }

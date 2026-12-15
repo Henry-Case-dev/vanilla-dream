@@ -90,6 +90,10 @@ function panel(page: Page, title: string): Locator {
   });
 }
 
+function settingsTab(page: Page, name: string): Locator {
+  return page.getByRole('tablist', { name: 'Настройки' }).getByRole('tab', { name });
+}
+
 test('public player switches two stations with canonical identity, links, history, volume and stopped state', async ({
   page,
   request,
@@ -320,7 +324,7 @@ test('station selector switches stations, preserves section and guards unsaved c
   await expect(guard).toBeVisible();
   await guard.getByRole('button', { name: 'Не сохранять и перейти' }).click();
   await expect(page).toHaveURL(/\/admin\/stations\/second-radio\/settings$/);
-  await expect(page.getByRole('heading', { name: 'Настройки' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
   await expect(page.getByLabel('Название станции')).toHaveValue('Второе радио');
   const savedPrimary = await stationConfig(page, 'vanilla-dream');
   expect(savedPrimary.name).toBe('Vanilla Dream Radio');
@@ -657,7 +661,7 @@ test('station about settings: draft logo, metadata, slug warning, visibility and
   page,
 }) => {
   await page.goto('/admin/stations/vanilla-dream/settings');
-  await expect(page.getByRole('heading', { name: 'Настройки' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
   const about = panel(page, 'О станции');
   const logo = about.locator('.station-logo-picker .station-logo');
   const initialIcon = await logo.getAttribute('data-icon');
@@ -1036,7 +1040,9 @@ test('owner invites, revokes and sees invitation states; non-owner loses owner-o
   request,
 }) => {
   await page.goto('/admin/admins');
-  await expect(page.getByRole('heading', { name: 'Администраторы' })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/settings\/admins$/);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(settingsTab(page, 'Администраторы')).toHaveAttribute('aria-selected', 'true');
   const ownerRow = page.locator('.admin-row').filter({ hasText: 'Владелец' });
   await expect(ownerRow).toContainText('owner');
   await page.getByRole('button', { name: 'Действия с администратором owner' }).click();
@@ -1103,7 +1109,9 @@ test('invite links follow API primary/reserve roles and keep the same token', as
   await request.get(`${BASE}/api/mock/origins`);
   await request.get(`${BASE}/api/mock/primary?host=reserve.example`);
   await page.goto('/admin/admins');
-  await expect(page.getByRole('heading', { name: 'Администраторы' })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/settings\/admins$/);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(settingsTab(page, 'Администраторы')).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('button', { name: 'Пригласить' }).click();
   const dialog = page.getByRole('dialog', { name: 'Пригласить администратора' });
   await expect(dialog).toBeVisible();
@@ -1197,7 +1205,9 @@ test('invitation acceptance creates an account once, reset link works once, owne
   // Возвращаем владельца и управляем созданным аккаунтом.
   await request.get(`${BASE}/api/mock/set-user?username=owner&role=owner`);
   await page.goto('/admin/admins');
-  await expect(page.getByRole('heading', { name: 'Администраторы' })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/settings\/admins$/);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(settingsTab(page, 'Администраторы')).toHaveAttribute('aria-selected', 'true');
   const friendRow = page.locator('.admin-row').filter({ hasText: 'friend' });
   await expect(friendRow).toContainText('Администратор');
   await expect(friendRow).toContainText('Vanilla Dream Radio');
@@ -1293,7 +1303,9 @@ test('platform defaults inherit to stations and resources/services show actual d
     delay_ms: 350,
   });
   await page.goto('/admin/platform');
-  await expect(page.getByRole('heading', { name: 'Платформа' })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/settings\/platform$/);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(settingsTab(page, 'Платформа')).toHaveAttribute('aria-selected', 'true');
   const headings = (await page.locator('.settings-grid h2').allTextContents()).map((text) =>
     text.trim(),
   );
@@ -1584,12 +1596,12 @@ test('public, admin, platform and global pages fit 390/1366/1920 without overflo
       ready: async () => expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible(),
     },
     {
-      path: '/admin/admins',
-      ready: async () => expect(page.getByRole('heading', { name: 'Администраторы' })).toBeVisible(),
+      path: '/admin/settings/admins',
+      ready: async () => expect(settingsTab(page, 'Администраторы')).toHaveAttribute('aria-selected', 'true'),
     },
     {
-      path: '/admin/platform',
-      ready: async () => expect(page.getByRole('heading', { name: 'Платформа' })).toBeVisible(),
+      path: '/admin/settings/platform',
+      ready: async () => expect(settingsTab(page, 'Платформа')).toHaveAttribute('aria-selected', 'true'),
     },
   ];
   for (const viewport of [

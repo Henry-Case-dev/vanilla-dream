@@ -33,7 +33,12 @@ export function StationSelector({
 }: StationSelectorProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [position, setPosition] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [position, setPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -64,7 +69,7 @@ export function StationSelector({
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     const width = Math.min(Math.max(rect.width, MENU_WIDTH), window.innerWidth - 16);
-    const estimatedHeight = 360;
+    const estimatedHeight = Math.min(430, window.innerHeight - 16);
     const below = rect.bottom + 6;
     const top =
       below + estimatedHeight > window.innerHeight
@@ -74,6 +79,7 @@ export function StationSelector({
       top,
       left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       width,
+      maxHeight: Math.max(160, window.innerHeight - top - 8),
     });
     setOpen(true);
   };
@@ -88,13 +94,8 @@ export function StationSelector({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
+      event.preventDefault();
+      event.stopPropagation();
       close();
       triggerRef.current?.focus();
     };
@@ -151,7 +152,12 @@ export function StationSelector({
             className="station-menu"
             role="dialog"
             aria-label="Выбор радиостанции"
-            style={{ top: position.top, left: position.left, width: position.width }}
+            style={{
+              top: position.top,
+              left: position.left,
+              width: position.width,
+              maxHeight: position.maxHeight,
+            }}
           >
             {stations.length > 5 && (
               <div className="station-menu__search">
@@ -199,7 +205,9 @@ export function StationSelector({
                     >
                       <StationLogo icon={station.icon} color={station.color} size={34} />
                       <span className="station-menu__item-text">
-                        <span className="station-menu__item-name">{station.name}</span>
+                        <span className="station-menu__item-name" title={station.name}>
+                          {station.name}
+                        </span>
                         <span className="station-menu__item-status" title={itemStatus.detail}>
                           <span className={`dot ${statusDotClass(itemStatus.tone)}`} aria-hidden="true" />
                           {itemStatus.shortLabel}

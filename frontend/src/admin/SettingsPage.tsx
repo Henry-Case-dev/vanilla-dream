@@ -16,7 +16,6 @@ import {
   Button,
   Chip,
   IconButton,
-  PageHeader,
   Panel,
   SelectField,
   Spinner,
@@ -47,6 +46,7 @@ import { validateSlug } from '../lib/slugs';
 import type { StationConfig } from '../lib/types';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
+import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
@@ -617,19 +617,17 @@ export function SettingsPage() {
 
   if (loading && !config) {
     return (
-      <div className="page">
-        <PageHeader title="Настройки" subtitle="Параметры радиостанции" />
+      <SettingsLayout activeTab="station" stationSlug={slug} subtitle="Параметры радиостанции">
         <LoadingState label="Загружаем настройки…" rows={4} />
-      </div>
+      </SettingsLayout>
     );
   }
 
   if (loadError && !config) {
     return (
-      <div className="page">
-        <PageHeader title="Настройки" subtitle="Параметры радиостанции" />
+      <SettingsLayout activeTab="station" stationSlug={slug} subtitle="Параметры радиостанции">
         <ErrorState message={loadError} onRetry={() => void loadConfig()} />
-      </div>
+      </SettingsLayout>
     );
   }
 
@@ -662,17 +660,16 @@ export function SettingsPage() {
   );
 
   return (
-    <div className="page page--settings">
-      <PageHeader
-        title="Настройки"
-        subtitle={`Станция: ${stationName}`}
-        actions={
-          <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
-            Обновить
-          </Button>
-        }
-      />
-
+    <SettingsLayout
+      activeTab="station"
+      stationSlug={slug}
+      subtitle={`Станция: ${stationName}`}
+      actions={
+        <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
+          Обновить
+        </Button>
+      }
+    >
       <div className="settings-grid">
         <Panel className="settings-panel settings-panel--about">
           <div className="panel-head">
@@ -1246,6 +1243,6 @@ export function SettingsPage() {
           navigate('/admin/all-stations');
         }}
       />
-    </div>
+    </SettingsLayout>
   );
 }

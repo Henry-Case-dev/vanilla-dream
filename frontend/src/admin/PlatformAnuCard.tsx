@@ -7,6 +7,7 @@ import { useToast } from '../components/Toasts';
 import { api, errorMessage } from '../lib/api';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
+import { useUnsavedChanges } from '../lib/unsaved';
 import type { PlatformAnuStatus } from '../lib/types';
 
 const KEY_MASK = '••••••••••••••••••••••••';
@@ -61,6 +62,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
   const [failure, setFailure] = useState(false);
   const [checkCached, setCheckCached] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  useUnsavedChanges(editing && draft.trim().length > 0);
 
   useEffect(() => {
     mounted.current = true;
