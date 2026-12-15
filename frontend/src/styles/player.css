@@ -282,17 +282,6 @@
   min-width: 0;
 }
 
-.player__connection-note {
-  margin: 0;
-  max-width: 190px;
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .player__stale-badge {
   flex: none;
   padding: 3px 8px;

@@ -5,6 +5,8 @@ import type {
   RadioLink,
   StationSummary,
 } from '../lib/types';
+import { normalizePublicOrigin, resolveOriginRole } from '../lib/origins';
+import type { OriginPool } from '../lib/origins';
 
 export type SheetSnap = 'collapsed' | 'half' | 'full';
 export type SheetTab = 'links' | 'queue' | 'history' | 'about';
@@ -201,34 +203,49 @@ function canonicalLinksForOrigin(origin: string, slug: string): RadioLink[] {
   ];
 }
 
+export interface ActiveOriginState {
+  metadataOrigin?: string;
+  audioOrigin?: string;
+}
+
 /**
  * Группы ссылок текущей станции: primary всегда первым, reserve — отдельно.
- * Роль домена не зависит от того, какой адрес сейчас используется для соединения.
+ * Роль домена берётся только из серверных ролей; отметка текущего соединения —
+ * только для фактического origin метаданных или подтверждённого аудиопотока.
  */
 export function publicSheetLinkGroups(
   station: NowStation | null,
   slug: string,
-  playbackOrigin: string,
+  active: ActiveOriginState = {},
+  originPool?: OriginPool,
 ): SheetLinkGroup[] {
   if (!station || !slug) return [];
   const selfOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const connectedOrigin = playbackOrigin || selfOrigin;
-  const origins = [...station.publicOrigins].sort(
-    (a, b) => Number(b.primary) - Number(a.primary),
+  const connectedOrigins = new Set(
+    [active.metadataOrigin, active.audioOrigin]
+      .map((origin) => normalizePublicOrigin(origin))
+      .filter((origin): origin is string => Boolean(origin)),
   );
+  const origins = [...station.publicOrigins]
+    .map((origin) => ({
+      origin,
+      role: resolveOriginRole(origin.origin, station, originPool)
+        ?? (origin.primary ? 'primary' : 'reserve'),
+    }))
+    .sort((a, b) => Number(b.role === 'primary') - Number(a.role === 'primary'));
   if (origins.length > 0) {
-    return origins.map((origin) => {
+    return origins.map(({ origin, role }) => {
       const links = canonicalLinksForOrigin(origin.origin, slug);
-      if (origin.primary) {
+      if (role === 'primary') {
         // Для основного адреса приоритет у явного MP3, остальные идут следом.
         links.sort((a, b) => Number(b.key === 'mp3') - Number(a.key === 'mp3'));
       }
       return {
         origin,
-        role: origin.primary ? 'primary' : 'reserve',
+        role,
         label: origin.label || origin.origin,
         links,
-        connected: !origin.primary && connectedOrigin === origin.origin,
+        connected: connectedOrigins.has(origin.origin),
       };
     });
   }

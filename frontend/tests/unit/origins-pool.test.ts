@@ -6,6 +6,8 @@ import {
   parseOriginPoolPayload,
   platformAllowedOrigins,
   resetOriginPoolCache,
+  resolveOriginRole,
+  serverPrimaryOrigin,
   updateOriginPoolFromPayload,
 } from '../../src/lib/origins';
 import {
@@ -18,6 +20,56 @@ import {
 
 afterEach(() => {
   resetOriginPoolCache();
+});
+
+describe('origin role resolution', () => {
+  const stationRoles = {
+    publicOrigins: [
+      { origin: 'https://vanilla-dream.cc.cd', primary: true },
+      { origin: 'https://vanilladream.duckdns.org', primary: false },
+    ],
+    originRoles: {
+      primary: 'https://vanilla-dream.cc.cd',
+      reserve: ['https://vanilladream.duckdns.org'],
+      allowlist: ['https://vanilla-dream.cc.cd', 'https://vanilladream.duckdns.org'],
+    },
+  };
+
+  it('derives primary/reserve only from server roles and never from list order', () => {
+    expect(resolveOriginRole('https://vanilla-dream.cc.cd', stationRoles, getOriginPool()))
+      .toBe('primary');
+    expect(resolveOriginRole('https://vanilladream.duckdns.org', stationRoles, getOriginPool()))
+      .toBe('reserve');
+    expect(resolveOriginRole('https://unknown.example', stationRoles, getOriginPool())).toBeNull();
+
+    const unordered = {
+      publicOrigins: [
+        { origin: 'https://reserve.example', primary: false },
+        { origin: 'https://primary.example', primary: true },
+      ],
+    };
+    expect(resolveOriginRole('https://reserve.example', unordered, getOriginPool())).toBe('reserve');
+    expect(resolveOriginRole('https://primary.example', unordered, getOriginPool())).toBe('primary');
+
+    updateOriginPoolFromPayload({
+      origins: [
+        { origin: 'https://reserve.example', primary: false },
+        { origin: 'https://primary.example', primary: true },
+      ],
+    });
+    expect(serverPrimaryOrigin(null, getOriginPool())).toBe('https://primary.example');
+    expect(resolveOriginRole('https://reserve.example', null, getOriginPool())).toBe('reserve');
+    expect(resolveOriginRole('https://primary.example', null, getOriginPool())).toBe('primary');
+  });
+
+  it('reads the station primary strictly from server originRoles/publicOrigins', () => {
+    expect(serverPrimaryOrigin(stationRoles, getOriginPool()))
+      .toBe('https://vanilla-dream.cc.cd');
+    const withoutFlags = {
+      publicOrigins: [{ origin: 'https://first.example' }, { origin: 'https://second.example' }],
+    };
+    expect(serverPrimaryOrigin(withoutFlags, getOriginPool())).toBeNull();
+  });
 });
 
 describe('public origin validation', () => {
