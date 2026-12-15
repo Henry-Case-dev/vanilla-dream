@@ -8,7 +8,7 @@ import { useLive } from '../lib/live';
 import { ApiError, api, errorMessage } from '../lib/api';
 import { notifyDataChanged } from '../lib/refresh';
 import { pluralRu } from '../lib/format';
-import { describeTrackDeleteResult } from '../lib/delete-feedback';
+import { describeTrackDeleteFailure, describeTrackDeleteResult } from '../lib/delete-feedback';
 import type { TrackDeleteOutcome } from '../lib/delete-feedback';
 import type { DeleteMode, Track } from '../lib/types';
 
@@ -93,8 +93,31 @@ export function DeleteTrackDialog({ track, open, onClose, onDeleted }: DeleteTra
       }
     } catch (caught) {
       if (!mounted.current || seq !== requestSeq.current || trackIdRef.current !== targetId) return;
-      setResult(null);
       const message = errorMessage(caught);
+      const failure =
+        caught instanceof ApiError
+          ? describeTrackDeleteFailure({
+              status: caught.status,
+              code: caught.code,
+              message: caught.message,
+              detail: caught.detail,
+              mode: requestMode,
+              wasCurrent,
+              trackId: targetId,
+            })
+          : null;
+      if (failure) {
+        // Сервер уже пометил трек pending_delete и исключил его из медиатеки:
+        // показываем фактическое ожидающее состояние, а не «ничего не изменилось».
+        setError(null);
+        setErrorHint(null);
+        setResult(failure);
+        notifyDataChanged();
+        onDeleted?.(targetId);
+        toast.notify(failure.toastKind, failure.toastMessage);
+        return;
+      }
+      setResult(null);
       setError(message);
       if (caught instanceof ApiError) {
         const code = caught.code.toLowerCase();
@@ -112,11 +135,18 @@ export function DeleteTrackDialog({ track, open, onClose, onDeleted }: DeleteTra
         } else if (caught.status === 404) {
           setErrorHint('Трек не найден. Список обновлён; закройте диалог, если трека больше нет.');
         } else if (caught.status === 409) {
-          setErrorHint('Состояние изменилось. Обновите список и повторите попытку.');
+          setErrorHint('Состояние изменилось. Список и данные обновлены; проверьте фактическое состояние и повторите попытку.');
         } else if (caught.status >= 500) {
           setErrorHint('Удаление не выполнено. Проверьте диагностику и повторите попытку; файл мог остаться на диске.');
         }
-        if (caught.status === 404) notifyDataChanged();
+        if (
+          caught.status === 404 ||
+          caught.status === 409 ||
+          caught.status === 502 ||
+          caught.status === 503
+        ) {
+          notifyDataChanged();
+        }
       }
       toast.notify('error', message);
     } finally {
@@ -131,7 +161,7 @@ export function DeleteTrackDialog({ track, open, onClose, onDeleted }: DeleteTra
   const resultIcon =
     result?.state === 'pending' || result?.state === 'unconfirmed' ? (
       <Clock size={18} aria-hidden="true" />
-    ) : result?.state === 'removed' ? (
+    ) : result?.state === 'removed' || result?.state === 'shared_preserved' ? (
       <CheckCircle2 size={18} aria-hidden="true" />
     ) : (
       <AlertTriangle size={18} aria-hidden="true" />

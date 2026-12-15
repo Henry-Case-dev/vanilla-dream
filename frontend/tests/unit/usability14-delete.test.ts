@@ -6,9 +6,11 @@ import {
   stationDeleteOutcome,
 } from '../../src/lib/api';
 import {
+  describeTrackDeleteFailure,
   describeTrackDeleteResult,
   pendingReasonLabel,
   summarizeBulkDelete,
+  summarizeBulkDeleteFailure,
 } from '../../src/lib/delete-feedback';
 import type { BulkDeleteResult, DeleteTrackResult } from '../../src/lib/types';
 
@@ -98,6 +100,20 @@ describe('delete preview normalization', () => {
     expect(preview.bytes).toBeNull();
     expect(preview.activeAir).toBeNull();
   });
+
+  it('keeps station_id and revision from preview for stale-target protection', () => {
+    const preview = normalizeStationDeletePreview({
+      station_id: 'st_abc123',
+      revision: 7,
+      station: { name: 'Радио', slug: 'radio', id: 'st_abc123', revision: 7 },
+    });
+    expect(preview.stationId).toBe('st_abc123');
+    expect(preview.revision).toBe(7);
+
+    const legacy = normalizeStationDeletePreview({ name: 'Радио', slug: 'radio' });
+    expect(legacy.stationId).toBeNull();
+    expect(legacy.revision).toBeNull();
+  });
 });
 
 describe('station delete response', () => {
@@ -144,6 +160,28 @@ describe('station delete response', () => {
       correlationId: 'req_tomb',
     });
   });
+
+  it('sends station_id and revision from the fresh preview in DELETE', async () => {
+    setActiveStationSlug('radio');
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({
+      ok: true,
+      deleted_station_id: 'st_abc123',
+      slug: 'radio',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.stations.remove('radio', 'Радио', { stationId: 'st_abc123', revision: 7 });
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      confirm_name: 'Радио',
+      station_id: 'st_abc123',
+      revision: 7,
+    });
+
+    fetchMock.mockClear();
+    await api.stations.remove('radio', 'Радио');
+    const legacyInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(String(legacyInit.body))).toEqual({ confirm_name: 'Радио' });
+  });
 });
 
 describe('track deletion result normalization', () => {
@@ -167,6 +205,28 @@ describe('track deletion result normalization', () => {
       fileRemoved: false,
       playlistsCount: 2,
       current: true,
+    });
+  });
+
+  it('parses shared_file boolean into sharedFile', async () => {
+    setActiveStationSlug('radio');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      deleted: true,
+      pending: false,
+      file_removed: false,
+      shared_file: true,
+      pending_reason: null,
+      playlists_count: 0,
+      mode: 'now',
+      current: false,
+      skipped: false,
+    })));
+    const result = await api.admin.tracks.remove('shared', 'now');
+    expect(result).toMatchObject({
+      deleted: true,
+      pending: false,
+      fileRemoved: false,
+      sharedFile: true,
     });
   });
 
@@ -207,6 +267,37 @@ describe('track deletion result normalization', () => {
     expect(result.current).toEqual(['b']);
     expect(result.pendingReason).toBe('current_track');
     expect(result.fileRemoved).toBe(false);
+    expect(result.pendingReasons).toEqual({});
+    expect(result.fileRemovedByTrack).toEqual({});
+    expect(result.sharedFiles).toEqual({});
+  });
+
+  it('parses bulk pending_reasons, file_removed and shared_files maps from real backend', async () => {
+    setActiveStationSlug('radio');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      marked: ['a', 'b', 'c'],
+      deleted: ['a'],
+      purged: ['a'],
+      pending: ['b', 'c'],
+      not_found: [],
+      current: ['c'],
+      mode: 'now',
+      skipped: true,
+      pending_reasons: {
+        b: 'Не удалось удалить файл с диска — попытка будет повторена автоматически.',
+        c: 'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+      },
+      file_removed: { a: true, b: false, c: false },
+      shared_files: { a: false, b: false, c: false },
+    })));
+    const result = await api.admin.tracks.bulkDelete(['a', 'b', 'c'], 'now');
+    expect(result.pendingReasons).toEqual({
+      b: 'Не удалось удалить файл с диска — попытка будет повторена автоматически.',
+      c: 'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+    });
+    expect(result.fileRemovedByTrack).toEqual({ a: true, b: false, c: false });
+    expect(result.fileRemoved).toBeNull();
+    expect(result.sharedFiles).toEqual({ a: false, b: false, c: false });
   });
 });
 
@@ -216,6 +307,7 @@ describe('track delete feedback', () => {
     pending: false,
     pendingReason: null,
     fileRemoved: false,
+    sharedFile: false,
     playlistsCount: 1,
     mode: 'after',
     current: false,
@@ -274,6 +366,65 @@ describe('track delete feedback', () => {
     expect(notRemoved.state).toBe('not_removed');
     expect(notRemoved.retryable).toBe(true);
   });
+
+  it('reports a shared file as a successful exclusion, not an unconfirmed or retryable error', () => {
+    const shared = describeTrackDeleteResult({
+      ...base,
+      deleted: true,
+      fileRemoved: false,
+      sharedFile: true,
+      mode: 'now',
+    });
+    expect(shared.state).toBe('shared_preserved');
+    expect(shared.title).not.toBe('Удалён с диска');
+    expect(shared.detail).toContain('исключён из медиатеки');
+    expect(shared.detail).toContain('Общий файл сохранён');
+    expect(shared.toastKind).toBe('success');
+    expect(shared.retryable).toBe(false);
+    expect(shared.closeDialog).toBe(true);
+    expect(shared.toastMessage).not.toContain('Удалён с диска');
+  });
+
+  it('describes a 409/502 sync failure after pending_delete as an honest pending result with retry', () => {
+    const pending = describeTrackDeleteFailure({
+      status: 502,
+      code: 'engine_sync_failed',
+      message: 'Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.',
+      detail: {
+        track_id: 't1',
+        deleted: false,
+        pending: true,
+        pending_reason_code: 'queue_sync_failed',
+        pending_reason: 'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+        file_removed: false,
+        shared_file: false,
+        mode: 'now',
+        current: true,
+      },
+      trackId: 't1',
+      mode: 'now',
+      wasCurrent: true,
+    });
+    expect(pending).not.toBeNull();
+    expect(pending?.state).toBe('pending');
+    expect(pending?.detail).toContain('Трек исключён из медиатеки, ожидает удаления после подтверждения движка');
+    expect(pending?.reason).toBe('Движок ещё не подтвердил обновлённую очередь');
+    expect(pending?.retryable).toBe(true);
+    expect(pending?.refresh).toBe(true);
+    expect(pending?.toastKind).toBe('info');
+    expect(pending?.toastMessage).not.toContain('Удалён с диска');
+
+    const legacyNoDetail = describeTrackDeleteFailure({
+      status: 409,
+      code: 'engine_starting',
+      message: 'Движок запускается',
+      trackId: 't1',
+      mode: 'now',
+    });
+    expect(legacyNoDetail?.state).toBe('pending');
+    expect(legacyNoDetail?.detail).toContain('Движок запускается');
+    expect(describeTrackDeleteFailure({ status: 403, code: 'forbidden' })).toBeNull();
+  });
 });
 
 describe('bulk delete summary', () => {
@@ -285,7 +436,10 @@ describe('bulk delete summary', () => {
     notFound: [],
     current: [],
     pendingReason: null,
+    pendingReasons: {},
     fileRemoved: null,
+    fileRemovedByTrack: {},
+    sharedFiles: {},
     mode: 'now',
     skipped: false,
   };
@@ -351,5 +505,92 @@ describe('bulk delete summary', () => {
     expect(summary.purged).toBe(0);
     expect(summary.pending).toBe(1);
     expect(summary.toastMessage).not.toContain('Удалено с диска');
+  });
+
+  it('uses per-track pending_reasons and file_removed maps instead of a false sync fallback', () => {
+    const summary = summarizeBulkDelete(
+      {
+        ...base,
+        marked: ['a', 'b', 'c'],
+        deleted: ['a'],
+        purged: ['a'],
+        pending: ['b', 'c'],
+        current: ['c'],
+        pendingReasons: {
+          b: 'Не удалось удалить файл с диска — попытка будет повторена автоматически.',
+          c: 'Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.',
+        },
+        fileRemovedByTrack: { a: true, b: false, c: false },
+        sharedFiles: { a: false, b: false, c: false },
+        skipped: true,
+      },
+      ['a', 'b', 'c'],
+    );
+    expect(summary.purged).toBe(1);
+    expect(summary.pending).toBe(2);
+    expect(summary.pendingReason).toContain('Не удалось удалить файл с диска');
+    expect(summary.pendingReason).toContain('Трек ещё звучит в эфире');
+    expect(summary.pendingReason).not.toContain('Движок ещё не подтвердил освобождение файлов');
+    expect(summary.pendingReasons.b).toContain('Не удалось удалить файл');
+    expect(summary.pendingReasons.c).toContain('Трек ещё звучит');
+    expect(summary.items).toEqual([
+      { id: 'a', state: 'removed', reason: null, fileRemoved: true },
+      { id: 'b', state: 'pending', reason: summary.pendingReasons.b, fileRemoved: false },
+      { id: 'c', state: 'pending', reason: summary.pendingReasons.c, fileRemoved: false },
+    ]);
+  });
+
+  it('separates shared-preserved tracks from physically removed and pending tracks', () => {
+    const summary = summarizeBulkDelete(
+      {
+        ...base,
+        marked: ['a', 'b'],
+        deleted: ['a', 'b'],
+        purged: ['a', 'b'],
+        pending: [],
+        pendingReasons: {},
+        fileRemovedByTrack: { a: true, b: false },
+        sharedFiles: { a: false, b: true },
+      },
+      ['a', 'b'],
+    );
+    expect(summary.purged).toBe(1);
+    expect(summary.sharedPreserved).toBe(1);
+    expect(summary.pending).toBe(0);
+    expect(summary.allRemoved).toBe(false);
+    expect(summary.items.find((item) => item.id === 'b')?.state).toBe('shared_preserved');
+    expect(summary.toastMessage).toContain('общий файл сохранён: 1');
+  });
+
+  it('builds an honest retryable bulk summary from a 502 pending-delete error', () => {
+    const summary = summarizeBulkDeleteFailure({
+      status: 502,
+      code: 'engine_sync_failed',
+      message: 'Не удалось подтвердить очередь перед удалением. Треки исключены и будут удалены позже.',
+      mode: 'now',
+      requestedIds: ['a', 'b'],
+      detail: {
+        marked: ['a', 'b'],
+        pending: ['a', 'b'],
+        pending_reasons: {
+          a: 'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+          b: 'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+        },
+        file_removed: { a: false, b: false },
+        shared_files: { a: false, b: false },
+        current: ['a'],
+        skipped: false,
+        mode: 'now',
+      },
+    });
+    expect(summary).not.toBeNull();
+    expect(summary?.pending).toBe(2);
+    expect(summary?.purged).toBe(0);
+    expect(summary?.retryable).toBe(true);
+    expect(summary?.allRemoved).toBe(false);
+    expect(summary?.toastKind).toBe('info');
+    expect(summary?.toastMessage).toContain('ожидают удаления после подтверждения движка');
+    expect(summary?.items.map((item) => item.state)).toEqual(['pending', 'pending']);
+    expect(summarizeBulkDeleteFailure({ status: 403, code: 'forbidden', requestedIds: ['a'] })).toBeNull();
   });
 });

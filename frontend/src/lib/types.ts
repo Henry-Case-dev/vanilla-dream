@@ -714,6 +714,8 @@ export interface DeleteTrackResult {
   pendingReason: string | null;
   /** Сервер подтвердил отсутствие файла на диске. */
   fileRemoved: boolean;
+  /** Файл намеренно сохранён, потому что его использует другой трек. */
+  sharedFile: boolean;
   playlistsCount: number | null;
   mode: DeleteMode | null;
   current: boolean;
@@ -727,8 +729,16 @@ export interface BulkDeleteResult {
   pending: string[];
   notFound: string[];
   current: string[];
+  /** Устаревшее скалярное поле старого backend (fallback для одной причины). */
   pendingReason: string | null;
+  /** Причины ожидания по каждому track_id из реального ответа bulk-delete. */
+  pendingReasons: Record<string, string>;
+  /** Устаревшее скалярное поле старого backend (fallback file_removed). */
   fileRemoved: boolean | null;
+  /** Статус file_removed по каждому track_id из карты ответа. */
+  fileRemovedByTrack: Record<string, boolean>;
+  /** Карта намеренно сохранённых общих файлов по track_id. */
+  sharedFiles: Record<string, boolean>;
   mode: DeleteMode;
   skipped: boolean;
 }
@@ -1139,6 +1149,10 @@ export interface StationConfigPatch {
 export interface StationDeletePreview {
   name: string;
   slug: string;
+  /** Стабильный station_id, который передаётся в DELETE для stale-защиты. */
+  stationId: string | null;
+  /** Актуальная revision preview, которую сервер сверяет при DELETE. */
+  revision: number | null;
   activeAir: boolean | null;
   /** Активные треки медиатеки (без ожидающих удаления файлов). */
   tracks: number | null;

@@ -2189,6 +2189,7 @@ def delete_preview(conn, settings, station_row) -> dict:
     return {
         "station": station_view,
         "station_id": station_row["id"],
+        "revision": int(station_row["revision"]),
         "slug": station_row["slug"],
         "name": station_row["name"],
         "confirm_name": station_row["name"],
@@ -2402,7 +2403,7 @@ def delete_station(
             409,
             "station_changed",
             "Целевая станция изменилась. Обновите данные и повторите удаление.",
-            {"current_slug": fresh["slug"], "current_name": fresh["name"]},
+            extra={"current_slug": fresh["slug"], "current_name": fresh["name"]},
         )
     provided_revision = body.get("revision", body.get("preview_revision"))
     if provided_revision is not None:
@@ -2417,7 +2418,7 @@ def delete_station(
                 409,
                 "station_changed",
                 "Данные станции изменились. Обновите подтверждение и повторите удаление.",
-                {
+                extra={
                     "current_revision": int(fresh["revision"]),
                     "current_slug": fresh["slug"],
                     "current_name": fresh["name"],

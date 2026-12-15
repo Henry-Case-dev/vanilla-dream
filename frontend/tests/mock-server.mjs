@@ -302,6 +302,8 @@ const state = {
     rotationSync: null,
     minReserveBytes: null,
     backupHold: false,
+    deleteSyncFail: false,
+    sharedDelete: false,
   },
 };
 
@@ -471,6 +473,8 @@ function resetMock() {
     rotationSync: null,
     minReserveBytes: null,
     backupHold: false,
+    deleteSyncFail: false,
+    sharedDelete: false,
   };
   resetRandomness();
 }
@@ -758,6 +762,8 @@ function deletePreviewPayload(station) {
   return {
     name: station.name,
     slug: station.slug,
+    station_id: station.id,
+    revision: station.revision,
     active_air: primary && state.desired === 'playing',
     tracks: active.length,
     active_tracks: active.length,
@@ -2087,6 +2093,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (params.has('backup_hold')) {
       state.mockC.backupHold = params.get('backup_hold') === '1';
+    }
+    if (params.has('delete_sync_fail')) {
+      state.mockC.deleteSyncFail = params.get('delete_sync_fail') === '1';
+    }
+    if (params.has('shared_delete')) {
+      state.mockC.sharedDelete = params.get('shared_delete') === '1';
     }
     return json(res, 200, { mockC: state.mockC, rotation: rotationPayload() });
   }
@@ -3420,6 +3432,27 @@ const server = http.createServer(async (req, res) => {
       if (String(body.confirm_name || '') !== station.name) {
         return json(res, 400, { detail: { code: 'confirm_name_mismatch', message: 'Подтвердите название станции' } });
       }
+      if (body.station_id != null && body.station_id !== '' && String(body.station_id) !== station.id) {
+        return json(res, 409, {
+          detail: {
+            code: 'station_changed',
+            message: 'Целевая станция изменилась. Обновите данные и повторите удаление.',
+            current_slug: station.slug,
+            current_name: station.name,
+          },
+        });
+      }
+      if (body.revision != null && Number(body.revision) !== station.revision) {
+        return json(res, 409, {
+          detail: {
+            code: 'station_changed',
+            message: 'Данные станции изменились. Обновите подтверждение и повторите удаление.',
+            current_revision: station.revision,
+            current_slug: station.slug,
+            current_name: station.name,
+          },
+        });
+      }
       state.deletedStationIds.push(station.id);
       return json(res, 200, {
         ok: true,
@@ -4297,6 +4330,44 @@ const server = http.createServer(async (req, res) => {
         }
         state.queue = state.queue.filter((item) => item.trackId !== id);
       }
+      if (
+        mode === 'now' &&
+        currentIds.length > 0 &&
+        state.desired === 'playing' &&
+        state.mockC.deleteSyncFail
+      ) {
+        const pendingReasons = {};
+        const pendingReasonCodes = {};
+        const fileRemovedMap = {};
+        const sharedFileMap = {};
+        for (const id of marked) {
+          pendingReasons[id] =
+            'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.';
+          pendingReasonCodes[id] = 'queue_sync_failed';
+          fileRemovedMap[id] = false;
+          sharedFileMap[id] = false;
+        }
+        state.queueRevision += 1;
+        state.revision += 1;
+        return json(res, 502, {
+          detail: {
+            code: 'engine_sync_failed',
+            message:
+              'Не удалось подтвердить очередь перед удалением. Треки исключены и будут удалены позже.',
+            marked,
+            track_ids: marked,
+            deleted: [],
+            pending: marked,
+            pending_reasons: pendingReasons,
+            pending_reason_codes: pendingReasonCodes,
+            file_removed: fileRemovedMap,
+            shared_files: sharedFileMap,
+            mode,
+            current: currentIds,
+            skipped: false,
+          },
+        });
+      }
       let skipped = false;
       if (mode === 'now' && currentIds.length > 0 && state.desired === 'playing') {
         const nextIndex = state.queue.findIndex((item) => {
@@ -4327,6 +4398,18 @@ const server = http.createServer(async (req, res) => {
         byId.delete(id);
         purged.push(id);
       }
+      const pendingReasons = {};
+      const fileRemoved = {};
+      const sharedFiles = {};
+      for (const id of marked) {
+        const isPending = currentSet.has(id);
+        fileRemoved[id] = !isPending;
+        sharedFiles[id] = false;
+        if (isPending) {
+          pendingReasons[id] =
+            'Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.';
+        }
+      }
       state.queueRevision += 1;
       state.revision += 1;
       state.appliedRevision = state.revision;
@@ -4339,13 +4422,9 @@ const server = http.createServer(async (req, res) => {
         current: currentIds,
         mode,
         skipped,
-        file_removed: pending.length === 0 && purged.length > 0,
-        pending_reason:
-          pending.length > 0
-            ? mode === 'after'
-              ? 'after_current_track'
-              : 'current_track'
-            : null,
+        pending_reasons: pendingReasons,
+        file_removed: fileRemoved,
+        shared_files: sharedFiles,
       });
     }
     if (/^\/api\/admin\/tracks\/[^/]+$/.test(route) && (req.method === 'PUT' || req.method === 'PATCH')) {
@@ -4391,6 +4470,34 @@ const server = http.createServer(async (req, res) => {
         playlist.membership.delete(id);
       }
       state.queue = state.queue.filter((item) => item.trackId !== id);
+      if (
+        mode === 'now' &&
+        wasCurrent &&
+        state.desired === 'playing' &&
+        state.mockC.deleteSyncFail
+      ) {
+        track.pending_delete_reason = 'queue_sync_failed';
+        state.queueRevision += 1;
+        state.revision += 1;
+        return json(res, 502, {
+          detail: {
+            code: 'engine_sync_failed',
+            message:
+              'Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.',
+            track_id: id,
+            deleted: false,
+            pending: true,
+            pending_reason:
+              'Движок ещё не подтвердил новую очередь — удаление повторится автоматически.',
+            pending_reason_code: 'queue_sync_failed',
+            file_removed: false,
+            shared_file: false,
+            mode,
+            current: true,
+            skipped: false,
+          },
+        });
+      }
       let skipped = false;
       if (mode === 'now' && wasCurrent && state.desired === 'playing') {
         const nextIndex = state.queue.findIndex((item) => {
@@ -4412,10 +4519,12 @@ const server = http.createServer(async (req, res) => {
         const index = tracks.indexOf(track);
         if (index >= 0) tracks.splice(index, 1);
         byId.delete(id);
+        const shared = Boolean(state.mockC.sharedDelete);
         return json(res, 200, {
           deleted: true,
           pending: false,
-          file_removed: true,
+          file_removed: !shared,
+          shared_file: shared,
           pending_reason: null,
           playlists_count: playlistsCount,
           mode,
@@ -4427,6 +4536,7 @@ const server = http.createServer(async (req, res) => {
         deleted: false,
         pending: true,
         file_removed: false,
+        shared_file: false,
         pending_reason: mode === 'after' ? 'after_current_track' : 'current_track',
         playlists_count: playlistsCount,
         mode,
@@ -5120,6 +5230,21 @@ const server = http.createServer(async (req, res) => {
         state.desired = 'stopped';
         state.status = 'off';
         state.reason = 'stopped_by_owner';
+        // Контракт B: продуктовая остановка освобождает очередь и завершает
+        // отложенное физическое удаление pending_delete треков.
+        for (const pendingTrack of [...tracks]) {
+          if (!pendingTrack.pending_delete) continue;
+          const index = tracks.indexOf(pendingTrack);
+          if (index >= 0) tracks.splice(index, 1);
+          byId.delete(pendingTrack.id);
+        }
+        state.queue = state.queue.filter((item) => {
+          const queued = byId.get(item.trackId);
+          return Boolean(queued) && !queued.pending_delete;
+        });
+        if (!byId.has(state.currentTrackId)) {
+          state.currentTrackId = tracks.find((item) => !item.pending_delete)?.id ?? null;
+        }
       } else if (action === 'restart') {
         state.status = 'starting';
         state.reason = 'engine_starting';
