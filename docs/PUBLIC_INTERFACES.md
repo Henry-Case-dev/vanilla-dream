@@ -147,7 +147,12 @@ Server-Sent Events (`text/event-stream`, `Cache-Control: no-cache`,
 now-playing snapshot shape with canonical station/origin rewrites; initial
 snapshot, change-coalesced updates and periodic fallback snapshots are sent;
 comment heartbeat is sent periodically. Stale snapshots are dropped by clients
-by data generation/revision/`server_time`. SSE is same-origin only and is not
+by data generation/revision/`server_time`. A server revision rollback/restore
+is accepted as new state and keeps active HTTP polling/SSE/primary recheck
+running; snapshots older than the rollback barrier (including the same
+millisecond `server_time` with an older revision) are discarded, and stale
+in-flight admin-control responses cannot overwrite the new state. SSE is
+same-origin only and is not
 part of cross-origin public-read allowlist; the multi-origin fallback player
 uses polling across origins instead. The stream terminates when the station is
 deleted/unpublished or access is revoked.

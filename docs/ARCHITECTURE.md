@@ -230,7 +230,11 @@ value 409 `stale_state` with the current `detail.state`/`state_revision` (and
 always report the actual `engine_synced`/`application` (`saved`/`applied`/
 `pending`, or `error` with `error:"engine_sync_failed"` when a recorded engine
 sync failed), `state_revision` and `applied_revision`, so a saved-but-unconfirmed
-or failed change is never presented as an engine-confirmed application.
+or failed change is never presented as an engine-confirmed application. A
+server revision rollback/restore is accepted as new state: it does not stop the
+active public feed/polling/SSE/primary recheck, invalidates only in-flight admin
+control requests, and discards HTTP snapshots older than the rollback barrier
+(including the same millisecond `server_time` with an older revision).
 
 The engine instance is identified by the station Liquidsoap unit's start
 timestamp: a station-backend-only restart keeps `prepared` positions, an engine

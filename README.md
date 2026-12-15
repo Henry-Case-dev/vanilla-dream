@@ -218,8 +218,10 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   via assigned-admin `POST .../config/apply` (bitrate restart only that station;
   a stopped station never starts) or owner effective-settings apply, and
   rotation refresh/conflict plus deleted-station/revoked-audio closure are
-  handled in the UI. The backend owns programming; Liquidsoap only plays the
-  prepared requests and reports real track starts through `on_track`.
+  handled in the UI; a server rollback/restore is accepted without stopping
+  public live polling/SSE updates. The backend owns programming; Liquidsoap
+  only plays the prepared requests and reports real track starts through
+  `on_track`.
 - **DNS resilience.** BIND 9 Hidden Primary holds the zone; DNSHE delegates it
   to independent secondaries le_dns and 1984 Hosting; DuckDNS is a separate
   reserve origin. Domain/DNS, HTTPS/certificate, providers, Hidden Primary and

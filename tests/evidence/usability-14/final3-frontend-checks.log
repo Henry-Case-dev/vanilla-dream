@@ -1,0 +1,27 @@
+# Frontend checks for code candidate 715a5b2 (FIX-LIVE) — 2026-12-15
+# Worktree: /scratch/vdr-u14-integration/frontend
+
+$ npm run typecheck
+> vanilla-dream-radio-frontend@2.1.2 typecheck
+> tsc --noEmit
+exit 0
+
+$ npm run test:unit
+ Test Files  22 passed (22)
+      Tests  252 passed (252)
+   Duration  2.63s (transform 9.27s, setup 0ms, collect 24.40s, tests 850ms, environment 24ms, prepare 6.61s)
+exit 0
+
+$ npm run build
+vite v6.4.6 building for production...
+...
+dist/assets/index-Dl0WWgcY.css                             157.33 kB │ gzip:  27.44 kB
+dist/assets/index-ktFtKbFR.js                              932.67 kB │ gzip: 256.80 kB
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 9.07s
+exit 0
+
+Reported full Playwright on exact code candidate 715a5b2: 227 passed (from the FIX-LIVE run; not rerun in this worktree).

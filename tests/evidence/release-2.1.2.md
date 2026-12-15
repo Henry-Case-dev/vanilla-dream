@@ -1,16 +1,19 @@
 # Release 2.1.2 — управление эфиром, достоверное удаление и согласованные контракты
 
-- **Кандидат (code candidate):** `86ff42a` (ветка
+- **Кандидат (code candidate):** `715a5b2` (ветка
   `feat/usability14-integration`; база 2.1.1 `034f01d`/production `95c53a6`).
-  `86ff42a` = `f28781c` + merged fixes: `400b191` FIX-CRUD (F2 playlist CRUD),
+  `715a5b2` = `6f34397` + FIX-LIVE `715a5b2` (`live.tsx`, тесты
+  `core03-live.spec.ts`/`live-revision.test.ts`); backend-код не менялся после
+  `86ff42a`. История предыдущих кандидатов: `6f34397` — docs/evidence поверх
+  `86ff42a`; `86ff42a` = `f28781c` + `400b191` FIX-CRUD (F2 playlist CRUD),
   `68976d0` FIX-RECOVERY2 (F6 heartbeat/timeout), `47c9999` PUBLIC-FALLBACK-2
-  (удаление фразы из Links) и merge-коммиты `413527b`/`86ff42a`. История
-  предыдущих кандидатов: `f28781c` = `0c743c7` (версия/docs/evidence) +
-  `4806c18` FIX-A (F1/F6), `d6505a7` FIX-C-BACKEND (F2/F3/F5), `e2f434e`
-  FIX-C-UI (F2/F3/F5), `18a51f7` (+ `f64fce1`) FIX-B (F4), `a013d48`
-  PUBLIC-FALLBACK и merge-коммиты; `f6a475a` — тест-фикс поверх `0c743c7`.
-  Финальный docs/evidence commit будет поверх; независимое повторное ревью,
-  независимая rendered-проверка и hosted CI на нём ещё предстоят.
+  (удаление фразы из Links) и merge-коммиты `413527b`/`86ff42a`; `f28781c` =
+  `0c743c7` (версия/docs/evidence) + `4806c18` FIX-A (F1/F6), `d6505a7`
+  FIX-C-BACKEND (F2/F3/F5), `e2f434e` FIX-C-UI (F2/F3/F5), `18a51f7`
+  (+ `f64fce1`) FIX-B (F4), `a013d48` PUBLIC-FALLBACK и merge-коммиты;
+  `f6a475a` — тест-фикс поверх `0c743c7`. Финальный docs/evidence commit будет
+  поверх; независимое финальное re-review, rendered-проверка и hosted CI на
+  `715a5b2` ещё предстоят.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-USABILITY-14.md`](../../plans/VD-RADIO-USABILITY-14.md)
   (в allowlist репозитория).
 - **Документация:** [README](../../README.md),
@@ -169,7 +172,29 @@
   разрыва активного аудио сохранены. Обновлены `origins.spec.ts` и
   `public-fallback-shots/recovered-links-desktop.png`.
 - Первичное/повторное ревью и rendered verification на предыдущих SHA —
-  история; независимое re-review `86ff42a`, rendered-проверка финального SHA,
+  история; статус финального кандидата — ниже.
+
+## Финальное ревью 6f34397 и исправление FIX-LIVE (`715a5b2`)
+
+- **Находка.** `live.tsx` при принятии rollback/restore `state_revision`
+  инкрементировал `generationRef`, который захвачен активным `PublicFeed`;
+  после понижения ревизии публичный feed переставал принимать последующие
+  HTTP-снимки, останавливая обновления polling/SSE/recheck primary.
+- **Исправление (`715a5b2`).** Rollback больше не инвалидирует captured
+  generation активного `PublicFeed`: публичные HTTP polling/SSE и recheck
+  primary продолжаются после rollback. Инвалидация in-flight admin-control
+  вынесена отдельно (`mountedControlRequest`), control сбрасывается и
+  перечитывается. Старые HTTP-снимки отбрасываются через `RollbackBarrier`/
+  `isStaleRollbackSnapshot` — по времени `server_time` строже barrier, включая
+  ту же миллисекунду с другой (старой) ревизией; свежий снимок после rollback
+  применяется.
+- **Тесты.** `core03-live.spec.ts` с отключёнными SSE/polling: rollback принят,
+  следующий новый снимок применён, задержанный старый HTTP-ответ отброшен,
+  in-flight admin-control не перетирает новое состояние; unit-тесты
+  `live-revision.test.ts` покрывают barrier/`isStaleRollbackSnapshot` и
+  ту же миллисекунду `server_time`; обновлены ожидания `media.spec.ts`/
+  `usability14-c-ui.spec.ts`.
+- Независимое финальное re-review `715a5b2`, rendered-проверка финального SHA,
   hosted CI на новом push и production live ещё предстоят.
 
 ## Первопричины и диагностика
@@ -193,18 +218,19 @@
 
 ## Результаты проверок (локально)
 
-Финальный интеграционный прогон на code candidate `86ff42a` (после повторных
-исправлений F2 playlist CRUD, F6 heartbeat/timeout и PUBLIC-FALLBACK-2; логи
-созданы после этого коммита):
+Финальный прогон на code candidate `715a5b2` (FIX-LIVE на точном кандидате;
+backend-код не менялся после `86ff42a`, поэтому backend-результат эквивалентен):
 
 | Проверка | Результат | Лог |
 | --- | --- | --- |
-| Backend full | **1094 passed, 20 skipped** | [`final2-backend-tests.log`](usability-14/final2-backend-tests.log) |
-| Frontend typecheck / unit | clean; **251 passed / 22 files** | [`final2-frontend-tests.log`](usability-14/final2-frontend-tests.log) |
-| Frontend build | clean (только существующее Vite chunk-size предупреждение) | тот же лог |
-| Full Playwright | **226 passed** | тот же лог |
+| Backend full | **1094 passed, 20 skipped** (backend не менялся с `86ff42a`; лог актуален/эквивалентен) | [`final2-backend-tests.log`](usability-14/final2-backend-tests.log) |
+| Frontend typecheck / unit | clean; **252 passed / 22 files** | [`final3-frontend-checks.log`](usability-14/final3-frontend-checks.log) (быстрый прогон на `715a5b2`); полный FIX-LIVE прогон — 252/22 |
+| Frontend build | clean (только существующее Vite chunk-size предупреждение) | `final3-frontend-checks.log` |
+| Full Playwright | **227 passed** | выполнен FIX-LIVE на точном `715a5b2` (повторно в этом worktree не перезапускался) |
 
-История ранних прогонов (не итог): на `f6a475a` backend **1088/20**, frontend
+История ранних прогонов (не итог): на `86ff42a` backend **1094/20**, frontend
+**251/22** и Playwright **226** (`final2-backend-tests.log`,
+`final2-frontend-tests.log`); на `f6a475a` backend **1088/20**, frontend
 **250/22** и Playwright **222** (`final-backend-tests.log`,
 `final-frontend-tests.log`); на `d8efea9` backend **1070/20**, frontend
 **236/22** и Playwright **211** (`integration-backend-tests.log`,
@@ -213,19 +239,22 @@
 Отдельные проверки веток (до интеграции): A — backend **1038/20**, UI unit
 **216**, full Playwright **184**; B — backend **1042/20**, UI unit **222**,
 full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
-**189**; C-CI — backend **1026/20**. Финальный интеграционный прогон является
-итоговым для локального дерева `86ff42a`.
+**189**; C-CI — backend **1026/20**. Финальный прогон является итоговым для
+локального дерева `715a5b2`.
 
 ## Evidence artifacts
 
 Каталог [`tests/evidence/usability-14/`](usability-14/):
 
-- Финальные логи: `final2-backend-tests.log` (1094/20),
-  `final2-frontend-tests.log` (typecheck/unit 251/22, build, Playwright 226);
-  исторические `final-backend-tests.log` (1088/20),
+- Финальные логи: `final2-backend-tests.log` (1094/20; backend не менялся с
+  `86ff42a`), `final3-frontend-checks.log` (typecheck clean, unit 252/22, build
+  clean на `715a5b2`); исторические `final2-frontend-tests.log` (251/22,
+  Playwright 226), `final-backend-tests.log` (1088/20),
   `final-frontend-tests.log` (250/22, Playwright 222),
   `integration-backend-tests.log`, `integration-frontend-tests.log` и
   обновлённый `public-fallback-playwright.log` (full-run2, 213 passed).
+  Полный Playwright `227 passed` выполнен FIX-LIVE на точном `715a5b2`
+  (повторно здесь не перезапускался).
 - Отчёты и воспроизведение: `b-production-diagnosis.md`, `c-action-audit.md`,
   `c-r13-02-repro.py`, `a-ui-full-playwright.log`.
 - A UI screenshots (`a-ui-shots/`): `overview-owner-on-air-{1920,1366,390,320}.png`,
@@ -283,19 +312,25 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
   `platform_recovery_status_timeout` и systemd `TimeoutStartSec=240`/
   `TimeoutStopSec=30` покрыты backend-тестами; public fallback Links/шапка без
   фразы о резерве, About сохраняет фактические origin/роли.
+- **FIX-LIVE rollback:** публичный feed продолжает HTTP polling/SSE/recheck
+  primary после понижения `state_revision`; старый HTTP-снимок (включая ту же
+  миллисекунду `server_time`) отбрасывается `RollbackBarrier`, устаревший
+  in-flight admin-control не перетирает новое состояние; следующий новый
+  снимок применяется.
 
 ## Ограничения и что ещё предстоит
 
-- **Не выполнено (не PASS):** независимое повторное ревью финального
-  `86ff42a`; независимая rendered-проверка финального SHA (Playwright +
-  Browser Use: desktop 1920/1366, mobile 390/320 и zoom; browser на обоих
-  публичных доменах для public fallback — здоровый primary, потеря
-  primary/переход на reserve, возврат primary без разрыва активного аудио,
-  About с фактическими origin, отсутствие фразы «Подключено через резервный
-  адрес» в шапке/Links и верхней technical-надписи; отсутствие owner-блока в
-  DOM обычного admin); hosted CI на новом push; production deploy и
-  live-приёмка. Production сейчас остаётся на 2.1.1. Ревью и rendered
-  verification на предыдущих SHA (`0c743c7`, `f6a475a`, `f28781c`) — история.
+- **Не выполнено (не PASS):** независимое финальное re-review `715a5b2`;
+  независимая rendered-проверка финального SHA (Playwright + Browser Use:
+  desktop 1920/1366, mobile 390/320 и zoom; browser на обоих публичных
+  доменах для public fallback — здоровый primary, потеря primary/переход на
+  reserve, возврат primary без разрыва активного аудио, About с фактическими
+  origin, отсутствие фразы «Подключено через резервный адрес» в шапке/Links и
+  верхней technical-надписи; rollback/понижение `state_revision` продолжает
+  публичные обновления; отсутствие owner-блока в DOM обычного admin); hosted
+  CI на новом push; production deploy и live-приёмка. Production сейчас
+  остаётся на 2.1.1. Ревью и rendered verification на предыдущих SHA
+  (`0c743c7`, `f6a475a`, `f28781c`, `86ff42a`, `6f34397`) — история.
 - **Systemd:** контейнер без systemd (PID1 `docker-init`), поэтому полный live
   global restart через root oneshot в нём не исполнялся; требуется
   production-подобная/изолированная systemd-проверка либо явное отражение как
