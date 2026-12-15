@@ -153,6 +153,58 @@ def _safe_detail(value) -> dict:
                     if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 1_000_000
                     else 0
                 )
+        raw_streams = broadcast.get("streams")
+        if isinstance(raw_streams, dict):
+            result["broadcast"]["streams"] = {}
+            for field in ("checked", "ok", "failed", "unavailable", "not_checked"):
+                count = raw_streams.get(field)
+                result["broadcast"]["streams"][field] = (
+                    count
+                    if isinstance(count, int)
+                    and not isinstance(count, bool)
+                    and 0 <= count <= 1_000_000
+                    else 0
+                )
+        raw_stations = broadcast.get("stations")
+        if isinstance(raw_stations, list):
+            safe_stations = []
+            for item in raw_stations[:1000]:
+                if not isinstance(item, dict):
+                    continue
+                slug = item.get("slug")
+                if not (
+                    isinstance(slug, str)
+                    and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", slug)
+                ):
+                    slug = None
+                station_desired = item.get("desired")
+                station_status = item.get("status")
+                stream_ok = item.get("stream_ok")
+                stream_status = item.get("stream_status")
+                if stream_ok is not True and stream_ok is not False:
+                    stream_ok = None
+                if stream_status not in {"ok", "failed", "unavailable", "not_checked"}:
+                    stream_status = "not_checked"
+                visible = item.get("visible")
+                safe_stations.append(
+                    {
+                        "slug": slug,
+                        "visible": visible if isinstance(visible, bool) else False,
+                        "desired": (
+                            station_desired
+                            if station_desired in {"playing", "stopped"}
+                            else None
+                        ),
+                        "status": (
+                            station_status
+                            if station_status in dns_probes.BROADCAST_STATUSES
+                            else None
+                        ),
+                        "stream_ok": stream_ok,
+                        "stream_status": stream_status,
+                    }
+                )
+            result["broadcast"]["stations"] = safe_stations
     observers = value.get("observers")
     if isinstance(observers, list):
         result["observers"] = [_safe_observer(item) for item in observers]
