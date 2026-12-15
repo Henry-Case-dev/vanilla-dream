@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.0 — премиальный полноэкранный публичный плеер
+
+- Новый публичный плеер (`/`, `/<slug>/`): полноэкранная атмосферная композиция с крупной обложкой/фоном, hero-карточкой и локальным управлением; один `<audio>`, громкость и намерение слушателя сохраняются, серверный эфир публичным UI не управляется.
+- Station deck: перелистывание всей карточки станции свайпом/мышью/стрелками/клавиатурой с axis lock, плавным drag 1:1, отменой/commit, прерываемыми анимациями, last-selection-wins, reduced-motion; соседние лёгкие preview без дублирования/аудио.
+- Непрерывная нижняя виньетка/шторка: snap collapsed/half/full, drag ручки, focus trap в full, inert collapsed, Escape, адаптация к low viewport/zoom/safe-area, 4 раздела «Ссылки», «Очередь», «История», «О станции»; primary/reserve origins и fallback без прерывания звука.
+- No-cover artwork: локальная композиция StationLogo + цвет станции, artwork state по station+track+cover, crossfade фона, без broken image/бесконечных повторов; очередь/история используют тот же fallback.
+- Новый публичный read-only `GET /api/public/stations/{slug}/queue` (без внутренних полей, без мутаций БД/очереди/QRNG) с gateway allowlist/CORS/cover rewrite.
+- Обновлены тесты и motion evidence; версия 2.1.0.
+
 ## 2.0.1 — исправление создания станций и ролей доменов
 
 ### Provisioning и lifecycle
