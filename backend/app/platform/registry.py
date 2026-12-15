@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -218,21 +221,39 @@ def make_unique_slug(conn, name: str) -> str:
     return candidate
 
 
-def get_station_by_slug(conn, slug: str, *, include_deleting: bool = False):
+def get_station_by_slug(
+    conn,
+    slug: str,
+    *,
+    include_deleting: bool = False,
+    include_pending: bool = False,
+):
     if not isinstance(slug, str):
         return None
-    if include_deleting:
-        return conn.execute("SELECT * FROM stations WHERE slug = ?", (slug,)).fetchone()
+    clauses = ["slug = ?"]
+    if not include_deleting:
+        clauses.append("deleting = 0")
+    if not include_pending:
+        clauses.append("provision_state = 'ready'")
     return conn.execute(
-        "SELECT * FROM stations WHERE slug = ? AND deleting = 0", (slug,)
+        "SELECT * FROM stations WHERE " + " AND ".join(clauses), (slug,)
     ).fetchone()
 
 
-def get_station_by_id(conn, station_id: str, *, include_deleting: bool = False):
-    if include_deleting:
-        return conn.execute("SELECT * FROM stations WHERE id = ?", (station_id,)).fetchone()
+def get_station_by_id(
+    conn,
+    station_id: str,
+    *,
+    include_deleting: bool = False,
+    include_pending: bool = False,
+):
+    clauses = ["id = ?"]
+    if not include_deleting:
+        clauses.append("deleting = 0")
+    if not include_pending:
+        clauses.append("provision_state = 'ready'")
     return conn.execute(
-        "SELECT * FROM stations WHERE id = ? AND deleting = 0", (station_id,)
+        "SELECT * FROM stations WHERE " + " AND ".join(clauses), (station_id,)
     ).fetchone()
 
 
@@ -321,11 +342,31 @@ def _station_fields(row) -> dict:
     }
 
 
-def station_payload(settings, row, *, base: str | None = None, include_runtime: bool = True) -> dict:
-    base = base or settings.public_base_url
+def station_payload(
+    settings,
+    row,
+    *,
+    base: str | None = None,
+    include_runtime: bool = True,
+    conn=None,
+    resolved: dict | None = None,
+) -> dict:
+    from . import origins
+
+    if resolved is None:
+        if conn is not None:
+            resolved = origins.resolve(conn, settings)
+        else:
+            resolved = None
+    if base is None:
+        base = resolved["primary"] if resolved is not None else settings.public_base_url
     payload = _station_fields(row)
     payload["urls"] = station_urls(base, row["slug"])
-    payload["origins"] = station_origins_urls(settings, row["slug"])
+    payload["origins"] = station_origins_urls(settings, row["slug"], resolved=resolved)
+    if resolved is not None:
+        payload["primary_url"] = resolved["primary_url"]
+        payload["reserve_url"] = resolved["reserve_url"]
+        payload["request_origin"] = base
     payload["desired"] = row["desired_state"]
     payload["desired_state"] = row["desired_state"]
     payload["observed_state"] = row["observed_state"]
@@ -399,8 +440,11 @@ def effective_settings(conn, settings, row, qrng) -> dict:
 
 
 def runtime_effective_payload(conn, settings, row, qrng) -> dict:
+    from . import origins
+
     eff = effective_settings(conn, settings, row, qrng)
-    base = settings.public_base_url
+    resolved = origins.resolve(conn, settings)
+    base = resolved["primary"]
     return {
         "station_id": row["id"],
         "slug": row["slug"],
@@ -419,17 +463,20 @@ def runtime_effective_payload(conn, settings, row, qrng) -> dict:
         "transition": eff["default_transition"],
         "anu": eff["anu"],
         "public_base_url": base,
-        "public_origins": list(settings.public_origins or ()),
+        "public_origins": list(resolved["allowlist"]),
         "urls": station_urls(base, row["slug"]),
-        "origins": station_origins_urls(settings, row["slug"]),
+        "origins": station_origins_urls(settings, row["slug"], resolved=resolved),
         "revision": int(row["revision"]),
     }
 
 
 def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dict:
+    from . import origins
+
     defaults = defaults_payload(conn)
     eff = effective_settings(conn, settings, row, qrng)
-    station = station_payload(settings, row, base=base)
+    resolved = origins.resolve(conn, settings)
+    station = station_payload(settings, row, base=base, conn=conn, resolved=resolved)
     metadata = {
         "name": row["name"],
         "slug": row["slug"],
@@ -520,18 +567,22 @@ def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dic
 def account_station_rows(conn, account) -> list:
     if account.get("role") == "owner":
         return conn.execute(
-            "SELECT * FROM stations WHERE deleting = 0" + _station_order_sql()
+            "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready'"
+            + _station_order_sql()
         ).fetchall()
     return conn.execute(
         "SELECT s.* FROM stations s JOIN station_admins sa ON sa.station_id = s.id "
-        "WHERE sa.account_id = ? AND s.deleting = 0 "
+        "WHERE sa.account_id = ? AND s.deleting = 0 AND s.provision_state = 'ready' "
         "ORDER BY s.order_index ASC, s.created_at ASC, s.id ASC",
         (account["id"],),
     ).fetchall()
 
 
 def account_station_payloads(conn, settings, account) -> list[dict]:
-    return [station_payload(settings, row) for row in account_station_rows(conn, account)]
+    return [
+        station_payload(settings, row, conn=conn)
+        for row in account_station_rows(conn, account)
+    ]
 
 
 def has_station_access(conn, account: dict, station_id: str) -> bool:
@@ -758,7 +809,8 @@ def _validate_timezone(value: str) -> str:
 
 def existing_combos(conn, *, exclude_station_id: str | None = None) -> set[tuple[str, str]]:
     rows = conn.execute(
-        "SELECT id, icon, color FROM stations WHERE deleting = 0"
+        "SELECT id, icon, color FROM stations "
+        "WHERE deleting = 0 AND provision_state = 'ready'"
     ).fetchall()
     return {
         (row["icon"], row["color"])
@@ -832,41 +884,42 @@ def _idempotency_store(
     )
 
 
-def create_station(
-    conn,
-    settings,
-    clock: Clock,
-    qrng,
-    account: dict,
-    body: dict,
-    *,
-    idempotency_key: str | None = None,
-    runner=None,
-    include_created: bool = False,
-    ledger=None,
-) -> tuple:
-    if not isinstance(body, dict):
-        raise ApiError(422, "invalid_body", "Некорректный запрос.")
-    is_owner = account.get("role") == "owner"
-    if not is_owner and not account.get("can_create"):
-        raise ApiError(
-            403,
-            "create_forbidden",
-            "У вас нет права создавать радиостанции.",
-        )
-    idem_key = str(
-        idempotency_key or body.get("idempotency_key") or ""
-    ).strip()[:200]
-    request_hash = _request_hash(body)
-    lookup_now = clock.now()
-    if idem_key:
-        with db.transaction(conn):
-            existing = _idempotency_lookup(
-                conn, "station_create", idem_key, account["id"], request_hash, lookup_now
-            )
-        if existing is not None:
-            return (*existing, False) if include_created else existing
+LOGGER = logging.getLogger("vdradio.platform.registry")
+_ACTIVE_CREATES_LOCK = threading.Lock()
+_ACTIVE_CREATES: dict[str, threading.Event] = {}
 
+
+def new_error_id() -> str:
+    return "err_" + secrets.token_hex(4)
+
+
+def new_correlation_id() -> str:
+    return "req_" + secrets.token_hex(8)
+
+
+def _active_create_event(station_id: str) -> threading.Event | None:
+    with _ACTIVE_CREATES_LOCK:
+        return _ACTIVE_CREATES.get(station_id)
+
+
+def _register_active_create(station_id: str) -> threading.Event:
+    event = threading.Event()
+    with _ACTIVE_CREATES_LOCK:
+        existing = _ACTIVE_CREATES.get(station_id)
+        if existing is not None:
+            return existing
+        _ACTIVE_CREATES[station_id] = event
+    return event
+
+
+def _finish_active_create(station_id: str) -> None:
+    with _ACTIVE_CREATES_LOCK:
+        event = _ACTIVE_CREATES.pop(station_id, None)
+    if event is not None:
+        event.set()
+
+
+def _validate_create_body(conn, qrng, body: dict) -> dict:
     name = _validate_name(body, required=True)
     description = _validate_text(body, "description", 300)
     genre = _validate_text(body, "genre", 60)
@@ -899,9 +952,96 @@ def create_station(
     else:
         choice = qrng.select_logo(exclude=existing_combos(conn))
         icon, color = _validate_logo_values(choice["icon"], choice["color"])
+    return {
+        "name": name,
+        "description": description or "",
+        "genre": genre or "",
+        "stream_name": stream_name,
+        "visible": visible_value,
+        "requested_slug": requested_slug,
+        "icon": icon,
+        "color": color,
+    }
 
-    # Resource sanity check + ledger reservation happen before any registry
-    # or filesystem change and are released on success and failure.
+
+def _find_pending_create(conn, account_id: str, idem_key: str):
+    if not idem_key:
+        return None
+    return conn.execute(
+        "SELECT * FROM stations WHERE create_account_id = ? "
+        "AND create_idempotency_key = ? AND provision_state IN ('pending', 'failed') "
+        "AND deleting = 0 ORDER BY created_at DESC, id DESC LIMIT 1",
+        (account_id, idem_key),
+    ).fetchone()
+
+
+def _check_existing_create(conn, account, idem_key: str, request_hash: str, now: datetime):
+    """Return ('replay', (status, payload)) / ('pending', row) / None."""
+
+    if idem_key:
+        with db.transaction(conn):
+            existing = _idempotency_lookup(
+                conn, "station_create", idem_key, account["id"], request_hash, now
+            )
+        if existing is not None:
+            return "replay", existing
+        row = _find_pending_create(conn, account["id"], idem_key)
+        if row is not None:
+            if row["create_request_hash"] and row["create_request_hash"] != request_hash:
+                raise ApiError(
+                    409,
+                    "idempotency_conflict",
+                    "Повтор запроса с тем же ключом идемпотентности содержит другие данные.",
+                )
+            return "pending", row
+    return None
+
+
+def begin_station_create(
+    conn,
+    settings,
+    clock: Clock,
+    qrng,
+    account: dict,
+    body: dict,
+    *,
+    idempotency_key: str | None = None,
+    ledger=None,
+) -> dict:
+    """Short durable reservation phase (never runs worker subprocesses)."""
+
+    if not isinstance(body, dict):
+        raise ApiError(422, "invalid_body", "Некорректный запрос.")
+    is_owner = account.get("role") == "owner"
+    if not is_owner and not account.get("can_create"):
+        raise ApiError(
+            403,
+            "create_forbidden",
+            "У вас нет права создавать радиостанции.",
+        )
+    idem_key = str(idempotency_key or body.get("idempotency_key") or "").strip()[:200]
+    request_hash = _request_hash(body)
+    now = clock.now()
+    existing = _check_existing_create(conn, account, idem_key, request_hash, now)
+    if existing is not None:
+        kind, value = existing
+        if kind == "replay":
+            status, payload = value
+            return {
+                "kind": "replay",
+                "status": status,
+                "payload": payload,
+                "created": False,
+            }
+        return {
+            "kind": "existing_pending",
+            "station_id": value["id"],
+            "row": dict(value),
+            "state": value["provision_state"],
+            "error_id": value["provision_error_id"],
+        }
+
+    validated = _validate_create_body(conn, qrng, body)
     effective_ledger = ledger or DiskLedger(settings=settings)
     create_owner = "create:" + secrets.token_hex(8)
     reservation = effective_ledger.reserve(
@@ -928,138 +1068,582 @@ def create_station(
                 if key in reservation
             },
         )
+
     now = clock.now()
-    lookup_now = now
     now_text = to_iso(now) or ""
-    created_dir: Path | None = None
-    used_provision_helper = False
-    provision_helper = getattr(runner, "provision", None) if runner is not None else None
+    registered_station_id: str | None = None
+    deferred_result: dict | None = None
     try:
         with db.transaction(conn):
             if idem_key:
-                existing = _idempotency_lookup(
+                existing_after = _idempotency_lookup(
                     conn, "station_create", idem_key, account["id"], request_hash, now
                 )
-                if existing is not None:
-                    return (*existing, False) if include_created else existing
-            slug = requested_slug
-            if slug is None:
-                slug = make_unique_slug(conn, name or "station")
-            elif slug_taken(conn, slug):
-                raise ApiError(
-                    409,
-                    "slug_taken",
-                    "Этот адрес станции уже занят.",
-                    {"slug": "Адрес уже используется."},
-                )
-            station_id = new_station_id(conn)
-            port = next_port(conn, settings.station_port_start)
-            max_order = conn.execute(
-                "SELECT COALESCE(MAX(order_index), -1) AS m FROM stations"
-            ).fetchone()["m"]
-            order_index = int(max_order) + 1
-            directory = station_dir(settings, station_id)
-            if not callable(provision_helper) and directory.exists():
-                raise ApiError(500, "station_dir_exists", "Каталог станции уже существует.")
-            if not callable(provision_helper):
-                created_dir = directory
-            row_values = {
-                "id": station_id,
-                "slug": slug,
-                "name": name,
-                "description": description or "",
-                "genre": genre or "",
-                "stream_name": stream_name,
-                "icon": icon,
-                "color": color,
-                "visible": 1 if visible_value else 0,
-                "order_index": order_index,
-                "port": port,
-                "data_dir": str(directory),
-                "created_at": now_text,
-                "updated_at": now_text,
-                "revision": 1,
-                "deleting": 0,
-                "deleting_started_at": None,
-                "bitrate_override": None,
-                "timezone_override": None,
-                "transition_override": None,
-                "anu_mode": "inherit",
-                "anu_key_encrypted": None,
-                "anu_key_digest": None,
-                "desired_state": "stopped",
-                "observed_state": "stopped",
-                "last_lifecycle_error": None,
-            }
-            columns = ", ".join(row_values)
-            placeholders = ", ".join("?" for _ in row_values)
-            conn.execute(
-                f"INSERT INTO stations({columns}) VALUES({placeholders})",
-                tuple(row_values.values()),
-            )
-            conn.execute(
-                "INSERT OR IGNORE INTO station_admins(account_id, station_id, granted_at) "
-                "VALUES(?, ?, ?)",
-                (account["id"], station_id, now_text),
-            )
-            record_slug_history(conn, slug, station_id, now_text)
-            row = conn.execute("SELECT * FROM stations WHERE id = ?", (station_id,)).fetchone()
-            if callable(provision_helper):
-                used_provision_helper = True
-                try:
-                    provision_helper(station_id, slug, port, name)
-                except Exception as exc:  # noqa: BLE001
+                if existing_after is not None:
+                    status, payload = existing_after
+                    deferred_result = {
+                        "kind": "replay",
+                        "status": status,
+                        "payload": payload,
+                        "created": False,
+                    }
+                else:
+                    pending_row = _find_pending_create(conn, account["id"], idem_key)
+                    if pending_row is not None:
+                        deferred_result = {
+                            "kind": "existing_pending",
+                            "station_id": pending_row["id"],
+                            "row": dict(pending_row),
+                            "state": pending_row["provision_state"],
+                            "error_id": pending_row["provision_error_id"],
+                        }
+            slug = validated["requested_slug"]
+            if deferred_result is None:
+                if slug is None:
+                    slug = make_unique_slug(conn, validated["name"] or "station")
+                elif slug_taken(conn, slug):
                     raise ApiError(
-                        502,
-                        "station_provision_failed",
-                        "Не удалось подготовить службы станции. Изменения отменены.",
-                    ) from exc
-                write_station_config_file(settings, row, conn)
-            else:
-                create_station_layout(settings, row_values)
-                write_station_config_file(settings, row, conn)
-            payload = config_payload(conn, settings, row, qrng)
-            payload["can_create"] = True
+                        409,
+                        "slug_taken",
+                        "Этот адрес станции уже занят.",
+                        {"slug": "Адрес уже используется."},
+                    )
+                station_id = new_station_id(conn)
+                port = next_port(conn, settings.station_port_start)
+                max_order = conn.execute(
+                    "SELECT COALESCE(MAX(order_index), -1) AS m FROM stations"
+                ).fetchone()["m"]
+                order_index = int(max_order) + 1
+                directory = station_dir(settings, station_id)
+                row_values = {
+                    "id": station_id,
+                    "slug": slug,
+                    "name": validated["name"],
+                    "description": validated["description"],
+                    "genre": validated["genre"],
+                    "stream_name": validated["stream_name"],
+                    "icon": validated["icon"],
+                    "color": validated["color"],
+                    "visible": 1 if validated["visible"] else 0,
+                    "order_index": order_index,
+                    "port": port,
+                    "data_dir": str(directory),
+                    "created_at": now_text,
+                    "updated_at": now_text,
+                    "revision": 1,
+                    "deleting": 0,
+                    "deleting_started_at": None,
+                    "provision_state": "pending",
+                    "provision_error_id": None,
+                    "provision_started_at": now_text,
+                    "provision_fence": 1,
+                    "create_account_id": account["id"],
+                    "create_idempotency_key": idem_key or None,
+                    "create_request_hash": request_hash,
+                    "create_reservation_owner": create_owner,
+                    "bitrate_override": None,
+                    "timezone_override": None,
+                    "transition_override": None,
+                    "anu_mode": "inherit",
+                    "anu_key_encrypted": None,
+                    "anu_key_digest": None,
+                    "desired_state": "stopped",
+                    "observed_state": "stopped",
+                    "last_lifecycle_error": None,
+                }
+                columns = ", ".join(row_values)
+                placeholders = ", ".join("?" for _ in row_values)
+                conn.execute(
+                    f"INSERT INTO stations({columns}) VALUES({placeholders})",
+                    tuple(row_values.values()),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO station_admins(account_id, station_id, granted_at) "
+                    "VALUES(?, ?, ?)",
+                    (account["id"], station_id, now_text),
+                )
+                record_slug_history(conn, slug, station_id, now_text)
+                _register_active_create(station_id)
+                registered_station_id = station_id
+                row = conn.execute(
+                    "SELECT * FROM stations WHERE id = ?", (station_id,)
+                ).fetchone()
+                db.log_audit(
+                    conn,
+                    now_text,
+                    account["id"],
+                    "station.create.begin",
+                    station_id,
+                    {"slug": slug, "port": port},
+                )
+        if deferred_result is not None:
+            effective_ledger.release_owner(create_owner, settings=settings)
+            return deferred_result
+        return {
+            "kind": "reserved",
+            "station_id": station_id,
+            "slug": slug,
+            "port": port,
+            "name": validated["name"],
+            "row": dict(row),
+            "account_id": account["id"],
+            "idem_key": idem_key or None,
+            "request_hash": request_hash,
+            "ledger_owner": create_owner,
+            "fence": 1,
+            "created_at": now_text,
+        }
+    except BaseException:
+        if registered_station_id is not None:
+            _finish_active_create(registered_station_id)
+        effective_ledger.release_owner(create_owner, settings=settings)
+        raise
+
+
+def provision_station_create(settings, runner, pending: dict) -> dict:
+    """Provision directories/units outside any SQLite write transaction."""
+
+    station_id = pending["station_id"]
+    row = dict(pending["row"])
+    provision_helper = getattr(runner, "provision", None) if runner is not None else None
+    if callable(provision_helper):
+        result = provision_helper(
+            station_id, pending["slug"], int(pending["port"]), pending["name"]
+        )
+        if isinstance(result, dict) and result.get("ok") is False:
+            raise RuntimeError("station provision failed")
+        correlation_id = (
+            result.get("correlation_id") if isinstance(result, dict) else None
+        )
+        write_station_config_file(settings, row, None)
+        return {"correlation_id": correlation_id}
+    directory = station_dir(settings, station_id)
+    if directory.exists():
+        raise ApiError(500, "station_dir_exists", "Каталог станции уже существует.")
+    create_station_layout(settings, row)
+    write_station_config_file(settings, row, None)
+    return {"correlation_id": None}
+
+
+def publish_station_create(
+    conn,
+    settings,
+    clock: Clock,
+    qrng,
+    account_id: str,
+    pending: dict,
+    *,
+    effective_push: dict | None = None,
+    correlation_id: str | None = None,
+) -> tuple[int, dict]:
+    """Short publication fence: pending -> ready + idempotency + audit atomically."""
+
+    station_id = pending["station_id"]
+    now = clock.now()
+    now_text = to_iso(now) or ""
+    with db.transaction(conn):
+        row = conn.execute(
+            "SELECT * FROM stations WHERE id = ? AND provision_state = 'pending' "
+            "AND provision_fence = ?",
+            (station_id, int(pending.get("fence") or 1)),
+        ).fetchone()
+        if row is None:
+            raise ApiError(
+                409,
+                "station_publication_conflict",
+                "Состояние создания станции изменилось. Повторите попытку.",
+            )
+        max_order = conn.execute(
+            "SELECT COALESCE(MAX(order_index), -1) AS m FROM stations "
+            "WHERE provision_state = 'ready' AND deleting = 0"
+        ).fetchone()["m"]
+        order_index = int(max_order) + 1
+        conn.execute(
+            "UPDATE stations SET provision_state = 'ready', provision_error_id = NULL, "
+            "provision_started_at = NULL, order_index = ?, updated_at = ?, "
+            "revision = 1, last_lifecycle_error = NULL, "
+            "create_idempotency_key = NULL, create_request_hash = NULL, "
+            "create_account_id = NULL, create_reservation_owner = NULL "
+            "WHERE id = ? AND provision_state = 'pending'",
+            (order_index, now_text, station_id),
+        )
+        fresh = conn.execute(
+            "SELECT * FROM stations WHERE id = ?", (station_id,)
+        ).fetchone()
+        payload = config_payload(conn, settings, fresh, qrng)
+        payload["can_create"] = True
+        if correlation_id:
+            payload["correlation_id"] = correlation_id
+        if effective_push is not None:
+            payload["runtime_apply"] = effective_push
+        db.log_audit(
+            conn,
+            now_text,
+            account_id,
+            "station.create",
+            station_id,
+            {
+                "slug": fresh["slug"],
+                "port": int(fresh["port"]),
+                "correlation_id": correlation_id,
+            },
+        )
+        if pending.get("idem_key"):
+            _idempotency_store(
+                conn,
+                "station_create",
+                pending["idem_key"],
+                account_id,
+                pending.get("request_hash") or "",
+                201,
+                payload,
+                now,
+            )
+    return 201, payload
+
+
+def compensate_station_create(
+    conn,
+    settings,
+    clock: Clock,
+    runner,
+    station_id: str,
+    *,
+    error_code: str = "station_create_failed",
+    error_id: str | None = None,
+    correlation_id: str | None = None,
+    actor_id: str | None = None,
+    ledger=None,
+) -> dict:
+    """Confirm cleanup of a pending/failed creation; never touch ready stations."""
+
+    from .runtime import make_runner, run_lifecycle
+
+    error_id = error_id or new_error_id()
+    row = conn.execute(
+        "SELECT * FROM stations WHERE id = ?", (station_id,)
+    ).fetchone()
+    if row is None:
+        _finish_active_create(station_id)
+        return {"compensated": True, "deleted": True, "error_id": error_id}
+    if row["provision_state"] == "ready" or int(row["deleting"] or 0):
+        _finish_active_create(station_id)
+        return {"compensated": False, "deleted": False, "error_id": error_id}
+    cleanup_errors: list[str] = []
+    effective_runner = None
+    if runner is not None:
+        try:
+            effective_runner = make_runner(settings, runner)
+        except Exception as exc:  # noqa: BLE001
+            cleanup_errors.append(type(exc).__name__)
+            effective_runner = None
+    stop_error: str | None = None
+    deprovision_ok = False
+    deprovision_available = False
+    if effective_runner is not None:
+        try:
+            result = effective_runner("stop_backend", station_id)
+            if isinstance(result, dict) and result.get("ok") is False:
+                stop_error = "stop_backend_rejected"
+        except Exception as exc:  # noqa: BLE001
+            stop_error = "stop_backend:" + type(exc).__name__
+        deprovision = getattr(effective_runner, "deprovision", None)
+        if callable(deprovision):
+            deprovision_available = True
+            try:
+                result = deprovision(station_id)
+                if isinstance(result, dict) and result.get("ok") is False:
+                    cleanup_errors.append("deprovision_rejected")
+                else:
+                    deprovision_ok = True
+            except Exception as exc:  # noqa: BLE001
+                cleanup_errors.append("deprovision:" + type(exc).__name__)
+    # The narrow deprovision helper itself stops/removes the station services;
+    # a stop_backend error for a not-yet-created unit is therefore covered by
+    # a confirmed deprovision. Without that confirmation it stays repairable.
+    if stop_error is not None and not deprovision_ok:
+        cleanup_errors.insert(0, stop_error)
+    if stop_error is None or deprovision_ok:
+        try:
+            directory = station_dir(settings, station_id)
+            if directory.exists():
+                shutil.rmtree(directory)
+        except (OSError, ApiError) as exc:
+            cleanup_errors.append("cleanup_dir:" + type(exc).__name__)
+
+    now_text = now_iso(clock)
+    if cleanup_errors:
+        reason = ",".join(cleanup_errors)[:200]
+        LOGGER.warning(
+            "station create compensation incomplete station_id=%s error_id=%s correlation_id=%s stage=%s detail=%s",
+            station_id,
+            error_id,
+            correlation_id,
+            error_code,
+            reason,
+        )
+        with db.transaction(conn):
+            current = conn.execute(
+                "SELECT * FROM stations WHERE id = ?", (station_id,)
+            ).fetchone()
+            if current is not None and current["provision_state"] in ("pending", "failed"):
+                conn.execute(
+                    "UPDATE stations SET provision_state = 'failed', provision_error_id = ?, "
+                    "last_lifecycle_error = ?, updated_at = ?, revision = revision + 1 "
+                    "WHERE id = ?",
+                    (error_id, error_code, now_text, station_id),
+                )
             db.log_audit(
                 conn,
                 now_text,
-                account["id"],
-                "station.create",
+                actor_id,
+                "station.create.compensate_pending",
                 station_id,
-                {"slug": slug, "port": port},
+                {
+                    "error_id": error_id,
+                    "correlation_id": correlation_id,
+                    "stage": error_code,
+                    "reason": reason,
+                },
             )
-            if idem_key:
-                _idempotency_store(
-                    conn,
-                    "station_create",
-                    idem_key,
-                    account["id"],
-                    request_hash,
-                    201,
-                    payload,
-                    now,
+        _finish_active_create(station_id)
+        return {
+            "compensated": False,
+            "deleted": False,
+            "error_id": error_id,
+            "cleanup_errors": cleanup_errors,
+        }
+
+    owner = row["create_reservation_owner"] if "create_reservation_owner" in row.keys() else None
+    with db.transaction(conn):
+        current = conn.execute(
+            "SELECT * FROM stations WHERE id = ?", (station_id,)
+        ).fetchone()
+        if current is None:
+            deleted = True
+        elif current["provision_state"] == "ready" or int(current["deleting"] or 0):
+            deleted = False
+        else:
+            restore_slug_history_after_failed_create(conn, station_id, now_text)
+            conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
+            conn.execute("DELETE FROM station_anu_state WHERE station_id = ?", (station_id,))
+            conn.execute(
+                "DELETE FROM stations WHERE id = ? AND provision_state IN ('pending', 'failed')",
+                (station_id,),
+            )
+            if current["create_idempotency_key"] and current["create_account_id"]:
+                conn.execute(
+                    "DELETE FROM idempotency_keys WHERE scope = 'station_create' "
+                    "AND idempotency_key = ? AND account_id = ?",
+                    (current["create_idempotency_key"], current["create_account_id"]),
                 )
-            result = (201, payload, True) if include_created else (201, payload)
-        return result
-    except BaseException as exc:
-        if used_provision_helper:
-            deprovision = getattr(runner, "deprovision", None) if runner is not None else None
-            if callable(deprovision):
-                try:
-                    deprovision(station_id if "station_id" in locals() else "")
-                except Exception:  # noqa: BLE001
-                    pass
-        if created_dir is not None and created_dir.exists():
-            shutil.rmtree(created_dir, ignore_errors=True)
-        if isinstance(exc, OSError):
-            raise ApiError(
-                500,
-                "station_create_failed",
-                "Не удалось подготовить каталоги станции. Изменения отменены.",
+            db.log_audit(
+                conn,
+                now_text,
+                actor_id,
+                "station.create.rollback",
+                station_id,
+                {
+                    "error_id": error_id,
+                    "correlation_id": correlation_id,
+                    "stage": error_code,
+                },
+            )
+            deleted = True
+    if deleted and owner:
+        effective_ledger = ledger or DiskLedger(settings=settings)
+        try:
+            effective_ledger.release_owner(str(owner), settings=settings)
+        except Exception:  # noqa: BLE001 - startup cleanup removes orphan create claims
+            LOGGER.warning(
+                "station create reservation release failed station_id=%s error_id=%s",
+                station_id,
+                error_id,
+            )
+    _finish_active_create(station_id)
+    return {"compensated": bool(deleted), "deleted": deleted, "error_id": error_id}
+
+
+def _creation_failure_error(
+    code: str,
+    stage_message: str,
+    compensation: dict,
+    *,
+    correlation_id: str | None,
+    status_code: int = 502,
+) -> ApiError:
+    error_id = compensation.get("error_id") or new_error_id()
+    correlation_id = correlation_id or new_correlation_id()
+    if compensation.get("compensated"):
+        return ApiError(
+            status_code,
+            code,
+            stage_message + " Изменения отменены.",
+            extra={
+                "error_id": error_id,
+                "correlation_id": correlation_id,
+                "cancelled": True,
+            },
+        )
+    return ApiError(
+        status_code,
+        code,
+        "Не удалось создать радио. Повторите попытку.",
+        extra={
+            "error_id": error_id,
+            "correlation_id": correlation_id,
+            "repairable": True,
+            "cancelled": False,
+        },
+    )
+
+
+def _wait_pending_create(
+    conn,
+    clock: Clock,
+    account: dict,
+    idem_key: str,
+    request_hash: str,
+    row,
+    *,
+    timeout: float = 180.0,
+) -> None:
+    """Wait for a concurrent same-key creation; stale rows return immediately."""
+
+    station_id = row["id"]
+    event = _active_create_event(station_id)
+    if event is None:
+        return
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        if event.wait(timeout=min(0.25, max(0.0, deadline - time.monotonic()))):
+            return
+        row = conn.execute(
+            "SELECT * FROM stations WHERE id = ?", (station_id,)
+        ).fetchone()
+        if row is None or row["provision_state"] == "ready":
+            return
+        event = _active_create_event(station_id)
+        if event is None:
+            return
+
+
+def create_station(
+    conn,
+    settings,
+    clock: Clock,
+    qrng,
+    account: dict,
+    body: dict,
+    *,
+    idempotency_key: str | None = None,
+    runner=None,
+    include_created: bool = False,
+    ledger=None,
+) -> tuple:
+    """Synchronous durable creation (reserve -> provision -> publish).
+
+    The gateway route adds backend start/health/effective-settings between the
+    provision and publish phases; this helper preserves the registry contract
+    for direct callers and never holds a write transaction during provisioning.
+    """
+
+    idem_key = str(idempotency_key or (body.get("idempotency_key") if isinstance(body, dict) else "") or "").strip()[:200]
+    request_hash = _request_hash(body) if isinstance(body, dict) else ""
+    while True:
+        pending = begin_station_create(
+            conn,
+            settings,
+            clock,
+            qrng,
+            account,
+            body,
+            idempotency_key=idempotency_key,
+            ledger=ledger,
+        )
+        if pending["kind"] == "replay":
+            result = (pending["status"], pending["payload"])
+            return (*result, False) if include_created else result
+        if pending["kind"] == "existing_pending":
+            row = pending["row"]
+            if pending["state"] == "pending":
+                event = _active_create_event(row["id"])
+                if event is not None:
+                    _wait_pending_create(
+                        conn, clock, account, idem_key, request_hash, row
+                    )
+                    continue
+            compensation = compensate_station_create(
+                conn,
+                settings,
+                clock,
+                runner,
+                row["id"],
+                error_code="station_create_retry",
+                error_id=pending.get("error_id") or new_error_id(),
+                actor_id=account["id"],
+                ledger=ledger,
+            )
+            if not compensation.get("compensated"):
+                raise _creation_failure_error(
+                    "station_create_failed",
+                    "Не удалось создать радио.",
+                    compensation,
+                    correlation_id=None,
+                )
+            continue
+        station_id = pending["station_id"]
+        correlation_id = None
+        try:
+            provision_result = provision_station_create(settings, runner, pending)
+            correlation_id = provision_result.get("correlation_id")
+            status, payload = publish_station_create(
+                conn,
+                settings,
+                clock,
+                qrng,
+                account["id"],
+                pending,
+                correlation_id=correlation_id,
+            )
+            if pending.get("ledger_owner"):
+                effective_ledger = ledger or DiskLedger(settings=settings)
+                effective_ledger.release_owner(
+                    pending["ledger_owner"], settings=settings
+                )
+            _finish_active_create(station_id)
+            result = (status, payload)
+            return (*result, True) if include_created else result
+        except BaseException as exc:
+            compensation = compensate_station_create(
+                conn,
+                settings,
+                clock,
+                runner,
+                station_id,
+                error_code="station_provision_failed",
+                error_id=new_error_id(),
+                correlation_id=correlation_id,
+                actor_id=account["id"],
+                ledger=ledger,
+            )
+            _finish_active_create(station_id)
+            if isinstance(exc, OSError):
+                raise _creation_failure_error(
+                    "station_create_failed",
+                    "Не удалось подготовить каталоги станции.",
+                    compensation,
+                    correlation_id=correlation_id,
+                    status_code=500,
+                ) from exc
+            if isinstance(exc, ApiError) and exc.code != "station_provision_failed":
+                raise
+            raise _creation_failure_error(
+                "station_provision_failed",
+                "Не удалось подготовить службы станции.",
+                compensation,
+                correlation_id=correlation_id,
             ) from exc
-        raise
-    finally:
-        effective_ledger.release_owner(create_owner, settings=settings)
 
 
 def rollback_created_station(
@@ -1074,46 +1658,16 @@ def rollback_created_station(
 ) -> None:
     """Rollback a station that failed post-provision start/health validation."""
 
-    from .runtime import make_runner, run_lifecycle
-
-    effective_runner = make_runner(settings, runner) if runner is not None else None
-    if effective_runner is not None:
-        try:
-            run_lifecycle(effective_runner, station_id, "stop_backend")
-        except Exception:  # noqa: BLE001 - best effort cleanup
-            pass
-        deprovision = getattr(effective_runner, "deprovision", None)
-        if callable(deprovision):
-            try:
-                deprovision(station_id)
-            except Exception:  # noqa: BLE001
-                pass
-    directory = station_dir(settings, station_id)
-    try:
-        if directory.exists():
-            shutil.rmtree(directory, ignore_errors=True)
-    except OSError:
-        pass
-    now_text = now_iso(clock)
-    with db.transaction(conn):
-        restore_slug_history_after_failed_create(conn, station_id, now_text)
-        conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
-        conn.execute("DELETE FROM station_anu_state WHERE station_id = ?", (station_id,))
-        conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
-        if idempotency_key and account_id:
-            conn.execute(
-                "DELETE FROM idempotency_keys WHERE scope = 'station_create' "
-                "AND idempotency_key = ? AND account_id = ?",
-                (idempotency_key, account_id),
-            )
-        db.log_audit(
-            conn,
-            now_text,
-            account_id,
-            "station.create.rollback",
-            station_id,
-            {},
-        )
+    compensate_station_create(
+        conn,
+        settings,
+        clock,
+        runner,
+        station_id,
+        error_code="station_create_failed",
+        error_id=new_error_id(),
+        actor_id=account_id,
+    )
 
 
 def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datetime) -> dict:
@@ -1481,7 +2035,7 @@ def delete_preview(conn, settings, station_row) -> dict:
         "db_bytes": db_bytes,
         "tracks": tracks,
     }
-    station_view = station_payload(settings, station_row)
+    station_view = station_payload(settings, station_row, conn=conn)
     station_view.update(
         {
             "sizes": sizes,
@@ -1593,6 +2147,38 @@ def delete_station(
         conn.execute("DELETE FROM station_admins WHERE station_id = ?", (station_id,))
         db.log_audit(conn, finish_stamp, actor_id, "station.delete.complete", station_id, {"slug": slug})
     return {"ok": True, "deleted_station_id": station_id, "slug": slug}
+
+
+def recover_pending_creations(settings, clock: Clock, runner) -> int:
+    """Safely compensate incomplete creations left by a crash or failed cleanup."""
+
+    conn = db.open_db(settings)
+    recovered = 0
+    try:
+        rows = conn.execute(
+            "SELECT id, provision_state, provision_error_id, provision_started_at "
+            "FROM stations WHERE provision_state IN ('pending', 'failed') "
+            "AND deleting = 0 ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+        for row in rows:
+            station_id = row["id"]
+            if _active_create_event(station_id) is not None:
+                continue
+            result = compensate_station_create(
+                conn,
+                settings,
+                clock,
+                runner,
+                station_id,
+                error_code="station_create_crash_recovery",
+                error_id=row["provision_error_id"] or new_error_id(),
+                actor_id=None,
+            )
+            if result.get("compensated"):
+                recovered += 1
+        return recovered
+    finally:
+        conn.close()
 
 
 def recover_pending_deletions(settings, clock, runner) -> int:

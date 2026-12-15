@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from app.util import ApiError
 
-from . import db, proxy
+from . import db, origins as origins_module, proxy
 from .registry import get_station_by_id, get_station_by_slug, require_station_by_slug
 from .security import get_conn
 from .urls import request_base
@@ -47,15 +47,25 @@ def _stream_name(station_row) -> str:
     return " ".join(str(name).splitlines()).strip() or "Radio"
 
 
+@router.get("/origins.json")
+async def public_origins_bootstrap(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    payload = origins_module.resolve(conn, request.app.state.settings)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/public/stations")
 async def public_stations(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     settings = request.app.state.settings
-    base = request_base(request, settings)
+    base = request_base(request, settings, conn)
     rows = conn.execute(
         "SELECT * FROM stations WHERE visible = 1 AND deleting = 0 "
+        "AND provision_state = 'ready' "
         "ORDER BY order_index ASC, created_at ASC, id ASC"
     ).fetchall()
     health = await asyncio.gather(
@@ -66,7 +76,9 @@ async def public_stations(
     for row, item in zip(rows, health):
         health_data = item if isinstance(item, dict) else None
         stations.append(
-            proxy.public_station_payload(settings, row, base, health=health_data)
+            proxy.public_station_payload(
+                settings, row, base, health=health_data, conn=conn
+            )
         )
     return {"stations": stations}
 
@@ -78,10 +90,11 @@ async def public_station(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = require_station_by_slug(conn, slug)
-    base = request_base(request, request.app.state.settings)
+    settings = request.app.state.settings
+    base = request_base(request, settings, conn)
     health_data = await proxy.fetch_station_health(request.app, row)
     return proxy.public_station_payload(
-        request.app.state.settings, row, base, health=health_data
+        settings, row, base, health=health_data, conn=conn
     )
 
 
@@ -126,14 +139,14 @@ async def public_station_proxy(
     if upstream_rest is None:
         raise ApiError(404, "not_found", "Не найдено.")
     settings = request.app.state.settings
-    base = request_base(request, settings)
+    base = request_base(request, settings, conn)
     station_id = row["id"]
     is_json = upstream_rest in ("now-playing", "history")
     is_queue = upstream_rest == "queue"
     is_events = upstream_rest == "events"
     if is_json:
         rewriter = lambda payload: proxy.rewrite_public_payload(  # noqa: E731
-            settings, row, payload, base
+            settings, row, payload, base, conn=conn
         )
     elif is_queue:
         rewriter = lambda payload: proxy.rewrite_public_queue_payload(  # noqa: E731
@@ -147,7 +160,7 @@ async def public_station_proxy(
         f"/api/public/{upstream_rest}",
         allow_json_rewrite=rewriter,
         sse_transform=(
-            (lambda line: proxy.rewrite_sse_line(settings, row, line, base))
+            (lambda line: proxy.rewrite_sse_line(settings, row, line, base, conn=conn))
             if is_events
             else None
         ),
@@ -175,7 +188,7 @@ def station_m3u(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = require_station_by_slug(conn, slug)
-    base = request_base(request, request.app.state.settings)
+    base = request_base(request, request.app.state.settings, conn)
     name = _stream_name(row)
     body = (
         "#EXTM3U\n"
@@ -196,7 +209,7 @@ def station_pls(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = require_station_by_slug(conn, slug)
-    base = request_base(request, request.app.state.settings)
+    base = request_base(request, request.app.state.settings, conn)
     name = _stream_name(row)
     body = (
         "[playlist]\n"

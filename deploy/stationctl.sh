@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Narrow privileged helper for the Vanilla Dream Radio platform service.
+# Narrow privileged helper for the Vanilla Dream Radio station runtime.
 #
-# Installed root-owned as /usr/local/sbin/vd-stationctl. The platform service
-# user may invoke only this helper through sudo (see deploy/sudoers). It accepts
-# a fixed vocabulary, validates station IDs with ^st_[a-f0-9]+$, constructs
-# systemd unit names itself and never evaluates caller-provided shell/systemctl
-# arguments or arbitrary paths.
+# Installed root-owned as /usr/local/sbin/vd-stationctl. In production the
+# root provision worker (deploy/provision_worker.py, separate systemd unit
+# outside the gateway mount namespace) calls this helper with a fixed argv;
+# the gateway itself does not run it. Manual/recovery operators may also call
+# it as root. It accepts a fixed vocabulary, validates station IDs with
+# ^st_[a-f0-9]+$, constructs systemd unit names itself and never evaluates
+# caller-provided shell/systemctl arguments or arbitrary paths.
 #
 # Unit operations:
 #   vd-stationctl start|stop|restart|status station <station_id>

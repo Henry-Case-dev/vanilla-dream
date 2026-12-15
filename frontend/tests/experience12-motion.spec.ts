@@ -161,7 +161,7 @@ test('motion evidence: drag follows pointer, cancel and commit frames, sheet tra
   const sheetDragSamples: Array<Record<string, unknown>> = [];
   await page.mouse.move(hx, hy);
   await page.mouse.down();
-  for (const dy of [-30, -70, -120, -170]) {
+  for (const dy of [-30, -70, -120, -180, -240]) {
     await page.mouse.move(hx, hy + dy, { steps: 3, delay: 16 });
     const top = await page
       .locator('.player-sheet')

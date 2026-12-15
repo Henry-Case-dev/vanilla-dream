@@ -162,14 +162,14 @@ def ensure_owner(
 def stations_for_account(conn, account_id: str, role: str) -> list[dict]:
     if role == "owner":
         rows = conn.execute(
-            "SELECT id, slug, name FROM stations WHERE deleting = 0 "
+            "SELECT id, slug, name FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
             "ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
     else:
         rows = conn.execute(
             "SELECT s.id, s.slug, s.name FROM stations s "
             "JOIN station_admins sa ON sa.station_id = s.id "
-            "WHERE sa.account_id = ? AND s.deleting = 0 "
+            "WHERE sa.account_id = ? AND s.deleting = 0 AND s.provision_state = 'ready' "
             "ORDER BY s.order_index ASC, s.created_at ASC, s.id ASC",
             (account_id,),
         ).fetchall()
@@ -241,7 +241,7 @@ def _invitation_station_rows(conn, row) -> list:
         if not isinstance(station_id, str):
             continue
         station = conn.execute(
-            "SELECT id, slug, name, visible FROM stations WHERE id = ? AND deleting = 0",
+            "SELECT id, slug, name, visible FROM stations WHERE id = ? AND deleting = 0 AND provision_state = 'ready'",
             (station_id,),
         ).fetchone()
         if station is not None:
@@ -319,7 +319,7 @@ def create_invitation(
             unique_ids.append(station_id)
     for station_id in unique_ids:
         row = conn.execute(
-            "SELECT 1 FROM stations WHERE id = ? AND deleting = 0", (station_id,)
+            "SELECT 1 FROM stations WHERE id = ? AND deleting = 0 AND provision_state = 'ready'", (station_id,)
         ).fetchone()
         if row is None:
             raise ApiError(
@@ -716,7 +716,7 @@ def update_account(
                 station_ids.append(station_id)
         for station_id in station_ids:
             exists = conn.execute(
-                "SELECT 1 FROM stations WHERE id = ? AND deleting = 0", (station_id,)
+                "SELECT 1 FROM stations WHERE id = ? AND deleting = 0 AND provision_state = 'ready'", (station_id,)
             ).fetchone()
             if exists is None:
                 raise ApiError(

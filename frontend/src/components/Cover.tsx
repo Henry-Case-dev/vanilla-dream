@@ -35,6 +35,7 @@ export function Cover({ src, alt, className = '', size = 'md', rounded = 'md', p
     <div className={classes} data-empty={showImage ? undefined : 'true'}>
       {showImage ? (
         <img
+          key={src ?? 'empty'}
           src={src ?? undefined}
           alt={alt}
           loading="lazy"

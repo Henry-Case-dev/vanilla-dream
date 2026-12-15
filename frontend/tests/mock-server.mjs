@@ -16,7 +16,75 @@ function currentDemoOrigins() {
   if (!state.demoOrigins) return [];
   return [...demoOrigins]
     .sort((a, b) => Number(b.id === state.demoPrimary) - Number(a.id === state.demoPrimary))
-    .map((entry) => ({ ...entry, primary: entry.id === state.demoPrimary }));
+    .map((entry) => ({
+      ...entry,
+      primary: entry.id === state.demoPrimary,
+      reserve: entry.id !== state.demoPrimary,
+      role: entry.id === state.demoPrimary ? 'primary' : 'reserve',
+    }));
+}
+
+function originPoolPayload() {
+  const origins = currentDemoOrigins();
+  const primary = origins.find((entry) => entry.primary)?.origin ?? null;
+  const reserves = origins.filter((entry) => !entry.primary);
+  return {
+    primary,
+    primary_url: primary,
+    primary_id: origins[0]?.id ?? null,
+    reserve: reserves[0]?.origin ?? null,
+    reserve_url: reserves[0]?.origin ?? null,
+    reserves,
+    allowlist: origins.map((entry) => entry.origin),
+    origins,
+  };
+}
+
+/** Origin, указанный вызывающей стороной через Host/прокси (имитация Caddy). */
+function requestedBase(req) {
+  if (!req || typeof req !== 'object' || !req.headers) return null;
+  const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const rawHost = String(forwarded || req.headers.host || '').trim().toLowerCase();
+  if (!rawHost) return null;
+  const hostname = rawHost.replace(/:\d+$/, '');
+  const match = demoOrigins.find((entry) => new URL(entry.origin).hostname === hostname);
+  if (!match) return null;
+  return state.demoOrigins ? match.origin : null;
+}
+
+function baseForRequest(req) {
+  return requestedBase(req) ?? currentDemoOrigins()[0]?.origin ?? BASE;
+}
+
+function originFields(payload, base, req) {
+  if (!state.demoOrigins) return payload;
+  const origins = currentDemoOrigins();
+  const pool = originPoolPayload();
+  const withUrls = origins.map((entry) => ({
+    ...entry,
+    urls: {
+      stream: `${entry.origin}/${payload.slug}/radio.mp3`,
+      mp3: `${entry.origin}/${payload.slug}/radio.mp3`,
+      m3u: `${entry.origin}/${payload.slug}/radio.m3u`,
+      pls: `${entry.origin}/${payload.slug}/radio.pls`,
+      player: `${entry.origin}/${payload.slug}/`,
+      metadata: `${entry.origin}/api/public/stations/${payload.slug}/now-playing`,
+    },
+  }));
+  return {
+    ...payload,
+    public_origins: origins,
+    origins: withUrls,
+    primary: pool.primary,
+    reserve: pool.reserve,
+    reserves: pool.reserves,
+    allowlist: pool.allowlist,
+    base_url: base,
+    stream_url: `${base}/${payload.slug}/radio.mp3`,
+    m3u_url: `${base}/${payload.slug}/radio.m3u`,
+    pls_url: `${base}/${payload.slug}/radio.pls`,
+    ...(req ? {} : {}),
+  };
 }
 
 const MIME = {
@@ -468,6 +536,22 @@ function withVersionedCover(track) {
   return { ...track, cover_url: versionedCover(track) };
 }
 
+/** Имитирует rewrite_public_payload реального gateway: обложки на запрошенном origin. */
+function rewriteCoverBase(value, base) {
+  if (Array.isArray(value)) {
+    value.forEach((item) => rewriteCoverBase(item, base));
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const key of Object.keys(value)) {
+    if (key === 'cover_url' && typeof value[key] === 'string' && value[key].startsWith('/')) {
+      value[key] = `${base}${value[key]}`;
+    } else {
+      rewriteCoverBase(value[key], base);
+    }
+  }
+}
+
 function candidateSummary(track) {
   return { ...comparison(track), is_duplicate: Boolean(track.is_duplicate) };
 }
@@ -776,7 +860,7 @@ function stationStatePayload() {
 }
 
 function nowPlaying(req) {
-  const base = currentDemoOrigins()[0]?.origin ?? BASE;
+  const base = baseForRequest(req);
   const stoppedHeader = req.headers['x-mock-stopped'] === '1';
   const desired = stoppedHeader ? 'stopped' : state.desired;
   const playing = desired === 'playing';
@@ -1187,11 +1271,11 @@ function isPrimaryStation(station) {
   return station && station.id === state.station.id && !(state.deletedStationIds || []).includes(station.id);
 }
 
-function stationSummaryPayload(station) {
+function stationSummaryPayload(station, req = null) {
   const primary = isPrimaryStation(station);
   const desired = primary ? state.desired : (station.desired || 'stopped');
   const status = primary ? (desired === 'playing' ? state.status : 'off') : (station.status || 'off');
-  return {
+  const payload = {
     id: station.id,
     slug: station.slug,
     name: station.name,
@@ -1206,10 +1290,12 @@ function stationSummaryPayload(station) {
     listeners: primary ? 3 : null,
     revision: station.revision,
   };
+  if (!state.demoOrigins) return payload;
+  return originFields(payload, baseForRequest(req), req);
 }
 
-function publicStationPayload(station) {
-  return stationSummaryPayload(station);
+function publicStationPayload(station, req = null) {
+  return stationSummaryPayload(station, req);
 }
 
 function nowPlayingForSlug(req, slug) {
@@ -1217,8 +1303,8 @@ function nowPlayingForSlug(req, slug) {
   if (!station) return null;
   if (isPrimaryStation(station)) {
     const payload = nowPlaying(req);
-    const base = payload.station.base_url || BASE;
-    payload.station = {
+    const base = payload.station.base_url || baseForRequest(req);
+    const stationBase = {
       ...payload.station,
       id: station.id,
       slug: station.slug,
@@ -1233,12 +1319,17 @@ function nowPlayingForSlug(req, slug) {
       m3u_url: `${base}/${station.slug}/radio.m3u`,
       pls_url: `${base}/${station.slug}/radio.pls`,
     };
+    payload.station = state.demoOrigins
+      ? originFields(stationBase, base, req)
+      : stationBase;
+    if (requestedBase(req)) {
+      rewriteCoverBase(payload, base);
+    }
     return payload;
   }
-  const base = BASE;
+  const base = baseForRequest(req);
   const status = station.desired === 'playing' ? 'on_air' : 'off';
-  return {
-    station: {
+  const stationPayload = {
       id: station.id,
       slug: station.slug,
       name: station.name,
@@ -1267,9 +1358,28 @@ function nowPlayingForSlug(req, slug) {
       state_revision: 1,
       notice: null,
       diagnostic_reason: null,
-    },
-    track: null,
-    source: { kind: 'none', label: 'Тишина', playlist_id: null, name: null },
+    };
+  const stationTrack = station.trackTitle
+    ? {
+        id: `${station.slug}-track`,
+        title: station.trackTitle,
+        artist: station.trackArtist ?? station.name,
+        album: null,
+        genre: null,
+        year: null,
+        cover_url: station.cover
+          ? `${base}/api/public/stations/${station.slug}/cover/${station.slug}-track?v=1`
+          : null,
+        duration: 180,
+        started_at: state.startedAt,
+        elapsed: 42,
+        progress: 0.23,
+      }
+    : null;
+  return {
+    station: state.demoOrigins ? originFields(stationPayload, base, req) : stationPayload,
+    track: stationTrack,
+    source: { kind: stationTrack ? 'playlist' : 'none', label: stationTrack ? 'Второй эфир' : 'Тишина', playlist_id: stationTrack ? 'library' : null, name: stationTrack ? 'Второй эфир' : null },
     listeners: { available: true, count: 0 },
     next_track: null,
     next_schedule_change: null,
@@ -1279,7 +1389,6 @@ function nowPlayingForSlug(req, slug) {
     server_time: nowIso(),
   };
 }
-
 function effectiveSettings(station) {
   const defaults = state.platformDefaults;
   return {
@@ -1433,9 +1542,25 @@ function invitationPayload(invitation) {
 }
 
 function serverUrlFor(token, kind) {
+  const origins = currentDemoOrigins();
+  const primary = origins.find((entry) => entry.primary)?.origin ?? BASE;
+  const reserve = origins.find((entry) => !entry.primary)?.origin ?? 'https://reserve.example';
   return {
-    primary: `${BASE}/${kind}/${token}`,
-    reserve: `https://reserve.example/${kind}/${token}`,
+    primary: `${primary}/${kind}/${token}`,
+    reserve: `${reserve}/${kind}/${token}`,
+  };
+}
+
+function shareLinksPayload(token, kind, expiresAt = null) {
+  const urls = serverUrlFor(token, kind);
+  return {
+    token,
+    primary: urls.primary,
+    reserve: urls.reserve,
+    primary_url: urls.primary,
+    reserve_url: urls.reserve,
+    expires_at: expiresAt,
+    ...(state.demoOrigins ? { origins: currentDemoOrigins() } : {}),
   };
 }
 
@@ -1484,6 +1609,11 @@ const server = http.createServer(async (req, res) => {
   let route = url.pathname;
 
   if (route === '/api/health') return json(res, 200, { ok: true });
+  if (route === '/origins.json' && req.method === 'GET') {
+    return json(res, 200, state.demoOrigins
+      ? originPoolPayload()
+      : { primary: null, reserve: null, allowlist: [], origins: [] });
+  }
   if (route === '/api/mock/reset') {
     resetMock();
     return json(res, 200, { ok: true });
@@ -1505,7 +1635,7 @@ const server = http.createServer(async (req, res) => {
     let station = state.extraStations.find((item) => item.slug === slug);
     if (params.get('remove') === '1') {
       state.extraStations = state.extraStations.filter((item) => item.slug !== slug);
-      return json(res, 200, { stations: allStations().map(publicStationPayload) });
+      return json(res, 200, { stations: allStations().map((station) => publicStationPayload(station)) });
     }
     if (!station) {
       station = {
@@ -1541,9 +1671,14 @@ const server = http.createServer(async (req, res) => {
       station.status = station.desired === 'playing' ? 'on_air' : 'off';
     }
     if (params.has('name')) station.name = params.get('name');
+    if (params.has('description')) station.description = params.get('description');
     if (params.has('icon')) station.icon = params.get('icon');
     if (params.has('color')) station.color = params.get('color');
-    return json(res, 200, { stations: allStations().map(publicStationPayload) });
+    if (params.has('track')) station.trackTitle = params.get('track') || null;
+    if (params.has('track_artist')) station.trackArtist = params.get('track_artist') || null;
+    if (params.has('cover')) station.cover = params.get('cover') === '1';
+    if (params.has('history')) station.historyTitle = params.get('history') || null;
+    return json(res, 200, { stations: allStations().map((item) => publicStationPayload(item, req)) });
   }
   if (route === '/api/mock/accounts/reset') {
     state.mockAccounts = [];
@@ -1939,13 +2074,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (route === '/api/public/stations' && req.method === 'GET') {
-    return json(res, 200, { stations: allStations().filter((station) => station.visible !== false).map(publicStationPayload) });
+    return json(res, 200, {
+      stations: allStations()
+        .filter((station) => station.visible !== false)
+        .map((station) => publicStationPayload(station, req)),
+      ...(state.demoOrigins ? originPoolPayload() : {}),
+    });
   }
   const publicStationMatch = route.match(/^\/api\/public\/stations\/([^/]+)$/);
   if (publicStationMatch && req.method === 'GET') {
     const station = findStation(decodeURIComponent(publicStationMatch[1]));
     if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
-    return json(res, 200, publicStationPayload(station));
+    return json(res, 200, publicStationPayload(station, req));
   }
   const publicNowMatch = route.match(/^\/api\/public\/stations\/([^/]+)\/now-playing$/);
   if (publicNowMatch && req.method === 'GET') {
@@ -1978,7 +2118,24 @@ const server = http.createServer(async (req, res) => {
   if (publicHistoryMatch && req.method === 'GET') {
     const station = findStation(decodeURIComponent(publicHistoryMatch[1]));
     if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
-    if (!isPrimaryStation(station)) return json(res, 200, { items: [] });
+    if (!isPrimaryStation(station)) {
+      return json(res, 200, {
+        items: station.historyTitle
+          ? [{
+              id: `${station.slug}-history`,
+              track_id: null,
+              title: station.historyTitle,
+              artist: station.trackArtist ?? station.name,
+              album: null,
+              cover_url: null,
+              started_at: '2026-12-15T09:00:00Z',
+              ended_at: null,
+              source_kind: 'library',
+              source_ref: 'library',
+            }]
+          : [],
+      });
+    }
     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 6));
     return json(res, 200, { items: historyPayload().items.slice(0, limit) });
   }
@@ -2114,6 +2271,7 @@ const server = http.createServer(async (req, res) => {
       const status = checked_at ? 'online' : null;
       return json(res, 200, {
         config_only: true,
+        ...(state.demoOrigins ? originPoolPayload() : {}),
         primary_id: state.demoPrimary,
         origins: currentDemoOrigins().map((entry) => ({
           ...entry,
@@ -2245,7 +2403,14 @@ const server = http.createServer(async (req, res) => {
         used_at: null,
       });
       const urls = serverUrlFor(token, 'reset');
-      return json(res, 200, { token, primary_url: urls.primary, reserve_url: urls.reserve, expires_at: nowIso(3600 * 1000) });
+      const expiresAt = nowIso(3600 * 1000);
+      return json(res, 200, {
+        token,
+        primary_url: urls.primary,
+        reserve_url: urls.reserve,
+        expires_at: expiresAt,
+        links: shareLinksPayload(token, 'reset', expiresAt),
+      });
     }
     const accountMatch = route.match(/^\/api\/platform\/accounts\/([^/]+)$/);
     if (accountMatch) {
@@ -2305,7 +2470,14 @@ const server = http.createServer(async (req, res) => {
       state.invitations.unshift(invitation);
       const urls = serverUrlFor(token, 'invite');
       const payload = invitationPayload(invitation);
-      return json(res, 201, { invitation: payload, token, primary_url: urls.primary, reserve_url: urls.reserve, expires_at: invitation.expires_at });
+      return json(res, 201, {
+        invitation: payload,
+        token,
+        primary_url: urls.primary,
+        reserve_url: urls.reserve,
+        expires_at: invitation.expires_at,
+        links: shareLinksPayload(token, 'invite', invitation.expires_at),
+      });
     }
     const invitationDelete = route.match(/^\/api\/platform\/invitations\/([^/]+)$/);
     if (invitationDelete && req.method === 'DELETE') {
@@ -2330,7 +2502,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, randomLogo());
     }
     if (route === '/api/admin/stations' && req.method === 'GET') {
-      return json(res, 200, { stations: allStations().map(publicStationPayload) });
+      return json(res, 200, { stations: allStations().map((station) => publicStationPayload(station)) });
     }
     if (route === '/api/admin/stations' && req.method === 'POST') {
       const body = await readBody(req);
@@ -3954,12 +4126,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
       return res.end();
     }
+    const mediaBase = requestedBase(req) ?? BASE;
     if (ext === 'm3u') {
       res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
-      return res.end(`${BASE}/${station.slug}/radio.mp3\n`);
+      return res.end(`#EXTM3U\n#EXTINF:-1,${station.name}\n${mediaBase}/${station.slug}/radio.mp3\n`);
     }
     res.writeHead(200, { 'Content-Type': 'audio/x-scpls' });
-    return res.end(`[playlist]\nNumberOfEntries=1\nFile1=${BASE}/${station.slug}/radio.mp3\n`);
+    return res.end(`[playlist]\nNumberOfEntries=1\nFile1=${mediaBase}/${station.slug}/radio.mp3\n`);
   }
   if (route === '/radio.mp3') {
     if (state.audioDelayMs > 0) {

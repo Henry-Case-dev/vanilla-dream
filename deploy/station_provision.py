@@ -1,13 +1,16 @@
-"""Provision an isolated Vanilla Dream Radio 2.0.0 station runtime.
+"""Provision an isolated Vanilla Dream Radio 2.0.1 station runtime.
 
 Creates (idempotently) per-station directories, a dedicated Unix user/group
 ``vdradio-<station_id>``, private environment/config files, a station
 Liquidsoap script with the canonical mount ``/s-<station_id>.mp3`` and unique
-Icecast source credentials, and refreshes the shared Icecast mount list.
+per-mount Icecast 2.4.4 source username/password (the global source-password
+is never copied to a station), and refreshes the shared Icecast mount list.
 
-Only root (or the narrow sudo helper ``vd-stationctl``) runs this in
-production. Tests run it with an isolated ``--prefix``; no system users are
-created and no services are signalled in that mode.
+Production runs this as root from the separate ``vanilla-dream-radio-provision``
+worker service (or manually through the root-owned ``vd-stationctl`` helper);
+it is never executed by the gateway sandbox. Tests run it with an isolated
+``--prefix``; no system users are created and no services are signalled in that
+mode.
 """
 
 from __future__ import annotations
@@ -113,7 +116,7 @@ def _ensure_user(station_id: str, home: Path, create_user: bool) -> tuple[int | 
 
 STATION_DIR_MODE = 0o2770
 STATION_FILE_MODE = 0o660
-STATION_ETC_DIR_MODE = 0o750
+STATION_ETC_DIR_MODE = 0o770
 
 
 def platform_group_gid(*, create_missing: bool = False) -> int:
@@ -335,7 +338,7 @@ def _render_env(values: dict[str, str]) -> str:
 
 
 def _liquidsoap_string(value: str) -> str:
-    if not value or any(ch in value for ch in ('"', "\\", "\n", "\r")) or "#{" in value:
+    if any(ch in value for ch in ('"', "\\", "\n", "\r")) or "#{" in value:
         raise ValueError("invalid Liquidsoap string value")
     return value
 
@@ -416,6 +419,18 @@ def _existing_secret(station_env: Path, key: str) -> str:
         return ""
 
 
+SOURCE_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+SOURCE_PASSWORD_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,200}$")
+
+
+def _valid_source_user(value: str) -> bool:
+    return bool(SOURCE_USER_RE.fullmatch(value or ""))
+
+
+def _valid_source_password(value: str) -> bool:
+    return bool(SOURCE_PASSWORD_RE.fullmatch(value or ""))
+
+
 def ensure_station(
     *,
     station_id: str,
@@ -491,27 +506,40 @@ def ensure_station(
     _chown(station_etc, 0, station_gid)
 
     station_env = station_etc / "env"
-    # Icecast 2.4 authenticates source clients from the shared authentication block;
-    # stations are isolated by loopback mount path and per-station OS users/units.
+    # Icecast 2.4.4 authenticates a source against the mount block's own
+    # <username>/<password> (client_check_source_auth). The global
+    # <source-password> is an operator fallback for unlisted mounts and is
+    # never distributed to station env/config: every station gets its own
+    # username/password pair rendered into its mount block. Legacy station env
+    # files that still carry the shared "source" user or the global password
+    # are rotated here (single-station scope; update restarts only the affected
+    # active engine).
     icecast_password_file = etc_dir / "icecast-source-password"
-    file_source_password = ""
+    global_source_password = ""
     if icecast_password_file.is_file() and not icecast_password_file.is_symlink():
         try:
-            file_source_password = icecast_password_file.read_text(encoding="utf-8").strip()
+            global_source_password = icecast_password_file.read_text(encoding="utf-8").strip()
         except OSError:
-            file_source_password = ""
-    source_password = (
-        file_source_password
-        or _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD")
-        or platform.get("VD_ICECAST_SOURCE_PASSWORD")
-        or secrets.token_hex(24)
+            global_source_password = ""
+    existing_user = _existing_secret(station_env, "VD_ICECAST_SOURCE_USER")
+    existing_password = _existing_secret(station_env, "VD_ICECAST_SOURCE_PASSWORD")
+    shared_credentials = (
+        not existing_user
+        or existing_user == "source"
+        or not existing_password
+        or existing_password == global_source_password
+        or existing_password == platform.get("VD_ICECAST_SOURCE_PASSWORD", "")
     )
-    if not file_source_password and not icecast_password_file.exists():
-        try:
-            _write_atomic(icecast_password_file, source_password + "\n", 0o640)
-        except OSError:
-            pass
-    source_user = "source"
+    if (
+        shared_credentials
+        or not _valid_source_user(existing_user)
+        or not _valid_source_password(existing_password)
+    ):
+        source_user = f"vd-{station_id}"
+        source_password = secrets.token_hex(24)
+    else:
+        source_user = existing_user
+        source_password = existing_password
     callback_token = _existing_secret(station_env, "VD_INTERNAL_TOKEN") or secrets.token_hex(32)
     secret = load_platform_secret(platform_secret_path(platform, platform_secret))
     per_station_token = platform_station_token(secret, station_id)

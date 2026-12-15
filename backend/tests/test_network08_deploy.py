@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import importlib.util
@@ -20,10 +21,13 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -37,6 +41,7 @@ ICECAST_CONFIG = DEPLOY / "icecast_config.py"
 PLATFORM_ENV = DEPLOY / "platform_env.py"
 BACKUP_V2 = DEPLOY / "backup_v2.py"
 STATIONCTL = DEPLOY / "stationctl.sh"
+PROVISION_WORKER = DEPLOY / "provision_worker.py"
 SITE_TEMPLATE = DEPLOY / "caddy" / "vanilla-dream.caddy"
 
 
@@ -314,8 +319,7 @@ def test_systemd_units_topology_and_hardening():
     assert "NoNewPrivileges=yes" in station
     assert "ProtectSystem=strict" in station and "ProtectHome=yes" in station
     assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in station
-    assert "/etc/vanilla-dream-radio/stations/%i/encoder.liq" in station
-    assert "/etc/vanilla-dream-radio/stations/%i/station.liq" in station
+    assert "/etc/vanilla-dream-radio/stations/%i" in station
     assert "app.main:app" in station
 
     engine = (DEPLOY / "systemd" / "vanilla-dream-radio-liquidsoap@.service").read_text()
@@ -606,6 +610,8 @@ def test_platform_env_preserves_legacy_settings_and_adds_platform_defaults(tmp_p
     assert fields["VD_PLATFORM_DATA_DIR"] == "/srv/vanilla-dream-radio/stations"
     assert fields["VD_PLATFORM_DB"] == "/var/lib/vanilla-dream-radio/platform.db"
     assert "vd-stationctl" in fields["VD_PLATFORM_RUNTIME_COMMAND"]
+    assert "sudo" not in fields["VD_PLATFORM_RUNTIME_COMMAND"]
+    assert fields["VD_PLATFORM_PROVISION_SOCKET"] == "/run/vanilla-dream-radio/provision.sock"
     assert fields["VD_ICECAST_ADMIN_PASSWORD"]
     first = env_file.read_text()
     result = _run([sys.executable, PLATFORM_ENV, env_file])
@@ -767,8 +773,18 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     assert env_a["VD_PLATFORM_QRNG_URL"].endswith("/api/internal/platform/qrng/bytes")
     assert env_a["VD_API_UNIT"] == "vanilla-dream-radio-station@st_000000000001.service"
     assert env_a["VD_ENGINE_UNIT"] == "vanilla-dream-radio-liquidsoap@st_000000000001.service"
-    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] == env_b["VD_ICECAST_SOURCE_PASSWORD"]
-    assert env_a["VD_ICECAST_SOURCE_USER"] == "source"
+    # Icecast 2.4.4 enforces mount-specific source credentials; each station
+    # has its own username/password, never the shared "source" identity or the
+    # operator global source-password.
+    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] != env_b["VD_ICECAST_SOURCE_PASSWORD"]
+    assert env_a["VD_ICECAST_SOURCE_USER"] != env_b["VD_ICECAST_SOURCE_USER"]
+    assert env_a["VD_ICECAST_SOURCE_USER"] != "source"
+    assert env_b["VD_ICECAST_SOURCE_USER"] != "source"
+    assert env_a["VD_ICECAST_SOURCE_USER"] == "vd-st_000000000001"
+    assert env_b["VD_ICECAST_SOURCE_USER"] == "vd-st_000000000002"
+    global_icecast_password = (etc / "icecast-source-password").read_text().strip()
+    assert env_a["VD_ICECAST_SOURCE_PASSWORD"] != global_icecast_password
+    assert env_b["VD_ICECAST_SOURCE_PASSWORD"] != global_icecast_password
     assert env_a["VD_INTERNAL_TOKEN"] != env_b["VD_INTERNAL_TOKEN"]
 
     station_etc = etc / "stations" / "st_000000000001"
@@ -804,6 +820,11 @@ def test_icecast_and_station_generation_isolated_unique_credentials(tmp_path):
     assert "/s-st_000000000001.mp3" in xml and "/s-st_000000000002.mp3" in xml
     assert env_a["VD_ICECAST_SOURCE_PASSWORD"] in xml
     assert env_b["VD_ICECAST_SOURCE_PASSWORD"] in xml
+    assert env_a["VD_ICECAST_SOURCE_USER"] in xml
+    assert env_b["VD_ICECAST_SOURCE_USER"] in xml
+    assert global_icecast_password not in env_a.values()
+    assert global_icecast_password not in env_b.values()
+    assert global_icecast_password not in (station_etc / "liquidsoap.env.liq").read_text()
     assert "<mount-name>/radio.mp3</mount-name>" not in xml
     assert "__" not in xml
     import xml.etree.ElementTree as ET
@@ -1130,6 +1151,9 @@ def test_migration_refuses_unsafe_states(tmp_path):
 def test_migration_failure_after_move_auto_rolls_back_and_cli_returns_manifest(tmp_path, capsys, monkeypatch):
     legacy = _make_legacy_installation(tmp_path)
     module = _load_module("migrate_v2_failure_test", MIGRATE)
+    # Deterministic manifest stamp: the test compares the retry manifest path
+    # with the failed attempt and must not depend on crossing a second boundary.
+    monkeypatch.setattr(module, "_stamp", lambda: "20260101T000000Z")
     original_ensure = module.station_provision.ensure_station
 
     def fail_after_move(*_args, **_kwargs):
@@ -1326,3 +1350,684 @@ def test_init_fresh_platform_and_backup_v2(tmp_path):
         finally:
             check.close()
     assert not list(backups.rglob("*.mp3"))
+
+# ---------------------------------------------------------------------------
+# VD-RADIO-EXPERIENCE-12 FIX-01/FIX-03.2: provision worker + source isolation
+# ---------------------------------------------------------------------------
+
+
+def _worker_secret(root: Path) -> bytes:
+    state = root / "var" / "lib" / "vanilla-dream-radio"
+    state.mkdir(parents=True, exist_ok=True)
+    secret = state / "platform.secret"
+    secret.write_bytes(TEST_PLATFORM_SECRET)
+    os.chmod(secret, 0o600)
+    return TEST_PLATFORM_SECRET
+
+
+def _worker_env(root: Path) -> Path:
+    env_dir = root / "etc" / "vanilla-dream-radio"
+    env_dir.mkdir(parents=True, exist_ok=True)
+    env_file = env_dir / "env"
+    env_file.write_text(
+        "VD_PUBLIC_BASE_URL=https://vanilla-dream.cc.cd\n"
+        "VD_PLATFORM_DB=" + str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.db") + "\n"
+        "VD_ICECAST_ADMIN_PASSWORD=test-icecast-admin-secret\n",
+        encoding="utf-8",
+    )
+    return env_file
+
+
+def _worker_token() -> str:
+    return hmac.new(TEST_PLATFORM_SECRET, b"provision-worker", hashlib.sha256).hexdigest()
+
+
+def _call_worker(socket_path: Path, payload: dict) -> dict:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(10)
+    try:
+        client.connect(str(socket_path))
+        client.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        return json.loads(data)
+    finally:
+        client.close()
+
+
+def _worker_socket_path(root: Path) -> Path:
+    candidate = root / "run" / "provision.sock"
+    if len(str(candidate)) <= 90:
+        return candidate
+    # UNIX sun_path is limited (~108 bytes); pytest tmp_path can be long.
+    short = Path(tempfile.mkdtemp(prefix="vdw-", dir="/tmp"))
+    return short / "provision.sock"
+
+
+def _cleanup_worker_socket(sock: Path) -> None:
+    if sock.parent.name.startswith("vdw-"):
+        shutil.rmtree(sock.parent, ignore_errors=True)
+
+
+def _start_worker(tmp_path: Path, *, extra_args=None):
+    root = tmp_path
+    _worker_secret(root)
+    _worker_env(root)
+    station_root = root / "srv" / "vanilla-dream-radio" / "stations"
+    station_root.mkdir(parents=True, exist_ok=True)
+    log = root / "systemctl.log"
+    fake = root / "fake-systemctl"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$*\" >> {_posix(log)!r}\n"
+        "case \"$1\" in is-active) echo active; exit 0;; esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake, 0o755)
+    sock = _worker_socket_path(root)
+    argv = [
+        sys.executable,
+        PROVISION_WORKER,
+        "--socket",
+        str(sock),
+        "--prefix",
+        str(root),
+        "--release-dir",
+        str(ROOT),
+        "--stationctl",
+        str(STATIONCTL),
+        "--systemctl",
+        str(fake),
+        "--python",
+        sys.executable,
+        "--platform-secret",
+        str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.secret"),
+    ]
+    if extra_args:
+        argv.extend(extra_args)
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    for _ in range(200):
+        if sock.exists() or proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    return proc, sock, log, station_root
+
+
+def _stop_worker(proc) -> str:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    return proc.stderr.read() if proc.stderr else ""
+
+
+def test_provision_worker_protocol_auth_validation_and_ipc_permissions(tmp_path):
+    proc, sock, log, station_root = _start_worker(tmp_path)
+    try:
+        assert proc.poll() is None, _stop_worker(proc)
+        assert sock.is_socket()
+        assert stat.S_IMODE(sock.stat().st_mode) == 0o660
+        assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o750
+        token = _worker_token()
+        station_id = "st_0123456789ab"
+        station_dir = station_root / station_id
+        station_dir.mkdir(parents=True)
+        (station_dir / "station.json").write_text(
+            json.dumps(
+                {
+                    "id": station_id,
+                    "slug": "radio-one",
+                    "name": "Радио Волна",
+                    "description": "",
+                    "genre": "",
+                    "port": 8201,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Auth failure, malformed and forbidden inputs never invoke the helper.
+        bad = _call_worker(sock, {"token": "0" * 64, "action": "sync_icecast"})
+        assert bad["ok"] is False and bad["code"] == "unauthorized"
+        assert bad["action"] == "sync_icecast"
+        malformed = _call_worker(sock, {"token": token, "action": "start", "station_id": "../etc/passwd"})
+        assert malformed["ok"] is False and malformed["code"] == "invalid_request"
+        path_field = _call_worker(
+            sock,
+            {"token": token, "action": "start", "station_id": station_id, "path": "/etc/passwd"},
+        )
+        assert path_field["ok"] is False and path_field["code"] == "invalid_request"
+        unknown = _call_worker(
+            sock, {"token": token, "action": "shell", "station_id": station_id}
+        )
+        assert unknown["ok"] is False and unknown["code"] == "unsupported_action"
+        bad_slug = _call_worker(
+            sock,
+            {
+                "token": token,
+                "action": "provision",
+                "station_id": station_id,
+                "slug": "Bad Slug",
+                "port": 8201,
+                "name": "x",
+            },
+        )
+        assert bad_slug["ok"] is False and bad_slug["code"] == "invalid_request"
+        assert not log.exists()
+
+        ok = _call_worker(
+            sock,
+            {
+                "token": token,
+                "action": "provision",
+                "station_id": station_id,
+                "slug": "radio-one",
+                "port": 8201,
+                "name": "Радио Волна",
+                "correlation_id": "corr-1",
+            },
+        )
+        assert ok == {
+            "ok": True,
+            "action": "provision",
+            "code": "ok",
+            "correlation_id": "corr-1",
+        }
+        station_env = _load_module("radio_env_worker", DEPLOY / "radio_env.py").load(
+            str(tmp_path / "etc" / "vanilla-dream-radio" / "stations" / station_id / "env")
+        )
+        assert station_env["VD_ICECAST_SOURCE_USER"] == f"vd-{station_id}"
+        assert station_env["VD_ICECAST_SOURCE_PASSWORD"]
+        xml = (tmp_path / "etc" / "vanilla-dream-radio" / "icecast.xml").read_text()
+        assert f"<mount-name>/s-{station_id}.mp3</mount-name>" in xml
+        assert f"<username>vd-{station_id}</username>" in xml
+        assert "<mount-name>/radio.mp3</mount-name>" not in xml
+
+        state = _call_worker(sock, {"token": token, "action": "status", "station_id": station_id})
+        assert state["ok"] is True and state["code"] == "ok"
+        assert state["detail"] == "backend=active;engine=active"
+        log.write_text("", encoding="utf-8")
+        started = _call_worker(
+            sock, {"token": token, "action": "start_backend", "station_id": station_id}
+        )
+        assert started["ok"] is True and started["code"] == "ok"
+        lines = log.read_text().splitlines()
+        assert f"start vanilla-dream-radio-station@{station_id}.service" in lines
+        assert not any("liquidsoap" in line for line in lines)
+
+        # Adding stations never starts/stops neighbors and worker uses fixed argv.
+        log.write_text("", encoding="utf-8")
+        sync = _call_worker(
+            sock, {"token": token, "action": "sync_icecast", "station_id": ""}
+        )
+        assert sync["ok"] is True
+        sync_lines = log.read_text().splitlines()
+        assert "is-active --quiet vanilla-dream-radio-icecast.service" in sync_lines
+        assert "kill -s HUP vanilla-dream-radio-icecast.service" in sync_lines
+        assert not any("liquidsoap@" in line for line in sync_lines)
+    finally:
+        stderr = _stop_worker(proc)
+        _cleanup_worker_socket(sock)
+    assert token not in stderr
+    assert "radio-one" not in stderr
+    assert "corr-1" in stderr
+    assert "correlation_id=corr-1" in stderr
+
+
+def test_provision_worker_socket_path_safety_and_clean_error(tmp_path):
+    # The worker refuses symlinked/non-socket paths and does not follow them.
+    proc, sock, log, station_root = _start_worker(tmp_path)
+    try:
+        assert proc.poll() is None
+    finally:
+        _stop_worker(proc)
+        _cleanup_worker_socket(sock)
+    assert sock.exists() is False  # cleaned up on shutdown
+
+    root = tmp_path / "unsafe"
+    root.mkdir()
+    _worker_secret(root)
+    _worker_env(root)
+    fake = root / "fake-systemctl"
+    fake.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    target = root / "target.sock"
+    link_path = root / "run" / "provision.sock"
+    link_path.parent.mkdir(parents=True)
+    link_path.symlink_to(target)
+    result = _run(
+        [
+            sys.executable,
+            PROVISION_WORKER,
+            "--socket",
+            str(link_path),
+            "--prefix",
+            str(root),
+            "--release-dir",
+            str(ROOT),
+            "--stationctl",
+            str(STATIONCTL),
+            "--systemctl",
+            str(fake),
+            "--python",
+            sys.executable,
+            "--platform-secret",
+            str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.secret"),
+        ]
+    )
+    assert result.returncode != 0
+    assert link_path.is_symlink() and not target.exists()
+    assert "token" not in result.stderr.lower()
+
+    # A non-socket file at the socket path is refused and preserved.
+    link_path.unlink()
+    link_path.write_text("keep", encoding="utf-8")
+    result = _run(
+        [
+            sys.executable,
+            PROVISION_WORKER,
+            "--socket",
+            str(link_path),
+            "--prefix",
+            str(root),
+            "--release-dir",
+            str(ROOT),
+            "--stationctl",
+            str(STATIONCTL),
+            "--systemctl",
+            str(fake),
+            "--python",
+            sys.executable,
+            "--platform-secret",
+            str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.secret"),
+        ]
+    )
+    assert result.returncode != 0
+    assert link_path.is_file() and link_path.read_text() == "keep"
+
+    # Relative/traversal socket paths are rejected.
+    result = _run(
+        [
+            sys.executable,
+            PROVISION_WORKER,
+            "--socket",
+            "../provision.sock",
+            "--prefix",
+            str(root),
+            "--release-dir",
+            str(ROOT),
+            "--stationctl",
+            str(STATIONCTL),
+            "--systemctl",
+            str(fake),
+            "--python",
+            sys.executable,
+            "--platform-secret",
+            str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.secret"),
+        ]
+    )
+    assert result.returncode != 0
+
+
+def test_provision_worker_sanitizes_erofs_failure_and_does_not_log_secrets(tmp_path):
+    root = tmp_path / "erofs"
+    root.mkdir()
+    _worker_secret(root)
+    _worker_env(root)
+    fake = root / "fake-systemctl"
+    fake.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    # Simulate a read-only /etc failure from the helper: the worker returns a
+    # short safe detail and logs only stage/exit/errno/correlation, never paths.
+    helper = root / "fake-stationctl"
+    helper.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"station provision error: [Errno 30] Read-only file system: '/etc/vanilla-dream-radio/stations/st_0123456789ab'\" >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    os.chmod(helper, 0o755)
+    sock = _worker_socket_path(root)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            PROVISION_WORKER,
+            "--socket",
+            str(sock),
+            "--prefix",
+            str(root),
+            "--release-dir",
+            str(ROOT),
+            "--stationctl",
+            str(helper),
+            "--systemctl",
+            str(fake),
+            "--python",
+            sys.executable,
+            "--platform-secret",
+            str(root / "var" / "lib" / "vanilla-dream-radio" / "platform.secret"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for _ in range(200):
+            if sock.exists() or proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert proc.poll() is None
+        token = _worker_token()
+        reply = _call_worker(
+            sock,
+            {
+                "token": token,
+                "action": "provision",
+                "station_id": "st_0123456789ab",
+                "slug": "radio",
+                "port": 8201,
+                "name": "Radio",
+                "correlation_id": "erofs-corr",
+            },
+        )
+        assert reply["ok"] is False and reply["code"] == "failed"
+        assert "read-only file system" in reply["detail"]
+        assert "/etc/vanilla-dream-radio" not in reply["detail"]
+        assert "station.json" not in reply["detail"]
+    finally:
+        stderr = _stop_worker(proc)
+        _cleanup_worker_socket(sock)
+    assert "correlation_id=erofs-corr" in stderr
+    assert "errno=30" in stderr
+    assert "stage=execute" in stderr
+    assert "station_id=st_0123456789ab" in stderr
+    assert "/etc/vanilla-dream-radio/stations" not in stderr
+    assert token not in stderr
+    assert "test-icecast-admin-secret" not in stderr
+
+
+def test_worker_unit_sandbox_boundary_and_gateway_has_no_etc_write():
+    api = (DEPLOY / "systemd" / "vanilla-dream-radio-api.service").read_text()
+    worker = (DEPLOY / "systemd" / "vanilla-dream-radio-provision.service").read_text()
+    assert "User=vdradio" in api and "User=root" not in api
+    assert "NoNewPrivileges=yes" in api
+    api_rw = next(line for line in api.splitlines() if line.startswith("ReadWritePaths="))
+    assert "/etc" not in api_rw and "/opt/vanilla-dream-radio" not in api_rw
+    assert "/run/vanilla-dream-radio" in api_rw
+    # The root worker runs in its own unit outside the gateway namespace and
+    # can write the provisioning targets; release tree stays read-only.
+    assert "User=root" in worker
+    assert "Restart=always" in worker
+    assert "WantedBy=multi-user.target" in worker
+    assert "ProtectSystem=strict" in worker and "ProtectHome=yes" in worker
+    assert "PrivateTmp=yes" in worker
+    worker_rw = next(line for line in worker.splitlines() if line.startswith("ReadWritePaths="))
+    worker_paths = worker_rw.split("=", 1)[1].split()
+    for path in (
+        "/etc",
+        "/etc/vanilla-dream-radio",
+        "/etc/systemd/system",
+        "/srv/vanilla-dream-radio",
+        "/run/vanilla-dream-radio",
+        "/var/lib/vanilla-dream-radio",
+    ):
+        assert path in worker_paths
+    assert "/opt/vanilla-dream-radio" not in worker_rw
+    assert "provision_worker.py" in worker
+    assert "vanilla-dream-radio-api.service" not in worker.split("[Service]", 1)[1]
+
+    install = (DEPLOY / "install.sh").read_text()
+    update = (DEPLOY / "update.sh").read_text()
+    for text in (install, update):
+        assert "vanilla-dream-radio-provision.service" in text
+        assert "deploy/systemd/vanilla-dream-radio-provision.service" in text or "vanilla-dream-radio-$unit.service" in text
+        assert "provision.sock" in text
+        assert "systemctl enable vanilla-dream-radio-provision.service" in text
+    assert "ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /var/backups/vanilla-dream-radio /run/vanilla-dream-radio /srv/vanilla-dream-radio/stations" in api
+    assert "old_station_liq_env_sha" in update
+    tmpfiles = (DEPLOY / "tmpfiles" / "vanilla-dream-radio.conf").read_text()
+    assert "d /run/vanilla-dream-radio 0750 root vdradio -" in tmpfiles
+    assert "d /run/vanilla-dream-radio/icecast 0750 vdradio vdradio -" in tmpfiles
+
+
+def test_station_credentials_rotate_from_shared_legacy_and_stay_idempotent(tmp_path):
+    env_file = _make_platform_env(tmp_path)
+    etc = env_file.parent
+    station_root = tmp_path / "srv" / "vanilla-dream-radio" / "stations"
+    station_root.mkdir(parents=True)
+    station_id = "st_0123456789ab"
+    station_etc = etc / "stations" / station_id
+    station_etc.mkdir(parents=True)
+    global_secret = etc / "icecast-source-password"
+    global_secret.write_text("sharedglobalpassword0123456789abcdef\n", encoding="utf-8")
+    os.chmod(global_secret, 0o640)
+    # Legacy 2.0.0 station env carried the shared "source" identity and global
+    # source-password.
+    (station_etc / "env").write_text(
+        "\n".join(
+            [
+                f"VD_STATION_ID={station_id}",
+                "VD_STATION_SLUG=legacy",
+                "VD_STATION_PORT=8211",
+                "VD_ICECAST_SOURCE_USER=source",
+                "VD_ICECAST_SOURCE_PASSWORD=sharedglobalpassword0123456789abcdef",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (station_root / station_id).mkdir(parents=True)
+    (station_root / station_id / "station.json").write_text(
+        json.dumps(
+            {
+                "id": station_id,
+                "slug": "legacy",
+                "name": "Legacy",
+                "description": "",
+                "genre": "",
+                "port": 8211,
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "refresh",
+            "--id",
+            station_id,
+            "--etc-dir",
+            etc,
+            "--station-root",
+            station_root,
+            "--env-file",
+            env_file,
+            "--liquidsoap-source",
+            ROOT / "radio" / "liquidsoap.liq",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            "--no-create-user",
+            "--no-systemctl",
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    radio_env = _load_module("radio_env_rotate", DEPLOY / "radio_env.py")
+    rotated = radio_env.load(str(station_etc / "env"))
+    assert rotated["VD_ICECAST_SOURCE_USER"] == f"vd-{station_id}"
+    assert rotated["VD_ICECAST_SOURCE_PASSWORD"] != "sharedglobalpassword0123456789abcdef"
+    assert rotated["VD_ICECAST_SOURCE_PASSWORD"] not in {
+        global_secret.read_text().strip(),
+        "",
+    }
+    liq_env = (station_etc / "liquidsoap.env.liq").read_text()
+    assert f'radio_icecast_source_user = "vd-{station_id}"' in liq_env
+    assert rotated["VD_ICECAST_SOURCE_PASSWORD"] in liq_env
+    assert "sharedglobalpassword0123456789abcdef" not in liq_env
+    xml = (etc / "icecast.xml").read_text()
+    assert f"<username>vd-{station_id}</username>" in xml
+    assert rotated["VD_ICECAST_SOURCE_PASSWORD"] in xml
+    # Refreshing again preserves the rotated per-station credentials.
+    result = _run(
+        [
+            sys.executable,
+            STATION_PROVISION,
+            "refresh",
+            "--id",
+            station_id,
+            "--etc-dir",
+            etc,
+            "--station-root",
+            station_root,
+            "--env-file",
+            env_file,
+            "--liquidsoap-source",
+            ROOT / "radio" / "liquidsoap.liq",
+            "--template",
+            DEPLOY / "icecast.xml.template",
+            "--no-create-user",
+            "--no-systemctl",
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    assert radio_env.load(str(station_etc / "env"))["VD_ICECAST_SOURCE_PASSWORD"] == rotated["VD_ICECAST_SOURCE_PASSWORD"]
+
+
+def _find_icecast2() -> Path | None:
+    override = os.environ.get("ICECAST2_BIN")
+    if override:
+        candidate = Path(override)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which("icecast2")
+    return Path(found) if found else None
+
+
+def test_real_icecast_mount_source_credentials_are_isolated(tmp_path):
+    icecast = _find_icecast2()
+    if icecast is None:
+        pytest.skip("icecast2 binary is not available")
+    sys.path.insert(0, str(DEPLOY))
+    icecast_config = _load_module("icecast_config_isolation", ICECAST_CONFIG)
+    template = (DEPLOY / "icecast.xml.template").read_text()
+    station_a = "st_aaaaaaaaaaaa"
+    station_b = "st_bbbbbbbbbbbb"
+    password_a = "a" * 48
+    password_b = "b" * 48
+    global_password = "g" * 48
+    mounts = [
+        icecast_config.render_mount(station_a, f"vd-{station_a}", password_a),
+        icecast_config.render_mount(station_b, f"vd-{station_b}", password_b),
+    ]
+    config = icecast_config.render_config(
+        template,
+        admin_password="admin-secret-for-test",
+        source_password=global_password,
+        relay_password="relay-secret-for-test",
+        mounts=mounts,
+    )
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    log_dir = tmp_path / "icecast-logs"
+    log_dir.mkdir()
+    web_dir = tmp_path / "web"
+    admin_dir = tmp_path / "admin"
+    web_dir.mkdir()
+    admin_dir.mkdir()
+    config = config.replace("<port>8101</port>", f"<port>{port}</port>")
+    config = config.replace("/var/log/vanilla-dream-radio/icecast", str(log_dir))
+    config = config.replace("/run/vanilla-dream-radio/icecast/icecast.pid", str(tmp_path / "icecast.pid"))
+    config = config.replace("/usr/share/icecast2/web", str(web_dir))
+    config = config.replace("/usr/share/icecast2/admin", str(admin_dir))
+    config = config.replace("/usr/share/icecast2", str(tmp_path))
+    config_path = tmp_path / "icecast.xml"
+    config_path.write_text(config, encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(icecast), "-c", str(config_path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        listening = False
+        for _ in range(100):
+            if proc.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    listening = True
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert listening, "isolated icecast instance did not start"
+
+        def source_status(mount: str, user: str, password: str) -> tuple[socket.socket, str]:
+            client = socket.create_connection(("127.0.0.1", port), timeout=3)
+            token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            request = (
+                f"SOURCE {mount} HTTP/1.0\r\n"
+                f"Authorization: Basic {token}\r\n"
+                "Content-Type: audio/mpeg\r\n"
+                "User-Agent: vd-test\r\n\r\n"
+            ).encode("ascii")
+            client.sendall(request + b"\xff\xfb\x90\x00" * 400)
+            line = b""
+            try:
+                while b"\r\n" not in line:
+                    chunk = client.recv(256)
+                    if not chunk:
+                        break
+                    line += chunk
+            except socket.timeout:
+                line = b"TIMEOUT"
+            return client, line.split(b"\r\n", 1)[0].decode("latin1")
+
+        accepted: list[socket.socket] = []
+        try:
+            conn, status = source_status(f"/s-{station_a}.mp3", f"vd-{station_a}", password_a)
+            accepted.append(conn)
+            assert "200" in status
+            # Station A credentials cannot publish to stopped station B.
+            conn, status = source_status(f"/s-{station_b}.mp3", f"vd-{station_a}", password_a)
+            conn.close()
+            assert "401" in status
+            # Cross-mount/wrong-password and unlisted mount are rejected.
+            conn, status = source_status(f"/s-{station_a}.mp3", f"vd-{station_a}", password_b)
+            conn.close()
+            assert "401" in status
+            conn, status = source_status("/s-st_cccccccccccc.mp3", f"vd-{station_a}", password_a)
+            conn.close()
+            assert "401" in status
+            # Global fallback secret cannot publish onto an explicit station mount.
+            conn, status = source_status(f"/s-{station_a}.mp3", "source", global_password)
+            conn.close()
+            assert "401" in status
+            # Station B still works with its own credentials.
+            conn, status = source_status(f"/s-{station_b}.mp3", f"vd-{station_b}", password_b)
+            accepted.append(conn)
+            assert "200" in status
+        finally:
+            for conn in accepted:
+                conn.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)

@@ -21,7 +21,8 @@ from .config import PlatformSettings
 from .disk import DiskLedger
 from .internal import router as internal_router
 from .qrng import QRNGService
-from .registry import recover_pending_deletions
+from . import origins as origins_module
+from .registry import recover_pending_creations, recover_pending_deletions
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_invitations import router as invitations_router
@@ -60,45 +61,26 @@ async def lifespan(app: FastAPI):
 
         stamp = to_iso(clock.now()) or ""
         db.seed_defaults(conn, stamp)
+        origins_module.ensure_primary_preference(settings, conn, clock.now())
         purge_expired_sessions(conn, clock)
         conn.commit()
     finally:
         conn.close()
-    # Migration may store the origin pool in platform_settings; honor it when
-    # it is valid for the configured primary origin.
-    conn = db.open_db(settings)
-    try:
-        stored_origins = db.get_setting(conn, "public_origins")
-    finally:
-        conn.close()
-    if stored_origins:
-        import json as _json
-        from dataclasses import replace as _replace
-
-        raw_origins = stored_origins
-        if stored_origins.strip().startswith("["):
-            try:
-                parsed = _json.loads(stored_origins)
-                if isinstance(parsed, list):
-                    raw_origins = ",".join(str(item) for item in parsed)
-            except ValueError:
-                raw_origins = stored_origins
-        try:
-            updated_settings = _replace(settings, public_origins=raw_origins)
-        except ValueError:
-            updated_settings = None
-        if updated_settings is not None and tuple(updated_settings.public_origins) != tuple(
-            settings.public_origins
-        ):
-            app.state.settings = updated_settings
-            app.state.qrng.settings = updated_settings
-            app.state.backup_manager.settings = updated_settings
     try:
         app.state.disk_ledger.cleanup_claims(app.state.settings)
     except Exception:  # noqa: BLE001 - startup cleanup must not break the gateway
         LOGGER.warning("disk reservation cleanup failed", exc_info=False)
     app.state.qrng.bootstrap_global_key()
     app.state.backup_manager.cleanup_tmp()
+    try:
+        await asyncio.to_thread(
+            recover_pending_creations,
+            settings,
+            clock,
+            make_runner(settings, getattr(app.state, "runtime_runner", None)),
+        )
+    except Exception:  # noqa: BLE001 - startup recovery must not break the gateway
+        LOGGER.warning("pending station creation recovery failed", exc_info=False)
     try:
         await asyncio.to_thread(
             recover_pending_deletions,

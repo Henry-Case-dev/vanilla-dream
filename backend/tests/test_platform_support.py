@@ -351,15 +351,30 @@ def make_fake_icecast_app():
         chunks=[b"\xff\xfb\x90\x00", b"audio-chunk-2"],
         status_code=200,
         available=True,
+        requests=[],
+        icy_headers={
+            "icy-name": "Test Stream",
+            "icy-br": "128",
+            "icy-metaint": "16000",
+        },
     )
 
-    @app.get("/s-{name}.mp3")
-    async def mount(name: str):
+    def _wire_header(value: str) -> str:
+        return str(value).encode("utf-8").decode("latin-1")
+
+    @app.api_route("/s-{name}.mp3", methods=["GET", "HEAD"])
+    async def mount(name: str, request: Request):
         state.paths.append(f"/s-{name}.mp3")
+        state.requests.append(
+            {"method": request.method, "headers": dict(request.headers)}
+        )
         if not state.available:
             return JSONResponse({"error": "mount not found"}, status_code=404)
         if state.status_code != 200:
             return JSONResponse({"error": "unavailable"}, status_code=state.status_code)
+        headers = {key: _wire_header(value) for key, value in state.icy_headers.items()}
+        if request.method == "HEAD":
+            return Response(status_code=200, media_type="audio/mpeg", headers=headers)
 
         async def gen():
             for chunk in state.chunks:
@@ -369,7 +384,7 @@ def make_fake_icecast_app():
             gen(),
             status_code=200,
             media_type="audio/mpeg",
-            headers={"icy-name": "Test Stream", "icy-br": "128", "icy-metaint": "16000"},
+            headers=headers,
         )
 
     app.state.icecast = state

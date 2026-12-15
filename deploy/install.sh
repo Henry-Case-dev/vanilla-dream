@@ -89,7 +89,11 @@ install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$MUSIC_DIR/.pending"
 install -d -o root -g "$RADIO_GROUP" -m 0750 "$ETC_DIR"
 install -d -o root -g root -m 0755 "$ETC_DIR/stations"
 vdr_secure_config "$ETC_DIR" "$RADIO_GROUP" || die 'Check radio configuration files and links.'
-install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
+# /run/vanilla-dream-radio is root:vdradio 0750 with the provisioning socket
+# 0660 root:vdradio; Icecast keeps a separate group-writable subdirectory for
+# its pidfile. The gateway can connect to the socket but cannot replace it.
+install -d -o root -g "$RADIO_GROUP" -m 0750 "$RUN_DIR"
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 "$RUN_DIR/icecast"
 install -d -o root -g root -m 0755 /usr/local/sbin
 
 # An existing installation can carry legacy modes (a historical manual
@@ -185,7 +189,7 @@ chmod 0751 "$ETC_DIR" || die 'Check radio configuration directory traversal.'
 log "Installing systemd units, sudoers, logrotate, tmpfiles"
 copy_dns_units "$REL/deploy/systemd" /etc/systemd/system
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio.slice" /etc/systemd/system/vanilla-dream-radio.slice
-for unit in api icecast backup; do
+for unit in api icecast backup provision; do
   install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-$unit.service" "/etc/systemd/system/vanilla-dream-radio-$unit.service"
 done
 install -o root -g root -m 0644 "$APP_DIR/current/deploy/systemd/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
@@ -369,6 +373,16 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 curl -fsS --max-time 3 http://127.0.0.1:8101/status-json.xsl >/dev/null || die "icecast did not start"
+
+log "Provision worker"
+systemctl enable vanilla-dream-radio-provision.service >/dev/null
+systemctl restart vanilla-dream-radio-provision.service
+worker_ok=0
+for _ in $(seq 1 40); do
+  if [[ -S "$RUN_DIR/provision.sock" ]]; then worker_ok=1; break; fi
+  sleep 0.25
+done
+[[ $worker_ok -eq 1 ]] || { journalctl -u vanilla-dream-radio-provision.service -n 40 --no-pager || true; die "Provision worker did not start"; }
 
 log "Platform gateway API"
 systemctl enable vanilla-dream-radio-api.service

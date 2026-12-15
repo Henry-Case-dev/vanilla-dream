@@ -173,7 +173,7 @@ def resources_payload(settings) -> dict:
     conn = db.open_db(settings)
     try:
         station_rows = conn.execute(
-            "SELECT * FROM stations ORDER BY order_index ASC, created_at ASC, id ASC"
+            "SELECT * FROM stations WHERE provision_state = 'ready' ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
         backup_rows = conn.execute("SELECT state, size_bytes FROM backups").fetchall()
     finally:

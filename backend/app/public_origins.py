@@ -137,15 +137,26 @@ def normalize_request_origin(value: str) -> str | None:
 
 def public_read(request) -> bool:
     path = request.scope["path"]
-    return request.method in {"GET", "HEAD"} and (
-        path in {"/api/public/now-playing", "/api/public/history", "/api/public/queue"}
-        or re.fullmatch(r"/api/public/(?:playlist-)?cover/[^/]+", path) is not None
-        or re.fullmatch(
-            r"/api/public/stations/[^/]+/(?:now-playing|history|queue|(?:playlist-)?cover/[^/]+)",
-            path,
-        )
-        is not None
-    )
+    if request.method not in ("GET", "HEAD"):
+        return False
+    if path in {
+        "/api/public/now-playing",
+        "/api/public/history",
+        "/api/public/queue",
+        "/api/public/stations",
+    }:
+        return True
+    if re.fullmatch(r"/api/public/(?:playlist-)?cover/[^/]+", path) is not None:
+        return True
+    if re.fullmatch(
+        r"/api/public/stations/[^/]+(?:/(?:now-playing|history|events|queue|(?:playlist-)?cover/[^/]+))?",
+        path,
+    ) is not None:
+        return True
+    # Public playlist files are read-only and may be fetched from a reserve
+    # origin; audio stream URLs remain directly usable without CORS.
+    slug = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
+    return re.fullmatch(rf"/{slug}/radio\.(?:m3u|pls)", path) is not None
 
 
 class OriginPolicy:

@@ -164,7 +164,7 @@ def policy_payload(conn) -> dict:
     existing_ids = [
         row["id"]
         for row in conn.execute(
-            "SELECT id FROM stations WHERE deleting = 0 "
+            "SELECT id FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
             "ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
     ]
@@ -298,7 +298,7 @@ def validate_policy(body: dict, conn) -> dict:
                 if station_id not in unique:
                     unique.append(station_id)
                 row = conn.execute(
-                    "SELECT 1 FROM stations WHERE id = ? AND deleting = 0", (station_id,)
+                    "SELECT 1 FROM stations WHERE id = ? AND deleting = 0 AND provision_state = 'ready'", (station_id,)
                 ).fetchone()
                 if row is None:
                     raise ApiError(
@@ -996,7 +996,7 @@ class BackupManager:
                 return []
             if policy["station_ids"] == "all":
                 rows = conn.execute(
-                    "SELECT * FROM stations WHERE deleting = 0 "
+                    "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
                     "ORDER BY order_index ASC, created_at ASC, id ASC"
                 ).fetchall()
             else:

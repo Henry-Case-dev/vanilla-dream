@@ -78,7 +78,7 @@ def _authenticate_station(
         return row
     matches = []
     for row in conn.execute(
-        "SELECT * FROM stations WHERE deleting = 0"
+        "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready'"
     ).fetchall():
         expected = derive_station_token(secret, row["id"])
         if expected and hmac.compare_digest(provided, expected):

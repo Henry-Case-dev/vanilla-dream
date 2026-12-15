@@ -227,10 +227,13 @@ export function PublicPlayerPage() {
     catalogError,
     reloadCatalog,
     notFound,
-    playbackOrigin,
     queueRevision,
     historyRevision,
     feed,
+    originPool,
+    workingOrigin,
+    connectionOrigin,
+    noteWorkingOrigin,
   } = live;
 
   const visible = useMemo(
@@ -280,6 +283,22 @@ export function PublicPlayerPage() {
     [station, stationInfo, currentSlug, track, stationStopped],
   );
 
+  let connectionRole: 'primary' | 'reserve' | null = null;
+  if (connectionOrigin) {
+    const entry = station?.publicOrigins.find((item) => item.origin === connectionOrigin);
+    if (entry) {
+      connectionRole = entry.primary ? 'primary' : 'reserve';
+    } else if (station?.originRoles?.primary === connectionOrigin) {
+      connectionRole = 'primary';
+    } else if (station?.originRoles?.reserve.includes(connectionOrigin)) {
+      connectionRole = 'reserve';
+    } else if (originPool.primary === connectionOrigin) {
+      connectionRole = 'primary';
+    } else if (originPool.reserve.includes(connectionOrigin)) {
+      connectionRole = 'reserve';
+    }
+  }
+  const connectedViaReserve = connectionRole === 'reserve';
   const progress = useMemo(() => {
     if (!track) return null;
     if (typeof track.progress === 'number' && track.progress >= 0) {
@@ -505,6 +524,11 @@ export function PublicPlayerPage() {
         </div>
         <div className="public__top-right player__top-right">
           {stale && <span className="player__stale-badge">Нет связи</span>}
+          {connectedViaReserve && (
+            <span className="public-connection-note player__connection-note" role="status">
+              Подключено через резервный адрес
+            </span>
+          )}
           {showStatusPill && (
             <StatusPill
               surface="public"
@@ -531,7 +555,10 @@ export function PublicPlayerPage() {
           statusView={statusView}
           audio={audio}
           publicOrigin={publicOrigin}
-          playbackOrigin={playbackOrigin}
+          workingOrigin={workingOrigin}
+          connectionOrigin={connectionOrigin}
+          noteWorkingOrigin={noteWorkingOrigin}
+          originPool={originPool}
           queueRevision={queueRevision}
           historyRevision={historyRevision}
           feed={feed}

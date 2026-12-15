@@ -2,37 +2,35 @@
 
 from __future__ import annotations
 
-from app.public_origins import origin_entries
+from . import db, origins
 
 
-def public_origin_entries(settings) -> list[dict]:
-    origins = tuple(settings.public_origins or ())
-    primary = settings.public_base_url
-    if primary not in origins and primary.startswith("https://"):
-        origins = (primary, *origins)
-    result = []
-    for origin in origins:
-        result.append(
-            {
-                "id": origin.removeprefix("https://").removeprefix("http://"),
-                "label": origin.removeprefix("https://").removeprefix("http://"),
-                "origin": origin,
-                "primary": origin == primary,
-            }
-        )
-    return result
+def _resolved(settings, conn=None) -> dict:
+    if conn is not None:
+        return origins.resolve(conn, settings)
+    opened = db.open_db(settings)
+    try:
+        return origins.resolve(opened, settings)
+    finally:
+        opened.close()
 
 
-def token_links(settings, token: str, route_prefix: str, api_path: str) -> dict:
-    entries = public_origin_entries(settings)
+def public_origin_entries(settings, conn=None) -> list[dict]:
+    return _resolved(settings, conn)["origins"]
+
+
+def token_links(settings, token: str, route_prefix: str, api_path: str, *, conn=None) -> dict:
+    resolved = _resolved(settings, conn)
     links = []
-    for entry in entries:
+    for entry in resolved["origins"]:
         origin = entry["origin"]
         links.append(
             {
                 "id": entry["id"],
                 "origin": origin,
+                "role": entry["role"],
                 "primary": bool(entry["primary"]),
+                "reserve": bool(entry["reserve"]),
                 "url": f"{origin}/{route_prefix}/{token}",
                 "api_url": f"{origin}{api_path}",
             }
@@ -49,7 +47,9 @@ def token_links(settings, token: str, route_prefix: str, api_path: str) -> dict:
         "primary_link": primary,
         "reserve_link": reserve,
         "all": links,
+        "origins": resolved["origins"],
     }
+
 
 def station_urls(base: str, slug: str) -> dict:
     root = f"{base}/{slug}"
@@ -66,34 +66,31 @@ def station_urls(base: str, slug: str) -> dict:
     }
 
 
-def station_origins_urls(settings, slug: str) -> list[dict]:
-    entries = public_origin_entries(settings)
+def station_origins_urls(settings, slug: str, *, conn=None, resolved: dict | None = None) -> list[dict]:
+    resolved = resolved or _resolved(settings, conn)
     return [
         {
             "id": entry["id"],
             "origin": entry["origin"],
             "label": entry["label"],
             "primary": entry["primary"],
+            "reserve": entry["reserve"],
+            "role": entry["role"],
             "urls": station_urls(entry["origin"], slug),
         }
-        for entry in entries
+        for entry in resolved["origins"]
     ]
 
 
-def request_base(request, settings) -> str:
+def request_base(request, settings, conn=None) -> str:
+    """Origin for this response: the requested allowed origin, else global primary."""
+
+    resolved = _resolved(settings, conn)
+    allowlist = tuple(resolved["allowlist"])
     trusted = getattr(request.state, "trusted_origin", None)
-    if trusted and trusted in (settings.public_origins or ()):
+    if trusted and trusted in allowlist:
         return trusted
-    primary = settings.public_base_url
-    origins = settings.public_origins or ()
-    if primary.startswith("http://"):
-        return primary
-    try:
-        primary_id, entries = origin_entries(origins, primary)
-        del primary_id
-        return entries[0]["origin"] if entries else primary
-    except ValueError:
-        return primary
+    return resolved["primary"]
 
 
 def safe_relative_rest(rest: str) -> str:

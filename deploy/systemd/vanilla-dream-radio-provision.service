@@ -1,0 +1,39 @@
+[Unit]
+Description=Vanilla Dream Radio root provisioning worker (station lifecycle IPC)
+Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=vanilla-dream-radio-api.service
+
+[Service]
+Type=simple
+# Runs as root outside the gateway mount namespace (ProtectSystem=strict).
+# The gateway talks to /run/vanilla-dream-radio/provision.sock (0660
+# root:vdradio) with an HMAC token; this worker only accepts validated station
+# IDs/actions and invokes the root-owned vd-stationctl helper without a shell.
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/opt/vanilla-dream-radio/current
+ExecStart=/usr/bin/python3 -I /opt/vanilla-dream-radio/current/deploy/provision_worker.py
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+Slice=vanilla-dream-radio.slice
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+# Explicit write surface. /etc is writable because useradd/groupadd create
+# temporary, lock and backup files in /etc; the concrete station/systemd
+# targets are listed too. The worker never accepts paths and only runs the
+# fixed stationctl vocabulary. Release tree (/opt), /home, /root and /tmp stay
+# read-only/isolated.
+ReadWritePaths=/etc /etc/vanilla-dream-radio /etc/systemd/system /srv/vanilla-dream-radio /run/vanilla-dream-radio /var/lib/vanilla-dream-radio
+
+[Install]
+WantedBy=multi-user.target

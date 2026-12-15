@@ -1,8 +1,8 @@
 [Unit]
 Description=Vanilla Dream Radio platform gateway API (FastAPI/Uvicorn)
 Documentation=file:/opt/vanilla-dream-radio/current/docs/RUNBOOK.md
-After=network-online.target vanilla-dream-radio-icecast.service
-Wants=network-online.target vanilla-dream-radio-icecast.service
+After=network-online.target vanilla-dream-radio-icecast.service vanilla-dream-radio-provision.service
+Wants=network-online.target vanilla-dream-radio-icecast.service vanilla-dream-radio-provision.service
 
 [Service]
 Type=simple
@@ -21,9 +21,10 @@ RestartSec=5
 TimeoutStopSec=15
 Slice=vanilla-dream-radio.slice
 
-# The narrow root helper /usr/local/sbin/vd-stationctl is invoked through sudo
-# for station lifecycle, so setuid cannot be blocked with NoNewPrivileges here.
-# Everything else is sandboxed read-only.
+# Station lifecycle/provisioning is delegated to the separate root
+# vanilla-dream-radio-provision.service over /run/vanilla-dream-radio/provision.sock
+# (0660 root:vdradio); the gateway needs no sudo or setuid escalation.
+NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -32,9 +33,11 @@ ProtectControlGroups=yes
 ProtectKernelModules=yes
 LockPersonality=yes
 RestrictRealtime=yes
-# The release tree and the frontend build are read-only for the service: the
-# gateway only writes the platform registry, backups, logs and runtime files.
-# Never re-open /opt/vanilla-dream-radio for writing here.
+# The release tree, /etc and account/unit configuration stay read-only for the
+# gateway: it only writes the platform registry, backups, logs and station
+# data/runtime. Provisioning writes /etc/systemd/system and accounts through
+# the separate root provision worker, never from this sandbox.
+# Never re-open /opt/vanilla-dream-radio or /etc for writing here.
 ReadWritePaths=/var/lib/vanilla-dream-radio /var/log/vanilla-dream-radio /var/backups/vanilla-dream-radio /run/vanilla-dream-radio /srv/vanilla-dream-radio/stations
 
 [Install]

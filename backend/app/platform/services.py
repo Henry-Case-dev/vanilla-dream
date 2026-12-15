@@ -25,7 +25,7 @@ def services_payload(settings, inspector) -> dict:
     conn = db.open_db(settings)
     try:
         rows = conn.execute(
-            "SELECT * FROM stations WHERE deleting = 0 "
+            "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' "
             "ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
     finally:

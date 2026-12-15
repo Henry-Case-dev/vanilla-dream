@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
-import { feedCandidates, loadWithOriginFallback } from '../lib/live';
+import { feedCandidates, loadPublicWithFallback } from '../lib/live';
+import { platformAllowedOrigins } from '../lib/origins';
 import type { FeedState } from '../lib/live';
 import type { HistoryEntry, NowStation, PublicQueue } from '../lib/types';
 
@@ -27,6 +28,8 @@ export function usePublicQueue({
   station,
   stationStopped,
   publicOrigin,
+  workingOrigin,
+  onOrigin,
   queueRevision,
   feed,
 }: {
@@ -35,6 +38,8 @@ export function usePublicQueue({
   station: NowStation | null;
   stationStopped: boolean;
   publicOrigin: string;
+  workingOrigin: string;
+  onOrigin?: (origin: string) => void;
   queueRevision: number | null;
   feed: FeedState;
 }) {
@@ -54,6 +59,10 @@ export function usePublicQueue({
   originsRef.current = station?.publicOrigins ?? [];
   const publicOriginRef = useRef(publicOrigin);
   publicOriginRef.current = publicOrigin;
+  const workingOriginRef = useRef(workingOrigin);
+  workingOriginRef.current = workingOrigin;
+  const onOriginRef = useRef(onOrigin);
+  onOriginRef.current = onOrigin;
 
   const load = useCallback(
     async (silent = false) => {
@@ -73,14 +82,20 @@ export function usePublicQueue({
         };
       });
       try {
+        const workingArg =
+          workingOriginRef.current && workingOriginRef.current !== window.location.origin
+            ? workingOriginRef.current
+            : '';
         const candidates = feedCandidates(
-          publicOriginRef.current,
-          originsRef.current.map((item) => item.origin),
+          publicOriginRef.current || workingArg,
+          platformAllowedOrigins(originsRef.current.map((item) => item.origin)),
           window.location.origin,
         );
-        const data = await loadWithOriginFallback(candidates, controller.signal, (origin, signal) =>
-          api.public.queue(slug, origin || window.location.origin, signal),
-        );
+        const data = await loadPublicWithFallback(candidates, controller.signal, {
+          load: (origin, signal) =>
+            api.public.queue(slug, origin || window.location.origin, signal),
+          onOrigin: (origin) => onOriginRef.current?.(origin),
+        });
         if (controller.signal.aborted || requestId !== requestIdRef.current) return;
         setState({
           slug,
@@ -131,7 +146,7 @@ export function usePublicQueue({
       abortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, slug, queueRevision, stationReady, stationStopped, originsKey, publicOrigin, load]);
+  }, [active, slug, queueRevision, stationReady, stationStopped, originsKey, publicOrigin, workingOrigin, load]);
 
   // При обрыве live-подписки или ошибке очереди — ограниченный polling с origin fallback.
   useEffect(() => {
@@ -161,12 +176,16 @@ export function usePublicHistory({
   active,
   station,
   publicOrigin,
+  workingOrigin,
+  onOrigin,
   historyRevision,
 }: {
   slug: string;
   active: boolean;
   station: NowStation | null;
   publicOrigin: string;
+  workingOrigin: string;
+  onOrigin?: (origin: string) => void;
   historyRevision: number | null;
 }) {
   const [state, setState] = useState<HistoryState>({
@@ -191,6 +210,10 @@ export function usePublicHistory({
   originsRef.current = station?.publicOrigins ?? [];
   const publicOriginRef = useRef(publicOrigin);
   publicOriginRef.current = publicOrigin;
+  const workingOriginRef = useRef(workingOrigin);
+  workingOriginRef.current = workingOrigin;
+  const onOriginRef = useRef(onOrigin);
+  onOriginRef.current = onOrigin;
   const requestLimit = state.slug === slug ? limit : 6;
   const limitRef = useRef(requestLimit);
   limitRef.current = requestLimit;
@@ -214,19 +237,25 @@ export function usePublicHistory({
         };
       });
       try {
+        const workingArg =
+          workingOriginRef.current && workingOriginRef.current !== window.location.origin
+            ? workingOriginRef.current
+            : '';
         const candidates = feedCandidates(
-          publicOriginRef.current,
-          originsRef.current.map((item) => item.origin),
+          publicOriginRef.current || workingArg,
+          platformAllowedOrigins(originsRef.current.map((item) => item.origin)),
           window.location.origin,
         );
-        const nextItems = await loadWithOriginFallback(candidates, controller.signal, (origin, signal) =>
-          api.public.history(
-            slug,
-            requestedLimit,
-            origin || window.location.origin,
-            signal,
-          ),
-        );
+        const nextItems = await loadPublicWithFallback(candidates, controller.signal, {
+          load: (origin, signal) =>
+            api.public.history(
+              slug,
+              requestedLimit,
+              origin || window.location.origin,
+              signal,
+            ),
+          onOrigin: (origin) => onOriginRef.current?.(origin),
+        });
         if (controller.signal.aborted || requestId !== requestIdRef.current) return;
         setState({
           slug,
@@ -278,7 +307,7 @@ export function usePublicHistory({
       abortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, slug, historyRevision, requestLimit, stationReady, originsKey, publicOrigin, load]);
+  }, [active, slug, historyRevision, requestLimit, stationReady, originsKey, publicOrigin, workingOrigin, load]);
 
   const loadMore = useCallback(() => {
     if (requestLimit >= 100) return;
