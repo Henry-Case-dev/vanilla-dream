@@ -1,19 +1,22 @@
 # Release 2.1.2 — управление эфиром, достоверное удаление и согласованные контракты
 
-- **Кандидат (code candidate):** `715a5b2` (ветка
+- **Кандидат (code candidate):** `c470679` (ветка
   `feat/usability14-integration`; база 2.1.1 `034f01d`/production `95c53a6`).
-  `715a5b2` = `6f34397` + FIX-LIVE `715a5b2` (`live.tsx`, тесты
-  `core03-live.spec.ts`/`live-revision.test.ts`); backend-код не менялся после
-  `86ff42a`. История предыдущих кандидатов: `6f34397` — docs/evidence поверх
-  `86ff42a`; `86ff42a` = `f28781c` + `400b191` FIX-CRUD (F2 playlist CRUD),
-  `68976d0` FIX-RECOVERY2 (F6 heartbeat/timeout), `47c9999` PUBLIC-FALLBACK-2
-  (удаление фразы из Links) и merge-коммиты `413527b`/`86ff42a`; `f28781c` =
-  `0c743c7` (версия/docs/evidence) + `4806c18` FIX-A (F1/F6), `d6505a7`
-  FIX-C-BACKEND (F2/F3/F5), `e2f434e` FIX-C-UI (F2/F3/F5), `18a51f7`
-  (+ `f64fce1`) FIX-B (F4), `a013d48` PUBLIC-FALLBACK и merge-коммиты;
-  `f6a475a` — тест-фикс поверх `0c743c7`. Финальный docs/evidence commit будет
-  поверх; независимое финальное re-review, rendered-проверка и hosted CI на
-  `715a5b2` ещё предстоят.
+  `c470679` = `22493f1` (`715a5b2` + docs/evidence) + FIX-LIVE2 `18ef064`
+  (`server_time` в `/api/admin/station/state`, admin-control-first rollback
+  barrier) + test fix `c470679` (детерминированный heartbeat-тест backend).
+  История предыдущих кандидатов: `715a5b2` = `6f34397` + FIX-LIVE `715a5b2`
+  (`live.tsx`, тесты `core03-live.spec.ts`/`live-revision.test.ts`);
+  `6f34397` — docs/evidence поверх `86ff42a`; `86ff42a` = `f28781c` +
+  `400b191` FIX-CRUD (F2 playlist CRUD), `68976d0` FIX-RECOVERY2
+  (F6 heartbeat/timeout), `47c9999` PUBLIC-FALLBACK-2 (удаление фразы из
+  Links) и merge-коммиты `413527b`/`86ff42a`; `f28781c` = `0c743c7`
+  (версия/docs/evidence) + `4806c18` FIX-A (F1/F6), `d6505a7` FIX-C-BACKEND
+  (F2/F3/F5), `e2f434e` FIX-C-UI (F2/F3/F5), `18a51f7` (+ `f64fce1`) FIX-B
+  (F4), `a013d48` PUBLIC-FALLBACK и merge-коммиты; `f6a475a` — тест-фикс
+  поверх `0c743c7`. Финальный docs/evidence commit будет поверх; независимое
+  финальное re-review `c470679`, rendered-проверка и hosted CI на нём ещё
+  предстоят.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-USABILITY-14.md`](../../plans/VD-RADIO-USABILITY-14.md)
   (в allowlist репозитория).
 - **Документация:** [README](../../README.md),
@@ -194,8 +197,34 @@
   `live-revision.test.ts` покрывают barrier/`isStaleRollbackSnapshot` и
   ту же миллисекунду `server_time`; обновлены ожидания `media.spec.ts`/
   `usability14-c-ui.spec.ts`.
-- Независимое финальное re-review `715a5b2`, rendered-проверка финального SHA,
-  hosted CI на новом push и production live ещё предстоят.
+- Ревью и rendered verification на `715a5b2` — история; следующая находка
+  admin-control-first rollback и FIX-LIVE2 — ниже.
+
+## Финальное ревью 22493f1 и исправление FIX-LIVE2 (`18ef064` + `c470679`)
+
+- **Находка.** Admin-control-first rollback: `GET /api/admin/station/state` не
+  возвращал `server_time`, поэтому при понижении `state_revision` через
+  `reloadControl` не поднимался `RollbackBarrier`; задержанный pre-rollback
+  публичный HTTP-снимок мог пройти после admin-control rollback.
+- **Исправление (`18ef064`).** `GET /api/admin/station/state` теперь возвращает
+  `server_time` (нормализуется в `StationState.serverTime`); `reloadControl`
+  при понижении ревизии поднимает тот же `RollbackBarrier` (time barrier плюс
+  fallback revision-ceiling при отсутствии `server_time`), монотонно обновляет
+  `serverTimeRef` и инвалидирует старые admin-control запросы. Задержанный
+  pre-rollback публичный HTTP-снимок отбрасывается в обоих порядках —
+  public-first и admin-control-first, включая legacy без `server_time`; затем
+  новый пост-rollback снимок принимается, публичные polling/SSE/recheck primary
+  продолжаются.
+- **Тесты (`18ef064`).** `core03-live.spec.ts` покрывает admin-control-first
+  rollback с `server_time` и legacy без него (задержанный старый public
+  snapshot отклонён, новый применён); unit-тесты `live-revision.test.ts`
+  (legacy revision ceiling/временной barrier) и `core03-payloads.test.ts`
+  (`server_time` в state). В `c470679` heartbeat-тест
+  `test_platform_recovery_executor_writes_heartbeat_on_steps_and_waits` сделан
+  детерминированным: ожидание gateway-health переведено на счётчик вызовов
+  вместо `time.monotonic()`-гонки; полный backend стабилен.
+- Финальное re-review `c470679`, rendered-проверка финального SHA, hosted CI на
+  новом push и production live ещё предстоят.
 
 ## Первопричины и диагностика
 
@@ -218,17 +247,19 @@
 
 ## Результаты проверок (локально)
 
-Финальный прогон на code candidate `715a5b2` (FIX-LIVE на точном кандидате;
-backend-код не менялся после `86ff42a`, поэтому backend-результат эквивалентен):
+Финальный прогон на code candidate `c470679` (FIX-LIVE2 `18ef064` +
+детерминированный heartbeat-тест `c470679`):
 
 | Проверка | Результат | Лог |
 | --- | --- | --- |
-| Backend full | **1094 passed, 20 skipped** (backend не менялся с `86ff42a`; лог актуален/эквивалентен) | [`final2-backend-tests.log`](usability-14/final2-backend-tests.log) |
-| Frontend typecheck / unit | clean; **252 passed / 22 files** | [`final3-frontend-checks.log`](usability-14/final3-frontend-checks.log) (быстрый прогон на `715a5b2`); полный FIX-LIVE прогон — 252/22 |
-| Frontend build | clean (только существующее Vite chunk-size предупреждение) | `final3-frontend-checks.log` |
-| Full Playwright | **227 passed** | выполнен FIX-LIVE на точном `715a5b2` (повторно в этом worktree не перезапускался) |
+| Backend full | **1095 passed, 20 skipped** | [`final3-backend-tests.log`](usability-14/final3-backend-tests.log) |
+| Frontend typecheck / unit | clean; **253 passed / 22 files** | [`final4-frontend-checks.log`](usability-14/final4-frontend-checks.log) (прогон на `c470679`) |
+| Frontend build | clean (только существующее Vite chunk-size предупреждение) | `final4-frontend-checks.log` |
+| Full Playwright | **229 passed** | [`final4-frontend-playwright.log`](usability-14/final4-frontend-playwright.log) (FIX-LIVE2 на точном `18ef064`, порт 4519; после test-only `c470679` frontend эквивалентен; независимый executor повторит финальный SHA) |
 
-История ранних прогонов (не итог): на `86ff42a` backend **1094/20**, frontend
+История ранних прогонов (не итог): на `715a5b2` backend **1094/20**, frontend
+**252/22** и Playwright **227** (`final2-backend-tests.log`,
+`final3-frontend-checks.log`); на `86ff42a` backend **1094/20**, frontend
 **251/22** и Playwright **226** (`final2-backend-tests.log`,
 `final2-frontend-tests.log`); на `f6a475a` backend **1088/20**, frontend
 **250/22** и Playwright **222** (`final-backend-tests.log`,
@@ -240,21 +271,24 @@ backend-код не менялся после `86ff42a`, поэтому backend-
 **216**, full Playwright **184**; B — backend **1042/20**, UI unit **222**,
 full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
 **189**; C-CI — backend **1026/20**. Финальный прогон является итоговым для
-локального дерева `715a5b2`.
+локального дерева `c470679` (full Playwright выполнен на точном `18ef064`;
+`c470679` меняет только backend-тест, поэтому frontend-дерево эквивалентно).
 
 ## Evidence artifacts
 
 Каталог [`tests/evidence/usability-14/`](usability-14/):
 
-- Финальные логи: `final2-backend-tests.log` (1094/20; backend не менялся с
-  `86ff42a`), `final3-frontend-checks.log` (typecheck clean, unit 252/22, build
-  clean на `715a5b2`); исторические `final2-frontend-tests.log` (251/22,
-  Playwright 226), `final-backend-tests.log` (1088/20),
-  `final-frontend-tests.log` (250/22, Playwright 222),
-  `integration-backend-tests.log`, `integration-frontend-tests.log` и
-  обновлённый `public-fallback-playwright.log` (full-run2, 213 passed).
-  Полный Playwright `227 passed` выполнен FIX-LIVE на точном `715a5b2`
-  (повторно здесь не перезапускался).
+- Финальные логи: `final3-backend-tests.log` (1095/20 на `c470679`),
+  `final4-frontend-checks.log` (typecheck clean, unit 253/22, build clean на
+  `c470679`), `final4-frontend-playwright.log` (229 passed на точном `18ef064`,
+  порт 4519; frontend эквивалентен после test-only `c470679`); исторические
+  `final2-backend-tests.log` (1094/20), `final3-frontend-checks.log`
+  (typecheck clean, unit 252/22, build clean на `715a5b2`),
+  `final2-frontend-tests.log` (251/22, Playwright 226),
+  `final-backend-tests.log` (1088/20), `final-frontend-tests.log` (250/22,
+  Playwright 222), `integration-backend-tests.log`,
+  `integration-frontend-tests.log` и обновлённый
+  `public-fallback-playwright.log` (full-run2, 213 passed).
 - Отчёты и воспроизведение: `b-production-diagnosis.md`, `c-action-audit.md`,
   `c-r13-02-repro.py`, `a-ui-full-playwright.log`.
 - A UI screenshots (`a-ui-shots/`): `overview-owner-on-air-{1920,1366,390,320}.png`,
@@ -317,20 +351,28 @@ full Playwright **186**; C — backend **1036/20**, UI unit **212**, Playwright
   миллисекунду `server_time`) отбрасывается `RollbackBarrier`, устаревший
   in-flight admin-control не перетирает новое состояние; следующий новый
   снимок применяется.
+- **FIX-LIVE2 admin-first rollback:** `GET /api/admin/station/state` отдаёт
+  `server_time`; `reloadControl` при понижении ревизии поднимает тот же
+  `RollbackBarrier` (time + fallback revision-ceiling без `server_time`),
+  монотонно обновляет `serverTimeRef` и инвалидирует старые admin-control
+  запросы; задержанный pre-rollback public snapshot отклоняется в обоих
+  порядках (public-first и admin-control-first), затем новый снимок
+  применяется; heartbeat-тест recovery детерминирован (`c470679`).
 
 ## Ограничения и что ещё предстоит
 
-- **Не выполнено (не PASS):** независимое финальное re-review `715a5b2`;
+- **Не выполнено (не PASS):** независимое финальное re-review `c470679`;
   независимая rendered-проверка финального SHA (Playwright + Browser Use:
   desktop 1920/1366, mobile 390/320 и zoom; browser на обоих публичных
   доменах для public fallback — здоровый primary, потеря primary/переход на
   reserve, возврат primary без разрыва активного аудио, About с фактическими
   origin, отсутствие фразы «Подключено через резервный адрес» в шапке/Links и
   верхней technical-надписи; rollback/понижение `state_revision` продолжает
-  публичные обновления; отсутствие owner-блока в DOM обычного admin); hosted
-  CI на новом push; production deploy и live-приёмка. Production сейчас
-  остаётся на 2.1.1. Ревью и rendered verification на предыдущих SHA
-  (`0c743c7`, `f6a475a`, `f28781c`, `86ff42a`, `6f34397`) — история.
+  публичные обновления в обоих порядках public-first/admin-control-first;
+  отсутствие owner-блока в DOM обычного admin); hosted CI на новом push;
+  production deploy и live-приёмка. Production сейчас остаётся на 2.1.1.
+  Ревью и rendered verification на предыдущих SHA (`0c743c7`, `f6a475a`,
+  `f28781c`, `86ff42a`, `6f34397`, `715a5b2`, `22493f1`) — история.
 - **Systemd:** контейнер без systemd (PID1 `docker-init`), поэтому полный live
   global restart через root oneshot в нём не исполнялся; требуется
   production-подобная/изолированная systemd-проверка либо явное отражение как

@@ -235,6 +235,12 @@ server revision rollback/restore is accepted as new state: it does not stop the
 active public feed/polling/SSE/primary recheck, invalidates only in-flight admin
 control requests, and discards HTTP snapshots older than the rollback barrier
 (including the same millisecond `server_time` with an older revision).
+Admin-control-first rollback uses `server_time` from
+`GET /api/admin/station/state` to raise the same barrier and update the
+monotonic server-time reference (fallback revision ceiling when `server_time` is
+absent), so delayed pre-rollback public snapshots are rejected in both
+public-first and admin-control-first order before the next post-rollback
+snapshot is accepted.
 
 The engine instance is identified by the station Liquidsoap unit's start
 timestamp: a station-backend-only restart keeps `prepared` positions, an engine

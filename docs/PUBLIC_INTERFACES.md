@@ -151,7 +151,11 @@ by data generation/revision/`server_time`. A server revision rollback/restore
 is accepted as new state and keeps active HTTP polling/SSE/primary recheck
 running; snapshots older than the rollback barrier (including the same
 millisecond `server_time` with an older revision) are discarded, and stale
-in-flight admin-control responses cannot overwrite the new state. SSE is
+in-flight admin-control responses cannot overwrite the new state. Admin-control
+first rollback uses `server_time` from `GET /api/admin/station/state` (with a
+revision-ceiling fallback when absent) to raise the same barrier, so delayed
+pre-rollback public snapshots are rejected in both public-first and
+admin-control-first order. SSE is
 same-origin only and is not
 part of cross-origin public-read allowlist; the multi-origin fallback player
 uses polling across origins instead. The stream terminates when the station is
@@ -225,7 +229,9 @@ of different stations are never shared.
   playlists/schedule/queue/station state/history/links/storage/services) are
   available through the gateway catch-all under
   `/api/admin/stations/<slug>/...` with their station JSON shapes; mutations
-  require session + CSRF + ACL. Config is centralized at
+  require session + CSRF + ACL. `GET .../station/state` includes
+  `state_revision`, `applied_revision` and `server_time` for rollback/barrier
+  reconciliation. Config is centralized at
   `GET/PUT /api/admin/stations/<slug>/config` (metadata, visibility, logo,
   slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
   `revision`); logos via `POST .../logo/random` and draft

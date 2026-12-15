@@ -1,0 +1,27 @@
+# Frontend checks for code candidate c470679 (FIX-LIVE2) — 2026-12-15
+# Worktree: /scratch/vdr-u14-integration/frontend
+
+$ npm run typecheck
+> vanilla-dream-radio-frontend@2.1.2 typecheck
+> tsc --noEmit
+exit 0
+
+$ npm run test:unit
+ Test Files  22 passed (22)
+      Tests  253 passed (253)
+   Duration  1.84s (transform 5.24s, setup 0ms, collect 14.01s, tests 477ms, environment 5ms, prepare 8.93s)
+exit 0
+
+$ npm run build
+vite v6.4.6 building for production...
+...
+dist/assets/index-Dl0WWgcY.css                             157.33 kB │ gzip:  27.44 kB
+dist/assets/index-D-DsNdNQ.js                              933.29 kB │ gzip: 256.97 kB
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 7.92s
+exit 0
+
+Full Playwright: 229 passed on exact code candidate 18ef064 (log: final4-frontend-playwright.log, FIX-LIVE2 on port 4519); c470679 is a backend test-only commit, frontend tree equivalent.
