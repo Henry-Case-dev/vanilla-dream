@@ -1073,13 +1073,6 @@
   overflow-wrap: anywhere;
 }
 
-.link-group__connected,
-.player-links__connected {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--success);
-}
-
 .player-links__note {
   margin: 0;
   font-size: 12px;

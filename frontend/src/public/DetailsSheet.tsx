@@ -123,7 +123,6 @@ function SheetLinksPanel({
   }
   const primaryGroups = groups.filter((group) => group.role !== 'reserve');
   const reserveGroups = groups.filter((group) => group.role === 'reserve');
-  const connectedReserve = reserveGroups.some((group) => group.connected);
   const roleLabel = (role: 'primary' | 'reserve' | 'station') =>
     role === 'primary' ? 'Основной адрес' : role === 'reserve' ? 'Резервный адрес' : 'Адрес станции';
   const renderGroup = (group: (typeof groups)[number]) => (
@@ -169,9 +168,6 @@ function SheetLinksPanel({
     <div className="link-groups player-links">
       {stationStopped && (
         <p className="player-links__note">Эфир остановлен — ссылки остаются доступны.</p>
-      )}
-      {connectedReserve && (
-        <p className="player-links__connected">Подключено через резервный адрес</p>
       )}
       {primaryGroups.map((group) => (
         <section key={`${group.role}-${group.origin?.origin ?? group.label}`} aria-label={roleLabel(group.role)}>

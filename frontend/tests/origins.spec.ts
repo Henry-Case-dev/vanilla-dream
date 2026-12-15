@@ -623,7 +623,10 @@ test('open primary follows a primary change; reloaded previous primary is select
     await expect(details).toHaveAttribute('open', '');
     if (isPublic) {
       await expect(details.locator('.link-group__origin')).toHaveText('radio.example');
-      await expect(page.locator('.player-links__connected')).toContainText('Подключено через резервный адрес');
+      await expect(page.locator('.player-links__connected')).toHaveCount(0);
+      await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
+      await expect(details.locator('[data-origin-role="reserve"][data-current-connection="true"]'))
+        .toHaveCount(1);
     } else {
       await expect(details.locator('.link-group__title')).toHaveText('radio.example');
     }
@@ -698,7 +701,8 @@ for (const entry of [primary, reserve]) {
     await expect(details.locator('.link-group__origin').first()).toHaveText('reserve.example');
     await expect(details.locator('.link-group__role').first()).toHaveText('Резервный адрес');
     await expect(details.locator('.link-row__url').first()).toHaveText(`${reserve}/vanilla-dream/radio.mp3`);
-    if (entry === reserve) await expect(page.locator('.player-links__connected')).toBeVisible();
+    await expect(page.locator('.player-links__connected')).toHaveCount(0);
+    await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
     await closePublicSheet(page);
 
     await page.locator('.player-volume__toggle').click();
@@ -712,17 +716,14 @@ for (const entry of [primary, reserve]) {
     await openPublicLinks(page);
     await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
     await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
-    await expect(page.locator('.player-links__connected')).toContainText('резервный адрес');
-    await expect(page.locator('.player-sheet').getByText('Подключено через резервный адрес', {
-      exact: true,
-    })).toHaveCount(1);
+    await expect(page.locator('.public-connection-note')).toHaveCount(0);
+    await expect(page.locator('.player-links__connected')).toHaveCount(0);
+    await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
     const connectedDetails = page.locator('.link-groups details');
     await connectedDetails.locator('summary').click();
     await expect(connectedDetails.locator('.link-row__url').first())
       .toHaveText(`${reserve}/vanilla-dream/radio.mp3`);
-    await expect(page.locator('.player-sheet').getByText('Подключено через резервный адрес', {
-      exact: true,
-    })).toHaveCount(1);
+    await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
     await expect(connectedDetails.locator('.link-group__role').first()).toHaveText('Резервный адрес');
     await expect(connectedDetails.locator('[data-origin-role="reserve"][data-current-connection="true"]')
       .filter({ hasText: new URL(reserve).hostname }))
@@ -1086,8 +1087,13 @@ test('healthy primary shows actual primary metadata without reserve banner or fa
 
   await openPublicLinks(page);
   await expect(page.locator('.player-links__connected')).toHaveCount(0);
+  await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
   await expect(page.locator('.link-group__role').first()).toHaveText('Основной адрес');
   await expect(page.locator('.link-group__origin').first()).toHaveText('radio.example');
+  await expect(page.locator('.link-group[data-origin-role="primary"]'))
+    .toHaveAttribute('data-current-connection', 'true');
+  await expect(page.locator('.link-group[data-origin-role="reserve"]'))
+    .not.toHaveAttribute('data-current-connection', 'true');
   await page.getByRole('tab', { name: 'О станции' }).click();
   const about = page.locator('.station-about');
   await expect(about).toHaveAttribute('data-metadata-origin', primary);
@@ -1220,6 +1226,14 @@ test('primary recovery returns metadata to primary without restarting reserve au
   await expect(page.locator('audio')).toHaveCount(1);
 
   await openPublicLinks(page);
+  await expect(page.locator('.public-connection-note')).toHaveCount(0);
+  await expect(page.locator('.player-links__connected')).toHaveCount(0);
+  await expect(page.locator('.player-sheet')).not.toContainText('Подключено через резервный адрес');
+  await expect(page.locator('.link-group[data-origin-role="primary"]'))
+    .toHaveAttribute('data-current-connection', 'true');
+  await expect(page.locator('.link-group[data-origin-role="reserve"]')
+    .filter({ hasText: new URL(reserve).hostname }))
+    .toHaveAttribute('data-current-connection', 'true');
   await page.getByRole('tab', { name: 'О станции' }).click();
   const about = page.locator('.station-about');
   await expect(about).toHaveAttribute('data-metadata-origin', primary);
