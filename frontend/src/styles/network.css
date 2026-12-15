@@ -651,6 +651,51 @@
   font-size: 13px;
 }
 
+.delete-preview__row--head {
+  align-items: flex-start;
+}
+
+.delete-preview__station {
+  flex: 1;
+  min-width: 0;
+  padding-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+.delete-preview__note,
+.delete-preview__refreshing {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.delete-preview__refreshing {
+  color: var(--text-secondary);
+}
+
+.delete-preview__pending dd {
+  color: var(--warning);
+}
+
+.delete-preview__delete-error {
+  display: grid;
+  gap: 6px;
+}
+
+.delete-preview__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.delete-preview__retry .state {
+  padding: 12px;
+}
+
 .delete-preview__facts {
   display: grid;
   gap: 7px;
@@ -896,6 +941,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.station-row__metric--loading {
+  color: var(--text-muted);
+}
+
+.station-row__metric--unavailable {
+  color: var(--warning);
 }
 
 /* Платформа: ресурсы, копии, службы */

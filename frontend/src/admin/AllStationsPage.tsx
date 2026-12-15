@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ExternalLink,
@@ -15,15 +15,22 @@ import { MenuButton } from '../components/Menu';
 import { StationLogo } from '../components/StationLogo';
 import { EmptyState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useLive } from '../lib/live';
 import { describeStationStatus, statusDotClass } from '../lib/status';
 import { formatCount } from '../lib/format';
+import { useDataChanged } from '../lib/refresh';
 import { stationUrl } from '../lib/routes';
 import { CreateStationDialog } from './CreateStationDialog';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import type { StationSummary } from '../lib/types';
+
+interface TrackCountEntry {
+  value: number | null;
+  error: boolean;
+  loading: boolean;
+}
 
 export function AllStationsPage() {
   const navigate = useNavigate();
@@ -33,7 +40,9 @@ export function AllStationsPage() {
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<StationSummary | null>(null);
-  const [trackCounts, setTrackCounts] = useState<Record<string, number | null>>({});
+  const [trackCounts, setTrackCounts] = useState<Record<string, TrackCountEntry>>({});
+  const [countsTick, setCountsTick] = useState(0);
+  const countRun = useRef(0);
 
   useEffect(() => {
     void auth.refreshStations();
@@ -42,23 +51,70 @@ export function AllStationsPage() {
 
   const stations = auth.stations;
   const stationKeys = stations.map((station) => station.slug).join('|');
+
+  const refreshCounts = () => {
+    setTrackCounts({});
+    setCountsTick((value) => value + 1);
+  };
+
+  useDataChanged(() => {
+    void auth.refreshStations();
+    refreshCounts();
+  });
+
   useEffect(() => {
+    const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      void auth.refreshStations();
+      refreshCounts();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') onFocus();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const run = ++countRun.current;
     let cancelled = false;
-    const missing = stations.filter(
-      (station) => station.trackCount === null && trackCounts[station.slug] === undefined,
+    if (stations.length === 0) {
+      setTrackCounts({});
+      return;
+    }
+    // Устаревшие числа не показываем: пока идёт свежий запрос, счётчик скрыт.
+    setTrackCounts(
+      Object.fromEntries(
+        stations.map((station) => [
+          station.slug,
+          { value: null, error: false, loading: true } satisfies TrackCountEntry,
+        ]),
+      ),
     );
-    if (missing.length === 0) return;
-    missing.forEach((station) => {
+    stations.forEach((station) => {
       api.stations
         .trackCount(station.slug)
         .then((total) => {
-          if (!cancelled) {
-            setTrackCounts((previous) => ({ ...previous, [station.slug]: total }));
-          }
+          if (cancelled || run !== countRun.current) return;
+          if (!stations.some((item) => item.slug === station.slug)) return;
+          setTrackCounts((previous) => ({
+            ...previous,
+            [station.slug]: { value: total, error: false, loading: false },
+          }));
         })
-        .catch(() => {
-          if (!cancelled) {
-            setTrackCounts((previous) => ({ ...previous, [station.slug]: null }));
+        .catch((caught) => {
+          if (cancelled || run !== countRun.current) return;
+          setTrackCounts((previous) => ({
+            ...previous,
+            [station.slug]: { value: null, error: true, loading: false },
+          }));
+          if (caught instanceof ApiError && caught.status === 404) {
+            void auth.refreshStations();
           }
         });
     });
@@ -66,7 +122,7 @@ export function AllStationsPage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stationKeys]);
+  }, [stationKeys, countsTick]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -93,6 +149,12 @@ export function AllStationsPage() {
     } catch {
       /* приватный режим */
     }
+    setTrackCounts((previous) => {
+      if (!(slug in previous)) return previous;
+      const next = { ...previous };
+      delete next[slug];
+      return next;
+    });
     void auth.refreshStations();
     if (stationSlug === slug) {
       void reload();
@@ -209,13 +271,37 @@ export function AllStationsPage() {
                           {statusView.shortLabel}
                         </span>
                         {(() => {
-                          const count = station.trackCount ?? trackCounts[station.slug] ?? null;
-                          return count !== null ? (
-                            <span className="station-row__metric">
+                          const entry = trackCounts[station.slug];
+                          if (!entry || entry.loading) {
+                            return (
+                              <span
+                                className="station-row__metric station-row__metric--loading"
+                                title="Уточняем число треков"
+                                aria-label="Число треков загружается"
+                              >
+                                <Music4 size={13} aria-hidden="true" />
+                                …
+                              </span>
+                            );
+                          }
+                          if (entry.error || entry.value === null) {
+                            return (
+                              <span
+                                className="station-row__metric station-row__metric--unavailable"
+                                title="Число треков недоступно. Обновите страницу или вернитесь на вкладку позже"
+                                aria-label="Число треков недоступно"
+                              >
+                                <Music4 size={13} aria-hidden="true" />
+                                —
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="station-row__metric" title={`Треков: ${formatCount(entry.value)}`}>
                               <Music4 size={13} aria-hidden="true" />
-                              {formatCount(count)}
+                              {formatCount(entry.value)}
                             </span>
-                          ) : null;
+                          );
                         })()}
                         {station.listeners !== null && (
                           <span className="station-row__metric">

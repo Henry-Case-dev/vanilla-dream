@@ -689,11 +689,61 @@ function exportJobPayload(job) {
   };
 }
 
+function activeTracks() {
+  return tracks.filter((track) => !track.pending_delete);
+}
+
+function tracksBytes(list) {
+  return list.reduce((sum, track) => sum + (Number(track.size) || 0), 0);
+}
+
+function deletePreviewPayload(station) {
+  const primary = isPrimaryStation(station);
+  const active = primary ? activeTracks() : [];
+  const pending = primary ? tracks.filter((track) => track.pending_delete) : [];
+  const musicBytes = tracksBytes(primary ? tracks : []);
+  const pendingBytes = tracksBytes(pending);
+  const coverBytes = primary ? 120000 : 0;
+  const dbBytes = primary ? 65536 : 4096;
+  const totalBytes = musicBytes + coverBytes + dbBytes;
+  return {
+    name: station.name,
+    slug: station.slug,
+    active_air: primary && state.desired === 'playing',
+    tracks: active.length,
+    active_tracks: active.length,
+    pending_delete_tracks: pending.length,
+    pending_delete_bytes: pendingBytes,
+    total_bytes: totalBytes,
+    bytes: totalBytes,
+    data_bytes: totalBytes,
+    music_bytes: musicBytes,
+    cover_bytes: coverBytes,
+    db_bytes: dbBytes,
+    sizes: {
+      tracks: active.length,
+      active_tracks: active.length,
+      pending_delete_tracks: pending.length,
+      pending_delete_bytes: pendingBytes,
+      total_bytes: totalBytes,
+      music_bytes: musicBytes,
+      cover_bytes: coverBytes,
+      db_bytes: dbBytes,
+    },
+    backup_available: true,
+    backups_available: true,
+    download_available: true,
+    download_links: [],
+  };
+}
+
 function playlistTracks(id) {
-  if (id === 'library') return tracks;
+  if (id === 'library') return activeTracks();
   const playlist = state.playlists[id];
   if (!playlist) return [];
-  return [...playlist.membership].map((trackId) => byId.get(trackId)).filter(Boolean);
+  return [...playlist.membership]
+    .map((trackId) => byId.get(trackId))
+    .filter((track) => Boolean(track) && !track.pending_delete);
 }
 
 function userPlaylistCount(trackId) {
@@ -708,7 +758,7 @@ function trackWithCounts(track) {
 
 function playlistPayload(id) {
   if (id === 'library') {
-    const list = tracks;
+    const list = activeTracks();
     return {
       id: 'library',
       name: 'Вся медиатека',
@@ -727,7 +777,7 @@ function playlistPayload(id) {
       duration: list.reduce((sum, track) => sum + track.duration, 0),
       created_at: '2026-11-01T00:00:00+00:00',
       updated_at: '2026-11-25T04:00:00+00:00',
-      pending_delete_count: 0,
+      pending_delete_count: tracks.filter((track) => track.pending_delete).length,
     };
   }
   const playlist = state.playlists[id];
@@ -1096,9 +1146,10 @@ function servicesPayload() {
 }
 
 function storagePayload() {
+  const active = activeTracks();
   return {
-    tracks: tracks.length,
-    bytes: 74040000,
+    tracks: active.length,
+    bytes: tracksBytes(active),
     cover_bytes: 120000,
     db_bytes: 65536,
     free_bytes: 41000000000,
@@ -2841,20 +2892,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 403, { detail: { code: 'station_forbidden', message: 'Доступ к станции отсутствует' } });
     }
     if (restPath === '/delete-preview' && req.method === 'GET') {
-      const primary = isPrimaryStation(station);
-      return json(res, 200, {
-        name: station.name,
-        slug: station.slug,
-        active_air: primary && state.desired === 'playing',
-        tracks: primary ? tracks.length : 0,
-        bytes: primary ? 74140000 : 0,
-        music_bytes: primary ? 74040000 : 0,
-        cover_bytes: 120000,
-        db_bytes: 65536,
-        backup_available: true,
-        download_available: true,
-        download_links: [],
-      });
+      return json(res, 200, deletePreviewPayload(station));
     }
     if (restPath === '' && req.method === 'DELETE') {
       const body = await readBody(req);
@@ -2862,7 +2900,12 @@ const server = http.createServer(async (req, res) => {
         return json(res, 400, { detail: { code: 'confirm_name_mismatch', message: 'Подтвердите название станции' } });
       }
       state.deletedStationIds.push(station.id);
-      return json(res, 200, { ok: true });
+      return json(res, 200, {
+        ok: true,
+        deleted_station_id: station.id,
+        slug: station.slug,
+        correlation_id: 'req_mock_delete',
+      });
     }
     if (restPath === '/config' && req.method === 'GET') {
       return json(res, 200, stationConfigPayload(station));
@@ -3096,10 +3139,11 @@ const server = http.createServer(async (req, res) => {
           !track.pending_delete &&
           (!q || `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(q)),
       );
+      const active = activeTracks();
       return json(res, 200, {
         items: filtered.slice(offset, offset + limit).map(trackWithCounts),
         total: filtered.length,
-        library: { count: tracks.length, bytes: 74040000 },
+        library: { count: active.length, bytes: tracksBytes(active) },
       });
     }
     if (route === '/api/admin/tracks/ids') {
@@ -3107,6 +3151,7 @@ const server = http.createServer(async (req, res) => {
       const exclude = url.searchParams.get('exclude_playlist_id');
       const existing = exclude && exclude !== 'library' ? state.playlists[exclude]?.membership ?? new Set() : new Set();
       const ids = tracks
+        .filter((track) => !track.pending_delete)
         .filter((track) => !q || `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(q))
         .filter((track) => !existing.has(track.id))
         .map((track) => track.id);
@@ -3691,43 +3736,73 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/admin/tracks/bulk-delete' && req.method === 'POST') {
       const body = await readBody(req);
       const mode = body.mode === 'now' ? 'now' : 'after';
+      const requestedIds = [...new Set((body.ids || []).map((id) => String(id)))];
       const marked = [];
       const notFound = [];
-      const currentIds = (body.ids || []).includes(state.currentTrackId)
-        ? [state.currentTrackId]
-        : [];
-      const current = currentIds.length > 0;
-      for (const id of body.ids || []) {
+      const currentIds = [];
+      for (const id of requestedIds) {
         const track = byId.get(id);
         if (!track) {
           notFound.push(id);
           continue;
         }
+        if (state.currentTrackId === id) currentIds.push(id);
         track.pending_delete = true;
         marked.push(id);
+        for (const playlist of Object.values(state.playlists)) {
+          playlist.membership.delete(id);
+        }
         state.queue = state.queue.filter((item) => item.trackId !== id);
       }
       let skipped = false;
-      if (mode === 'now' && current) {
-        const next = state.queue.shift();
-        if (next) {
+      if (mode === 'now' && currentIds.length > 0 && state.desired === 'playing') {
+        const nextIndex = state.queue.findIndex((item) => {
+          const track = byId.get(item.trackId);
+          return Boolean(track) && !track.pending_delete;
+        });
+        if (nextIndex >= 0) {
+          const [next] = state.queue.splice(nextIndex, 1);
           state.currentTrackId = next.trackId;
           state.currentSource = next.manual ? manualSourcePayload() : effectiveSourcePayload();
+          state.startedAt = nowIso();
         }
         skipped = true;
+      }
+      const purged = [];
+      const pending = [];
+      const currentSet = new Set(currentIds);
+      for (const id of marked) {
+        if (currentSet.has(id)) {
+          pending.push(id);
+          continue;
+        }
+        const track = byId.get(id);
+        if (track) {
+          const index = tracks.indexOf(track);
+          if (index >= 0) tracks.splice(index, 1);
+        }
+        byId.delete(id);
+        purged.push(id);
       }
       state.queueRevision += 1;
       state.revision += 1;
       state.appliedRevision = state.revision;
       return json(res, 200, {
         marked,
-        deleted: marked,
-        purged: [],
-        pending: marked,
+        deleted: purged,
+        purged,
+        pending,
         not_found: notFound,
         current: currentIds,
         mode,
         skipped,
+        file_removed: pending.length === 0 && purged.length > 0,
+        pending_reason:
+          pending.length > 0
+            ? mode === 'after'
+              ? 'after_current_track'
+              : 'current_track'
+            : null,
       });
     }
     if (/^\/api\/admin\/tracks\/[^/]+$/.test(route) && (req.method === 'PUT' || req.method === 'PATCH')) {
@@ -3766,29 +3841,54 @@ const server = http.createServer(async (req, res) => {
       const id = route.split('/').pop();
       const track = byId.get(id);
       if (!track) return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден' } });
+      const wasCurrent = state.currentTrackId === id;
+      const playlistsCount = userPlaylistCount(id);
       track.pending_delete = true;
       for (const playlist of Object.values(state.playlists)) {
         playlist.membership.delete(id);
       }
       state.queue = state.queue.filter((item) => item.trackId !== id);
-      if (mode === 'now' && state.currentTrackId === id) {
-        const next = state.queue.shift();
-        if (next) {
+      let skipped = false;
+      if (mode === 'now' && wasCurrent && state.desired === 'playing') {
+        const nextIndex = state.queue.findIndex((item) => {
+          const nextTrack = byId.get(item.trackId);
+          return Boolean(nextTrack) && !nextTrack.pending_delete;
+        });
+        if (nextIndex >= 0) {
+          const [next] = state.queue.splice(nextIndex, 1);
           state.currentTrackId = next.trackId;
           state.currentSource = next.manual ? manualSourcePayload() : effectiveSourcePayload();
           state.startedAt = nowIso();
         }
+        skipped = true;
       }
       state.queueRevision += 1;
       state.revision += 1;
       state.appliedRevision = state.revision;
+      if (!wasCurrent) {
+        const index = tracks.indexOf(track);
+        if (index >= 0) tracks.splice(index, 1);
+        byId.delete(id);
+        return json(res, 200, {
+          deleted: true,
+          pending: false,
+          file_removed: true,
+          pending_reason: null,
+          playlists_count: playlistsCount,
+          mode,
+          current: false,
+          skipped: false,
+        });
+      }
       return json(res, 200, {
-        deleted: true,
-        pending: mode === 'after',
-        playlists_count: 1,
+        deleted: false,
+        pending: true,
+        file_removed: false,
+        pending_reason: mode === 'after' ? 'after_current_track' : 'current_track',
+        playlists_count: playlistsCount,
         mode,
-        current: state.currentTrackId === id,
-        skipped: mode === 'now' && state.currentTrackId !== id,
+        current: true,
+        skipped,
       });
     }
     if (/^\/api\/admin\/tracks\/[^/]+\/stream$/.test(route)) {
