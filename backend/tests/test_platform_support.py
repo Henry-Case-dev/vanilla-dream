@@ -250,6 +250,7 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         return Response(content=state.cover_bytes, media_type="image/jpeg")
 
     @app.post("/api/internal/platform/station-stop")
+    @app.post("/api/internal/station/stopped")
     def platform_station_stop(request: Request):
         rejection = _check_token(request)
         if rejection is not None:
