@@ -1,13 +1,16 @@
 {
   "candidate": {
-    "head": "3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d",
-    "code": "d4fa702",
+    "head": "61d153b8fe5a95d07399711f28bb301a646c2065",
+    "code": "61d153b",
     "version": "2.1.1",
-    "generated_at": "2026-12-15T09:37:19.302Z",
+    "base_code": "d4fa702",
+    "base_evidence_commit": "ca4768e",
+    "previous_verified_candidate": "3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d",
+    "generated_at": "2026-12-15T09:46:26.074Z",
     "stand": {
       "base_exact_mock": "http://127.0.0.1:4201",
       "base_custom_mock": "http://127.0.0.1:4202",
-      "custom_mock_note": "4202 is a copy of frontend/tests/mock-server.mjs with only test controls added: /api/mock/domains-scenario, /api/mock/fail-start, and silent MPEG frames on station radio.mp3 for local audio persistence. App/dist unchanged."
+      "custom_mock_note": "4202 is a temporary copy used for the prior base verification (monitoring variants, fail-start, silent MPEG); recheck of the 507 fix used the exact mock-server on 4201."
     }
   },
   "surfaces": {
@@ -1428,6 +1431,23 @@
       "traces": 6,
       "videos": 6,
       "screenshots": 29
+    },
+    "build_recheck": {
+      "candidate": "61d153b8fe5a95d07399711f28bb301a646c2065",
+      "command": "cd frontend && npm run build",
+      "result": "exit 0; assets index-94kCzdiw.css, index-B-mBuU_m.js; only existing Vite chunk-size warning"
+    },
+    "targeted_playwright_recheck": {
+      "candidate": "61d153b8fe5a95d07399711f28bb301a646c2065",
+      "command": "cd frontend && npx playwright test tests/storage13.spec.ts",
+      "result": "16 passed (42.2s), exit 0; new test \"mobile 507 error text with available volume is fully visible without clipping\" passed",
+      "log": "/tmp/opencode/vd-runtime13/storage13-recheck.log"
+    },
+    "fix_recheck_script": {
+      "script": "/tmp/opencode/vd-runtime13/recheck-fix.cjs",
+      "result": "exit 0; 7 scenarios (server 390/320/1366, server multi-file 390, middleware existing batch 390/320, single middleware 320), all geometry/style assertions passed",
+      "trace": "/tmp/opencode/vd-runtime13/traces/fix-recheck.zip",
+      "video": "/tmp/opencode/vd-runtime13/videos/page@09952af405f64a689791c6428fd41381.webm"
     }
   },
   "browserUse": {
@@ -1486,7 +1506,9 @@
     "Monitoring variant states, 502 control failure toast, and silent MPEG radio.mp3 frames for Browser Use audio persistence used a temporary mock copy in /tmp/opencode/vd-runtime13/mock-server-vd13.mjs (test controls only; app/dist unchanged).",
     "Console entries for deliberately failed requests are browser network logs: 507 upload (3), 503 storage/disk unavailable (8), 502 station/start toast (1); pageerror count is 0 on all surfaces.",
     "Browser Use selected files via CDP DOM.setFileInputFiles rather than OS file picker; clicks used real coordinates.",
-    "Trace/video artifacts remain under /tmp/opencode/vd-runtime13/; report/screenshots/JSON are retained in tests/evidence/release-2.1.1/."
+    "Trace/video artifacts remain under /tmp/opencode/vd-runtime13/; report/screenshots/JSON are retained in tests/evidence/release-2.1.1/.",
+    "Повторная проверка 61d153b8 выполнена на локальном mock/Chromium; production/VPS не затрагивались.",
+    "Старые скриншоты 507 (*-390/*-320) заменены актуальными исправленными; исторические результаты базовой проверки 3adb9fa сохранены в разделах surfaces как base evidence."
   ],
   "consoleSummary": {
     "pageErrorsAllSurfaces": 0,
@@ -1514,6 +1536,11 @@
     "adminNavigation": {
       "console": 0,
       "pageErrors": 0
+    },
+    "fixRecheck": {
+      "pageErrors": 0,
+      "expectedNetworkConsoleLogs507": 7,
+      "note": "No app exceptions; Chromium logs only the deliberately mocked 507 HTTP responses."
     }
   },
   "screenshotsAll": [
@@ -1573,8 +1600,12 @@
     "pw-public-error-1920.png",
     "pw-public-error-390.png",
     "pw-public-stopped-390.png",
+    "pw-upload-507-middleware-320.png",
     "pw-upload-507-middleware-390.png",
+    "pw-upload-507-server-1366.png",
     "pw-upload-507-server-320.png",
+    "pw-upload-507-server-390.png",
+    "pw-upload-507-server-multifile-390.png",
     "pw-upload-507-single-middleware-320.png",
     "pw-upload-confirmed-1366.png",
     "pw-upload-indicator-1366.png",
@@ -1586,5 +1617,560 @@
     "pw-upload-warning-1366.png",
     "pw-upload-warning-320.png",
     "pw-upload-warning-390.png"
-  ]
+  ],
+  "verificationConclusion": "PASS: mobile 507 error clipping on 390x844 and 320x568 is fixed on candidate 61d153b8; full reason + available volume is visible, in viewport, without ellipsis or horizontal overflow; normal added rows retain nowrap/ellipsis; no page errors.",
+  "fixRecheck": {
+    "candidate": "61d153b8fe5a95d07399711f28bb301a646c2065",
+    "defect": "На базе d4fa702 .upload-item--error .upload-item__meta имел nowrap/ellipsis и обрезал длинный текст 507 на 390/320.",
+    "changes_verified": [
+      "frontend/src/styles/pages.css: .upload-item--error .upload-item__meta { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.4; }",
+      "frontend/src/admin/UploadDialog.tsx: title на meta при ошибке + авто-scroll к .upload-item--error при появлении ошибки.",
+      "frontend/tests/storage13.spec.ts: новый mobile 507 clipping test (390x844, 320x568)."
+    ],
+    "scenarios": {
+      "server_507_390": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 580.703125,
+          "bottom": 610.078125,
+          "left": 63,
+          "right": 353,
+          "width": 290,
+          "height": 29.375
+        },
+        "row": {
+          "top": 555.703125,
+          "bottom": 683.578125,
+          "height": 127.875,
+          "inViewport": true
+        },
+        "clientWidth": 290,
+        "scrollWidth": 290,
+        "clientHeight": 29,
+        "scrollHeight": 29,
+        "viewport": {
+          "w": 390,
+          "h": 844
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 80.40625,
+          "width": 366,
+          "height": 683.171875,
+          "top": 80.40625,
+          "right": 378,
+          "bottom": 763.578125,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 0,
+          "scrollHeight": 536,
+          "clientHeight": 536
+        },
+        "added": null,
+        "errorRows": 1,
+        "screenshot": "pw-upload-507-server-390.png"
+      },
+      "server_507_320": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 371.984375,
+          "bottom": 416.046875,
+          "left": 63,
+          "right": 283,
+          "width": 220,
+          "height": 44.0625
+        },
+        "row": {
+          "top": 346.984375,
+          "bottom": 489.546875,
+          "height": 142.5625,
+          "inViewport": true
+        },
+        "clientWidth": 220,
+        "scrollWidth": 220,
+        "clientHeight": 44,
+        "scrollHeight": 44,
+        "viewport": {
+          "w": 320,
+          "h": 568
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 12,
+          "width": 296,
+          "height": 544,
+          "top": 12,
+          "right": 308,
+          "bottom": 556,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 267,
+          "scrollHeight": 660,
+          "clientHeight": 380
+        },
+        "added": null,
+        "errorRows": 1,
+        "screenshot": "pw-upload-507-server-320.png"
+      },
+      "server_507_multifile_390": {
+        "text": "2,28 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,28 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 638.828125,
+          "bottom": 668.203125,
+          "left": 63,
+          "right": 353,
+          "width": 290,
+          "height": 29.375
+        },
+        "row": {
+          "top": 613.828125,
+          "bottom": 711.703125,
+          "height": 97.875,
+          "inViewport": true
+        },
+        "clientWidth": 290,
+        "scrollWidth": 290,
+        "clientHeight": 29,
+        "scrollHeight": 29,
+        "viewport": {
+          "w": 390,
+          "h": 844
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 52.28125,
+          "width": 366,
+          "height": 739.421875,
+          "top": 52.28125,
+          "right": 378,
+          "bottom": 791.703125,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 0,
+          "scrollHeight": 593,
+          "clientHeight": 593
+        },
+        "added": {
+          "text": "1,18 КБ",
+          "rect": {
+            "top": 552.578125,
+            "bottom": 568.328125,
+            "width": 290,
+            "height": 15.75
+          },
+          "inViewport": true,
+          "style": {
+            "whiteSpace": "nowrap",
+            "overflow": "hidden",
+            "textOverflow": "ellipsis"
+          }
+        },
+        "errorRows": 1,
+        "items": [
+          "first-ok.mp3\n1,18 КБ\nДобавлен",
+          "second-denied.mp3\n2,28 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.\nОшибка"
+        ],
+        "screenshot": "pw-upload-507-server-multifile-390.png"
+      },
+      "middleware_507_existing_batch_390": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 537.578125,
+          "bottom": 566.953125,
+          "left": 63,
+          "right": 353,
+          "width": 290,
+          "height": 29.375
+        },
+        "row": {
+          "top": 512.578125,
+          "bottom": 640.453125,
+          "height": 127.875,
+          "inViewport": true
+        },
+        "clientWidth": 290,
+        "scrollWidth": 290,
+        "clientHeight": 29,
+        "scrollHeight": 29,
+        "viewport": {
+          "w": 390,
+          "h": 844
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 37.28125,
+          "width": 366,
+          "height": 769.421875,
+          "top": 37.28125,
+          "right": 378,
+          "bottom": 806.703125,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 0,
+          "scrollHeight": 623,
+          "clientHeight": 623
+        },
+        "added": {
+          "text": "1,18 КБ",
+          "rect": {
+            "top": 667.453125,
+            "bottom": 683.203125,
+            "width": 290,
+            "height": 15.75
+          },
+          "inViewport": true,
+          "style": {
+            "whiteSpace": "nowrap",
+            "overflow": "hidden",
+            "textOverflow": "ellipsis"
+          }
+        },
+        "storedBatch": "b1",
+        "attempts": [
+          {
+            "filename": "first-ok.mp3",
+            "batch_id": null,
+            "started_at": "2026-12-15T09:46:29.720Z"
+          },
+          {
+            "filename": "second-middleware.mp3",
+            "batch_id": "b1",
+            "started_at": "2026-12-15T09:46:29.951Z"
+          }
+        ],
+        "serverBatchItems": [
+          {
+            "id": "u3",
+            "filename": "first-ok.mp3",
+            "size": 1210,
+            "state": "added",
+            "reason": null,
+            "metadata": null,
+            "matches": [],
+            "decision": null,
+            "decision_target": null,
+            "error": null,
+            "can_replace": false,
+            "identical": false,
+            "replace_target": null,
+            "replace_candidates": []
+          }
+        ],
+        "errorRows": 1,
+        "screenshot": "pw-upload-507-middleware-390.png"
+      },
+      "middleware_507_existing_batch_320": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 371.984375,
+          "bottom": 416.046875,
+          "left": 63,
+          "right": 283,
+          "width": 220,
+          "height": 44.0625
+        },
+        "row": {
+          "top": 346.984375,
+          "bottom": 489.546875,
+          "height": 142.5625,
+          "inViewport": true
+        },
+        "clientWidth": 220,
+        "scrollWidth": 220,
+        "clientHeight": 44,
+        "scrollHeight": 44,
+        "viewport": {
+          "w": 320,
+          "h": 568
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 12,
+          "width": 296,
+          "height": 544,
+          "top": 12,
+          "right": 308,
+          "bottom": 556,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 267,
+          "scrollHeight": 745,
+          "clientHeight": 380
+        },
+        "added": {
+          "text": "1,18 КБ",
+          "rect": {
+            "top": 516.546875,
+            "bottom": 532.296875,
+            "width": 220,
+            "height": 15.75
+          },
+          "inViewport": true,
+          "style": {
+            "whiteSpace": "nowrap",
+            "overflow": "hidden",
+            "textOverflow": "ellipsis"
+          }
+        },
+        "storedBatch": "b1",
+        "attempts": [
+          {
+            "filename": "first-ok.mp3",
+            "batch_id": null,
+            "started_at": "2026-12-15T09:46:30.836Z"
+          },
+          {
+            "filename": "second-middleware.mp3",
+            "batch_id": "b1",
+            "started_at": "2026-12-15T09:46:31.038Z"
+          }
+        ],
+        "serverBatchItems": [
+          {
+            "id": "u3",
+            "filename": "first-ok.mp3",
+            "size": 1210,
+            "state": "added",
+            "reason": null,
+            "metadata": null,
+            "matches": [],
+            "decision": null,
+            "decision_target": null,
+            "error": null,
+            "can_replace": false,
+            "identical": false,
+            "replace_target": null,
+            "replace_candidates": []
+          }
+        ],
+        "errorRows": 1,
+        "screenshot": "pw-upload-507-middleware-320.png"
+      },
+      "single_middleware_507_320": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 371.984375,
+          "bottom": 416.046875,
+          "left": 63,
+          "right": 283,
+          "width": 220,
+          "height": 44.0625
+        },
+        "row": {
+          "top": 346.984375,
+          "bottom": 489.546875,
+          "height": 142.5625,
+          "inViewport": true
+        },
+        "clientWidth": 220,
+        "scrollWidth": 220,
+        "clientHeight": 44,
+        "scrollHeight": 44,
+        "viewport": {
+          "w": 320,
+          "h": 568
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 12,
+          "y": 12,
+          "width": 296,
+          "height": 544,
+          "top": 12,
+          "right": 308,
+          "bottom": 556,
+          "left": 12
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 267,
+          "scrollHeight": 660,
+          "clientHeight": 380
+        },
+        "added": null,
+        "errorRows": 1,
+        "warningCount": 0,
+        "screenshot": "pw-upload-507-single-middleware-320.png"
+      },
+      "server_507_desktop_1366": {
+        "text": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "title": "2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.",
+        "style": {
+          "whiteSpace": "normal",
+          "overflow": "visible",
+          "textOverflow": "clip",
+          "overflowWrap": "anywhere",
+          "lineHeight": "14.7px",
+          "color": "rgb(229, 139, 158)"
+        },
+        "rect": {
+          "top": 550.984375,
+          "bottom": 580.359375,
+          "left": 348,
+          "right": 876,
+          "width": 528,
+          "height": 29.375
+        },
+        "row": {
+          "top": 525.984375,
+          "bottom": 587.359375,
+          "height": 61.375,
+          "inViewport": true
+        },
+        "clientWidth": 528,
+        "scrollWidth": 528,
+        "clientHeight": 29,
+        "scrollHeight": 29,
+        "viewport": {
+          "w": 1366,
+          "h": 768
+        },
+        "inViewport": true,
+        "docOverflow": 0,
+        "bodyOverflow": 0,
+        "dialogRect": {
+          "x": 293,
+          "y": 96.625,
+          "width": 780,
+          "height": 574.734375,
+          "top": 96.625,
+          "right": 1073,
+          "bottom": 671.359375,
+          "left": 293
+        },
+        "dialogBodyScroll": {
+          "scrollTop": 0,
+          "scrollHeight": 428,
+          "clientHeight": 428
+        },
+        "added": null,
+        "errorRows": 1,
+        "screenshot": "pw-upload-507-server-1366.png"
+      }
+    },
+    "console": {
+      "pageErrors": [],
+      "expectedNetworkConsoleLogs": [
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        },
+        {
+          "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+          "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload"
+        }
+      ],
+      "note": "All console errors here are Chromium network logs for deliberately mocked 507 responses; no pageerror."
+    },
+    "screenshots_updated_or_added": [
+      "bu-upload-507-error-390.png",
+      "bu-upload-507-error-320.png",
+      "bu-upload-507-middleware-390.png",
+      "pw-upload-507-server-320.png",
+      "pw-upload-507-server-390.png",
+      "pw-upload-507-server-multifile-390.png",
+      "pw-upload-507-middleware-390.png",
+      "pw-upload-507-middleware-320.png",
+      "pw-upload-507-single-middleware-320.png",
+      "pw-upload-507-server-1366.png"
+    ],
+    "trace": "/tmp/opencode/vd-runtime13/traces/fix-recheck.zip",
+    "video": "/tmp/opencode/vd-runtime13/videos/page@09952af405f64a689791c6428fd41381.webm",
+    "browser_use_report": "tests/evidence/release-2.1.1/browser-use-independent.md"
+  }
 }

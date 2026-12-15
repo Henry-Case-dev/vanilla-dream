@@ -1,10 +1,11 @@
 # Release 2.1.1 — lifecycle движка, дисковый резерв, мониторинг и навигация админки
 
-- Код-кандидат: `d4fa70283b943f8a68745cf687bccb4a659176c3` (`main`; базовый
-  2.1.1 `c955e65`, доработки по замечаниям независимого ревью `72b10c1` и
-  `d4fa702`; включает `c58dacf` с runtime lifecycle, storage, monitoring и
-  admin navigation). Production-деплой/тег выполняются после независимого
-  одобрения; live-раздел ниже заполняется по факту.
+- Код-кандидат: `61d153b8fe5a95d07399711f28bb301a646c2065` (`main`; базовый
+  2.1.1 `c955e65`, доработки по замечаниям независимого ревью `72b10c1`,
+  `d4fa702` и визуальное исправление мобильного 507 `61d153b`; включает
+  `c58dacf` с runtime lifecycle, storage, monitoring и admin navigation).
+  Production-деплой/тег выполняются после независимого одобрения; live-раздел
+  ниже заполняется по факту.
 - Документация релиза: [README](../../README.md),
   [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),
   [PLATFORM](../../docs/PLATFORM.md), [RUNBOOK](../../docs/RUNBOOK.md),
@@ -119,8 +120,12 @@
   `dns09-web-fixes`, `quantum-settings`, `storage13`, `media*`); earlier full
   suite on `c955e65` passed 165 and on `72b10c1` 169.
 - Independent review history: first review `c955e65` NEEDS_FIXES (8 findings);
-  fixes `72b10c1` closed 6/8 and raised 5 residual findings; final fixes
-  `d4fa702` address all residual findings (evidence commit follows).
+  fixes `72b10c1` closed 6/8 and raised 5 residual findings; fixes `d4fa702`
+  closed all residual code findings; independent rendered review found mobile
+  507 error metadata clipped at 390/320 (`ca4768e` evidence); fix `61d153b`
+  wraps error metadata, scrolls the error row into view, adds regression test
+  and was independently re-verified (storage13 **16 passed** on 390×844 and
+  320×568, screenshots/reports updated).
 
 ## Independent rendered UI verification (non-authoring executor)
 
@@ -149,6 +154,10 @@
 - Independent targeted Playwright on final dist: `storage13`, `admin13-nav`,
   `origins`, `public04`, `network08`, `experience12-player`,
   `experience12-motion` — **92 passed** (4.4m); unit targeted 50 passed.
+  After mobile 507 fix (`61d153b`) independent recheck confirmed full visible
+  error text and available volume at 390×844 and 320×568 (no clipping, no
+  horizontal overflow, error row in viewport; `storage13` **16 passed**); 507
+  screenshots and `rendered-evidence.json`/`browser-use-independent.md` updated.
 
 These are local/mock-stand checks; they do not replace deployment/live
 acceptance below.
