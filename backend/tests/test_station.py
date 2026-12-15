@@ -139,7 +139,9 @@ def test_failed_start_is_reported_and_not_faked(env, admin):
     conn = db.open_db(env.settings)
     try:
         assert "boom" in db.get_setting(conn, "engine_last_error")
-        assert db.get_setting(conn, "desired_state") == "playing"
+        # Failed start restores the previous stopped intent instead of
+        # leaving a stale desired=playing behind.
+        assert db.get_setting(conn, "desired_state") == "stopped"
     finally:
         conn.close()
 
@@ -302,7 +304,10 @@ def test_start_failure_marks_error_state(env, admin):
         status = env.station.status(conn, env.clock.now())
     finally:
         conn.close()
-    assert status["state"] == "error"
+    # The failed launch restores the previous stopped intent, keeps the
+    # diagnostic error visible, and never claims on-air or playing.
+    assert status["state"] == "off"
+    assert status["desired"] == "stopped"
     assert status["last_error"]
 
 

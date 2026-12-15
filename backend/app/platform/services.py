@@ -23,7 +23,7 @@ def _unit_status(inspector, unit: str) -> str:
     return "unknown"
 
 
-def services_payload(settings, inspector, clock=None) -> dict:
+def services_payload(settings, inspector, clock=None, runner=None) -> dict:
     effective_clock = clock or Clock()
     conn = db.open_db(settings)
     try:
@@ -32,7 +32,11 @@ def services_payload(settings, inspector, clock=None) -> dict:
             "ORDER BY order_index ASC, created_at ASC, id ASC"
         ).fetchall()
         platform_operation = operations.latest_platform_operation(
-            conn, settings, effective_clock, scope="all_radio"
+            conn,
+            settings,
+            effective_clock,
+            scope="all_radio",
+            runner=runner,
         )
     finally:
         conn.close()

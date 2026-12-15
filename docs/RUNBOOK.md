@@ -132,9 +132,14 @@ call them):
   and exposes `maintenance`/`maintenance_state` (public/admin status becomes
   `off`, not a false on-air). `start`/`restart` are the explicit owner exit:
   desired `playing` restores the broadcast path; desired `stopped` starts only
-  the management backend and never turns on the air engine. Product `start`
-  returns 409 `maintenance_active` during maintenance; product `stop` stays
-  available. Operations are recorded in `platform_operations` and failures
+  the management backend and never turns on the air engine. Every product
+  start/resume path — `start`/`station/start`, playlist `play`/`restart` and
+  their proxied aliases — returns 409 `maintenance_active` during maintenance
+  before touching the station DB/queue; product `stop` stays available. A
+  failed engine start rolls the station backend's `desired_state`/lifecycle
+  flags back to the previous intent, so it cannot leave a stale playing
+  intent for later auto-start. Operations are recorded in
+  `platform_operations` and failures
   return a sanitized diagnostic `error_id`/`operation_id`/`correlation_id`.
 - `POST /api/platform/services/radio/restart` (owner + CSRF) returns 202 with
   an `operation_id` and `affected_stations` before any destructive step; a
@@ -145,15 +150,22 @@ call them):
   `platform_restart` and `systemctl start --no-block`. It restarts only
   `vanilla-dream-radio-provision.service`, shared Icecast and the gateway, then
   starts station backends and only non-empty, non-maintenance stations with
-  desired intent `playing`; stopped/empty/maintenance stations stay off air.
-  It does not touch Adminbot, Caddy, BIND/DNSHE, the OS or unrelated services.
-  `GET /api/platform/services/operations/<operation_id>` (owner) returns
-  durable `queued|running|completed|failed`, `current_step`, timestamps,
-  `error_id`/`error` and per-station results; `GET /api/platform/services`
-  includes the latest `platform_operation` plus maintenance fields. Status is
-  stored in `platform_operations` and atomic JSON files under
-  `/var/lib/vanilla-dream-radio/operations/` (root:vdradio 0640), reconciled
-  after a gateway restart.
+  desired intent `playing`; before starting each backend and its Liquidsoap
+  unit it re-reads the current platform station row, so stations stopped,
+  put into maintenance or deleted while the operation was queued/running stay
+  off air. It does not touch Adminbot, Caddy, BIND/DNSHE, the OS or unrelated
+  services. `GET /api/platform/services/operations/<operation_id>` (owner)
+  returns durable `queued|running|completed|failed`, `current_step`,
+  timestamps, `error_id`/`error` and per-station results;
+  `GET /api/platform/services` includes the latest `platform_operation` plus
+  maintenance fields. Status is stored in `platform_operations` and atomic
+  JSON files under `/var/lib/vanilla-dream-radio/operations/`
+  (root:vdradio 0640), reconciled after a gateway restart. If the dispatch
+  never happened or the oneshot never wrote a status file, the gateway
+  re-queues the same `operation_id` after a 30 s grace interval (max 3
+  attempts) and then marks the operation `failed` with a sanitized `error_id`
+  instead of leaving it active forever; a duplicate owner request cannot start
+  a second parallel recovery.
 
 Diagnostics:
 

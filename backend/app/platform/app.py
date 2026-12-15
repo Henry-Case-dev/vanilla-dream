@@ -91,7 +91,12 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 - startup recovery must not break the gateway
         LOGGER.warning("pending station deletion recovery failed", exc_info=False)
     try:
-        await asyncio.to_thread(operations.recover_active_operations, settings, clock)
+        await asyncio.to_thread(
+            operations.recover_active_operations,
+            settings,
+            clock,
+            make_runner(settings, getattr(app.state, "runtime_runner", None)),
+        )
     except Exception:  # noqa: BLE001 - startup reconciliation must not break the gateway
         LOGGER.warning("platform operation reconciliation failed", exc_info=False)
     app.state.backup_manager.start_scheduler()

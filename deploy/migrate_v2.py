@@ -235,6 +235,15 @@ def init_platform_schema(conn: sqlite3.Connection) -> None:
     ):
         if name not in station_columns:
             conn.execute(f"ALTER TABLE stations ADD COLUMN {name} {ddl}")
+    operation_columns = _table_columns(conn, "platform_operations")
+    for name, ddl in (
+        ("dispatch_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_dispatch_at", "TEXT"),
+    ):
+        if name not in operation_columns:
+            conn.execute(
+                f"ALTER TABLE platform_operations ADD COLUMN {name} {ddl}"
+            )
     conn.execute(f"PRAGMA user_version = {PLATFORM_SCHEMA_VERSION}")
     conn.commit()
 

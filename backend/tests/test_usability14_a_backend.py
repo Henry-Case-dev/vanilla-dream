@@ -17,20 +17,29 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app import db as station_db
+from app import media as station_media
+from app import randomness
+from app.config import Settings as StationSettings
+from app.engine_lifecycle import RemoteEngineLifecycle
 from app.main import create_app
 from app.platform import db as platform_db
+from app.platform import operations
 from app.platform.config import PlatformSettings
 from app.platform.runtime import RuntimeRunner
+from app.station import StationController
 from tests.conftest import FakeEngine, FakeIcecast, FakeRunner as StationFakeRunner
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 from tests.test_platform_support import (
     OWNER_PASSWORD,
     OWNER_USERNAME,
+    FakeClock,
     FakeRunner as PlatformFakeRunner,
     create_admin,
     create_station,
@@ -87,6 +96,197 @@ def _write_operation_status(env, operation_id: str, payload: dict) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+class _LifecycleResponse:
+    def __init__(self, status: int, body: bytes | dict) -> None:
+        if isinstance(body, dict):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.status = status
+        self._body = bytes(body)
+
+    def read(self, limit: int = -1) -> bytes:
+        if limit is None or limit < 0:
+            data, self._body = self._body, b""
+            return data
+        data, self._body = self._body[:limit], self._body[limit:]
+        return data
+
+    def getcode(self) -> int:
+        return self.status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def _stub_platform_disk(monkeypatch):
+    monkeypatch.setattr(
+        station_media,
+        "_platform_urlopen",
+        lambda request, timeout: _LifecycleResponse(
+            200, {"ok": True, "available": True, "sufficient": True}
+        ),
+    )
+
+
+class _StationProbeRunner:
+    def __init__(self, *, active: bool = True) -> None:
+        self.active = active
+        self.calls: list[list[str]] = []
+        self.mutations: list[tuple[str, str]] = []
+
+    def __call__(self, command, capture_output=True, text=True, timeout=None, env=None):
+        self.calls.append(list(command))
+        action = command[-2]
+        unit = command[-1]
+        if action in ("start", "stop", "restart"):
+            self.mutations.append((action, unit))
+            return subprocess.CompletedProcess(
+                command, 1, "", "Interactive authentication required."
+            )
+        if action == "ActiveEnterTimestamp":
+            return subprocess.CompletedProcess(
+                command, 0, "ActiveEnterTimestamp=Wed 2026-12-15 09:00:00 UTC\n", ""
+            )
+        if action == "is-active":
+            state = "active" if self.active else "inactive"
+            code = 0 if self.active else 3
+            return subprocess.CompletedProcess(command, code, state + "\n", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+
+class _GatewayLifecycleForwarder:
+    def __init__(self, env) -> None:
+        self.env = env
+        self.calls: list[dict] = []
+
+    def __call__(self, request, timeout):
+        payload = json.loads((request.data or b"{}").decode("utf-8"))
+        headers = {
+            key: value
+            for key, value in request.header_items()
+            if key.lower() not in ("host", "content-length")
+        }
+        self.calls.append({"payload": payload, "headers": headers})
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(request.full_url)
+        response = self.env.client.post(
+            parsed.path, content=request.data, headers=headers
+        )
+        return _LifecycleResponse(response.status_code, response.content)
+
+
+def _real_platform_station_runtime(
+    env, root: Path, *, sid: str, slug: str, active_runner: bool = True
+):
+    token = station_token(env, sid)
+    settings = StationSettings(
+        db_path=root / "app.db",
+        music_dir=root / "music",
+        cover_dir=root / "covers",
+        playlist_cover_dir=root / "covers" / "playlists",
+        engine_dir=root / "run",
+        engine_queue_file=root / "run" / "engine-queue.txt",
+        engine_socket=root / "run" / "liquidsoap.sock",
+        queue_link_dir=root / "run" / "queue",
+        encoder_file=root / "etc" / "encoder.liq",
+        station_file=root / "etc" / "station.liq",
+        internal_token="station-callback-token",
+        public_base_url="https://radio.example.test",
+        public_origins=("https://radio.example.test",),
+        backend_url="http://127.0.0.1:8100",
+        icecast_stats_url="http://127.0.0.1:8101/status-json.xsl",
+        icecast_admin_user="admin",
+        icecast_admin_password="icecast-secret",
+        secure_cookies=False,
+        scheduler_tick=3600.0,
+        frontend_dist=root / "frontend",
+        log_dir=root / "logs",
+        min_free_bytes=0,
+        scheduler_enabled=False,
+        lfdr_api_url="",
+        station_id=sid,
+        station_slug=slug,
+        platform_mode=True,
+        platform_internal_token=token,
+        platform_base_url="http://gateway.site",
+        icecast_mount=f"/s-{sid}.mp3",
+    )
+    settings.ensure_directories()
+    settings.encoder_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.encoder_file.write_text("encoder_bitrate = 128\n", encoding="utf-8")
+    settings.station_file.write_text(
+        'station_name = "Vanilla Dream Radio"\n'
+        'station_description = ""\n'
+        'station_genre = ""\n',
+        encoding="utf-8",
+    )
+    station_db.init_db(settings)
+    clock = FakeClock()
+    engine = FakeEngine()
+    icecast = FakeIcecast()
+    runner = _StationProbeRunner(active=active_runner)
+    forwarder = _GatewayLifecycleForwarder(env)
+    remote = RemoteEngineLifecycle(settings, opener=forwarder)
+    station_controller = StationController(
+        settings,
+        clock,
+        engine=engine,
+        icecast=icecast,
+        runner=runner,
+        audio_probe=lambda *_: None,
+        engine_lifecycle=remote,
+    )
+    app = create_app(
+        settings=settings,
+        clock=clock,
+        station=station_controller,
+        engine=engine,
+        icecast=icecast,
+    )
+    return SimpleNamespace(
+        app=app,
+        settings=settings,
+        clock=clock,
+        station=station_controller,
+        engine=engine,
+        icecast=icecast,
+        runner=runner,
+        forwarder=forwarder,
+        headers={
+            "X-VD-Platform-Token": token,
+            "X-VD-Station-Id": sid,
+        },
+    )
+
+
+def _station_setting(runtime, key: str) -> str | None:
+    conn = station_db.open_db(runtime.settings)
+    try:
+        return station_db.get_setting(conn, key)
+    finally:
+        conn.close()
+
+
+def _station_queue_snapshot(runtime) -> dict:
+    conn = station_db.open_db(runtime.settings)
+    try:
+        return {
+            "desired_state": station_db.get_setting(conn, "desired_state"),
+            "selected_playlist_id": station_db.get_setting(conn, "selected_playlist_id"),
+            "pending_source": station_db.get_setting(conn, "pending_source"),
+            "queue_revision": station_db.get_setting(conn, "queue_revision"),
+            "state_revision": station_db.get_setting(conn, "state_revision"),
+            "queue_positions": conn.execute(
+                "SELECT COUNT(*) FROM queue_positions"
+            ).fetchone()[0],
+        }
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +602,282 @@ def test_owner_station_services_maintenance_start_stop_restart_semantics(tmp_pat
         assert restarted_stopped.json()["maintenance"] is False
 
 
+def test_gateway_maintenance_blocks_playlist_start_paths_before_side_effects(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path / "platform") as env:
+        station = create_station(
+            env,
+            name="Maintenance Radio",
+            slug="maintenance-radio",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(
+            env, "maint-admin", "maint-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(env, "maint-admin", "maint-pass-1")
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "station-runtime", sid=sid, slug=slug
+        )
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "maint-track.mp3",
+                    title="Maint Track",
+                ),
+            )
+            playlist = make_playlist(
+                station_client, "Maintenance Playlist", [track["id"]]
+            )
+
+        # Technical stop enters durable maintenance while platform desired=stopped.
+        env.runner.calls.clear()
+        owner = owner_headers(env)
+        stopped = env.client.post(
+            f"/api/platform/stations/{sid}/services/stop",
+            headers=owner,
+        )
+        assert stopped.status_code == 200, stopped.text
+        row = _station_rows(env)[sid]
+        assert row["maintenance"] == 1
+        assert row["desired_state"] == "stopped"
+        assert _station_setting(runtime, "desired_state") == "stopped"
+        before = _station_queue_snapshot(runtime)
+        env.runner.calls.clear()
+        runtime.runner.mutations.clear()
+        runtime.forwarder.calls.clear()
+
+        start_paths = [
+            (
+                f"/api/admin/stations/{slug}/playlists/{playlist['id']}/play",
+                {"mode": "now"},
+            ),
+            (
+                f"/api/admin/stations/{slug}/playlists/{playlist['id']}/restart",
+                None,
+            ),
+            (f"/api/admin/stations/{slug}/start", None),
+            (f"/api/admin/stations/{slug}/station/start", None),
+        ]
+        for username, password in (
+            ("maint-admin", "maint-pass-1"),
+            (OWNER_USERNAME, OWNER_PASSWORD),
+        ):
+            headers = as_user(env, username, password)
+            for path, body in start_paths:
+                if body is None:
+                    response = env.client.post(path, headers=headers)
+                else:
+                    response = env.client.post(path, headers=headers, json=body)
+                assert response.status_code == 409, (username, path, response.text)
+                detail = response.json()["detail"]
+                assert detail["code"] == "maintenance_active", (path, detail)
+                assert detail["maintenance_state"] == "maintenance"
+                assert detail["message"]
+        # No station DB/queue mutation, no engine or station proxy call.
+        assert _station_queue_snapshot(runtime) == before
+        assert env.runner.calls == []
+        assert runtime.runner.mutations == []
+        assert runtime.forwarder.calls == []
+        row = _station_rows(env)[sid]
+        assert row["maintenance"] == 1
+        assert row["desired_state"] == "stopped"
+
+        # Explicit owner services/start with platform desired=stopped starts
+        # only the management backend; the station stays off air.
+        env.runner.calls.clear()
+        owner = owner_headers(env)
+        started_backend = env.client.post(
+            f"/api/platform/stations/{sid}/services/start",
+            headers=owner,
+        )
+        assert started_backend.status_code == 200, started_backend.text
+        assert env.runner.calls == [("start_backend", sid)]
+        row = _station_rows(env)[sid]
+        assert row["maintenance"] == 0
+        assert row["desired_state"] == "stopped"
+        assert _station_setting(runtime, "desired_state") == "stopped"
+        assert runtime.runner.mutations == []
+        assert runtime.forwarder.calls == []
+        conn = station_db.open_db(runtime.settings)
+        try:
+            status = runtime.station.status(conn, runtime.clock.now())
+            assert status["desired"] == "stopped"
+            assert status["state"] == "off"
+            auto_status = {
+                **status,
+                "unit_active": False,
+                "state": "error",
+                "reason": "engine_unavailable",
+                "stats_available": True,
+                "source_has_tracks": True,
+                "future_count": 0,
+            }
+            assert (
+                runtime.station.auto_start_if_needed(
+                    conn, runtime.clock.now(), auto_status
+                )
+                is False
+            )
+        finally:
+            conn.close()
+        assert env.runner.calls == [("start_backend", sid)]
+        admin_headers = as_user(env, "maint-admin", "maint-pass-1")
+        state = env.client.get(
+            f"/api/admin/stations/{slug}/station/state", headers=admin_headers
+        )
+        assert state.status_code == 200, state.text
+        assert state.json()["status"] == "off"
+        assert state.json()["desired"] == "stopped"
+
+        # Normal playlist play outside maintenance still starts via the real
+        # gateway -> station backend -> gateway internal lifecycle path.
+        env.runner.calls.clear()
+        played = env.client.post(
+            start_paths[0][0],
+            headers=admin_headers,
+            json={"mode": "now"},
+        )
+        assert played.status_code == 200, played.text
+        body = played.json()
+        assert body["started"] is True
+        assert body["station"]["desired"] == "playing"
+        assert ("start_engine", sid) in env.runner.calls
+        assert runtime.forwarder.calls[-1]["payload"] == {
+            "station_id": sid,
+            "action": "start_engine",
+        }
+        assert _station_rows(env)[sid]["desired_state"] == "playing"
+        assert _station_setting(runtime, "desired_state") == "playing"
+        assert runtime.runner.mutations == []
+
+        # Product stop remains available during maintenance and converges both
+        # platform and station intent while maintenance stays active.
+        env.runner.calls.clear()
+        owner = owner_headers(env)
+        env.client.post(
+            f"/api/platform/stations/{sid}/services/stop",
+            headers=owner,
+        )
+        assert _station_rows(env)[sid]["maintenance"] == 1
+        assert _station_rows(env)[sid]["desired_state"] == "playing"
+        env.runner.calls.clear()
+        admin_headers = as_user(env, "maint-admin", "maint-pass-1")
+        product_stop = env.client.post(
+            f"/api/admin/stations/{slug}/stop", headers=admin_headers
+        )
+        assert product_stop.status_code == 200, product_stop.text
+        assert ("stop", sid) in env.runner.calls
+        row = _station_rows(env)[sid]
+        assert row["desired_state"] == "stopped"
+        assert row["maintenance"] == 1
+        assert _station_setting(runtime, "desired_state") == "stopped"
+    randomness.reset_state()
+
+
+def test_real_station_maintenance_guard_blocks_scheduler_and_auto_start(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path / "platform") as env:
+        station = create_station(
+            env,
+            name="Guard Radio",
+            slug="guard-radio",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        runtime = _real_platform_station_runtime(
+            env,
+            tmp_path / "station-runtime",
+            sid=sid,
+            slug=slug,
+            active_runner=False,
+        )
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "guard-track.mp3",
+                    title="Guard Track",
+                ),
+            )
+            make_playlist(station_client, "Guard Playlist", [track["id"]])
+        # Platform desired=playing, then technical stop enters maintenance while
+        # preserving the playing intent.
+        assert env.client.post(
+            f"/api/admin/stations/{slug}/start",
+            headers=env.owner_headers,
+        ).status_code == 200
+        # Sync the real station DB to playing as the platform start would.
+        conn = station_db.open_db(runtime.settings)
+        try:
+            station_db.set_setting(conn, "desired_state", "playing")
+            station_db.delete_setting(conn, "_last_auto_start")
+            conn.commit()
+        finally:
+            conn.close()
+        env.runner.calls.clear()
+        stopped = env.client.post(
+            f"/api/platform/stations/{sid}/services/stop",
+            headers=env.owner_headers,
+        )
+        assert stopped.status_code == 200, stopped.text
+        assert _station_rows(env)[sid]["maintenance"] == 1
+        assert _station_rows(env)[sid]["desired_state"] == "playing"
+        env.runner.calls.clear()
+        runtime.runner.mutations.clear()
+        runtime.forwarder.calls.clear()
+
+        # Both the scheduler-style auto-start and the boot-style auto-start path
+        # must not start the Liquidsoap unit while platform maintenance blocks
+        # the internal lifecycle endpoint.
+        conn = station_db.open_db(runtime.settings)
+        try:
+            now = runtime.clock.now()
+            status = runtime.station.status(conn, now)
+            assert status["desired"] == "playing"
+            assert status["state"] == "off" or status["state"] == "error"
+            auto_status = {
+                **status,
+                "desired": "playing",
+                "unit_active": False,
+                "state": "error",
+                "reason": "engine_unavailable",
+                "stats_available": True,
+                "source_has_tracks": True,
+                "future_count": 0,
+            }
+            assert (
+                runtime.station.auto_start_if_needed(conn, now, auto_status)
+                is False
+            )
+            runtime.app.state.scheduler.tick()
+        finally:
+            conn.close()
+        assert env.runner.calls == []
+        assert runtime.runner.mutations == []
+        assert runtime.forwarder.calls
+        assert all(
+            call["payload"]["action"] in ("start_engine", "restart_engine")
+            for call in runtime.forwarder.calls
+        )
+        # Intent is preserved by maintenance, but the engine never started.
+        assert _station_setting(runtime, "desired_state") == "playing"
+    randomness.reset_state()
+
+
 def test_station_service_errors_ids_station_readiness_and_failure_record(tmp_path):
     with platform_env(tmp_path) as env:
         station = create_station(
@@ -656,6 +1132,148 @@ def test_global_recovery_queue_failure_is_recorded_without_secrets(tmp_path):
         assert len(runner.platform_calls) == 2
 
 
+def test_global_recovery_crash_before_dispatch_is_recovered_on_startup(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        op_id = "op_0123456789abcdef"
+        old = "2026-12-14T09:57:00Z"
+        conn = platform_db.open_db(env.settings)
+        try:
+            with platform_db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO platform_operations(id, scope, action, status, "
+                    "current_step, affected_stations, created_by, created_at, updated_at) "
+                    "VALUES(?, 'all_radio', 'restart', 'queued', 'queued', '[]', NULL, ?, ?)",
+                    (op_id, old, old),
+                )
+        finally:
+            conn.close()
+
+        # Startup reconciliation re-queues the same durable operation id.
+        assert (
+            operations.recover_active_operations(env.settings, env.clock, runner) == 1
+        )
+        assert [call[0] for call in runner.platform_calls] == [op_id]
+        conn = platform_db.open_db(env.settings)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM platform_operations WHERE scope = 'all_radio'"
+            ).fetchall()
+            assert len(rows) == 1
+            row = dict(rows[0])
+            assert row["id"] == op_id
+            assert row["status"] == "queued"
+            assert row["dispatch_attempts"] == 1
+            assert row["last_dispatch_at"]
+        finally:
+            conn.close()
+
+        # A repeated request while the dispatched operation is within grace is
+        # reused without queueing a second parallel oneshot.
+        owner = owner_headers(env)
+        reused = env.client.post(
+            "/api/platform/services/radio/restart", headers=owner
+        )
+        assert reused.status_code == 202, reused.text
+        assert reused.json()["operation_id"] == op_id
+        assert reused.json()["reused"] is True
+        assert len(runner.platform_calls) == 1
+
+
+def test_global_recovery_missing_status_file_redispatches_same_operation_then_fails(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        owner = owner_headers(env)
+        path = "/api/platform/services/radio/restart"
+        first = env.client.post(path, headers=owner)
+        assert first.status_code == 202, first.text
+        op_id = first.json()["operation_id"]
+        assert [call[0] for call in runner.platform_calls] == [op_id]
+
+        # Immediately after dispatch the grace window prevents duplicate work.
+        duplicate = env.client.post(path, headers=owner)
+        assert duplicate.status_code == 202
+        assert duplicate.json()["operation_id"] == op_id
+        assert duplicate.json()["reused"] is True
+        assert len(runner.platform_calls) == 1
+
+        # No status file after grace: the same operation id is re-queued
+        # idempotently (no second operation row, no parallel id).
+        env.clock.advance(operations.RECONCILE_GRACE_SECONDS + 1)
+        got = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert got.status_code == 200, got.text
+        assert got.json()["status"] == "queued"
+        assert [call[0] for call in runner.platform_calls] == [op_id, op_id]
+        # A read inside the next grace window does not dispatch again.
+        again = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert again.status_code == 200
+        assert len(runner.platform_calls) == 2
+
+        # Reading /api/platform/services also reconciles the latest operation.
+        env.clock.advance(operations.RECONCILE_GRACE_SECONDS + 1)
+        services = env.client.get("/api/platform/services", headers=owner)
+        assert services.status_code == 200, services.text
+        assert services.json()["platform_operation"]["operation_id"] == op_id
+        assert len(runner.platform_calls) == 3
+
+        # Attempt budget exhausted: fail with a sanitized diagnostic id so the
+        # operation is no longer active forever.
+        env.clock.advance(operations.RECONCILE_GRACE_SECONDS + 1)
+        failed = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert failed.status_code == 200, failed.text
+        failed_payload = failed.json()
+        assert failed_payload["status"] == "failed"
+        assert failed_payload["finished_at"]
+        assert failed_payload["error_id"].startswith("err_")
+        assert failed_payload["error"] == operations.DISPATCH_EXHAUSTED_CODE
+        assert len(runner.platform_calls) == 3
+
+        # A new request after failure creates and dispatches a fresh operation
+        # instead of reusing a permanently stuck one.
+        retried = env.client.post(path, headers=owner)
+        assert retried.status_code == 202, retried.text
+        new_id = retried.json()["operation_id"]
+        assert new_id != op_id
+        assert len(runner.platform_calls) == 4
+        assert runner.platform_calls[-1][0] == new_id
+
+
+def test_global_recovery_existing_completed_operation_is_not_redispatched(tmp_path):
+    with platform_env(tmp_path) as env:
+        runner = RecoveryRunner()
+        env.app.state.runtime_runner = runner
+        op_id = "op_abcdef0123456789"
+        old = "2026-12-14T09:00:00Z"
+        conn = platform_db.open_db(env.settings)
+        try:
+            with platform_db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO platform_operations(id, scope, action, status, "
+                    "current_step, affected_stations, result_stations, created_at, updated_at) "
+                    "VALUES(?, 'all_radio', 'restart', 'completed', 'completed', '[]', '[]', ?, ?)",
+                    (op_id, old, old),
+                )
+        finally:
+            conn.close()
+        owner = owner_headers(env)
+        got = env.client.get(
+            f"/api/platform/services/operations/{op_id}", headers=owner
+        )
+        assert got.status_code == 200
+        assert got.json()["status"] == "completed"
+        assert runner.platform_calls == []
+        assert operations.recover_active_operations(env.settings, env.clock, runner) == 0
+        assert runner.platform_calls == []
+
+
 # ---------------------------------------------------------------------------
 # 4. Global recovery executor + migration + pending cancel + product stop
 # ---------------------------------------------------------------------------
@@ -812,6 +1430,240 @@ def test_platform_recovery_executor_restarts_only_radio_units_and_preserves_inte
     assert "vanilla-dream-radio-station@st_000000000001.service" in started_backends
     assert "vanilla-dream-radio-station@st_000000000002.service" in started_backends
     assert "vanilla-dream-radio-station@st_000000000003.service" in started_backends
+
+
+def _recovery_fixture_db(
+    tmp_path: Path, station_specs: list[dict], snapshot_rows: list[dict] | None = None
+) -> tuple[Path, str]:
+    db_path = tmp_path / "platform.db"
+    schema = (
+        Path(__file__).resolve().parents[2] / "deploy" / "platform_schema.sql"
+    ).read_text(encoding="utf-8")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(schema)
+        for index, spec in enumerate(station_specs, start=1):
+            sid = spec["id"]
+            data_dir = tmp_path / "stations" / sid
+            data_dir.mkdir(parents=True)
+            sconn = sqlite3.connect(str(data_dir / "app.db"))
+            try:
+                sconn.execute(
+                    "CREATE TABLE tracks(id TEXT PRIMARY KEY, pending_delete INTEGER DEFAULT 0)"
+                )
+                for track_index in range(int(spec.get("tracks", 1))):
+                    sconn.execute(
+                        "INSERT INTO tracks(id, pending_delete) VALUES(?, 0)",
+                        (f"t{track_index}",),
+                    )
+                sconn.commit()
+            finally:
+                sconn.close()
+            now = "2026-12-14T10:00:00Z"
+            conn.execute(
+                "INSERT INTO stations(id, slug, name, icon, color, order_index, port, data_dir, "
+                "created_at, updated_at, desired_state, maintenance, deleting, provision_state) "
+                "VALUES(?, ?, ?, 'Orbit', '#B9A5E8', ?, ?, ?, ?, ?, ?, ?, ?, 'ready')",
+                (
+                    sid,
+                    spec.get("slug", f"station-{index}"),
+                    spec.get("name", f"Station {index}"),
+                    index,
+                    8200 + index,
+                    str(data_dir),
+                    now,
+                    now,
+                    spec.get("desired_state", "stopped"),
+                    int(bool(spec.get("maintenance"))),
+                    int(bool(spec.get("deleting"))),
+                ),
+            )
+        affected = snapshot_rows or [
+            {
+                "id": spec["id"],
+                "slug": spec.get("slug", f"station-{index}"),
+                "name": spec.get("name", f"Station {index}"),
+                "desired_state": spec.get("snapshot_desired", spec.get("desired_state", "stopped")),
+                "maintenance": bool(
+                    spec.get("snapshot_maintenance", spec.get("maintenance"))
+                ),
+            }
+            for index, spec in enumerate(station_specs, start=1)
+        ]
+        op_id = "op_0123456789abcdef"
+        now = "2026-12-14T10:00:00Z"
+        conn.execute(
+            "INSERT INTO platform_operations(id, scope, action, status, affected_stations, "
+            "created_at, updated_at) VALUES(?, 'all_radio', 'restart', 'queued', ?, ?, ?)",
+            (op_id, json.dumps(affected), now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path, op_id
+
+
+def _recovery_config(module, tmp_path: Path, db_path: Path, op_id: str):
+    return module.RecoveryConfig(
+        operation_id=op_id,
+        platform_db=db_path,
+        status_dir=tmp_path / "operations",
+        platform_secret=tmp_path / "platform.secret",
+        systemctl=tmp_path / "fake-systemctl",
+        gateway_url="http://127.0.0.1:8100/api/public/stations",
+        gateway_timeout=0.0,
+        service_timeout=1.0,
+        poll_interval=0.01,
+    )
+
+
+def test_platform_recovery_executor_uses_current_state_not_snapshot(tmp_path):
+    module = _load_deploy_module("platform_recovery_refresh_u14", "platform_recovery.py")
+    db_path, op_id = _recovery_fixture_db(
+        tmp_path,
+        [
+            {
+                "id": "st_000000000001",
+                "desired_state": "stopped",
+                "snapshot_desired": "playing",
+                "tracks": 2,
+            },
+            {
+                "id": "st_000000000002",
+                "desired_state": "playing",
+                "maintenance": 1,
+                "snapshot_desired": "playing",
+                "snapshot_maintenance": False,
+                "tracks": 2,
+            },
+            {
+                "id": "st_000000000003",
+                "desired_state": "playing",
+                "deleting": 1,
+                "snapshot_desired": "playing",
+                "tracks": 2,
+            },
+        ],
+    )
+    calls: list[tuple[str, str]] = []
+    active: set[str] = set()
+
+    class FakeSystemctl:
+        def __call__(self, verb: str, unit: str):
+            calls.append((verb, unit))
+            if verb in ("start", "restart"):
+                active.add(unit)
+            elif verb == "stop":
+                active.discard(unit)
+            return True, "ok"
+
+        def active(self, unit: str) -> bool:
+            return unit in active
+
+    cfg = _recovery_config(module, tmp_path, db_path, op_id)
+    rc = module.run_recovery(
+        cfg, systemctl=FakeSystemctl(), gateway_healthy=lambda: True
+    )
+    assert rc == 0
+    status = json.loads((cfg.status_dir / f"{op_id}.json").read_text(encoding="utf-8"))
+    assert status["status"] == "completed"
+    by_id = {item["id"]: item for item in status["stations"]}
+    assert by_id["st_000000000001"]["status"] == "backend_started_stopped"
+    assert by_id["st_000000000001"]["desired_state"] == "stopped"
+    assert by_id["st_000000000002"]["status"] == "maintenance_kept"
+    assert by_id["st_000000000002"]["maintenance"] is True
+    assert by_id["st_000000000003"]["status"] == "removed"
+    engine_starts = [
+        unit for verb, unit in calls if verb == "start" and "liquidsoap@" in unit
+    ]
+    assert engine_starts == []
+    started_backends = [
+        unit for verb, unit in calls if verb == "start" and "-station@" in unit
+    ]
+    assert "vanilla-dream-radio-station@st_000000000001.service" in started_backends
+    assert "vanilla-dream-radio-station@st_000000000002.service" not in started_backends
+    assert "vanilla-dream-radio-station@st_000000000003.service" not in started_backends
+
+
+def test_platform_recovery_executor_rereads_state_before_engine_start(tmp_path):
+    module = _load_deploy_module(
+        "platform_recovery_midrun_u14", "platform_recovery.py"
+    )
+    db_path, op_id = _recovery_fixture_db(
+        tmp_path,
+        [
+            {
+                "id": "st_000000000011",
+                "desired_state": "playing",
+                "snapshot_desired": "playing",
+                "tracks": 2,
+            },
+            {
+                "id": "st_000000000012",
+                "desired_state": "playing",
+                "snapshot_desired": "playing",
+                "tracks": 2,
+            },
+            {
+                "id": "st_000000000013",
+                "desired_state": "playing",
+                "snapshot_desired": "playing",
+                "tracks": 2,
+            },
+        ],
+    )
+
+    def mutate_station(station_id: str, **fields) -> None:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            assignments = ", ".join(f"{key} = ?" for key in fields)
+            conn.execute(
+                f"UPDATE stations SET {assignments} WHERE id = ?",
+                (*fields.values(), station_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    calls: list[tuple[str, str]] = []
+    active: set[str] = set()
+    mutations = {
+        "st_000000000011": {"desired_state": "stopped"},
+        "st_000000000012": {"maintenance": 1},
+        "st_000000000013": {"deleting": 1},
+    }
+
+    class MutatingSystemctl:
+        def __call__(self, verb: str, unit: str):
+            calls.append((verb, unit))
+            if verb == "start" and "vanilla-dream-radio-station@" in unit:
+                sid = unit.split("@", 1)[1].split(".", 1)[0]
+                if sid in mutations:
+                    mutate_station(sid, **mutations[sid])
+            if verb in ("start", "restart"):
+                active.add(unit)
+            elif verb == "stop":
+                active.discard(unit)
+            return True, "ok"
+
+        def active(self, unit: str) -> bool:
+            return unit in active
+
+    cfg = _recovery_config(module, tmp_path, db_path, op_id)
+    rc = module.run_recovery(
+        cfg, systemctl=MutatingSystemctl(), gateway_healthy=lambda: True
+    )
+    assert rc == 0
+    status = json.loads((cfg.status_dir / f"{op_id}.json").read_text(encoding="utf-8"))
+    assert status["status"] == "completed"
+    by_id = {item["id"]: item for item in status["stations"]}
+    assert by_id["st_000000000011"]["status"] == "backend_started_stopped"
+    assert by_id["st_000000000012"]["status"] == "maintenance_kept"
+    assert by_id["st_000000000013"]["status"] == "removed"
+    engine_starts = [
+        unit for verb, unit in calls if verb == "start" and "liquidsoap@" in unit
+    ]
+    assert engine_starts == []
 
 
 def test_platform_recovery_executor_failure_is_reported(tmp_path):
@@ -1005,6 +1857,10 @@ def test_platform_db_migration_adds_maintenance_and_operations_without_touching_
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         assert "platform_operations" in tables
+        operation_columns = {
+            r["name"] for r in conn.execute("PRAGMA table_info(platform_operations)")
+        }
+        assert {"dispatch_attempts", "last_dispatch_at"} <= operation_columns
         row = conn.execute("SELECT * FROM stations WHERE id='st_abcdef123456'").fetchone()
         assert row["desired_state"] == "playing"
         assert row["maintenance"] == 0
@@ -1012,6 +1868,58 @@ def test_platform_db_migration_adds_maintenance_and_operations_without_touching_
             "SELECT value FROM platform_settings WHERE key='disk_reserve_bytes'"
         ).fetchone()["value"]
         assert reserve == "3221225472"
+    finally:
+        conn.close()
+
+
+def test_platform_db_migration_adds_operation_dispatch_columns_idempotently(tmp_path):
+    settings = make_settings(tmp_path)
+    conn = sqlite3.connect(str(settings.db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE platform_operations (
+                id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                action TEXT,
+                station_id TEXT,
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK(status IN ('queued', 'running', 'completed', 'failed')),
+                started_at TEXT,
+                finished_at TEXT,
+                current_step TEXT,
+                error_id TEXT,
+                error TEXT,
+                affected_stations TEXT NOT NULL DEFAULT '[]',
+                result_stations TEXT,
+                created_by TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO platform_operations(id, scope, action, status, current_step,
+                affected_stations, created_at, updated_at)
+            VALUES('op_0123456789abcdef', 'all_radio', 'restart', 'queued', 'queued',
+                '[]', '2026-12-14T10:00:00Z', '2026-12-14T10:00:00Z');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    platform_db.init_db(settings)
+    platform_db.init_db(settings)
+    conn = sqlite3.connect(str(settings.db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        columns = {
+            r["name"] for r in conn.execute("PRAGMA table_info(platform_operations)")
+        }
+        assert {"dispatch_attempts", "last_dispatch_at"} <= columns
+        row = conn.execute(
+            "SELECT * FROM platform_operations WHERE id='op_0123456789abcdef'"
+        ).fetchone()
+        assert row["status"] == "queued"
+        assert row["dispatch_attempts"] == 0
+        assert row["last_dispatch_at"] is None
     finally:
         conn.close()
 
