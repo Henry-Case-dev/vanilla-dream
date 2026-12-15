@@ -18,6 +18,7 @@ export interface HeroModel {
   audioError: string | null;
   audioHint: string | null;
   stationStopped: boolean;
+  unavailable?: boolean;
   loading: boolean;
   error: string | null;
   stale: boolean;
@@ -35,7 +36,8 @@ export function PlayerHeroCard({
   interactive: boolean;
   outgoing?: boolean;
 }) {
-  const showProgress = !model.stationStopped && model.progress !== null && !model.loading;
+  const showProgress =
+    !model.stationStopped && !model.unavailable && model.progress !== null && !model.loading;
   return (
     <article
       className={`player-card ${interactive ? 'public-hero' : ''} ${outgoing ? 'player-card--outgoing' : ''}`.trim()}

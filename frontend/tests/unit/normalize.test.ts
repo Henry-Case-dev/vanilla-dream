@@ -124,6 +124,8 @@ describe('services normalizer', () => {
     ],
     last_start: '2026-11-25T04:07:00+00:00',
     last_error: 'Движок перезапускался',
+    engine_last_error_id: 'err_engine_1',
+    engine_last_error_correlation_id: 'req_corr_2',
   };
 
   it('reads services[].unit and top-level engine fallbacks', () => {
@@ -133,6 +135,38 @@ describe('services normalizer', () => {
     expect(services[1]?.label).toBe('Liquidsoap');
     expect(services[1]?.lastStart).toBe('2026-11-25T04:07:00+00:00');
     expect(services[1]?.lastError).toBe('Движок перезапускался');
+    expect(services[1]?.lastErrorId).toBe('err_engine_1');
+    expect(services[1]?.lastErrorCorrelationId).toBe('req_corr_2');
+    expect(services[0]?.lastErrorId).toBeNull();
+  });
+
+  it('reads service-level error ids, starting state and tolerates absent ids', () => {
+    const services = normalizeServices({
+      services: [
+        {
+          id: 'api',
+          unit: 'vanilla-dream-radio-api.service',
+          state: 'active',
+          last_error: null,
+        },
+        {
+          id: 'liquidsoap',
+          unit: 'vanilla-dream-radio-liquidsoap.service',
+          state: 'starting',
+          state_label: 'Запускается',
+          last_error: 'Не удалось запустить движок',
+          last_error_id: 'err_sync_1',
+          last_error_correlation_id: 'req_sync_2',
+        },
+      ],
+    });
+    expect(services[0]?.state).toBe('active');
+    expect(services[0]?.lastErrorId).toBeNull();
+    expect(services[0]?.lastErrorCorrelationId).toBeNull();
+    expect(services[1]?.state).toBe('starting');
+    expect(services[1]?.stateLabel).toBe('Запускается');
+    expect(services[1]?.lastErrorId).toBe('err_sync_1');
+    expect(services[1]?.lastErrorCorrelationId).toBe('req_sync_2');
   });
 
   it('throws instead of showing «Нет данных о службах» for a malformed payload', () => {
@@ -289,6 +323,31 @@ describe('station runtime status normalizer', () => {
       audio_reality: '',
     });
     expect(status.audioReality).toBeNull();
+    expect(status.lastErrorId).toBeNull();
+    expect(status.lastErrorCorrelationId).toBeNull();
+  });
+
+  it('reads error diagnostics from status fields and engine fallbacks', () => {
+    const direct = normalizeStationRuntimeStatus({
+      state: 'error',
+      reason: 'engine_sync_failed',
+      last_error: 'Очередь не передана движку',
+      last_error_id: 'err_status_1',
+      last_error_correlation_id: 'req_status_2',
+    });
+    expect(direct.lastErrorId).toBe('err_status_1');
+    expect(direct.lastErrorCorrelationId).toBe('req_status_2');
+
+    const fallback = normalizeStationRuntimeStatus({
+      state: 'error',
+      reason: 'engine_unavailable',
+      engine_last_error: 'Движок недоступен',
+      engine_last_error_id: 'err_engine_3',
+      engine_last_error_correlation_id: 'req_engine_4',
+    });
+    expect(fallback.lastError).toBe('Движок недоступен');
+    expect(fallback.lastErrorId).toBe('err_engine_3');
+    expect(fallback.lastErrorCorrelationId).toBe('req_engine_4');
   });
 });
 

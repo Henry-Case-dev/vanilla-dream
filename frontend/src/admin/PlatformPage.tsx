@@ -23,6 +23,7 @@ import { ErrorState, LoadingState, EmptyState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useAuth } from '../lib/auth';
 import { api, ApiError, errorMessage } from '../lib/api';
+import { describeService } from '../lib/service-diagnostics';
 import { useResource } from '../lib/hooks';
 import {
   formatBytes,
@@ -480,6 +481,7 @@ const serviceTone: Record<string, string> = {
   active: 'dot--live',
   inactive: 'dot--idle',
   failed: 'dot--error',
+  starting: 'dot--pending',
   unknown: 'dot--idle',
 };
 
@@ -513,29 +515,43 @@ function ServicesCard({
         <ErrorState message={error} onRetry={onRetry} />
       ) : services && services.services.length > 0 ? (
         <ul className="service-list">
-          {services.services.map((service) => (
-            <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
-              <span className={`dot ${serviceTone[service.state] ?? 'dot--idle'}`} aria-hidden="true" />
-              <span className="service-row__name">{service.label}</span>
-              <span className="service-row__state">
-                {service.state === 'active' ? (
-                  <CheckCircle2 size={14} aria-hidden="true" />
-                ) : service.state === 'failed' ? (
-                  <XCircle size={14} aria-hidden="true" />
-                ) : null}
-                {service.stateLabel}
-              </span>
-              <span className="service-row__time">
-                {service.lastStart
-                  ? `Последний запуск: ${formatDateTime(service.lastStart)}`
-                  : 'Запуск не зафиксирован'}
-              </span>
-              {service.detail && <span className="service-row__detail">{service.detail}</span>}
-              {service.lastError && (
-                <span className="service-row__error">Ошибка: {service.lastError}</span>
-              )}
-            </li>
-          ))}
+          {services.services.map((service) => {
+            const view = describeService(service);
+            const diagnosticIds = view.idsText;
+            return (
+              <li key={`${service.id}-${service.unit ?? ''}`} className="service-row">
+                <span
+                  className={`dot ${serviceTone[view.state] ?? 'dot--idle'}`}
+                  aria-hidden="true"
+                />
+                <span className="service-row__name">{service.label}</span>
+                <span className="service-row__state">
+                  {view.state === 'active' ? (
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                  ) : view.state === 'failed' ? (
+                    <XCircle size={14} aria-hidden="true" />
+                  ) : null}
+                  {view.stateLabel}
+                </span>
+                <span className="service-row__time">
+                  {service.lastStart
+                    ? `Последний запуск: ${formatDateTime(service.lastStart)}`
+                    : 'Запуск не зафиксирован'}
+                </span>
+                {service.detail && <span className="service-row__detail">{service.detail}</span>}
+                {(view.errorText || diagnosticIds) && (
+                  <span className="service-row__error">
+                    {view.errorText && <span>{view.errorText}</span>}
+                    {diagnosticIds && (
+                      <span className="service-row__error-id">
+                        ID ошибки: {diagnosticIds}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <EmptyState compact title="Нет данных об общих службах" description="Сервер не вернул список служб." />

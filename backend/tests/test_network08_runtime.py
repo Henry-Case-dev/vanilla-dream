@@ -25,6 +25,7 @@ from app.config import (
     UNIT_LIQUIDSOAP,
     Settings,
 )
+from app.engine_lifecycle import LocalEngineLifecycle
 from app.icecast import IcecastClient
 from app.main import create_app
 from app.station import StationController, _stream_url
@@ -187,6 +188,7 @@ def _make_runtime_env(
         icecast=icecast,
         runner=runner,
         audio_probe=lambda *_: None,
+        engine_lifecycle=LocalEngineLifecycle(settings, runner),
     )
     app = create_app(
         settings=settings,

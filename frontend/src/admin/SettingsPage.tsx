@@ -47,6 +47,7 @@ import { validateSlug } from '../lib/slugs';
 import type { StationConfig } from '../lib/types';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
+import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -185,8 +186,13 @@ const serviceStateTone: Record<string, string> = {
   active: 'dot--live',
   inactive: 'dot--idle',
   failed: 'dot--error',
+  starting: 'dot--pending',
   unknown: 'dot--idle',
 };
+
+function rawText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
 
 export function SettingsPage() {
   const toast = useToast();
@@ -636,6 +642,24 @@ export function SettingsPage() {
   const oldSlugUrl = `${baseUrl}/${config.slug}/`;
   const nextSlugUrl = `${baseUrl}/${aboutDraft.slug.trim()}/`;
   const slugValidation = validateSlug(aboutDraft.slug);
+  const stationStatus = now?.station.status ?? null;
+  const stationReason = now?.station.reason ?? null;
+  const stationStopped = now?.station.desired === 'stopped' || stationStatus === 'off';
+  const raw = config.raw ?? {};
+  const engineLastError =
+    rawText(raw.engine_last_error) ?? (oldSettings.data?.engineLastError || null);
+  const engineLastErrorId =
+    rawText(raw.engine_last_error_id) ??
+    rawText(raw.last_error_id) ??
+    (oldSettings.data?.engineLastErrorId || null);
+  const engineLastErrorCorrelationId =
+    rawText(raw.engine_last_error_correlation_id) ??
+    rawText(raw.last_error_correlation_id) ??
+    (oldSettings.data?.engineLastErrorCorrelationId || null);
+  const engineDiagnosticIds = compactDiagnosticIds(
+    engineLastErrorId,
+    engineLastErrorCorrelationId,
+  );
 
   return (
     <div className="page page--settings">
@@ -1091,28 +1115,50 @@ export function SettingsPage() {
             <ErrorState message={services.error} onRetry={() => void services.reload()} />
           ) : stationServices.length > 0 ? (
             <ul className="service-list">
-              {stationServices.map((service) => (
-                <li key={service.id} className="service-row">
-                  <span className={`dot ${serviceStateTone[service.state]}`} aria-hidden="true" />
-                  <span className="service-row__name">{service.label}</span>
-                  <span className="service-row__state">
-                    {service.state === 'active' ? (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    ) : service.state === 'failed' ? (
-                      <XCircle size={14} aria-hidden="true" />
-                    ) : null}
-                    {service.stateLabel}
-                  </span>
-                  <span className="service-row__time">
-                    {service.lastStart
-                      ? `Последний запуск: ${formatDateTime(service.lastStart)}`
-                      : 'Запуск ещё не зафиксирован'}
-                  </span>
-                  {service.lastError && (
-                    <span className="service-row__error">Ошибка: {service.lastError}</span>
-                  )}
-                </li>
-              ))}
+              {stationServices.map((service) => {
+                const view = describeService(service, {
+                  stationStatus,
+                  stationReason,
+                  stationStopped,
+                  stationLastError: engineLastError,
+                  stationLastErrorId: engineLastErrorId,
+                  stationLastErrorCorrelationId: engineLastErrorCorrelationId,
+                });
+                const showTime =
+                  Boolean(service.lastStart) ||
+                  (view.state !== 'failed' && !view.errorText && !view.idsText);
+                const timeText = service.lastStart
+                  ? `Последний запуск: ${formatDateTime(service.lastStart)}`
+                  : 'Запуск ещё не зафиксирован';
+                return (
+                  <li key={service.id} className="service-row">
+                    <span
+                      className={`dot ${serviceStateTone[view.state] ?? 'dot--idle'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="service-row__name">{service.label}</span>
+                    <span className="service-row__state">
+                      {view.state === 'active' ? (
+                        <CheckCircle2 size={14} aria-hidden="true" />
+                      ) : view.state === 'failed' ? (
+                        <XCircle size={14} aria-hidden="true" />
+                      ) : view.state === 'starting' ? (
+                        <Spinner size={12} />
+                      ) : null}
+                      {view.stateLabel}
+                    </span>
+                    {showTime && <span className="service-row__time">{timeText}</span>}
+                    {(view.errorText || view.idsText) && (
+                      <span className="service-row__error">
+                        {view.errorText && <span>{view.errorText}</span>}
+                        {view.idsText && (
+                          <span className="service-row__error-id">ID ошибки: {view.idsText}</span>
+                        )}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <EmptyState
@@ -1121,11 +1167,18 @@ export function SettingsPage() {
               description="Сервер не вернул список служб станции."
             />
           )}
-          {config.raw && typeof config.raw.engine_last_error === 'string' && config.raw.engine_last_error && (
+          {(engineLastError || engineDiagnosticIds) && (
             <div className="service-engine">
-              <span className="service-engine__error">
-                <AlertTriangle size={14} aria-hidden="true" /> {config.raw.engine_last_error}
-              </span>
+              {engineLastError && (
+                <span className="service-engine__error">
+                  <AlertTriangle size={14} aria-hidden="true" /> {engineLastError}
+                </span>
+              )}
+              {engineDiagnosticIds && (
+                <span className="service-engine__error-id">
+                  ID ошибки: {engineDiagnosticIds}
+                </span>
+              )}
             </div>
           )}
         </Panel>

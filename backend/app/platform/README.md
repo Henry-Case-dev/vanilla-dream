@@ -190,7 +190,11 @@ different creations do not block the gateway. In production the narrow root
 worker is called over `VD_PLATFORM_PROVISION_SOCKET` with
 `HMAC-SHA256(platform.secret[:32], b"provision-worker")` and fixed actions
 (`provision|deprovision|start|stop|restart|start_backend|stop_backend|
-start_engine|stop_engine|fix_ownership|sync_icecast|status`); when no socket is
+start_engine|stop_engine|restart_engine|fix_ownership|sync_icecast|status`);
+`start_engine`/`restart_engine` are additionally guarded by the station DB:
+the worker refuses them with `station_stopped` unless `desired_state='playing'`
+and `_stopping != '1'` (read-only SQLite with WAL sidecars or immutable mode,
+never creating sidecars); `stop_engine` is always allowed. When no socket is
 configured (local/unit tests) the command runner is used. Body `name` (required),
 optional `slug` (else transliterated unique auto slug), `description`, `genre`,
 `stream_name`, `visible` (default `true`), `icon`+`color` (both or neither;
@@ -398,6 +402,41 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   through the worker and released in `finally`), and restore (separate
   `restore-temp` on `backups_dir` and `restore-target` on `data_dir` claims for
   the uncompressed archive size, released in `finally`).
+- Engine lifecycle internal endpoint (station backend -> gateway -> root
+  provision worker):
+  ```
+  POST /internal/platform/engine/lifecycle
+  POST /api/internal/platform/engine/lifecycle   (alias)
+  Header: X-VD-Platform-Token: <per-station HMAC token>
+  Header: X-VD-Station-Id: st_...                (optional; must match body)
+  Body: {"station_id": "st_...", "action": "start_engine|stop_engine|restart_engine"}
+  ```
+  Authentication uses the same per-station derived token; the verified row
+  must be `provision_state='ready'` and `deleting=0`. Foreign/mismatched
+  station ids, the shared master token and unknown/other actions (`start`,
+  `stop`, `provision`, `deprovision`, shell or path fields) are rejected with
+  403/422 without invoking the runner or leaking details. The gateway calls
+  `make_runner(settings, runtime_runner)(action, station_id)` (fixed worker
+  vocabulary; worker mutation lock serializes) and synchronizes platform DB
+  `desired_state/observed_state/last_lifecycle_error/revision/updated_at`:
+  start/restart success -> `playing/running` and cleared error; stop success ->
+  `stopped/stopped` and cleared error; start/restart failure -> desired
+  `playing`, observed `stopped`, sanitized error code; stop failure -> desired
+  unchanged, sanitized error code. Success returns
+  `{ok:true, station_id, action, correlation_id, desired_state, observed_state,
+  revision}`. Worker failures return 502 `detail.code='engine_lifecycle_failed'`
+  with a Russian message and `error_id`/`correlation_id`; raw stderr is never
+  returned or logged. Caddy blocks both internal paths from public exposure.
+  In platform mode the station backend calls this endpoint through
+  `RemoteEngineLifecycle` (`VD_PLATFORM_BASE_URL`,
+  `VD_PLATFORM_INTERNAL_TOKEN`, `VD_STATION_ID`, ~35 s timeout) for every
+  mutating engine path (start/stop/restart/settings/recovery/scheduler) and
+  fails closed when the gateway is unconfigured or unavailable — it never
+  falls back to local mutating `systemctl`. Read-only `is-active/show` probes
+  remain local. Only legacy `VD_PLATFORM_MODE=0`/unit-test wiring uses the
+  local runner. Station status/services and API errors expose sanitized
+  `last_error_id`/`correlation_id` while `engine_last_error` holds the action
+  message, never raw stderr.
 - Station runtime is provisioned with the derived per-station
   `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
   station_id)`), never the shared gateway master; station backends bind only

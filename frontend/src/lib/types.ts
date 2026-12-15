@@ -470,6 +470,8 @@ export interface StationRuntimeStatus {
   since: string | null;
   lastStart: string | null;
   lastError: string | null;
+  lastErrorId: string | null;
+  lastErrorCorrelationId: string | null;
   queue: QueueSnapshot | null;
 }
 
@@ -490,6 +492,8 @@ export interface Settings {
   selectedPlaylistId: string | null;
   engineLastStart: string;
   engineLastError: string;
+  engineLastErrorId: string;
+  engineLastErrorCorrelationId: string;
 }
 
 /** Состояние источника квантовой случайности для карточки настроек. */
@@ -616,11 +620,13 @@ export interface ServiceInfo {
   id: string;
   unit: string | null;
   label: string;
-  state: 'active' | 'inactive' | 'failed' | 'unknown';
+  state: 'active' | 'inactive' | 'failed' | 'starting' | 'unknown';
   stateLabel: string;
   detail: string | null;
   lastStart: string | null;
   lastError: string | null;
+  lastErrorId: string | null;
+  lastErrorCorrelationId: string | null;
 }
 
 export interface RadioLink {

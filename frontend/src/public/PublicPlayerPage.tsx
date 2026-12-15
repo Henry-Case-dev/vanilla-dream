@@ -376,6 +376,11 @@ export function PublicPlayerPage() {
     } else if (stationStopped) {
       title = 'Не в эфире';
       subtitle = statusView.detail;
+    } else if (statusView.tone === 'error') {
+      // Ошибка эфира важнее устаревшего/последнего трека: слушатель не должен
+      // видеть техническую причину или текущий трек как признак вещания.
+      title = statusView.label;
+      subtitle = statusView.detail;
     } else if (track) {
       title = track.title || 'Без названия';
       subtitle = track.artist || 'Без исполнителя';
@@ -394,6 +399,7 @@ export function PublicPlayerPage() {
       audioError: audio.error,
       audioHint: localView.hint,
       stationStopped,
+      unavailable: !stationStopped && statusView.tone === 'error',
       loading: isLoading,
       error: stale ? error : null,
       stale,
@@ -413,6 +419,7 @@ export function PublicPlayerPage() {
     stationTitle,
     statusView.detail,
     statusView.label,
+    statusView.tone,
     track,
   ]);
 

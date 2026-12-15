@@ -706,9 +706,11 @@ export function DetailsSheet({
   const headerTrack =
     stationStopped
       ? 'Эфир остановлен'
-      : track
-        ? `${track.title}${track.artist ? ` — ${track.artist}` : ''}`
-        : statusView.label;
+      : statusView.tone === 'error'
+        ? statusView.label
+        : track
+          ? `${track.title}${track.artist ? ` — ${track.artist}` : ''}`
+          : statusView.label;
   const panelRole = snap === 'full' ? 'dialog' : 'region';
 
   return (

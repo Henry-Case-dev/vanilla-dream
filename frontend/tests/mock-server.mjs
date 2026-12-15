@@ -157,6 +157,11 @@ const state = {
   pendingSource: null,
   overrideInfo: null,
   notice: null,
+  lastErrorId: null,
+  lastErrorCorrelationId: null,
+  liquidsoapServiceState: null,
+  liquidsoapServiceStateLabel: null,
+  transitionTimers: [],
   revision: 5,
   appliedRevision: 5,
   queueRevision: 3,
@@ -288,7 +293,17 @@ const initialPlaylists = JSON.stringify(
   ),
 );
 
+function scheduleTransition(callback, delay) {
+  const timer = setTimeout(() => {
+    state.transitionTimers = (state.transitionTimers || []).filter((item) => item !== timer);
+    callback();
+  }, delay);
+  state.transitionTimers = [...(state.transitionTimers || []), timer];
+}
+
 function resetMock() {
+  for (const timer of state.transitionTimers || []) clearTimeout(timer);
+  state.transitionTimers = [];
   state.demoOrigins = process.env.VD_MOCK_ORIGINS === '1';
   state.demoPrimary = 'radio.example';
   state.dnsStamp = null;
@@ -312,6 +327,10 @@ function resetMock() {
   state.pendingSource = null;
   state.overrideInfo = null;
   state.notice = null;
+  state.lastErrorId = null;
+  state.lastErrorCorrelationId = null;
+  state.liquidsoapServiceState = null;
+  state.liquidsoapServiceStateLabel = null;
   state.revision = 5;
   state.appliedRevision = 5;
   state.queueRevision = 3;
@@ -836,6 +855,8 @@ function stationRuntimePayload(req) {
     since: null,
     last_start: state.settings.engine_last_start,
     last_error: state.settings.engine_last_error || null,
+    last_error_id: state.lastErrorId || null,
+    last_error_correlation_id: state.lastErrorCorrelationId || null,
     queue: queueResult(),
   };
 }
@@ -995,6 +1016,19 @@ function publicQueuePayload(slug) {
 }
 
 function servicesPayload() {
+  const lastError = state.settings.engine_last_error || null;
+  const lastErrorId = state.lastErrorId || null;
+  const lastErrorCorrelationId = state.lastErrorCorrelationId || null;
+  const liquidsoapState = state.liquidsoapServiceState || 'active';
+  const serviceLabels = {
+    active: 'Работает',
+    inactive: 'Остановлена',
+    failed: 'Ошибка',
+    starting: 'Запускается',
+    unknown: 'Неизвестно',
+  };
+  const liquidsoapStateLabel =
+    state.liquidsoapServiceStateLabel || serviceLabels[liquidsoapState] || 'Неизвестно';
   return {
     services: [
       {
@@ -1006,16 +1040,20 @@ function servicesPayload() {
         detail: 'Сервис отвечает',
         last_start: '2026-11-25T00:00:00+00:00',
         last_error: null,
+        last_error_id: null,
+        last_error_correlation_id: null,
       },
       {
         id: 'liquidsoap',
         unit: 'vanilla-dream-radio-liquidsoap.service',
         label: 'Liquidsoap',
-        state: 'active',
-        state_label: 'Работает',
+        state: liquidsoapState,
+        state_label: liquidsoapStateLabel,
         detail: 'systemctl is-active',
-        last_start: '2026-11-25T00:00:00+00:00',
-        last_error: null,
+        last_start: liquidsoapState === 'active' ? '2026-11-25T00:00:00+00:00' : null,
+        last_error: lastError,
+        last_error_id: lastErrorId,
+        last_error_correlation_id: lastErrorCorrelationId,
       },
       {
         id: 'icecast',
@@ -1026,10 +1064,14 @@ function servicesPayload() {
         detail: 'systemctl is-active',
         last_start: null,
         last_error: null,
+        last_error_id: null,
+        last_error_correlation_id: null,
       },
     ],
     last_start: '2026-11-25T00:00:00+00:00',
-    last_error: null,
+    last_error: lastError,
+    last_error_id: lastErrorId,
+    last_error_correlation_id: lastErrorCorrelationId,
   };
 }
 
@@ -1435,6 +1477,13 @@ function stationConfigPayload(station) {
   const defaults = state.platformDefaults;
   return {
     ...stationSummaryPayload(station),
+    ...(isPrimaryStation(station)
+      ? {
+          engine_last_error: state.settings.engine_last_error || null,
+          engine_last_error_id: state.lastErrorId || null,
+          engine_last_error_correlation_id: state.lastErrorCorrelationId || null,
+        }
+      : {}),
     revision: station.revision,
     bitrate: station.bitrate_override ?? null,
     bitrate_override: station.bitrate_override ?? null,
@@ -1831,6 +1880,23 @@ const server = http.createServer(async (req, res) => {
       const reason = url.searchParams.get('reason');
       if (reason) state.reason = reason;
       if (url.searchParams.get('bump') === '1') state.revision += 1;
+    }
+    if (url.searchParams.has('last_error')) {
+      state.settings.engine_last_error = url.searchParams.get('last_error') || '';
+    }
+    if (url.searchParams.has('last_error_id')) {
+      state.lastErrorId = url.searchParams.get('last_error_id') || null;
+    }
+    if (url.searchParams.has('last_error_correlation_id')) {
+      state.lastErrorCorrelationId =
+        url.searchParams.get('last_error_correlation_id') || null;
+    }
+    if (url.searchParams.has('service_state')) {
+      state.liquidsoapServiceState = url.searchParams.get('service_state') || null;
+    }
+    if (url.searchParams.has('service_state_label')) {
+      state.liquidsoapServiceStateLabel =
+        url.searchParams.get('service_state_label') || null;
     }
     return json(res, 200, { state: stationStatePayload() });
   }
@@ -3664,7 +3730,7 @@ const server = http.createServer(async (req, res) => {
         state.reason = 'engine_starting';
         state.appliedRevision = state.revision;
         state.queueRevision += 1;
-        setTimeout(() => {
+        scheduleTransition(() => {
           state.status = 'on_air';
           state.reason = 'playing';
           const first = playlistTracks(playlistId)[0];
@@ -4013,7 +4079,7 @@ const server = http.createServer(async (req, res) => {
         state.desired = 'playing';
         state.status = 'starting';
         state.reason = 'engine_starting';
-        setTimeout(() => {
+        scheduleTransition(() => {
           state.status = 'on_air';
           state.reason = 'playing';
           state.revision += 1;

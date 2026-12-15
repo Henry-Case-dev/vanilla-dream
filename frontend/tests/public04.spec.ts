@@ -153,6 +153,49 @@ test('stopped station gives listeners playback guidance and keeps broadcast cont
   expect(errors).toEqual([]);
 });
 
+test('unavailable broadcast shows listener-friendly state instead of technical engine reason', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/reset`);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.goto(`${BASE}/`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Ночной трамвай');
+
+  await request.get(`${BASE}/api/mock/station?status=error&reason=engine_sync_failed&bump=1`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Эфир временно недоступен');
+  await expect(page.locator('.public-hero__artist')).toHaveText(
+    'Станция временно не вещает. Попробуйте послушать позже.',
+  );
+  await expect(page.locator('.public__top .status-pill')).toContainText(
+    'Эфир временно недоступен',
+  );
+  await expect(page.locator('.public-switcher__name')).toHaveText('Vanilla Dream Radio');
+  await expect(page.locator('.public-switcher__trigger .station-logo')).toHaveAttribute(
+    'data-icon',
+    'Orbit',
+  );
+  await expect(page.locator('body')).not.toContainText('Очередь не передана движку');
+  await expect(page.locator('.public-hero__progress')).toHaveCount(0);
+
+  await openTab(page, 'О станции');
+  const about = page.locator('.station-about__facts');
+  await expect(about).toContainText('Эфир временно недоступен');
+  await expect(about).not.toContainText('Очередь не передана движку');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(380);
+
+  await request.get(`${BASE}/api/mock/station?status=error&reason=engine_unavailable&bump=1`);
+  await expect(page.locator('.public-hero__title')).toHaveText('Эфир временно недоступен');
+  await expect(page.locator('body')).not.toContainText('Движок недоступен');
+  await expect(page.locator('.play-fab')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('public page drops local-playback wording and the top admin link', async ({ page, context, request }) => {
   await request.get(`${BASE}/api/mock/reset`);
   await context.clearCookies();
