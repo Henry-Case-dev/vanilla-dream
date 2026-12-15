@@ -122,6 +122,34 @@
   fixes `72b10c1` closed 6/8 and raised 5 residual findings; final fixes
   `d4fa702` address all residual findings (evidence commit follows).
 
+## Independent rendered UI verification (non-authoring executor)
+
+- Candidate: `3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d` (code `d4fa702`), local
+  Chromium + mock stand, PASS. Artifacts:
+  [`verification-summary.md`](release-2.1.1/verification-summary.md),
+  [`browser-use-independent.md`](release-2.1.1/browser-use-independent.md),
+  [`rendered-evidence.json`](release-2.1.1/rendered-evidence.json), 69 PNG
+  screenshots (`bu-*` Browser Use, `pw-*` Playwright). Playwright traces and
+  videos retained locally in `/tmp/opencode/vd-runtime13/` (paths in summary).
+- Verified: UploadDialog segmented disk indicator over progress bar with
+  total/used/available/reserve/reserved on 1366/1920/390/320; pre-upload
+  warning before XHR with confirmation button and recalculation/ready-queued
+  accounting; no false live warning while uploading; server-recorded and
+  middleware 507 (existing batch and single) keep exactly one error row with
+  concrete reason/available volume; unavailable disk shows no fake zeros and
+  retry; public player shows «Эфир временно недоступен» without technical
+  title preserving identity; admin services/overview show clear error and
+  `ID ошибки: err_… / req_…` without endless starting/false on-air; DomainsCard
+  separates DNS/TLS certificate/page/API/broadcast states; sidebar has only
+  five sections + playlist list + account, settings tabs ACL/unsaved guard/
+  legacy redirects/refresh/back-forward preserve station/audio, station
+  selector search/scroll/long names/empty/mobile/all/create permissions; no
+  overflow/page errors (expected network console entries only for intentionally
+  simulated 4xx/5xx).
+- Independent targeted Playwright on final dist: `storage13`, `admin13-nav`,
+  `origins`, `public04`, `network08`, `experience12-player`,
+  `experience12-motion` — **92 passed** (4.4m); unit targeted 50 passed.
+
 These are local/mock-stand checks; they do not replace deployment/live
 acceptance below.
 

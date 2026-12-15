@@ -1,0 +1,1590 @@
+{
+  "candidate": {
+    "head": "3adb9fa1d8c4adfe21e96a4a6a2b8404d1e26a6d",
+    "code": "d4fa702",
+    "version": "2.1.1",
+    "generated_at": "2026-12-15T09:37:19.302Z",
+    "stand": {
+      "base_exact_mock": "http://127.0.0.1:4201",
+      "base_custom_mock": "http://127.0.0.1:4202",
+      "custom_mock_note": "4202 is a copy of frontend/tests/mock-server.mjs with only test controls added: /api/mock/domains-scenario, /api/mock/fail-start, and silent MPEG frames on station radio.mp3 for local audio persistence. App/dist unchanged."
+    }
+  },
+  "surfaces": {
+    "upload": {
+      "scenarios": {
+        "indicator_1366": {
+          "text": "Место на диске\nЗанято 16,0 ГБ\nДоступно для загрузки 14,0 ГБ\nСистемный резерв 6,00 ГБ\nРезервируется операциями 4,00 ГБ\nВсего 40,0 ГБ",
+          "data": {
+            "text": "Место на диске\nЗанято 16,0 ГБ\nДоступно для загрузки 14,0 ГБ\nСистемный резерв 6,00 ГБ\nРезервируется операциями 4,00 ГБ\nВсего 40,0 ГБ",
+            "aria": "Всего 40,0 ГБ, занято 16,0 ГБ, доступно для загрузки 14,0 ГБ, системный резерв 6,00 ГБ, резервируется операциями 4,00 ГБ",
+            "orderAboveProgress": true,
+            "segments": [
+              {
+                "cls": "upload-disk__seg upload-disk__seg--used",
+                "widthStyle": "40%",
+                "width": 285.5517272949219
+              },
+              {
+                "cls": "upload-disk__seg upload-disk__seg--available",
+                "widthStyle": "35%",
+                "width": 249.85980224609375
+              },
+              {
+                "cls": "upload-disk__seg upload-disk__seg--reserve",
+                "widthStyle": "15%",
+                "width": 107.0760498046875
+              },
+              {
+                "cls": "upload-disk__seg upload-disk__seg--reserved",
+                "widthStyle": "10%",
+                "width": 71.38409423828125
+              }
+            ],
+            "legendSwatches": 4
+          },
+          "metrics": {
+            "innerWidth": 1366,
+            "innerHeight": 768,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 293.7476501464844,
+              "y": 110.95166015625,
+              "width": 778.504638671875,
+              "height": 549.1483764648438,
+              "right": 1072.2522888183594,
+              "bottom": 660.1000366210938
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-indicator-1366.png"
+        },
+        "indicator_1920": {
+          "metrics": {
+            "innerWidth": 1920,
+            "innerHeight": 1080,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 570,
+              "y": 264.890625,
+              "width": 780,
+              "height": 550.203125,
+              "right": 1350,
+              "bottom": 815.09375
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-indicator-1920.png"
+        },
+        "indicator_390": {
+          "metrics": {
+            "innerWidth": 390,
+            "innerHeight": 844,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 117.765625,
+              "width": 366,
+              "height": 608.46875,
+              "right": 378,
+              "bottom": 726.234375
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "dialogText": "Загрузка музыки\n\nMP3, FLAC, OGG, M4A · до 300 МБ на файл\n\nМесто на диске\nЗанято 16,0 ГБ\nДоступно для загрузки 14,0 ГБ\nСистемный резерв 6,00 ГБ\nРезервируется операциями 4,00 ГБ\nВсего 40,0 ГБ\nФайлы ещё не выбраны\n0%\nДобавлено: 0\nТребуют решения: 0\nОшибки: 0\nПеретащите файлы сюда или выберите на диске\nСовпадение по хешу или тегам не заменяет трек само по себе: сохраните копию, замените существующий трек или пропустите файл — решение принимаете вы.\nВсе\nСовпадения\nДобавленные\nОшибки\n\nВыберите аудиофа",
+          "screenshot": "pw-upload-indicator-390.png"
+        },
+        "indicator_320": {
+          "metrics": {
+            "innerWidth": 320,
+            "innerHeight": 568,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 12,
+              "width": 296,
+              "height": 544,
+              "right": 308,
+              "bottom": 556
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-indicator-320.png"
+        },
+        "preflight_warning_1366": {
+          "warningText": "Выбрано 2,00 КБ · доступно для загрузки 1000 Б. Сервер проверит место при загрузке.\nВсё равно загрузить",
+          "queuedText": "too-big.mp3\n2,00 КБ\nОжидает подтверждения",
+          "uploadRequests": 0,
+          "attemptsBefore": [],
+          "errorRows": 0,
+          "metrics": {
+            "innerWidth": 1366,
+            "innerHeight": 768,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 293,
+              "y": 66.390625,
+              "width": 780,
+              "height": 635.203125,
+              "right": 1073,
+              "bottom": 701.59375
+            },
+            "warning": {
+              "x": 325,
+              "y": 242.125,
+              "width": 716,
+              "height": 68.09375,
+              "right": 1041,
+              "bottom": 310.21875
+            },
+            "warningButton": {
+              "x": 358,
+              "y": 272.21875,
+              "width": 143,
+              "height": 30,
+              "right": 501,
+              "bottom": 302.21875
+            }
+          },
+          "screenshot": "pw-upload-warning-1366.png"
+        },
+        "preflight_warning_390": {
+          "metrics": {
+            "innerWidth": 390,
+            "innerHeight": 844,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 57.125,
+              "width": 366,
+              "height": 729.734375,
+              "right": 378,
+              "bottom": 786.859375
+            },
+            "warning": {
+              "x": 38,
+              "y": 244.359375,
+              "width": 314,
+              "height": 84.1875,
+              "right": 352,
+              "bottom": 328.546875
+            },
+            "warningButton": {
+              "x": 71,
+              "y": 290.546875,
+              "width": 143,
+              "height": 30,
+              "right": 214,
+              "bottom": 320.546875
+            }
+          },
+          "screenshot": "pw-upload-warning-390.png"
+        },
+        "preflight_warning_320": {
+          "metrics": {
+            "innerWidth": 320,
+            "innerHeight": 568,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 12,
+              "width": 296,
+              "height": 544,
+              "right": 308,
+              "bottom": 556
+            },
+            "warning": {
+              "x": 38,
+              "y": 233.796875,
+              "width": 244,
+              "height": 100.28125,
+              "right": 282,
+              "bottom": 334.078125
+            },
+            "warningButton": {
+              "x": 71,
+              "y": 296.078125,
+              "width": 143,
+              "height": 30,
+              "right": 214,
+              "bottom": 326.078125
+            }
+          },
+          "screenshot": "pw-upload-warning-320.png"
+        },
+        "server_507": {
+          "errorRows": 1,
+          "errorTexts": [
+            "too-big.mp3\n2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.\nОшибка\nПовторить"
+          ],
+          "attempts": [
+            {
+              "filename": "too-big.mp3",
+              "batch_id": null,
+              "started_at": "2026-12-15T09:37:23.731Z"
+            }
+          ],
+          "warningCountAfter": 0,
+          "metrics": {
+            "innerWidth": 320,
+            "innerHeight": 568,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 12,
+              "width": 296,
+              "height": 544,
+              "right": 308,
+              "bottom": 556
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-507-server-320.png"
+        },
+        "preflight_recalc": {
+          "warn1": "Выбрано 2,00 КБ · доступно для загрузки 1000 Б. Сервер проверит место при загрузке.\nВсё равно загрузить",
+          "warn2": "Выбрано 3,50 КБ · доступно для загрузки 1000 Б. Сервер проверит место при загрузке.\nВсё равно загрузить",
+          "queuedCount": 2,
+          "uploadRequestsBeforeConfirm": 0,
+          "screenshot": "pw-upload-preflight-recalc-1366.png"
+        },
+        "confirmed_multifile": {
+          "items": [
+            "first-large.mp3\n2,18 КБ\nДобавлен",
+            "second-large.mp3\n1,78 КБ\nДобавлен"
+          ],
+          "counters": [
+            "Добавлено: 2",
+            "Требуют решения: 0",
+            "Ошибки: 0"
+          ],
+          "attempts": [
+            {
+              "filename": "first-large.mp3",
+              "batch_id": null,
+              "started_at": "2026-12-15T09:37:26.115Z"
+            },
+            {
+              "filename": "second-large.mp3",
+              "batch_id": "b1",
+              "started_at": "2026-12-15T09:37:26.130Z"
+            }
+          ],
+          "screenshot": "pw-upload-confirmed-1366.png"
+        },
+        "middleware_507_existing_batch": {
+          "storedBatch": "b1",
+          "warning": "Выбрано 2,00 КБ · доступно для загрузки 1000 Б. Сервер проверит место при загрузке.\nВсё равно загрузить",
+          "errorRows": 1,
+          "errorTexts": [
+            "second-middleware.mp3\n2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.\nОшибка\nПовторить"
+          ],
+          "attempts": [
+            {
+              "filename": "first-ok.mp3",
+              "batch_id": null,
+              "started_at": "2026-12-15T09:37:26.737Z"
+            },
+            {
+              "filename": "second-middleware.mp3",
+              "batch_id": "b1",
+              "started_at": "2026-12-15T09:37:27.251Z"
+            }
+          ],
+          "serverBatchItems": [
+            {
+              "id": "u3",
+              "filename": "first-ok.mp3",
+              "size": 1210,
+              "state": "added",
+              "reason": null,
+              "metadata": null,
+              "matches": [],
+              "decision": null,
+              "decision_target": null,
+              "error": null,
+              "can_replace": false,
+              "identical": false,
+              "replace_target": null,
+              "replace_candidates": []
+            }
+          ],
+          "metrics": {
+            "innerWidth": 390,
+            "innerHeight": 844,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 44.09375,
+              "width": 366,
+              "height": 755.796875,
+              "right": 378,
+              "bottom": 799.890625
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-507-middleware-390.png"
+        },
+        "single_middleware_507": {
+          "errorRows": 1,
+          "errorTexts": [
+            "single-middleware.mp3\n2,00 КБ · Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: 1000 Б.\nОшибка\nПовторить"
+          ],
+          "storedBatch": null,
+          "attempts": [
+            {
+              "filename": "single-middleware.mp3",
+              "batch_id": null,
+              "started_at": "2026-12-15T09:37:28.382Z"
+            }
+          ],
+          "warningCount": 0,
+          "metrics": {
+            "innerWidth": 320,
+            "innerHeight": 568,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 12,
+              "y": 12,
+              "width": 296,
+              "height": 544,
+              "right": 308,
+              "bottom": 556
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-507-single-middleware-320.png"
+        },
+        "unavailable_disk": {
+          "text": "Место на диске\nНе удалось получить данные о месте на диске\nПовторить",
+          "barCount": 0,
+          "hasFakeTotal": false,
+          "hasFakeZero": false,
+          "metrics": {
+            "innerWidth": 1366,
+            "innerHeight": 768,
+            "docOverflow": 0,
+            "bodyOverflow": 0,
+            "mainOverflow": 0,
+            "dialog": {
+              "x": 293.42071533203125,
+              "y": 118.8846435546875,
+              "width": 779.1586303710938,
+              "height": 531.941162109375,
+              "right": 1072.579345703125,
+              "bottom": 650.8258056640625
+            },
+            "warning": null,
+            "warningButton": null
+          },
+          "screenshot": "pw-upload-unavailable-1366.png",
+          "afterRetry": "Место на диске\nЗанято 52,2 ГБ\nДоступно для загрузки 35,2 ГБ\nСистемный резерв 3,00 ГБ\nВсего 90,3 ГБ"
+        },
+        "unavailable_does_not_block": {
+          "added": "Добавлено: 1",
+          "barCount": 0,
+          "warningCount": 0
+        }
+      },
+      "screenshots": [
+        "pw-upload-indicator-1366.png",
+        "pw-upload-indicator-1920.png",
+        "pw-upload-indicator-390.png",
+        "pw-upload-indicator-320.png",
+        "pw-upload-warning-1366.png",
+        "pw-upload-warning-390.png",
+        "pw-upload-warning-320.png",
+        "pw-upload-507-server-320.png",
+        "pw-upload-preflight-recalc-1366.png",
+        "pw-upload-confirmed-1366.png",
+        "pw-upload-507-middleware-390.png",
+        "pw-upload-507-single-middleware-320.png",
+        "pw-upload-unavailable-1366.png"
+      ],
+      "console": {
+        "console": [
+          {
+            "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 507 (Insufficient Storage)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/tracks/upload",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          },
+          {
+            "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+            "location": {
+              "url": "http://127.0.0.1:4201/api/admin/stations/vanilla-dream/storage/disk",
+              "line": 0,
+              "column": 0,
+              "lineNumber": 0,
+              "columnNumber": 0
+            }
+          }
+        ],
+        "pageerror": []
+      }
+    },
+    "publicPlayer": {
+      "scenarios": {
+        "engine_sync_failed_1366": {
+          "observed": {
+            "title": "Эфир временно недоступен",
+            "artist": "Станция временно не вещает. Попробуйте послушать позже.",
+            "pill": "Эфир временно недоступен",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          },
+          "screenshot": "pw-public-error-1366.png"
+        },
+        "engine_sync_failed_1920": {
+          "observed": {
+            "title": "Эфир временно недоступен",
+            "artist": "Станция временно не вещает. Попробуйте послушать позже.",
+            "pill": "Эфир временно недоступен",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          },
+          "screenshot": "pw-public-error-1920.png"
+        },
+        "slug_engine_sync_failed_390": {
+          "observed": {
+            "title": "Эфир временно недоступен",
+            "artist": "Станция временно не вещает. Попробуйте послушать позже.",
+            "pill": "Эфир временно недоступен",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          },
+          "screenshot": "pw-public-error-390.png"
+        },
+        "engine_unavailable_390": {
+          "observed": {
+            "title": "Эфир временно недоступен",
+            "artist": "Станция временно не вещает. Попробуйте послушать позже.",
+            "pill": "Эфир временно недоступен",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          }
+        },
+        "stopped_390": {
+          "observed": {
+            "title": "Не в эфире",
+            "artist": "Вещание приостановлено. Эфир вернётся после запуска станцией.",
+            "pill": "Не в эфире",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          },
+          "screenshot": "pw-public-stopped-390.png"
+        },
+        "stopped_320": {
+          "observed": {
+            "title": "Не в эфире",
+            "artist": "Вещание приостановлено. Эфир вернётся после запуска станцией.",
+            "pill": "Не в эфире",
+            "switcherName": "Vanilla Dream Radio",
+            "logoIcon": "Orbit",
+            "logoColor": "#B9A5E8",
+            "hasPlayFab": true,
+            "hasProgress": false,
+            "hasTechnical": false,
+            "overflow": 0
+          }
+        }
+      },
+      "screenshots": [
+        "pw-public-error-1366.png",
+        "pw-public-error-1920.png",
+        "pw-public-error-390.png",
+        "pw-public-stopped-390.png"
+      ],
+      "console": {
+        "console": [],
+        "pageerror": []
+      }
+    },
+    "adminErrors": {
+      "scenarios": {
+        "overview_1366": {
+          "pill": "Очередь не передана движку",
+          "pillClass": "status-pill is-error",
+          "eyebrow": "ОШИБКА ЭФИРА",
+          "title": "Очередь не передана движку",
+          "error": "Ошибка: Не удалось запустить движок. Проверьте службу и журнал.\nID ошибки: err_sync_1234 / req_corr_5678",
+          "hasFakeLive": false,
+          "playerBarAir": "СБОЙ ОЧЕРЕДИ",
+          "overflow": 0,
+          "screenshot": "pw-admin-overview-error-1366.png"
+        },
+        "services_1366": {
+          "row": "Liquidsoap\nОшибка\nПоследний запуск: 25 нояб., 00:00\nОшибка: Не удалось запустить движок. Проверьте службу и журнал.\nID ошибки: err_sync_1234 / req_corr_5678",
+          "panelChecks": {
+            "hasStartingWord": false,
+            "hasNotFixed": false,
+            "hasErrorId": true
+          },
+          "overflow": 0,
+          "screenshot": "pw-admin-services-error-1366.png"
+        },
+        "control_failure_toast": {
+          "toast": "Не удалось запустить движок. Проверьте службу и журнал. (ID: err_start_1, req_start_2)",
+          "pill": "Эфир остановлен",
+          "screenshot": "pw-admin-toast-error-1366.png"
+        }
+      },
+      "screenshots": [
+        "pw-admin-overview-error-1366.png",
+        "pw-admin-services-error-1366.png",
+        "pw-admin-toast-error-1366.png"
+      ],
+      "console": {
+        "main": {
+          "console": [],
+          "pageerror": []
+        },
+        "toast": {
+          "console": [
+            {
+              "text": "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+              "location": {
+                "url": "http://127.0.0.1:4202/api/admin/stations/vanilla-dream/station/start",
+                "line": 0,
+                "column": 0,
+                "lineNumber": 0,
+                "columnNumber": 0
+              }
+            }
+          ],
+          "pageerror": []
+        }
+      }
+    },
+    "monitoring": {
+      "scenarios": {
+        "healthy": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: 200\nЭфир: В эфире\nДоступен",
+          "status": "Доступен",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-healthy-1366.png"
+        },
+        "api_error": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: Ошибка (500)\nЭфир: В эфире\nОшибка API",
+          "status": "Ошибка API",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "danger",
+              "text": "API: Ошибка (500)"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-api-error-1366.png"
+        },
+        "page_error": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: Ошибка (503)\nAPI: 200\nЭфир: В эфире\nОшибка страницы",
+          "status": "Ошибка страницы",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "danger",
+              "text": "Страница: Ошибка (503)"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-page-error-1366.png"
+        },
+        "cert_invalid": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: Ошибка сертификата\nСертификат: Недействителен\nСтраница: Недоступна\nAPI: Недоступен\nЭфир: В эфире\nОшибка HTTPS",
+          "status": "Ошибка HTTPS",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "danger",
+              "text": "HTTPS: Ошибка сертификата"
+            },
+            {
+              "part": "certificate",
+              "tone": "danger",
+              "text": "Сертификат: Недействителен"
+            },
+            {
+              "part": "page",
+              "tone": "danger",
+              "text": "Страница: Недоступна"
+            },
+            {
+              "part": "api",
+              "tone": "danger",
+              "text": "API: Недоступен"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-cert-invalid-1366.png"
+        },
+        "cert_expired": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: Ошибка сертификата\nСертификат: Истёк\nСтраница: Недоступна\nAPI: Недоступен\nЭфир: В эфире\nОшибка HTTPS",
+          "status": "Ошибка HTTPS",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "danger",
+              "text": "HTTPS: Ошибка сертификата"
+            },
+            {
+              "part": "certificate",
+              "tone": "danger",
+              "text": "Сертификат: Истёк"
+            },
+            {
+              "part": "page",
+              "tone": "danger",
+              "text": "Страница: Недоступна"
+            },
+            {
+              "part": "api",
+              "tone": "danger",
+              "text": "API: Недоступен"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-cert-expired-1366.png"
+        },
+        "broadcast_no_stations": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: 200\nЭфир: Станций нет\nДоступен",
+          "status": "Доступен",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "neutral",
+              "text": "Эфир: Станций нет"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-broadcast-no-stations-1366.png"
+        },
+        "broadcast_stopped": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: 200\nЭфир: Остановлено намеренно\nДоступен",
+          "status": "Доступен",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "neutral",
+              "text": "Эфир: Остановлено намеренно"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": null
+        },
+        "broadcast_on_air": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: 200\nЭфир: В эфире\nДоступен",
+          "status": "Доступен",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "success",
+              "text": "Эфир: В эфире"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": null
+        },
+        "broadcast_unavailable": {
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: OK\nСертификат: Действителен, до 14 дек. 2027 г., 00:00\nСтраница: 200\nAPI: 200\nЭфир: Вещание не идёт\nДоступен",
+          "status": "Доступен",
+          "parts": [
+            {
+              "part": "dns",
+              "tone": "success",
+              "text": "DNS: OK"
+            },
+            {
+              "part": "https",
+              "tone": "success",
+              "text": "HTTPS: OK"
+            },
+            {
+              "part": "certificate",
+              "tone": "success",
+              "text": "Сертификат: Действителен, до 14 дек. 2027 г., 00:00"
+            },
+            {
+              "part": "page",
+              "tone": "success",
+              "text": "Страница: 200"
+            },
+            {
+              "part": "api",
+              "tone": "success",
+              "text": "API: 200"
+            },
+            {
+              "part": "broadcast",
+              "tone": "danger",
+              "text": "Эфир: Вещание не идёт"
+            }
+          ],
+          "promoteButtons": 0,
+          "overflow": 0,
+          "mainOverflow": 0,
+          "screenshot": "pw-monitoring-broadcast-unavailable-1366.png"
+        },
+        "mobile_cert_invalid_390": {
+          "overflow": 0,
+          "mainOverflow": 0,
+          "rowText": "radio.example\nОсновной адрес\nDNS: OK\nHTTPS: Ошибка сертификата\nСертификат: Недействителен\nСтраница: Недоступна\nAPI: Недоступен\nЭфир: В эфире\nОшибка HTTPS",
+          "screenshot": "pw-monitoring-cert-invalid-390.png"
+        },
+        "mobile_320": {
+          "overflow": 0,
+          "mainOverflow": 0
+        }
+      },
+      "screenshots": [
+        "pw-monitoring-healthy-1366.png",
+        "pw-monitoring-api-error-1366.png",
+        "pw-monitoring-page-error-1366.png",
+        "pw-monitoring-cert-invalid-1366.png",
+        "pw-monitoring-cert-expired-1366.png",
+        "pw-monitoring-broadcast-no-stations-1366.png",
+        "pw-monitoring-broadcast-unavailable-1366.png",
+        "pw-monitoring-cert-invalid-390.png"
+      ],
+      "console": {
+        "console": [],
+        "pageerror": []
+      }
+    },
+    "adminNavigation": {
+      "scenarios": {
+        "desktopNav": {
+          "nav": [
+            "Обзор",
+            "Медиатека",
+            "Плейлисты",
+            "Расписание",
+            "Настройки"
+          ],
+          "hasManage": false,
+          "allStationsLinks": 0,
+          "playlistsVisible": 4,
+          "account": {
+            "name": "owner",
+            "role": "Владелец"
+          },
+          "overflow": 0
+        },
+        "settingsOwner": {
+          "tabs": [
+            "Станция",
+            "Администраторы",
+            "Платформа"
+          ],
+          "platformCards": [
+            "Настройки по умолчанию",
+            "Квантовое перемешивание",
+            "Домены и доступность",
+            "Ресурсы сервера",
+            "Системный резерв диска",
+            "Резервные копии",
+            "Общие службы"
+          ],
+          "reserve": 1,
+          "adminInnerTabs": [
+            "Администраторы",
+            "Приглашения"
+          ],
+          "accounts": [
+            "O\nowner\nВладелец\nМожет создавать радио\nВсе станции (1)"
+          ],
+          "platformScreenshot": "pw-admin-settings-platform-1366.png"
+        },
+        "unsavedGuard": {
+          "guardText": "Есть несохранённые изменения\nНесохранённые изменения останутся в текущей станции и не будут перенесены. Продолжить переход?\nОстаться\nНе сохранять и перейти",
+          "stayedValue": "Черновик перед вкладкой"
+        },
+        "routes": {
+          "/admin/settings/admins": {
+            "url": "/admin/settings/admins",
+            "selected": "Администраторы"
+          },
+          "/admin/settings/platform": {
+            "url": "/admin/settings/platform",
+            "selected": "Платформа"
+          },
+          "/admin/settings/station": {
+            "url": "/admin/stations/vanilla-dream/settings",
+            "selected": "Станция"
+          },
+          "/admin/admins": {
+            "url": "/admin/settings/admins",
+            "selected": "Администраторы"
+          },
+          "/admin/platform": {
+            "url": "/admin/settings/platform",
+            "selected": "Платформа"
+          }
+        },
+        "history": [
+          "/admin/settings/platform",
+          "/admin/settings/admins"
+        ],
+        "ownerEmptyRoot": {
+          "url": "/admin/settings/platform",
+          "tabs": [
+            "Станция",
+            "Администраторы",
+            "Платформа"
+          ]
+        },
+        "ownerEmptyStation": {
+          "url": "/admin/settings/station",
+          "createVisible": true
+        },
+        "ownerEmptyAdmins": "O\nowner\nВладелец\nМожет создавать радио\nСтанции не назначены",
+        "ordinaryAdmin": {
+          "tabs": [
+            "Станция"
+          ],
+          "denied": {
+            "tabs": 0,
+            "reserve": 0,
+            "platformCalls": []
+          }
+        },
+        "selector": {
+          "options": 12,
+          "search": true,
+          "actions": [
+            "Все станции",
+            "Создать радио"
+          ],
+          "box": {
+            "x": 12,
+            "y": 137,
+            "width": 304,
+            "height": 623
+          },
+          "scroll": {
+            "scrollHeight": 644,
+            "clientHeight": 483,
+            "overflowY": "auto"
+          },
+          "overflow": 0,
+          "longName": {
+            "text": "Очень длинное название радиостанции которое не должно ломать макет переключателя на узком экране",
+            "title": "Очень длинное название радиостанции которое не должно ломать макет переключателя на узком экране",
+            "clip": {
+              "overflow": "hidden",
+              "textOverflow": "ellipsis",
+              "whiteSpace": "nowrap",
+              "clipped": true
+            }
+          },
+          "emptySearch": {
+            "options": 0,
+            "text": "Ничего не найдено"
+          }
+        },
+        "mobileSelector": {
+          "options": 12,
+          "box": {
+            "x": 78,
+            "y": 64,
+            "width": 304,
+            "height": 772
+          },
+          "overflow": 0,
+          "mainOverflow": 0
+        },
+        "viewportSweep": {
+          "1920x1080": {
+            "/admin/stations/vanilla-dream": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/stations/vanilla-dream/settings": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/platform": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/admins": {
+              "overflow": 0,
+              "mainOverflow": 0
+            }
+          },
+          "1366x768": {
+            "/admin/stations/vanilla-dream": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/stations/vanilla-dream/settings": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/platform": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/admins": {
+              "overflow": 0,
+              "mainOverflow": 0
+            }
+          },
+          "390x844": {
+            "/admin/stations/vanilla-dream": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/stations/vanilla-dream/settings": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/platform": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/admins": {
+              "overflow": 0,
+              "mainOverflow": 0
+            }
+          },
+          "320x568": {
+            "/admin/stations/vanilla-dream": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/stations/vanilla-dream/settings": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/platform": {
+              "overflow": 0,
+              "mainOverflow": 0
+            },
+            "/admin/settings/admins": {
+              "overflow": 0,
+              "mainOverflow": 0
+            }
+          }
+        }
+      },
+      "screenshots": [],
+      "console": {
+        "console": [],
+        "pageerror": []
+      }
+    }
+  },
+  "traces": [
+    {
+      "session": "upload",
+      "path": "/tmp/opencode/vd-runtime13/traces/upload.zip"
+    },
+    {
+      "session": "public",
+      "path": "/tmp/opencode/vd-runtime13/traces/public.zip"
+    },
+    {
+      "session": "monitoring",
+      "path": "/tmp/opencode/vd-runtime13/traces/monitoring.zip"
+    },
+    {
+      "session": "admin-toast",
+      "path": "/tmp/opencode/vd-runtime13/traces/admin-toast.zip"
+    },
+    {
+      "session": "admin-errors",
+      "path": "/tmp/opencode/vd-runtime13/traces/admin-errors.zip"
+    },
+    {
+      "session": "admin",
+      "path": "/tmp/opencode/vd-runtime13/traces/admin.zip"
+    }
+  ],
+  "videos": [
+    {
+      "session": "upload",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@36b59226175624c7c649c9ce3112725a.webm"
+    },
+    {
+      "session": "public",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@f83cee30624e8cea5b387c2765b6f0d4.webm"
+    },
+    {
+      "session": "monitoring",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@d8e4db502e815f925f2767637735017f.webm"
+    },
+    {
+      "session": "admin-toast",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@bdbdcc7f478422872c4048b26c85fc65.webm"
+    },
+    {
+      "session": "admin-errors",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@919de8f72ac58f089742e5363285c2e4.webm"
+    },
+    {
+      "session": "admin",
+      "path": "/tmp/opencode/vd-runtime13/videos/page@d8b374a0ee0e21ba7742c440cbe6fdce.webm"
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "screenshots": [
+    "pw-admin-overview-error-1366.png",
+    "pw-admin-services-error-1366.png",
+    "pw-admin-settings-platform-1366.png",
+    "pw-admin-toast-error-1366.png",
+    "pw-monitoring-api-error-1366.png",
+    "pw-monitoring-broadcast-no-stations-1366.png",
+    "pw-monitoring-broadcast-unavailable-1366.png",
+    "pw-monitoring-cert-expired-1366.png",
+    "pw-monitoring-cert-invalid-1366.png",
+    "pw-monitoring-cert-invalid-390.png",
+    "pw-monitoring-healthy-1366.png",
+    "pw-monitoring-page-error-1366.png",
+    "pw-public-error-1366.png",
+    "pw-public-error-1920.png",
+    "pw-public-error-390.png",
+    "pw-public-stopped-390.png",
+    "pw-upload-507-middleware-390.png",
+    "pw-upload-507-server-320.png",
+    "pw-upload-507-single-middleware-320.png",
+    "pw-upload-confirmed-1366.png",
+    "pw-upload-indicator-1366.png",
+    "pw-upload-indicator-1920.png",
+    "pw-upload-indicator-320.png",
+    "pw-upload-indicator-390.png",
+    "pw-upload-preflight-recalc-1366.png",
+    "pw-upload-unavailable-1366.png",
+    "pw-upload-warning-1366.png",
+    "pw-upload-warning-320.png",
+    "pw-upload-warning-390.png"
+  ],
+  "checks": {
+    "build": {
+      "command": "cd frontend && npm run build",
+      "result": "exit 0; Vite chunk-size warning only (existing)"
+    },
+    "unit_targeted": {
+      "command": "cd frontend && npx vitest run tests/unit/registration-status.test.ts tests/unit/normalize.test.ts",
+      "result": "2 files, 50 passed (14 + 36)"
+    },
+    "targeted_playwright": {
+      "command": "cd frontend && npx playwright test tests/storage13.spec.ts tests/admin13-nav.spec.ts tests/origins.spec.ts tests/public04.spec.ts tests/network08.spec.ts tests/experience12-player.spec.ts tests/experience12-motion.spec.ts",
+      "result": "92 passed (4.4m), exit 0",
+      "per_file": {
+        "network08.spec.ts": 23,
+        "experience12-player.spec.ts": 16,
+        "origins.spec.ts": 15,
+        "storage13.spec.ts": 15,
+        "public04.spec.ts": 13,
+        "admin13-nav.spec.ts": 8,
+        "experience12-motion.spec.ts": 2
+      },
+      "log": "/tmp/opencode/vd-runtime13/targeted-playwright.log"
+    },
+    "rendered_evidence_script": {
+      "script": "/tmp/opencode/vd-runtime13/verify-evidence.cjs",
+      "result": "exit 0; upload/public/monitoring/admin-errors/admin/nav sessions",
+      "traces": 6,
+      "videos": 6,
+      "screenshots": 29
+    }
+  },
+  "browserUse": {
+    "report": "tests/evidence/release-2.1.1/browser-use-independent.md",
+    "screenshots": [
+      "bu-admin-nav-1366.png",
+      "bu-admin-nav-mobile-390.png",
+      "bu-admin-overview-error-1366.png",
+      "bu-admin-selector-desktop-1366.png",
+      "bu-admin-selector-empty-1366.png",
+      "bu-admin-selector-mobile-390.png",
+      "bu-admin-services-error-1366.png",
+      "bu-admin-settings-admin-1366.png",
+      "bu-admin-settings-admin-denied-1366.png",
+      "bu-admin-settings-admins-1366.png",
+      "bu-admin-settings-empty-station-1366.png",
+      "bu-admin-settings-guard-1366.png",
+      "bu-admin-settings-platform-1366.png",
+      "bu-admin-settings-platform-reserve-1366.png",
+      "bu-admin-settings-station-audio-1366.png",
+      "bu-admin-toast-error-1366.png",
+      "bu-monitoring-api-error-1366.png",
+      "bu-monitoring-broadcast-no-stations-1366.png",
+      "bu-monitoring-broadcast-unavailable-1366.png",
+      "bu-monitoring-cert-expired-1366.png",
+      "bu-monitoring-cert-invalid-1366.png",
+      "bu-monitoring-healthy-1366.png",
+      "bu-monitoring-mobile-390.png",
+      "bu-monitoring-page-error-1366.png",
+      "bu-public-error-1366.png",
+      "bu-public-error-390.png",
+      "bu-public-stopped-390.png",
+      "bu-upload-507-error-320.png",
+      "bu-upload-507-error-390.png",
+      "bu-upload-507-middleware-390.png",
+      "bu-upload-confirmed-1366.png",
+      "bu-upload-indicator-1366.png",
+      "bu-upload-indicator-1920.png",
+      "bu-upload-live-no-false-warning-1366.png",
+      "bu-upload-preflight-recalc-1366.png",
+      "bu-upload-ready-queued-1366.png",
+      "bu-upload-unavailable-1366.png",
+      "bu-upload-warning-1366.png",
+      "bu-upload-warning-320.png",
+      "bu-upload-warning-390.png"
+    ]
+  },
+  "viewports_checked": [
+    "1920x1080",
+    "1366x768",
+    "390x844",
+    "320x568"
+  ],
+  "limitations": [
+    "Local Chromium against frontend/dist and frontend/tests/mock-server.mjs; no production/VPS/Icecast/Liquidsoap/Adminbot changes.",
+    "Monitoring variant states, 502 control failure toast, and silent MPEG radio.mp3 frames for Browser Use audio persistence used a temporary mock copy in /tmp/opencode/vd-runtime13/mock-server-vd13.mjs (test controls only; app/dist unchanged).",
+    "Console entries for deliberately failed requests are browser network logs: 507 upload (3), 503 storage/disk unavailable (8), 502 station/start toast (1); pageerror count is 0 on all surfaces.",
+    "Browser Use selected files via CDP DOM.setFileInputFiles rather than OS file picker; clicks used real coordinates.",
+    "Trace/video artifacts remain under /tmp/opencode/vd-runtime13/; report/screenshots/JSON are retained in tests/evidence/release-2.1.1/."
+  ],
+  "consoleSummary": {
+    "pageErrorsAllSurfaces": 0,
+    "upload": {
+      "pageErrors": 0,
+      "expectedNetworkConsoleLogs": {
+        "507_upload": 3,
+        "503_storage_disk_unavailable": 8
+      },
+      "note": "No app JS/console exceptions; only Chromium network logs for deliberately mocked HTTP failures."
+    },
+    "publicPlayer": {
+      "console": 0,
+      "pageErrors": 0
+    },
+    "monitoring": {
+      "console": 0,
+      "pageErrors": 0
+    },
+    "adminErrors": {
+      "overviewServicesConsole": 0,
+      "toastExpectedNetwork502": 1,
+      "pageErrors": 0
+    },
+    "adminNavigation": {
+      "console": 0,
+      "pageErrors": 0
+    }
+  },
+  "screenshotsAll": [
+    "bu-admin-nav-1366.png",
+    "bu-admin-nav-mobile-390.png",
+    "bu-admin-overview-error-1366.png",
+    "bu-admin-selector-desktop-1366.png",
+    "bu-admin-selector-empty-1366.png",
+    "bu-admin-selector-mobile-390.png",
+    "bu-admin-services-error-1366.png",
+    "bu-admin-settings-admin-1366.png",
+    "bu-admin-settings-admin-denied-1366.png",
+    "bu-admin-settings-admins-1366.png",
+    "bu-admin-settings-empty-station-1366.png",
+    "bu-admin-settings-guard-1366.png",
+    "bu-admin-settings-platform-1366.png",
+    "bu-admin-settings-platform-reserve-1366.png",
+    "bu-admin-settings-station-audio-1366.png",
+    "bu-admin-toast-error-1366.png",
+    "bu-monitoring-api-error-1366.png",
+    "bu-monitoring-broadcast-no-stations-1366.png",
+    "bu-monitoring-broadcast-unavailable-1366.png",
+    "bu-monitoring-cert-expired-1366.png",
+    "bu-monitoring-cert-invalid-1366.png",
+    "bu-monitoring-healthy-1366.png",
+    "bu-monitoring-mobile-390.png",
+    "bu-monitoring-page-error-1366.png",
+    "bu-public-error-1366.png",
+    "bu-public-error-390.png",
+    "bu-public-stopped-390.png",
+    "bu-upload-507-error-320.png",
+    "bu-upload-507-error-390.png",
+    "bu-upload-507-middleware-390.png",
+    "bu-upload-confirmed-1366.png",
+    "bu-upload-indicator-1366.png",
+    "bu-upload-indicator-1920.png",
+    "bu-upload-live-no-false-warning-1366.png",
+    "bu-upload-preflight-recalc-1366.png",
+    "bu-upload-ready-queued-1366.png",
+    "bu-upload-unavailable-1366.png",
+    "bu-upload-warning-1366.png",
+    "bu-upload-warning-320.png",
+    "bu-upload-warning-390.png",
+    "pw-admin-overview-error-1366.png",
+    "pw-admin-services-error-1366.png",
+    "pw-admin-settings-platform-1366.png",
+    "pw-admin-toast-error-1366.png",
+    "pw-monitoring-api-error-1366.png",
+    "pw-monitoring-broadcast-no-stations-1366.png",
+    "pw-monitoring-broadcast-unavailable-1366.png",
+    "pw-monitoring-cert-expired-1366.png",
+    "pw-monitoring-cert-invalid-1366.png",
+    "pw-monitoring-cert-invalid-390.png",
+    "pw-monitoring-healthy-1366.png",
+    "pw-monitoring-page-error-1366.png",
+    "pw-public-error-1366.png",
+    "pw-public-error-1920.png",
+    "pw-public-error-390.png",
+    "pw-public-stopped-390.png",
+    "pw-upload-507-middleware-390.png",
+    "pw-upload-507-server-320.png",
+    "pw-upload-507-single-middleware-320.png",
+    "pw-upload-confirmed-1366.png",
+    "pw-upload-indicator-1366.png",
+    "pw-upload-indicator-1920.png",
+    "pw-upload-indicator-320.png",
+    "pw-upload-indicator-390.png",
+    "pw-upload-preflight-recalc-1366.png",
+    "pw-upload-unavailable-1366.png",
+    "pw-upload-warning-1366.png",
+    "pw-upload-warning-320.png",
+    "pw-upload-warning-390.png"
+  ]
+}
