@@ -1,6 +1,6 @@
 # Runbook
 
-Operations for Vanilla Dream Radio 2.1.0 (platform gateway, root provisioning
+Operations for Vanilla Dream Radio 2.1.1 (platform gateway, root provisioning
 worker, isolated station runtimes, shared Icecast). Architecture and API
 contracts are in [`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
@@ -16,7 +16,7 @@ and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
 | `vanilla-dream-radio-liquidsoap@<station_id>.service` | Station encoder/engine, started when that station is on air | enabled per station |
 | `vanilla-dream-radio.slice` | memory/CPU/IO limits for all radio units | — |
 | `vanilla-dream-radio-dns-primary.service` | hidden DNS primary (BIND) on `192.255.209.205:53` | yes |
-| `vanilla-dream-radio-dns-monitor.timer` | five-minute DNS/HTTPS/platform monitor | yes |
+| `vanilla-dream-radio-dns-monitor.timer` | five-minute platform DNS/HTTPS/page/API/broadcast monitor (`python -B -m app.platform.dns_monitor`, same collector as manual check) | yes |
 | `vanilla-dream-radio-dnshe-renew.timer` | daily DNSHE renewal check | yes |
 | `vanilla-dream-radio-backup.service` / `.timer` | daily compact database backup (`deploy/backup_v2.py`, no music; root, `UMask=0077`) | timer yes |
 
@@ -55,8 +55,13 @@ Station backup archives live under
 
 ## Everyday operations
 
-Most day-to-day actions are in the panel (`/admin/stations/<slug>/...`,
-`/admin/platform`). The commands below are for diagnosis/recovery.
+Most day-to-day actions are in the panel (`/admin/stations/<slug>/...` and the
+unified settings `/admin/settings/{station,admins,platform}`; legacy
+`/admin/platform` and `/admin/admins` redirect). There is no separate
+«Управление» block in the sidebar: the main sections are Обзор, Медиатека,
+Плейлисты, Расписание, Настройки; «Все станции» and «Создать радио» live in
+the station switcher (`/admin/all-stations` remains a direct route). The
+commands below are for diagnosis/recovery.
 
 ```bash
 systemctl status vanilla-dream-radio-api vanilla-dream-radio-provision vanilla-dream-radio-icecast
@@ -86,13 +91,24 @@ sudo /usr/local/sbin/vd-stationctl fix-ownership <station_id>
 sudo /usr/local/sbin/vd-stationctl sync-icecast
 ```
 
-`stop` deliberately stops only the station encoder so management stays
-available; deleting a station through the gateway stops and removes its backend,
-engine, isolated files/config and mount. Never pass arbitrary systemctl
-arguments or paths through `vd-stationctl`; it validates `st_<hex>` ids, ports
-8201–8999 and fixed unit names. The gateway itself cannot invoke sudo
-(`NoNewPrivileges=yes`); `vd-stationctl` is executed by the root provisioning
-worker or by a root operator.
+`stop` marks `desired_state=stopped` before stopping only the station encoder
+so management stays available and the scheduler cannot auto-start it in flight;
+`start`/`restart` set desired playing and clear stale recovery/error/bitrate-
+restart flags, restoring the prior state if the unit action fails. Deleting a
+station through the gateway stops and removes its backend, engine, isolated
+files/config and mount. Never pass arbitrary systemctl arguments or paths
+through `vd-stationctl`; it validates `st_<hex>` ids, ports 8201–8999 and fixed
+unit names. The gateway itself cannot invoke sudo (`NoNewPrivileges=yes`);
+`vd-stationctl` is executed by the root provisioning worker or by a root
+operator. In platform mode the station backend does not call mutating
+`systemctl`; its engine paths go through the gateway internal lifecycle
+endpoint (`POST /api/internal/platform/engine/lifecycle`,
+`start_engine|stop_engine|restart_engine`, per-station HMAC token) to the root
+worker, which serializes mutations and refuses `start_engine`/`restart_engine`
+with `station_stopped` unless the station DB is `desired_state=playing` and
+not `_stopping=1`. Platform/station `desired_state` stay synchronized;
+readiness requires Liquidsoap socket, queue ACK, mount and real audio, and a
+failed launch is reported as an error instead of an endless «Запуск».
 
 ### Root provisioning worker and socket diagnostics
 
@@ -140,24 +156,52 @@ sudo /usr/local/sbin/vd-stationctl restart <station_id>
 
 Only the affected station's engine/backend is restarted; other stations and
 shared Icecast stay running. Check the exact mount `/s-<station_id>.mp3` — do
-not infer health from another station's mount.
+not infer health from another station's mount. For lifecycle failures inspect
+the sanitized admin/API response fields `error_id`/`correlation_id` (never raw
+stderr/secrets) and correlate them with `journalctl -u
+vanilla-dream-radio-api` and `journalctl -u vanilla-dream-radio-provision`;
+station status exposes `last_error`/`last_error_id`/`last_error_correlation_id`.
+The public player intentionally shows «Эфир временно недоступен» for technical
+engine faults while keeping the station identity; the admin panel keeps the
+actionable diagnostic details.
 
 ### Change the bitrate / defaults
 
-Owner panel → `/admin/platform`: platform defaults for bitrate, schedule
-timezone and default transition. Changing a default applies only to stations
-inheriting that field and reports which active stations need an engine restart.
-A station override lives in `/admin/stations/<slug>/settings`; clearing an
-override returns the station to the platform default. Effective settings are
+Owner panel → «Настройки» → вкладка «Платформа» (`/admin/settings/platform`):
+platform defaults for bitrate, schedule timezone and default transition.
+Changing a default applies only to stations inheriting that field and reports
+which active stations need an engine restart. A station override lives in the
+«Станция» tab (`/admin/stations/<slug>/settings` or `/admin/settings/station`);
+clearing an override returns the station to the platform default. Effective settings are
 pushed to the station backend; a bitrate change rewrites only that station's
 `encoder.liq` and restarts only its engine (on start/restart or lifecycle
 action), briefly reconnecting that station's stream. Active playlist, shuffle
 and repeat are not reset.
 
+### Админ-панель: навигация и настройки
+
+Боковое меню содержит разделы Обзор, Медиатека, Плейлисты, Расписание,
+Настройки; отдельного блока «Управление» и пункта «Все станции» нет. Список
+плейлистов и блок аккаунта сохранены. Переключатель станций показывает
+доступные станции с логотипами и статусами, поиск (при большом числе станций),
+прокрутку, длинные имена и мобильную компоновку, а также действия «Все станции»
+(`/admin/all-stations`) и «Создать радио» (при праве `can_create`).
+
+Настройки объединены в одну страницу с горизонтальными вкладками: «Станция» (в
+том числе `/admin/stations/<slug>/settings`), «Администраторы» (владелец) и
+«Платформа» (владелец), маршруты `/admin/settings/station|admins|platform`;
+`/admin/settings` открывает подходящую вкладку, старые `/admin/admins` и
+`/admin/platform/*` перенаправляют. Обычный администратор видит только
+«Станция»; серверный ACL, защита несохранённых изменений, прямые ссылки,
+обновление страницы и история браузера работают. При отсутствии станций
+владелец может открыть глобальные вкладки, а вкладка «Станция» показывает
+пустое состояние с действием создания (если разрешено).
+
 ### Stations, slugs, visibility and deletion
 
-- Create via «Все станции» (`/admin/all-stations`) or
-  `POST /api/admin/stations` (owner or admin with `can_create`). The new station
+- Create via the station switcher («Создать радио»), on «Все станции»
+  (`/admin/all-stations`) or `POST /api/admin/stations` (owner or admin with
+  `can_create`). The new station
   is empty and stopped; inherit defaults does not copy music or auto-start.
   Creation is a durable short-transaction lifecycle: the gateway reserves the
   station row (`provision_state=pending`, fence, port, slug/ACL/idempotency, disk
@@ -283,11 +327,12 @@ registry row) and are never returned to the browser, logs or public API. The
 monthly ANU quota ledger is shared per key across global/own scopes; a failed
 own key falls back to LfDR, not silently to the global key.
 
-Owner panel → `/admin/platform` sets/checks the global key (owner-only
-`/api/platform/anu` and `/api/platform/anu/check`). Station settings
-(`/admin/stations/<slug>/settings`) choose `inherit` or `own`, enter/check a
-station key (`/api/admin/stations/<slug>/anu/check`) and show status/quota/last
-source/error category only. Empty field on normal save keeps the saved key;
+Owner panel → «Настройки» → «Платформа» (`/admin/settings/platform`)
+sets/checks the global key (owner-only `/api/platform/anu` and
+`/api/platform/anu/check`). The station «Станция» settings tab
+(`/admin/stations/<slug>/settings`) chooses `inherit` or `own`, enters/checks a
+station key (`/api/admin/stations/<slug>/anu/check`) and shows status/quota/
+last source/error category only. Empty field on normal save keeps the saved key;
 switching to `inherit` removes only the local override and keeps spent quota.
 A QRNG outage never changes station state or interrupts playback. Never log or
 paste the ANU key or raw QRNG bytes.
@@ -321,7 +366,7 @@ paste the ANU key or raw QRNG bytes.
   `selected_playlist_id`, `effective_source`, `pending_source`), then use the UI
   actions; manual SQL edits are not required.
 
-### Premium public player (2.1.0)
+### Premium public player
 
 `/` and `/<slug>/` render the full-screen public player: crossfading artwork/
 background (or StationLogo/color fallback when a track has no cover), a
@@ -335,6 +380,9 @@ dialog and the hero/header are inert; Escape collapses it. The public UI has one
 `<audio>` per tab, keeps local volume/listening intent, and never controls the
 server broadcast or queue. If metadata fails over to the reserve origin, the
 Queue/History tabs use the same platform origin pool; audio keeps playing.
+For a technical engine fault the player shows the calm «Эфир временно
+недоступен» state (station name and links remain) instead of exposing
+technical errors; intentionally stopped/empty stations keep their own state.
 
 ## Backups
 
@@ -342,7 +390,8 @@ There are two independent layers.
 
 ### User station backups (owner panel, off by default)
 
-`/admin/platform` → backups or `/api/platform/backups...` (owner-only). Default
+«Настройки» → «Платформа» → backups (`/admin/settings/platform`) or
+`/api/platform/backups...` (owner-only). Default
 policy: `auto_backups=false`, type `settings_data`, all stations, 24 h schedule,
 retention keep 1 latest successful automatic copy. Enabling does not create an
 archive immediately; the in-process scheduler runs only when enabled and due.
@@ -570,18 +619,22 @@ does not block the next period.
 ### Domain monitor with the platform
 
 `vanilla-dream-radio-dns-monitor.timer` runs
-`python -m app.platform.dns_monitor` every five minutes. It calls the same
+`python -B -m app.platform.dns_monitor` every five minutes. It calls the same
 platform collector as the owner's manual check (`POST
 /api/platform/domains/check`): `/` SPA and `/api/public/stations` on the pinned
 IPv4, plus the existing DNS/topology/certificate checks, never the removed
-`/api/public/now-playing`/`/radio.mp3`. The snapshot reports DNS, HTTPS
-connection/certificate, page, public API and aggregate broadcast state
-separately. Zero stations is normal (`no_stations`), and stopped or faulty
-stations do not mark the domain itself unavailable; a page/API error is not
-reported as an HTTPS/certificate error. DNSHE/DuckDNS policy, renewal state and
-BIND are shared infrastructure and are not duplicated per station.
+`/api/public/now-playing`/`/radio.mp3`. The snapshot reports DNS (`ok`/`mismatch`/`unconfigured`/`unknown`), HTTPS
+connection/certificate, page and public API (`ok`/`http_error`/`invalid`/
+`unavailable`/`unknown`) and aggregate broadcast state separately
+(`no_stations`/`stopped`/`on_air`/`unavailable`/`degraded`). Zero stations is
+normal (`no_stations`), and stopped or faulty stations do not mark the domain
+itself unavailable; a page/API error is not reported as an HTTPS/certificate
+error. Primary change requires a fresh confirmed check of DNS, HTTPS/
+certificate, page and API; `DomainsCard` renders these statuses separately.
+DNSHE/DuckDNS policy, renewal state and BIND are shared infrastructure and are
+not duplicated per station.
 
-## Deploy / rollback (2.1.0)
+## Deploy / rollback (2.1.1)
 
 ```bash
 # from the developer machine
@@ -644,8 +697,9 @@ HTTP paths redirect to HTTPS. Both `https://vanilla-dream.cc.cd` (primary) and
 origin roles come from the platform resolver and allowlist, not from host order
 or health. `GET /origins.json` returns the resolved primary/reserve/allowlist
 bootstrap; an owner can change the primary within the allowlist via
-`/api/platform/domains/primary` (roles are shown in `/admin/platform` Domains),
-which persists the preference and pushes effective settings to stations.
+`/api/platform/domains/primary` (roles are shown in «Настройки» →
+«Платформа» Domains), which persists the preference and pushes effective
+settings to stations.
 
 Any Caddy change (including deploy) validates, reloads and then verifies
 Adminbot health (`http://127.0.0.1:8000/healthz`) and radio HTTPS endpoints on
@@ -791,20 +845,31 @@ HTTP 200 from an old API as proof that rollback succeeded.
 ### Disk space
 
 Station music lives in
-`/srv/vanilla-dream-radio/stations/<station_id>/music`. The backend refuses
-uploads when free space is below 3 GiB or above `max_library_gb`. Check with
-`df -h /srv`. Exports live under each station's `exports/<job>/`; an archive is
+`/srv/vanilla-dream-radio/stations/<station_id>/music`. The shared ledger
+refuses uploads when available space is below the configured system reserve
+(persisted owner setting `disk_reserve_bytes`, default 3 GiB, editable in
+«Настройки» → «Платформа» via `GET /api/platform/disk` /
+`PUT /api/platform/disk/reserve`) or above an explicit configured
+`max_library_gb`; there are no artificial quotas by default. A 507 response
+names the concrete reason and available bytes; cancellation, errors and a
+station backend restart release claims (`/internal/platform/disk/reset` for
+that station). Check with `df -h /srv`. Exports live under each station's `exports/<job>/`; an archive is
 kept while any download is active and expires after the configured TTL once
 idle. Replaced or deleted audio versions stay on disk until the engine, an export
 snapshot, an open download or a preview releases the concrete version hold, so
-short-term free space can be lower than the catalog size. Platform-wide free
-space is enforced by the persistent shared disk reservation ledger: floor
-`VD_PLATFORM_DISK_RESERVE_BYTES` (default `VD_MIN_FREE_BYTES` = 3 GiB) plus all
-active station reservations and gateway create/backup/restore claims. Station
-runtimes reserve/release through the internal platform disk endpoints before
-uploads/exports/copies; check `/admin/platform` resources or
-`GET /api/platform/resources`, and `GET /api/platform/backups/estimate` for
-backups.
+short-term free space can be lower than the catalog size. Platform-wide free space is enforced by the persistent shared disk reservation
+ledger: persisted `disk_reserve_bytes` (fallback `VD_PLATFORM_DISK_RESERVE_BYTES`
+/ `VD_MIN_FREE_BYTES` = 3 GiB) plus all active station reservations and gateway
+create/backup/restore claims. The owner change applies to every station
+immediately; every ledger operation reads it. Station runtimes reserve peak
+usage before multipart/staging/copy/cover/replacement/export/backup work and
+hand written bytes back with `note_written` (no double counting). Aggregated
+disk status is available to station admins (`GET .../storage/disk`) and shown
+in the «Загрузка музыки» dialog (total/used/available/reserve segments,
+pre-upload warning, concrete 507 reason/available, honest error state, polling);
+removing music and managing broadcast remain available at the reserve limit.
+Check «Настройки» → «Платформа» resources or `GET /api/platform/resources`,
+`GET /api/platform/disk`, and `GET /api/platform/backups/estimate` for backups.
 
 ## Safety notes
 

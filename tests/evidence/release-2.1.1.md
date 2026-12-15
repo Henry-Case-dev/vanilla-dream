@@ -1,0 +1,143 @@
+# Release 2.1.1 — lifecycle движка, дисковый резерв, мониторинг и навигация админки
+
+- Основа кандидата: `main` `c58dacf` (объединены исправления runtime lifecycle,
+  storage, monitoring и admin navigation); подготовка версии 2.1.1 и
+  документации — текущее рабочее дерево. Коммит/тег/деплой на момент подготовки
+  evidence не выполнялись.
+- Документация релиза: [README](../../README.md),
+  [PUBLIC_INTERFACES](../../docs/PUBLIC_INTERFACES.md),
+  [PLATFORM](../../docs/PLATFORM.md), [RUNBOOK](../../docs/RUNBOOK.md),
+  [ARCHITECTURE](../../docs/ARCHITECTURE.md),
+  [DEVELOPMENT](../../docs/DEVELOPMENT.md).
+
+## Root causes
+
+- **Runtime/lifecycle.** В platform mode station backend вызывал мутирующий
+  `systemctl` из непривилегированного sandbox (`VD_STATION_SUDO=0`,
+  `NoNewPrivileges`): запуск плейлиста из админки падал 502, platform DB
+  оставалась `desired_state=stopped`, а station DB — `playing`; станция не
+  вещала, UI показывал технический заголовок/бесконечный «Запуск».
+- **Storage.** Не было общего видимого состояния места на диске и owner-настройки
+  защитного резерва; station runtime учитывал не всё пиковое потребление
+  (multipart/staging/copy/export/backup) и мог оставлять stale claims после
+  перезапуска.
+- **Monitoring.** Периодический `vanilla-dream-radio-dns-monitor.service`
+  запускал старый `app.dns_status`, который использовал `dns_probes.website()`
+  с удалёнными `/api/public/now-playing` и `/radio.mp3`; ошибки страницы/API
+  смешивались с ошибкой HTTPS/сертификата, а статус станций влиял на состояние
+  домена.
+- **Admin navigation.** Отдельный блок «Управление» и пункт «Все станции»
+  дублировали навигацию, настройки были разнесены по разным страницам, а
+  переключатель станций не покрывал список/поиск/создание для больших и
+  мобильных сценариев.
+
+## Delivered changes
+
+- **Единый привилегированный lifecycle движка.**
+  - Station backend в platform mode использует `RemoteEngineLifecycle` →
+    `POST /api/internal/platform/engine/lifecycle` (алиас
+    `/internal/platform/engine/lifecycle`) с per-station HMAC token и
+    `station_id`; действия `start_engine`/`stop_engine`/`restart_engine`.
+    Gateway проверяет token↔`station_id`↔row (`ready`, не deleting), вызывает
+    root Provision Worker, синхронизирует platform DB
+    `desired_state/observed_state/last_lifecycle_error/revision` и возвращает
+    санитизированные `error_id`/`correlation_id`. Мутирующий `systemctl` в
+    platform mode недоступен (fail closed); read-only `is-active/show`
+    остаются локальными; legacy runner — только вне platform mode.
+  - Provision Worker guard: `start_engine`/`restart_engine` требуют
+    `desired_state=playing` и `_stopping != 1` в station DB (read-only SQLite,
+    без создания sidecar), иначе `station_stopped`; mutation lock сериализует
+    операции. `vd-stationctl` синхронизирует `desired_state` и очищает/восстанавливает
+    флаги ошибок/recovery/bitrate-restart; `stop` помечает `stopped` до
+    остановки движка.
+  - Готовность запуска проверяется по Liquidsoap socket, ACK очереди, mount и
+    фактическому аудио; ошибка запуска переводит статус в error без вечного
+    «Запуск». Публичный плеер показывает «Эфир временно недоступен» вместо
+    технического заголовка; админка показывает компактные диагностические ID.
+- **Дисковое пространство.**
+  - `DiskLedger` status/reset (`GET|POST /internal/platform/disk/status`,
+    `POST /internal/platform/disk/reset`, алиасы `/api/internal/platform/...`,
+    per-station token, только агрегаты); станционный
+    `GET /api/admin/storage/disk`; ошибка проверки — 503 без фиктивных нулей.
+  - Persisted owner-настройка `disk_reserve_bytes` (default 3 GiB, `0`
+    разрешён), API `GET /api/platform/disk`,
+    `PUT /api/platform/disk/reserve` (алиас `PUT /api/platform/settings/disk`,
+    CSRF, аудит `platform.disk.reserve.update`), ledger читает её на каждой
+    операции для всех станций; UI во вкладке «Платформа».
+  - Резервирование пикового расхода для multipart/staging/копирования/обложек/
+    замен/экспортов/single downloads/backup-архивов с `note_written` без
+    двойного учёта; освобождение при отмене/ошибках; очистка stale claims
+    станции при старте backend (`disk/reset`) без затрагивания gateway claims и
+    других станций. Без искусственных квот; удаление и эфир доступны.
+  - Индикатор в окне «Загрузка музыки»: total/used/available/reserve (и
+    reserved), сегменты, предупреждение о превышении выбора, конкретная причина
+    и доступный объём при 507, unavailable/ошибка без фиктивных значений,
+    обновление при событиях и polling, мобильная компоновка.
+- **DNS/HTTPS мониторинг.**
+  - `vanilla-dream-radio-dns-monitor.service` переведён на
+    `python -B -m app.platform.dns_monitor`; ручной и периодический мониторинг
+    используют общий `domains.collect` и `platform.domains` без legacy
+    `/api/public/now-playing` и `/radio.mp3`.
+  - Раздельные состояния: DNS (`ok|mismatch|unconfigured|unknown`), HTTPS
+    connection/certificate (`ok|error|timeout`; `valid|expiring|expired|invalid|unknown`),
+    page/API (`ok|http_error|invalid|unavailable|unknown`) и broadcast
+    (`no_stations|stopped|on_air|unavailable|degraded|unknown`). Ошибка page/API
+    не является HTTPS/certificate error; zero/stopped/faulty stations не делают
+    домен неисправным; смена primary допускается только при свежей
+    подтверждённой проверке. `DomainsCard` показывает раздельные статусы.
+- **Навигация и настройки админки.**
+  - Из сайдбара удалены блок «Управление» и отдельный пункт «Все станции»;
+    основные разделы — Обзор/Медиатека/Плейлисты/Расписание/Настройки; список
+    плейлистов и блок аккаунта сохранены.
+  - Единая страница настроек с вкладками «Станция»/«Администраторы»/«Платформа»
+    (`/admin/settings`, `/admin/settings/station` → станционная вкладка,
+    `/admin/settings/admins`, `/admin/settings/platform`; старые
+    `/admin/platform/*` и `/admin/admins` перенаправляют). Owner видит все
+    вкладки, обычный admin — только «Станция»; серверный ACL, unsaved guard,
+    прямые ссылки, refresh/back-forward и вход без станций сохранены.
+  - Переключатель станций: список с логотипами/статусами, поиск при >5
+    станциях, прокрутка, длинные имена, мобильная компоновка; действия «Все
+    станции» и «Создать радио» (по праву `can_create`) внутри переключателя.
+- **Версия.** `VERSION`, `backend/app/__init__.py`, `frontend/package.json` и
+  `frontend/package-lock.json` = `2.1.1`; зависимости не менялись.
+
+## Verification (local, reported results)
+
+- Backend full suite on `main` before admin-nav merge: **993 passed, 20 skipped**.
+- Backend full suite in feature worktrees: runtime **977 passed / 20 skipped**;
+  storage **979 passed / 20 skipped**; monitoring **981 passed / 20 skipped**.
+- Backend targeted suites after integration: **62+58/49** (as reported for the
+  integrated candidate).
+- Frontend unit tests: **201 passed**.
+- Frontend Playwright: full **164 passed** (admin navigation/settings/storage/
+  network/monitoring candidate); targeted monitoring `origins` **15 passed**,
+  `dns` **5 passed**; targeted storage `storage13` **13 passed**, `media`
+  **15 passed**, `network08` **20 passed**.
+
+These are local/mock-stand checks; they do not replace deployment/live
+acceptance below.
+
+## Deployment and live acceptance (to be filled after deployment)
+
+> Not performed during release documentation preparation. No production/VPS/
+> Adminbot changes were made; do not claim these checks until executed on the
+> deployed release.
+
+- [ ] Release commit/tag and `/opt/vanilla-dream-radio/current` identity:
+- [ ] `VERSION=2.1.1` served by gateway/station health and frontend build:
+- [ ] Gateway, provision worker, shared Icecast, Adminbot health after deploy:
+- [ ] Real station lifecycle: start/stop/restart/settings/bitrate/scheduler,
+      desired_state sync, readiness/ACK/mount/audio, playlists from browser:
+- [ ] Existing `Тестовое радио` retains track/account/settings and goes on air
+      without recreation; second station broadcasts simultaneously on both
+      origins:
+- [ ] Storage: shared ledger across stations, owner reserve change applies
+      immediately, reserve reached (507 with reason/available), cancel/error/
+      restart release, upload dialog desktop/mobile:
+- [ ] Monitoring: two periodic monitor runs (`vanilla-dream-radio-dns-monitor`)
+      and manual check; separated DNS/TLS/page/API/broadcast statuses with zero/
+      stopped/faulty station:
+- [ ] Admin UI (owner and invited admin): navigation, settings tabs/ACL/
+      unsaved guard/direct links/history, station switcher/search/mobile,
+      `Все станции`/`Создать радио` permissions:
+- [ ] Rollback/recovery check (if applicable) and evidence paths:

@@ -2,7 +2,7 @@
 
 This document describes the externally visible HTTP/stream surface, origin and
 fallback behavior, authentication boundaries and client limitations for the
-2.1.0 multi-station platform. Queue internals are in
+2.1.1 multi-station platform. Queue internals are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); platform internals are in
 [`PLATFORM.md`](PLATFORM.md); DNS/provider rollout is in [`DNS.md`](DNS.md).
 
@@ -35,7 +35,7 @@ station-scoped paths from the same VPS:
 | `/api/password-reset/<token>` | gateway | Public password-reset info/consume |
 | `/api/admin/stations` and `/api/admin/stations/<slug>/...` | gateway → station backend | ACL-protected station admin API |
 | `/api/platform/...` | gateway | Owner-only platform management API |
-| `/admin/*`, `/admin/stations/<slug>/...`, `/admin/platform`, `/admin/admins`, `/admin/all-stations`, `/invite/<token>`, `/reset/<token>` | static SPA | Admin panel/routes; API enforces authentication |
+| `/admin/*`, `/admin/stations/<slug>/...`, `/admin/settings/{station,admins,platform}`, `/admin/all-stations`, `/invite/<token>`, `/reset/<token>` | static SPA | Admin panel/routes (legacy `/admin/platform/*` and `/admin/admins` redirect); API enforces authentication |
 | `/assets/*` | static files | Hashed frontend assets |
 | `/api/internal/*`, `/internal/*` | not routed | Loopback + service token only |
 
@@ -197,12 +197,25 @@ of different stations are never shared.
 - Admin panel routes: `/admin` (login or station index), `/admin/stations/<slug>`
   (overview), `.../library`, `.../playlists`, `.../playlists/<id>`,
   `.../schedule`, `.../settings`; `/admin/all-stations` (create if permitted,
-  search/list, delete owner-only with confirm-name and preview);
-  `/admin/platform` (owner: defaults, global ANU, domains, resources, backups,
-  services); `/admin/admins` (owner: accounts, invitations, resets);
-  `/invite/<token>` and `/reset/<token>` public pages. The panel only shows
-  stations returned by `GET /api/admin/stations` (owner all, admin assigned,
-  including hidden). Station switching is per-tab/session, not global state.
+  search/list, delete owner-only with confirm-name and preview). Settings is one
+  page with horizontal tabs: `/admin/settings/station` (selected station
+  settings; redirects to `/admin/stations/<slug>/settings` or shows the
+  no-station state/create action), `/admin/settings/admins` (owner: accounts,
+  invitations, resets) and `/admin/settings/platform` (owner: defaults, global
+  ANU, domains, resources, disk reserve, backups, services); `/admin/settings`
+  redirects to the appropriate tab. Ordinary admins see only «Станция»; owner
+  tabs keep server-side ACL and the unsaved-changes guard, direct links, refresh
+  and browser back/forward. Legacy `/admin/admins` and `/admin/platform/*`
+  redirect to `/admin/settings/admins` and `/admin/settings/platform`. The
+  sidebar has no «Управление» block or separate «Все станции» item: sections are
+  Обзор, Медиатека, Плейлисты, Расписание, Настройки, with the playlist list
+  and account block preserved. The station switcher lists accessible stations
+  with logos and live statuses, supports search for larger lists, scrolling,
+  long names and mobile layout, and includes «Все станции» plus «Создать радио»
+  when `can_create` is granted. `/invite/<token>` and `/reset/<token>` are
+  public pages. The panel only shows stations returned by
+  `GET /api/admin/stations` (owner all, admin assigned, including hidden).
+  Station switching is per-tab/session, not global state.
 - Station admin JSON: existing station endpoints (tracks/uploads/exports/
   playlists/schedule/queue/station state/history/links/storage/services) are
   available through the gateway catch-all under
@@ -212,22 +225,42 @@ of different stations are never shared.
   slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
   `revision`); logos via `POST .../logo/random` and draft
   `POST /api/admin/logo/random`; ANU validation via `POST .../anu/check`;
-  lifecycle via `POST .../start|stop|restart|skip`; owner-only
-  `GET .../delete-preview` and `DELETE ...` (`confirm_name`). Full request/
-  response contracts are in [`PLATFORM.md`](PLATFORM.md).
+  lifecycle via `POST .../start|stop|restart|skip` (desired/observed state
+  synchronized with the privileged worker; failures return `error_id`/
+  `correlation_id`); storage status via `GET .../storage/disk` (shared
+  ledger aggregates only); owner-only `GET .../delete-preview` and `DELETE ...`
+  (`confirm_name`). Full request/response contracts are in
+  [`PLATFORM.md`](PLATFORM.md).
 - Platform owner API: `/api/platform/defaults`, `/api/platform/anu` (+
-  `/check`), `/api/platform/domains` (+ `/check`), `/api/platform/resources`,
-  `/api/platform/services`, `/api/platform/backups/policy|estimate|...`,
-  `/api/platform/admins`, `/api/platform/invitations`, `/api/platform/accounts/...`.
-  Stored secrets (ANU keys, Icecast/admin credentials, session/invite tokens)
-  are never returned by admin/public responses.
+  `/check`), `/api/platform/domains` (+ `/check`, separated DNS/HTTPS/
+  certificate/page/API/broadcast states sharing `domains.collect` with the
+  periodic `python -B -m app.platform.dns_monitor` service; no legacy routes;
+  zero/stopped/faulty stations keep the domain available; primary change
+  requires a fresh confirmed check), `/api/platform/resources`,
+  `/api/platform/disk` and `PUT /api/platform/disk/reserve` (alias
+  `PUT /api/platform/settings/disk`, persisted owner `disk_reserve_bytes`
+  default 3 GiB, CSRF, audited), `/api/platform/services`,
+  `/api/platform/backups/policy|estimate|...`, `/api/platform/admins`,
+  `/api/platform/invitations`, `/api/platform/accounts/...`. Stored secrets
+  (ANU keys, Icecast/admin credentials, session/invite tokens) are never
+  returned by admin/public responses.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
-  `/api/internal/platform/health` and `/internal/platform/qrng/bytes` are
-  loopback/service-token endpoints for engine and gateway integration, not
-  public APIs. Platform endpoints require `X-VD-Platform-Token` (or
-  `X-Internal-Token` where documented); station callbacks reject
-  non-localhost/forwarded requests and client-supplied identity headers.
+  `/api/internal/platform/health`, `/internal/platform/qrng/bytes`,
+  `/internal/platform/disk/{reserve,release,status,reset}` (aliases under
+  `/api/internal/platform/...`) and `/internal/platform/engine/lifecycle`
+  (alias `/api/internal/platform/engine/lifecycle`) are loopback/service-token
+  endpoints for engine and gateway integration, not public APIs. Platform
+  endpoints require the per-station derived `X-VD-Platform-Token` and matching
+  `station_id`/`X-VD-Station-Id`; engine lifecycle accepts only
+  `start_engine|stop_engine|restart_engine` for a ready, non-deleting station
+  and delegates to the root provisioning worker (mutation lock; worker guard
+  `desired_state=playing`, not stopping), returning `error_id`/`correlation_id`
+  on failure without raw stderr. Disk status returns aggregate totals without
+  foreign station names/paths and 503 on probe failure (never fake zeros);
+  disk reset removes only that station's stale `kind='station'` claims.
+  Station callbacks reject non-localhost/forwarded requests and client-supplied
+  identity headers.
 
 ## Origin policy and web player fallback
 
@@ -240,7 +273,8 @@ resolver; production uses `https://vanilla-dream.cc.cd` as primary and
 health checks or the current audio/data origin. `GET /origins.json` exposes the
 resolved `primary`/`reserve`/`allowlist` and per-origin roles; only the owner can
 change the primary within the allowlist via
-`PUT/POST /api/platform/domains/primary`. Every request Host must match one of
+`PUT/POST /api/platform/domains/primary`; promotion requires a fresh confirmed
+check of DNS, HTTPS/certificate, page and API. Every request Host must match one of
 those origins (loopback dev hosts allowed only from local peers); unknown hosts
 receive 421 `untrusted_host`.
 
@@ -249,10 +283,13 @@ receive 421 `untrusted_host`.
   authorization or CSRF headers; others receive 403 `untrusted_origin`. They
   carry `Vary: Origin` and an `Access-Control-Allow-Origin` matching the allowed
   origin. SSE, auth and admin APIs are same-origin only.
-- The 2.1.0 React public player uses the full-screen artwork/hero, swipeable
+- The premium React public player uses the full-screen artwork/hero, swipeable
   station deck and collapsed/half/full bottom sheet (Links, Queue, History,
   About); the Queue tab loads the read-only station-scoped queue endpoint using
-  the same origin-fallback rules as metadata/history. The player keeps one
+  the same origin-fallback rules as metadata/history. A technical engine fault
+  shows the calm «Эфир временно недоступен» state with the station identity and
+  links preserved instead of exposing technical headers; intentionally stopped
+  or empty stations keep their own states. The player keeps one
   selected slug from the URL/tab and uses a
   single-flight polling loop across ordered origin candidates (current working
   origin, page origin, other configured origins), with an independent 3.5 s
@@ -262,6 +299,8 @@ receive 421 `untrusted_host`.
   snapshots are rejected by station slug, data generation, revision and
   `serverTime`. If all origins are unavailable the player shows an honest error
   with backoff/retry and never displays (or plays) another station's state.
+  In admin views, lifecycle failures expose compact `error_id`/`correlation_id`
+  for support while the public surface stays human-readable.
 - Audio uses one `<audio>` element per tab with the preferred origin's
   `/<slug>/radio.mp3` and configured alternatives for that same station; the
   controller keeps volume/listening intent in localStorage. A working audio

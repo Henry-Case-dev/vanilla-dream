@@ -1,6 +1,6 @@
-# Platform (2.1.0)
+# Platform (2.1.1)
 
-Vanilla Dream Radio 2.1.0 is a multi-station platform. A compact **platform
+Vanilla Dream Radio 2.1.1 is a multi-station platform. A compact **platform
 gateway** owns accounts, access control, the station registry, shared defaults,
 QRNG, lifecycle and backup orchestration. Every station runs an isolated copy
 of the station runtime with its own SQLite database, media, encoder and Icecast
@@ -33,6 +33,8 @@ Root provisioning worker (vanilla-dream-radio-provision.service, root)
     +-- Station A: app.main:app on 127.0.0.1:8201+
     |     own app.db, music/, covers/, exports/, runtime/, logs/, Unix user
     |     vanilla-dream-radio-station@st_A + liquidsoap@st_A -> /s-st_A.mp3
+    |     engine lifecycle -> gateway /api/internal/platform/engine/lifecycle
+    |     (per-station HMAC) -> root worker -> vd-stationctl
     +-- Station B: ...
     +-- Station N: ...
     |
@@ -49,6 +51,13 @@ Shared Icecast 127.0.0.1:8101 (unique per-station mounts/credentials, SIGHUP)
   `vd-stationctl` through sudo; the worker runs the root-owned
   `vd-stationctl` helper only with a fixed validated argv. `vd-stationctl`
   remains available to a root operator for manual/recovery operations.
+- Station backend engine lifecycle in platform mode: the unprivileged station
+  backend does not execute mutating `systemctl`; it calls the gateway's
+  per-station authenticated `POST /api/internal/platform/engine/lifecycle`
+  (`start_engine|stop_engine|restart_engine`), which delegates to the same root
+  worker. Read-only `is-active`/`show` probes remain local; legacy
+  single-user/test mode (`VD_PLATFORM_MODE=0`) keeps the local allow-listed
+  runner.
 - Caddy is the only public listener. Internal paths (`/api/internal/*`,
   `/internal/*`) are never routed by Caddy. Station backends bind loopback only.
 - A station is **not** a child of the first station. There is no `is_original`
@@ -75,7 +84,7 @@ variables:
 | `VD_PLATFORM_RUNTIME_COMMAND` (fallback `VD_STATIONCTL`) | CLI lifecycle/provisioning fallback `/opt/vanilla-dream-radio/current/deploy/stationctl.sh`; used only when no worker socket is configured/available (local/tests), not production normal path |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` |
 | `VD_PUBLIC_BASE_URL`, `VD_PUBLIC_ORIGINS` | `VD_PUBLIC_ORIGINS` is the authoritative HTTPS allowlist; `VD_PUBLIC_BASE_URL` is a legacy seed/fallback only while no persisted `public_primary_url` exists inside the allowlist (see [DNS](DNS.md)) |
-| `VD_PLATFORM_DISK_RESERVE_BYTES` | defaults to `VD_MIN_FREE_BYTES` (3 GiB) — OS/Adminbot floor in the shared disk reservation ledger |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | fallback defaults to `VD_MIN_FREE_BYTES` (3 GiB) — OS/Adminbot floor in the shared disk reservation ledger when no persisted owner setting `disk_reserve_bytes` exists |
 | `VD_SECURE_COOKIES` | `1`; set `0` only for isolated local HTTP stands |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | One-time seed for the encrypted global ANU key |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` requests/month per key identity |
@@ -111,7 +120,8 @@ Schema is applied idempotently (`backend/app/platform/db.py`; mirrored in
 - `platform_settings(key, value, updated_at)` — defaults,
   backup policy, encrypted global ANU key/digest, `public_primary_url`/
   `public_primary_owner_set` (primary preference constrained to the deployment allowlist), `anu_generation`,
-  `defaults_revision`, CSRF pepper, ANU URL/quota overrides, migration markers.
+  `defaults_revision`, persisted owner `disk_reserve_bytes`, CSRF pepper,
+  ANU URL/quota overrides, migration markers.
 - `backups(id, station_id, type settings_data|full, trigger_type manual|auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
@@ -195,7 +205,8 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   `GET .../delete-preview` (data bytes, file count, active stream, tracks,
   `confirm_name`), then `DELETE /api/admin/stations/{slug} {confirm_name}`.
   Mismatched name → 422. The station is marked `deleting`, stopped through the
-  helper, its directories removed, then registry/ACL rows deleted. A cleanup
+  root provisioning worker, its directories removed, then registry/ACL rows
+  deleted. A cleanup
   failure is never swallowed: the hidden tombstone stays `deleting=1` with
   `deleting_error_id`/`last_lifecycle_error`, the API returns
   `delete_incomplete` with `error_id`/`correlation_id`/`stage` and
@@ -349,11 +360,28 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   `error_id`/`correlation_id`; worker stderr/secret detail stays in sanitized
   journals. Config/logo/ANU/delete endpoints as above.
   Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` invoke the
-  runtime worker (`start|stop|restart` or `start_backend|start_engine` etc.)
-  and return 502 with `error_id`/`correlation_id` on failure while recording
-  `last_lifecycle_error` without changing desired state; `.../skip` proxies to
-  the station backend. Legacy `.../station/start|stop|restart` map to the same
-  worker action; `.../station/skip` proxies.
+  root provisioning worker (`start|stop|restart` / fixed engine actions) and
+  synchronize platform DB `desired_state`/`observed_state`/`last_lifecycle_error`
+  (success start/restart → `playing/running`, success stop → `stopped/stopped`,
+  failure → sanitized error without fake success). Failures return 502 with
+  `error_id`/`correlation_id`; raw stderr is never exposed. The station
+  backend's own engine mutations use `POST /api/internal/platform/engine/lifecycle`
+  (`start_engine|stop_engine|restart_engine`) with per-station HMAC token; the
+  gateway verifies token↔station↔ready/non-deleting row, invokes the same
+  worker, updates platform DB and returns `error_id`/`correlation_id` on 502.
+  The worker mutation lock serializes actions and refuses
+  `start_engine`/`restart_engine` (`station_stopped`) unless the station DB is
+  `desired_state=playing` with `_stopping != 1`. `vd-stationctl` marks
+  `stopped` before stopping the engine and clears/restores lifecycle flags;
+  start is confirmed only after Liquidsoap socket, queue ACK, mount and real
+  audio readiness, so a failed start becomes an honest error rather than an
+  endless «Запуск». `.../skip` proxies to the station backend. Legacy
+  `.../station/start|stop|restart` map to the same worker action;
+  `.../station/skip` proxies. Station admin storage status:
+  `GET /api/admin/stations/{slug}/storage/disk` (station backend
+  `/api/admin/storage/disk`) returns aggregate shared disk totals from the
+  platform ledger using the per-station token; no foreign station names or
+  paths. A failed probe returns 503, never fake zeros.
 - Catch-all `ANY /api/admin/stations/{slug}/{rest}` proxies to station backend
   `/api/admin/{rest}` preserving query, JSON, multipart/streaming uploads,
   downloads, Range and SSE. Client `Cookie`, `X-CSRF-Token`, `Authorization`,
@@ -367,12 +395,39 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   defaults; global ANU; `GET /api/platform/domains`,
   `POST /api/platform/domains/check` (platform-safe probe of `/` SPA and
   `/api/public/stations` plus DNS/topology, shared with the periodic
-  `app.platform.dns_monitor` service, `requires_station:false`, works with zero
-  stations and without legacy routes; reports DNS, HTTPS/certificate, page,
-  API and broadcast states separately); `GET /api/platform/resources`;
+  `python -B -m app.platform.dns_monitor` service, `requires_station:false`,
+  works with zero stations and without legacy `/api/public/now-playing`/
+  `/radio.mp3`; reports DNS `ok|mismatch|unconfigured|unknown`, HTTPS
+  connection/certificate, page and API `ok|http_error|invalid|unavailable` and
+  aggregate broadcast `no_stations|stopped|on_air|unavailable|degraded`
+  separately; page/API errors are not certificate/HTTPS errors and
+  zero/stopped/faulty stations do not make the domain unavailable); primary
+  change requires a fresh confirmed check; `GET /api/platform/resources`;
+  `GET /api/platform/disk` and `PUT /api/platform/disk/reserve` (alias
+  `PUT /api/platform/settings/disk`; persisted `disk_reserve_bytes`, 0 allowed,
+  CSRF, audited `platform.disk.reserve.update`);
   `GET /api/platform/services` (gateway, shared Icecast and per-station
   backend/engine; zero stations normal); backup policy/estimate/list/create/
   cancel/download/delete/restore; admin accounts/invitations/reset endpoints.
+
+### Admin navigation and unified settings
+
+The admin sidebar keeps Обзор, Медиатека, Плейлисты, Расписание and Настройки,
+with the playlist list and account block; there is no separate «Управление»
+block or «Все станции» item. The station switcher lists accessible stations
+with logos and live statuses, supports search/scrolling/long names/mobile and
+contains «Все станции» plus «Создать радио» when `can_create`.
+
+Settings are one page with horizontal tabs: «Станция»
+(`/admin/settings/station` or `/admin/stations/<slug>/settings`),
+«Администраторы» (owner) and «Платформа» (owner) at
+`/admin/settings/admins|platform`; `/admin/settings` redirects to the matching
+tab and legacy `/admin/admins`, `/admin/platform/*` redirect to the new tabs.
+Owners see all tabs, ordinary admins only «Станция»; server-side ACL, unsaved
+changes guard, direct links, refresh and browser history are preserved, and
+owners can open global tabs without any stations (with the station tab showing
+an empty/create state). The platform tab includes the persisted system disk
+reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
 
 ## Station lifecycle and isolation
 
@@ -398,18 +453,31 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   `vdradio` (shared group `vdradio`) so it can read/write station files for
   owner backups/restore without cross-station runtime access.
 - Lifecycle (`start|stop|restart|start_backend|stop_backend|start_engine|
-  stop_engine|fix_ownership|sync_icecast|status`) goes through the worker's
-  fixed allowlist to root `vd-stationctl` with validated `st_<hex>` ids and
-  fixed unit names; the gateway has no working sudo escalations. In local/unit
-  tests without a configured worker socket, the narrow CLI runner is used as an
-  explicit fallback. Starting sets desired state playing and
-  starts station backend + Liquidsoap; stopping stops only the engine so
-  management remains available. Desired state is persisted per station; an
-  explicitly stopped station stays stopped after reboot and is not restarted by
-  schedules or backend restarts. A backend restart does not by itself drop the
-  stream; engine failure recovery restores the same desired state/source.
-  Station creation returns an empty, stopped station; inheritance never copies
-  music or auto-starts it.
+  stop_engine|restart_engine|fix_ownership|sync_icecast|status`) goes through
+  the worker's fixed allowlist to root `vd-stationctl` with validated
+  `st_<hex>` ids and fixed unit names; the gateway has no working sudo
+  escalations. In local/unit tests without a configured worker socket, the
+  narrow CLI runner is used as an explicit fallback. Starting sets desired
+  state playing and starts station backend + Liquidsoap; stopping marks desired
+  `stopped` before stopping only the engine so management remains available;
+  `vd-stationctl` clears stale recovery/error/bitrate-restart flags on
+  start/restart and restores the prior state if the unit action fails. The
+  worker mutation lock serializes lifecycle requests and refuses
+  `start_engine`/`restart_engine` when station DB `desired_state` is not
+  `playing` or `_stopping=1` (read-only SQLite: existing WAL sidecars or
+  `immutable=1`, no sidecar creation). In platform mode the station backend
+  routes all mutating engine paths (start/stop/restart, settings,
+  recovery/scheduler) through the gateway internal lifecycle endpoint with its
+  per-station HMAC token; it fails closed when the IPC endpoint is unavailable
+  and never falls back to local mutating `systemctl`. Platform and station
+  desired state are synchronized after success/failure; readiness is verified
+  by engine socket, queue ACK, mount and audio rather than treating
+  `systemctl start` as proof of broadcast. Desired state is persisted per
+  station; an explicitly stopped station stays stopped after reboot and is not
+  restarted by schedules or backend restarts. A backend restart does not by
+  itself drop the stream; engine failure recovery restores the same desired
+  state/source. Station creation returns an empty, stopped station;
+  inheritance never copies music or auto-starts it.
 - Shared Icecast mount configuration is rendered from root-owned station env
   files by `deploy/icecast_config.py`; mount identity is `/s-<id>.mp3` and per-mount
   username/password are unique (Icecast 2.4.4 `client_check_source_auth`).
@@ -440,8 +508,16 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
 - `GET /api/platform/backups/estimate?station_id=|slug=&type=` returns
   `estimate_bytes`, `free_bytes`, `remaining_after_bytes`, `fits` plus
   `floor_bytes`, `reserved_bytes`, `available_bytes` (shared persistent disk
-  ledger: real free space minus floor `VD_PLATFORM_DISK_RESERVE_BYTES`/default
-  3 GiB minus all active claims). `POST /api/platform/backups {station_id|slug,
+  ledger: real free space minus persisted owner `disk_reserve_bytes` (fallback
+  `VD_PLATFORM_DISK_RESERVE_BYTES`, default 3 GiB) minus all active claims).
+  The same reserve applies to every station immediately and is editable by the
+  owner in the «Платформа» tab (`GET /api/platform/disk`,
+  `PUT /api/platform/disk/reserve`, alias `PUT /api/platform/settings/disk`,
+  CSRF, audit `platform.disk.reserve.update`). Ledger status/reset aggregates
+  are available to station backends via per-station token
+  (`/internal/platform/disk/status|reset`, aliases `/api/internal/platform/...`)
+  without exposing station names/paths; a probe failure returns 503
+  `disk_status_failed`, never fake zeros. `POST /api/platform/backups {station_id|slug,
   type}` atomically reserves the estimate and returns 202 (507
   `insufficient_disk` when unavailable); the worker holds/releases the claim
   around writing and rechecks before writing, failing with `insufficient_disk`
@@ -458,7 +534,8 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   and cannot recover deleted audio files.
 - Restore validates safe archive paths/types, manifest station/backup/type
   identity, SQLite `PRAGMA integrity_check`, slug collision (for a deleted
-  station), disk reserve, stops only the target station through the helper,
+  station), disk reserve, stops only the target station through the root
+  provisioning worker,
   extracts to isolated temp, swaps only that station's DB/files with rollback,
   restores metadata (keeping the current ANU key; restoring a deleted station
   provisions it with the same id/slug), rewrites `station.json`, invokes
@@ -481,8 +558,12 @@ not double-counted; disk errors return 503 `disk_check_failed`, not zeros.
 station's backend/engine unit state via a read-only inspector; zero stations is
 normal. `GET /api/platform/domains` returns sanitized DNS/topology DTO plus
 configured origins; `POST .../domains/check` runs the platform-safe probe
-shared with `python -m app.platform.dns_monitor` (separate DNS, HTTPS/
-certificate, page, API and broadcast observations).
+shared with `python -B -m app.platform.dns_monitor` (separate DNS `ok|mismatch|
+unconfigured|unknown`, HTTPS connection/certificate, page/API `ok|http_error|
+invalid|unavailable|unknown` and broadcast `no_stations|stopped|on_air|
+unavailable|degraded|unknown` observations; no legacy routes; page/API errors
+are not certificate/HTTPS errors, and zero/stopped/faulty stations keep the
+domain available; primary change requires a fresh confirmed check).
 
 ### Infrastructure database backup
 
@@ -576,7 +657,9 @@ converts the old single station into the ordinary first platform station:
   `action`, validated `station_id` (`st_<hex>`), optional slug/port/name only
   for `provision`, and a bounded `correlation_id`. Unknown fields, invalid
   tokens, wrong peer, unsupported actions and malformed values are rejected
-  before any helper call; mutating helper calls are serialized.
+  before any helper call; mutating helper calls are serialized (and engine
+  start/restart are additionally guarded by the station DB desired/stopping
+  state).
 - **Worker action surface:** only the fixed allowlist
   `start|stop|restart|status|provision|deprovision|fix_ownership|sync_icecast|
   start_backend|stop_backend|restart_backend|start_engine|stop_engine|restart_engine`
@@ -608,10 +691,12 @@ converts the old single station into the ordinary first platform station:
   trust client-supplied identity/role/station headers; gateway strips client
   cookies/authorization/`X-VD-*`/`X-Internal-*` and supplies trusted headers.
   Station-internal `/api/internal/*` endpoints additionally require a loopback
-  peer; QRNG and shared disk reservation/release authenticate with the same
-  per-station token and reject mismatched station ids. Station auth dependencies
-  bypass local session/CSRF only for that verified token; the gateway remains
-  the authority for accounts, CSRF and ACL.
+  peer; QRNG, shared disk reservation/release/status/reset and engine lifecycle
+  authenticate with the same per-station token and reject mismatched station
+  ids; engine lifecycle additionally requires a ready, non-deleting station row,
+  accepts only the fixed engine-action allowlist and never returns raw stderr.
+  Station auth dependencies bypass local session/CSRF only for that verified
+  token; the gateway remains the authority for accounts, CSRF and ACL.
 - **Origins and public reads:** origin policy validates `Host` against the
   `VD_PUBLIC_ORIGINS` allowlist (unknown → 421 `untrusted_host`). Domain roles
   come from the single platform resolver: allowlist + persisted

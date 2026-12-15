@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.1.0 runs several independent radio stations on one
+Vanilla Dream Radio 2.1.1 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -41,7 +41,7 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   configurable per station/override).
 - **Premium full-screen public player.** `/` is the common public player (the
   first visible station in registration order opens by default); `/<slug>/` is
-  the station player. The 2.1.0 player uses a full-screen atmospheric
+  the station player. The premium player uses a full-screen atmospheric
   composition: crossfading artwork/background, a large cover and hero card with
   track/artist/progress, local playback and volume. A swipeable station deck
   supports 1:1 pointer drag, flick, previous/next arrows and keyboard with
@@ -73,12 +73,32 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   only with the create permission. Invitations are single-use (default 72
   hours) and password-reset links are single-use (1 hour); tokens are stored
   hashed at rest.
+- **Privileged engine lifecycle.** In platform mode the station backend never
+  runs mutating `systemctl`: every engine `start`/`stop`/`restart` (including
+  settings, recovery and scheduler paths) goes through a narrow per-station
+  HMAC gateway endpoint to the root provisioning worker with a fixed
+  `start_engine`/`stop_engine`/`restart_engine` action set, mutation lock and
+  worker guard (`desired_state=playing`, not stopping). Platform and station
+  `desired_state` stay synchronized; readiness checks liquidsoap socket, queue
+  ACK, mount and actual audio rather than assuming systemd start is on-air, and
+  failures return sanitized `error_id`/`correlation_id` instead of leaking raw
+  stderr or leaving an endless «Запуск». The public player shows a calm «Эфир
+  временно недоступен» state while the admin panel exposes diagnostics.
 - **Admin panel.** Station-scoped overview, library, playlists, rotation,
   weekly schedule, queue, station control and settings; plus «Все станции»
-  (`/admin/all-stations`), platform management (`/admin/platform`) and owner
-  account management (`/admin/admins`). Station settings cover metadata,
-  visibility, ICY stream name, vector logo, slug with an explicit warning for
-  old links, bitrate, schedule timezone, default transition and ANU key mode.
+  (`/admin/all-stations`) through the station switcher. There is no separate
+  «Управление» sidebar block: the main sections are Обзор, Медиатека,
+  Плейлисты, Расписание and Настройки. Settings is one page with horizontal
+  tabs **Станция** (metadata, visibility, ICY stream name, vector logo, slug
+  with an explicit warning for old links, bitrate, schedule timezone, default
+  transition, ANU key mode and deletion), **Администраторы** (accounts,
+  permissions, invitations, password resets) and **Платформа** (owner defaults,
+  ANU, domains, resources, disk reserve, backups, services). Owners see all
+  three tabs; ordinary admins see only «Станция» (`/admin/settings/*`; legacy
+  `/admin/platform` and `/admin/admins` redirect there). The station switcher
+  lists accessible stations with logos and live statuses, supports search for
+  larger lists, long names and mobile layouts, and hosts «Все станции» and
+  «Создать радио» when permitted.
 - **Defaults and overrides.** Platform defaults for bitrate, schedule timezone
   and default transition are inherited by stations unless overridden locally.
   Changing a default updates only inheriting stations and warns when a bitrate
@@ -103,14 +123,18 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   copies are never auto-pruned. The separate daily infrastructure backup keeps
   compact SQLite copies of the platform and station databases (no music).
 - **Operations view.** Real server resources (CPU, RAM, disk and per-station
-  breakdown), shared/per-station service states, domain/DNS/certificate
-  monitoring that works with zero stations, and backup policy/estimates. One
-  owner-configured system disk reserve protects the VPS and Adminbot for every
-  station immediately; the upload dialog shows the shared disk state (total,
-  used, available for upload and reserve) and warns when selected files exceed
-  the currently available volume, while the backend ledger enforces the reserve
-  atomically across parallel uploads, staging, replacements, exports and
-  backups.
+  breakdown), shared/per-station service states, separated domain/DNS/TLS/
+  page/API/broadcast monitoring that works with zero stations, and backup
+  policy/estimates. One owner-configured persisted system disk reserve
+  (default 3 GiB, editable in the «Платформа» tab, applied to every station
+  immediately) protects the VPS and Adminbot; the upload dialog shows the
+  shared disk state (total, used, available for upload and reserve, plus
+  in-flight reservations), warns when selected files exceed the currently
+  available volume and reports the concrete available amount on 507, while
+  the backend ledger enforces the reserve atomically across parallel uploads,
+  multipart/staging, replacements, exports and backups. Automatic and manual
+  domain monitoring share one collector; zero, stopped or faulty stations do
+  not mark the domain unavailable.
 - **Media library (per station).** Batch drag-and-drop upload with per-file
   progress, Mutagen tags, embedded covers, Unicode-safe metadata, search/sort/
   paging and FFmpeg decode validation. MP3, FLAC, OGG and M4A are accepted.
@@ -159,9 +183,8 @@ external players once to the canonical `/<slug>/...` URLs of the station.
 | Public station queue | `/api/public/stations/<slug>/queue` |
 | Origin roles bootstrap | `/origins.json` |
 | Station admin panel | `/admin/stations/<slug>/...` |
-| All accessible stations | `/admin/all-stations` |
-| Platform management (owner) | `/admin/platform` |
-| Accounts and invitations (owner) | `/admin/admins` |
+| Unified settings | `/admin/settings` (tabs `/admin/settings/station`, `/admin/settings/admins`, `/admin/settings/platform`; legacy `/admin/platform`, `/admin/admins` redirect) |
+| All accessible stations | `/admin/all-stations` (also in the station switcher) |
 | Invitation / password reset pages | `/invite/<token>`, `/reset/<token>` |
 
 Slug rules: lowercase Latin letters, digits and hyphens, 1–32 characters, no
@@ -181,7 +204,7 @@ flowchart LR
   Caddy -->|"static SPA: /, /<slug>/, /admin/*"| SPA["React build"]
   SPA -->|"API calls"| Gateway
   Gateway --> PDB[("Platform SQLite: accounts, ACL, registry, defaults, backups, quota ledger")]
-  Gateway -->|"authenticated loopback proxy + effective settings"| A["Station A backend 127.0.0.1:8201+"]
+  Gateway -->|"authenticated loopback proxy + effective settings + engine lifecycle IPC"| A["Station A backend 127.0.0.1:8201+"]
   Gateway -->|"authenticated loopback proxy"| B["Station B backend"]
   Gateway -->|"stream /<slug>/radio.mp3"| Icecast["Shared Icecast 127.0.0.1:8101"]
   A --> ADB[("Station A SQLite, media, covers")]
@@ -193,6 +216,7 @@ flowchart LR
   Icecast --> Listeners["Listeners"]
   Gateway -->|"shared QRNG: ANU -> LfDR -> SystemRandom"| QRNG["Encrypted ANU keys, quota ledger"]
   Gateway -->|"HMAC UNIX socket /run/vanilla-dream-radio/provision.sock"| Worker["vanilla-dream-radio-provision.service (root, outside gateway mount namespace)"]
+  A -->|"per-station HMAC engine lifecycle IPC"| Gateway
   Worker -->|"validated fixed argv"| Lifecycle["root vd-stationctl -> systemd templates, /etc, accounts"]
   DNSHE["DNSHE delegation"] --> Secondaries["le_dns / 1984 Hosting secondaries"]
   BIND["Hidden Primary BIND 9"] -->|"AXFR/IXFR + NOTIFY"| Secondaries
@@ -214,7 +238,11 @@ peer-checked; the worker validates IDs/ports/names and invokes the root-owned
 `vd-stationctl` helper with fixed argv (never a shell or arbitrary paths). The
 worker writes only the account database files, its own station/systemd config
 trees, station/runtime data and socket; the platform registry/secret under
-`/var/lib` are read-only to it. Each
+`/var/lib` are read-only to it. In platform mode a station backend never runs
+mutating `systemctl` itself: it sends fixed engine actions to the gateway
+internal lifecycle endpoint, which delegates to the same root worker; platform
+and station `desired_state` stay synchronized and readiness is confirmed by
+engine socket, queue ACK, mount and real audio. Each
 station runs the existing FastAPI station runtime with one worker on a loopback
 port, its own SQLite database, directories, Unix user, systemd units and
 Liquidsoap config. The backend owns programming: library membership, playlists,
@@ -227,7 +255,7 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.1.0` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Release | `2.1.1` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 6, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
@@ -309,7 +337,7 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
-[`tests/evidence/release-2.1.0.md`](tests/evidence/release-2.1.0.md).
+[`tests/evidence/release-2.1.1.md`](tests/evidence/release-2.1.1.md).
 
 ## Deployment, migration and rollback
 
@@ -372,7 +400,7 @@ The daily `vanilla-dream-radio-backup.timer` runs the compact infrastructure
 backup (`deploy/backup_v2.py`) of the platform database and every station
 database only (no music/covers), WAL-aware and integrity-checked, with
 permission-restricted copies.
-User-facing station backups are configured in `/admin/platform` and are off by
+User-facing station backups are configured in the «Платформа» tab (`/admin/settings/platform`) and are off by
 default. Caddy routes `/api/*`, `/origins.json` and `/<slug>/radio.{mp3,m3u,pls}`
 to the gateway, serves the SPA elsewhere, and returns 404 for legacy root audio
 paths; internal API paths are never exposed. Operations, diagnostics, provisioning, backup/

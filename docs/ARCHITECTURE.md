@@ -65,18 +65,19 @@ hardcoding or automatic fallback target. The platform works with zero stations.
 | `backend/app/platform/accounts.py`, `security.py`, `crypto.py` | Accounts, scrypt passwords, sessions, CSRF, rate limits, invitations, password resets, ACL guards, encrypted ANU key storage |
 | `backend/app/platform/routes_public.py`, `proxy.py`, `urls.py` | Public catalog and station API/SSE/covers proxy, canonical origin-aware URL/JSON/SSE rewriting, stream proxy to exact mount, M3U/PLS |
 | `backend/app/platform/routes_admin.py` | Station list/create/config/logo/ANU/lifecycle/delete endpoints and authenticated catch-all proxy with ACL/CSRF/header stripping/stream revocation |
-| `backend/app/platform/routes_platform.py`, `routes_auth.py`, `routes_invitations.py` | Platform defaults/global ANU/domains (incl. owner primary selection)/resources/services/backups/admins/invitations; login/logout/me/password; public invite/reset pages API |
+| `backend/app/platform/routes_platform.py`, `routes_auth.py`, `routes_invitations.py` | Platform defaults/global ANU/domains (incl. owner primary selection)/resources/disk reserve/services/backups/admins/invitations; login/logout/me/password; public invite/reset pages API |
 | `backend/app/platform/qrng.py` | Shared ANU → LfDR → SystemRandom chain, per-key buffers, atomic quota ledger, unbiased sampling, logo allowlist selection |
-| `backend/app/platform/backups.py`, `resources.py`, `services.py`, `domains.py` | Backup policy/worker/restore; real disk/RAM/CPU accounting; unit/station service states; zero-station-safe DNS/HTTPS monitor |
-| `backend/app/platform/runtime.py`, `internal.py`, `config.py`, `db.py`, `disk.py`, `origins.py`, `constants.py` | Worker IPC client with HMAC token and CLI fallback, per-station-token QRNG/disk endpoints, shared disk reservation ledger, domain-role resolver, environment settings, registry schema, allowlists |
+| `backend/app/platform/backups.py`, `resources.py`, `services.py`, `domains.py`, `dns_monitor.py` | Backup policy/worker/restore; real disk/RAM/CPU accounting; unit/station service states; zero-station-safe DNS/HTTPS/page/API/broadcast monitor shared by periodic `python -B -m app.platform.dns_monitor` and manual check |
+| `backend/app/platform/runtime.py`, `internal.py`, `config.py`, `db.py`, `disk.py`, `origins.py`, `constants.py` | Worker IPC client with HMAC token and CLI fallback, per-station-token QRNG/disk reserve-release-status-reset and engine-lifecycle endpoints, shared disk reservation ledger with persisted owner reserve, domain-role resolver, environment settings, registry schema, allowlists |
+| `backend/app/engine_lifecycle.py`, `upload_space.py` | Station-side fail-closed remote engine lifecycle transport (platform mode) and ASGI multipart/staging disk reservation guard; legacy local runner only outside platform mode |
 | `backend/app/queue_engine.py` | Per-station source resolution (override → schedule → rotation → default playlist → all library), pass model, repeat modes, manual positions, prepared window, playlist rotation, pass remainder, engine queue file and symlinks |
 | `backend/app/randomness.py` | Per-station shuffle chain; in platform mode ANU bytes come from the gateway shared QRNG endpoint (status/effective key handled server-side) and shuffle state stays station-local |
 | `backend/app/scheduler.py` | Weekly rules in the station IANA timezone, overnight windows, priorities, expiring overrides |
-| `backend/app/station.py`, `icecast.py` | Station desired vs actual state, duration snapshot, allow-listed systemctl/unit names, bounded recovery, listener/bitrate stats strictly for the station's exact mount |
+| `backend/app/station.py`, `icecast.py` | Station desired vs actual state, duration snapshot, engine lifecycle transport (remote per-station HMAC IPC in platform mode; read-only local probes; legacy local runner only outside platform mode), readiness socket/ACK/mount/audio, bounded recovery and diagnostics, listener/bitrate stats strictly for the station's exact mount |
 | `backend/app/media.py`, `uploads.py`, `exports.py`, `api_exports.py` | Streaming upload, SHA-256 dedupe, Mutagen tags/covers, concrete version holds, two-phase import, replacement, snapshotted background exports |
 | `backend/app/liquidsoap.py`, `radio/liquidsoap.liq` | Engine queue file + `vd_sync` command, full/partial ACK parsing, skip, `on_track` callback; per-station rendered script uses `/s-<station_id>.mp3` |
 | `backend/app/api_admin.py`, `api_public.py`, `api_internal.py`, `auth.py`, `public_origins.py` | Station-scoped runtime APIs and internal callbacks; in platform mode accepts the per-station HMAC-derived gateway token and never trusts client headers; legacy server-side routes remain internal/test-compatible |
-| `frontend/src/` | One React SPA: 2.1.0 premium full-screen public player `/` and `/<slug>/` (artwork/hero, station deck, collapsed/half/full sheet with Links/Queue/History/About), station admin `/admin/stations/<slug>/...`, all stations, platform, admins, invite/reset pages; station-scoped API client, public queue client and origin fallback |
+| `frontend/src/` | One React SPA: premium full-screen public player `/` and `/<slug>/` (artwork/hero, station deck, collapsed/half/full sheet with Links/Queue/History/About), station admin `/admin/stations/<slug>/...` with unified settings tabs `/admin/settings/{station,admins,platform}` (legacy `/admin/platform`, `/admin/admins` redirect), all stations via station switcher/route, invite/reset pages; station-scoped API client, public queue client and origin fallback |
 | `deploy/provision_worker.py` | Root provisioning/lifecycle IPC worker outside gateway sandbox: HMAC-authenticated UNIX socket, peer UID check, fixed action allowlist and validated fixed-argv helper invocation |
 | `deploy/stationctl.sh`, `station_provision.py`, `icecast_config.py` | Root-owned fixed-argument lifecycle/provisioning helper, per-station directories/users/env/Liquidsoap rendering, per-mount Icecast credentials and SIGHUP rendering |
 | `deploy/migrate_v2.py`, `platform_env.py`, `backup_v2.py` | 1.5.1 → 2.0.0 migration/rollback manifest, env key preservation, compact infrastructure DB backup |
@@ -118,7 +119,14 @@ hardcoding or automatic fallback target. The platform works with zero stations.
   `/run/vanilla-dream-radio/provision.sock` (0750 dir / 0660 socket
   root:vdradio, newline JSON + HMAC-SHA256 token derived from platform secret,
   `SO_PEERCRED`, fixed allowlist; worker invokes root `vd-stationctl` with fixed
-  argv). Station backends bind `127.0.0.1` and accept gateway calls only with
+  argv). In platform mode the station backend never runs mutating `systemctl`:
+  every engine mutation calls the gateway
+  `POST /api/internal/platform/engine/lifecycle` with its per-station HMAC
+  token and `start_engine|stop_engine|restart_engine`; the gateway verifies
+  token↔station↔ready/non-deleting row and delegates to the same root worker
+  (mutation lock; worker refuses start/restart unless station DB
+  `desired_state=playing` and `_stopping != 1`). Station backends bind
+  `127.0.0.1` and accept gateway calls only with
   the per-station derived `X-VD-Platform-Token = HMAC-SHA256(platform_secret,
   station_id)` in explicit platform mode; the shared deployment master token is
   never sent to stations. Gateway strips client cookies/authorization/`X-VD-*`/
@@ -144,12 +152,23 @@ programming:
 
 A schedule rule can never start a station the owner stopped. Gateway lifecycle
 `start|stop|restart` is delegated over the authenticated provisioning-worker
-socket to root `vd-stationctl`; failure is reported (502 with `error_id`/
-`correlation_id`) and recorded as `last_lifecycle_error` without faking desired
-state. Stopping keeps the station management backend available and stops only
-its encoder. Station creation is a durable `pending → ready|failed` lifecycle
-outside SQLite write locks; pending/failed stations stay hidden, failed cleanup
-is repairable/retried on next request/startup recovery.
+socket to root `vd-stationctl` and synchronizes platform DB
+`desired_state`/`observed_state`/`last_lifecycle_error`; the station backend's
+engine mutations use the per-station HMAC gateway lifecycle IPC (same worker
+actions and serialization) and fail closed when IPC is unavailable, never
+falling back to local mutating `systemctl`. Platform and station `desired_state`
+stay consistent after success/failure; `vd-stationctl` marks `stopped` before
+stopping the engine, clears stale recovery/error/bitrate-restart flags on
+start/restart and restores prior state on failure. Readiness is confirmed by
+Liquidsoap socket, queue ACK, mount and actual audio instead of trusting
+`systemctl start`; a failed launch becomes an honest `error` rather than an
+endless «Запуск», reported with sanitized `error_id`/`correlation_id` (raw
+stderr/secrets never exposed). The public player shows «Эфир временно
+недоступен» while the admin panel keeps diagnostics. Stopping keeps the station
+management backend available and stops only its encoder. Station creation is a
+durable `pending → ready|failed` lifecycle outside SQLite write locks;
+pending/failed stations stay hidden, failed cleanup is repairable/retried on
+next request/startup recovery.
 
 ## Queue contract (1.4.0, per station)
 
@@ -392,7 +411,7 @@ snapshot). This flow is described in detail in [Platform](PLATFORM.md).
 Caddy is the only public HTTP/HTTPS listener; the gateway, station backends and
 Icecast bind to localhost only, and Liquidsoap's command socket is a local UNIX
 socket. Canonical routes, origin fallback and authentication boundaries are
-specified in [Public interfaces](PUBLIC_INTERFACES.md). The 2.1.0 public player
+specified in [Public interfaces](PUBLIC_INTERFACES.md). The premium public player
 is a full-screen hero/artwork composition with a swipeable station deck and a
 collapsed/half/full bottom sheet; its Queue tab uses the read-only
 `GET /api/public/stations/<slug>/queue` projection of planned future positions
@@ -406,11 +425,14 @@ change). Both map to the same VPS and serve identical station-scoped paths.
 A Hidden Primary BIND 9 instance holds the authoritative zone while le_dns and
 1984 Hosting act as independent secondaries delegated by DNSHE; DuckDNS remains
 an independent reserve origin. Monitoring and renewal timers are separate
-operational processes, not part of the audio path. The platform monitor checks
-the platform (`/` SPA, `/api/public/stations`, DNS/TLS/certificate) separately
-from per-station streams by canonical route and exact mount, so zero stations is
-normal and one station's outage does not mark others offline. Details are in
-[DNS](DNS.md). Production runs as native systemd services on a single Ubuntu
+operational processes, not part of the audio path. The platform monitor (`python -B -m app.platform.dns_monitor` and the owner's
+manual check share one `domains.collect` path) probes `/` SPA and
+`/api/public/stations` without legacy routes, separating DNS, HTTPS
+connection/certificate, page, API and aggregate broadcast state
+(`no_stations`/`stopped`/`on_air`/`unavailable`/`degraded`). Page/API errors are
+not certificate/HTTPS errors; zero, stopped or faulty stations do not make the
+domain unavailable; primary change requires a fresh confirmed check. Details
+are in [DNS](DNS.md). Production runs as native systemd services on a single Ubuntu
 24.04 VPS; Docker/WSL is only a development workspace (see
 [Development](DEVELOPMENT.md)).
 
@@ -421,7 +443,8 @@ Two distinct backup layers exist:
 1. **User station backups (gateway, off by default).** `settings_data` archives
    contain the sanitized station SQLite/config only; `full` archives add
    `music/**` and `covers/**`. Creation and restore are owner-only, go through
-   `/api/platform/backups` endpoints and the `/admin/platform` panel, stream
+   `/api/platform/backups` endpoints and the «Платформа» settings tab
+   (`/admin/settings/platform`), stream
    downloads, support cancellation and recheck the disk reserve before writing.
    Automatic retention keeps one latest successful automatic archive per
    station/type after verification; manual archives are never auto-pruned.
@@ -439,7 +462,17 @@ Two distinct backup layers exist:
 
 `GET /api/platform/resources` reports real filesystem/RAM/CPU measurements and
 per-station usage without fake zeros; `GET /api/platform/services` reports
-gateway/shared Icecast and per-station backend/engine unit states. See
+gateway/shared Icecast and per-station backend/engine unit states. The shared
+disk ledger uses a persisted owner `disk_reserve_bytes` (default 3 GiB,
+`GET /api/platform/disk`, `PUT /api/platform/disk/reserve` alias
+`PUT /api/platform/settings/disk`, audited) applied to every station at once;
+station admins receive aggregate status without foreign paths
+(`GET .../storage/disk`, internal `/internal/platform/disk/status`) and the
+upload dialog renders a compact disk meter with pre-upload warning and concrete
+507 reason/available bytes. Multipart/staging/copy/cover/replacement/export/
+download/backup writes reserve peak bytes and hand written bytes back with
+`note_written`; cancellation/errors and station backend restart
+(`disk/reset` for that station only) release claims. See
 [Platform](PLATFORM.md#backups-and-resources) for policy fields, archive layout
 and error codes.
 
@@ -467,20 +500,32 @@ and error codes.
   not-found state); stopped station → stopped state, no fallback to another
   station's music. Missing Icecast mount → JSON 404/503 on stream route.
 - **Disk pressure:** uploads/exports/backups/restores check free space against
-  reserves and fail closed with structured errors (`insufficient_disk`,
-  `disk_check_failed`); backups never delete the previous success on failure.
-  Platform resources report real errors rather than zeros.
+  the persisted shared reserve and ledger claims and fail closed with structured
+  errors (`insufficient_space`, `insufficient_disk`, `disk_check_failed`/
+  `disk_status_failed`); 507 includes the concrete reason and available bytes.
+  Cancellation/errors and station backend restart release claims; removing
+  music and managing broadcast remain available at the reserve limit. Backups
+  never delete the previous success on failure. Platform resources report real
+  errors rather than zeros.
+- **Engine lifecycle failure:** the station backend reports sanitized
+  `error_id`/`correlation_id`, keeps platform/station desired state consistent
+  and surfaces an actionable admin error; it never loops in «Запуск» or shows
+  fake «В эфире». The public player shows «Эфир временно недоступен» without
+  exposing technical strings and keeps station identity/links.
 - **Interrupted deletion:** station is marked `deleting`; startup recovery
   resumes stopping and removing only that station's files and row.
 - **Caddy failure:** only the radio site file is restored, validated/reloaded
   and rechecked together with Adminbot health and both radio HTTPS origins.
 - **Gateway↔station mismatch:** the per-station derived HMAC token fails closed
   when missing/wrong or mismatched with the claimed station; client-supplied
-  identity headers are ignored. Gateway↔worker failures return sanitized
-  `error_id`/`correlation_id`, and incomplete station creation cleanup stays a
-  hidden repairable `failed` row rather than exposing a partial station.
+  identity headers are ignored. Engine lifecycle IPC requires the verified
+  ready, non-deleting station row and fixed action allowlist; missing/unavailable
+  IPC fails closed rather than running local `systemctl`. Gateway↔worker
+  failures return sanitized `error_id`/`correlation_id`, and incomplete station
+  creation cleanup stays a hidden repairable `failed` row rather than exposing a
+  partial station.
 
-## Deployment (2.1.0)
+## Deployment (2.1.1)
 
 Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
 an idempotent fresh install (gateway + root provisioning worker + shared

@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.1.0 platform and station runtime. Production deployment
+test suites for the 2.1.1 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).
@@ -64,12 +64,16 @@ resources/services/domains, compatibility and runtime integration) and use
 isolated tmp directories, a fake station/Icecast ASGI transport, fake lifecycle
 runner and deterministic provider stubs. Worker IPC protocol/auth/socket
 permissions, origin-role resolution, durable pending/failed creation cleanup,
-the shared disk ledger and the premium player/public queue are covered by
-`test_network08_deploy.py`, `test_platform_*.py`, `test_public_queue.py`,
-`test_platform_public_queue.py` and the Playwright `experience12-*` specs;
-station runtime changes are covered by `test_network08_runtime.py`,
-deploy/migration/Caddy/systemd/stationctl/backup_v2 checks by
-`test_network08_deploy.py` and `test_deploy_update.py`. No production
+the shared disk ledger, engine lifecycle (station backend → gateway HMAC IPC →
+root worker guard/desired sync), platform DNS/HTTPS monitoring statuses,
+admin navigation/settings and the premium player/public queue are covered by
+`test_network08_deploy.py`, `test_platform_*.py`, `test_platform_engine_lifecycle.py`,
+`test_platform_domains_monitor.py`, `test_runtime13_storage.py`,
+`test_public_queue.py`, `test_platform_public_queue.py`, the Playwright
+`experience12-*`, `admin13-nav.spec.ts`, `storage13.spec.ts` and
+`origins.spec.ts` specs; station runtime changes are covered by
+`test_network08_runtime.py`, deploy/migration/Caddy/systemd/stationctl/backup_v2
+checks by `test_network08_deploy.py` and `test_deploy_update.py`. No production
 ANU quota or network access is used. A few POSIX-only permission/ownership checks
 are skipped on non-POSIX hosts.
 
@@ -188,16 +192,23 @@ and the legacy root `/radio.*` entries to `127.0.0.1:8100`/`8101`. Canonical
 `/<slug>/radio.mp3|m3u|pls` routes are served by Caddy/gateway in production and
 on the front-door stand; the SPA routes are:
 
-- `/` and `/<slug>/` — 2.1.0 premium public player (full-screen artwork/hero,
+- `/` and `/<slug>/` — premium public player (full-screen artwork/hero,
   swipeable station deck, collapsed/half/full bottom sheet with Links/Queue/
   History/About, catalog from `/origins.json` + public stations, hidden direct
-  link, stopped/empty states, read-only queue/history and direct links across
-  origins);
+  link, stopped/empty/friendly-unavailable states, read-only queue/history and
+  direct links across origins);
 - `/admin` — login or station index;
 - `/admin/stations/<slug>/{library,playlists,playlists/:id,schedule,settings}` —
-  station panel;
-- `/admin/all-stations`, `/admin/admins` (owner), `/admin/platform` (owner);
-- `/invite/<token>`, `/reset/<token>` — invitation accept and password reset.
+  station panel; sidebar sections are Обзор/Медиатека/Плейлисты/Расписание/
+  Настройки (no separate «Управление» block; «Все станции» and «Создать радио»
+  are in the station switcher, `/admin/all-stations` remains direct);
+- `/admin/settings` — unified settings with horizontal tabs «Станция»,
+  «Администраторы» (owner), «Платформа» (owner):
+  `/admin/settings/station` (redirects to the selected station's settings tab or
+  an empty/create state), `/admin/settings/admins`, `/admin/settings/platform`;
+  legacy `/admin/admins` and `/admin/platform/*` redirect to the matching tab;
+- `/admin/all-stations`, `/invite/<token>`, `/reset/<token>` — all stations,
+  invitation accept and password reset.
 
 A built bundle can be checked with:
 

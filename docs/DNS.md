@@ -296,13 +296,21 @@ observations come from the same network position as the radio itself. Set
 `VD_DNS_PARENT_SERVERS` and `VD_DNS_PROVIDERS` (single-quoted JSON arrays) from
 verified data.
 
-In 2.0 the same monitor runs behind the platform gateway and probes the platform
-itself (`/` SPA and `/api/public/stations` plus topology/certificate checks),
-never the removed single-station `/api/public/now-playing` or `/radio.mp3`. A
-platform with zero stations, only hidden stations or only stopped stations is a
-normal state and must not be reported as a DNS/HTTPS failure. Each broadcasting
-station is observed separately by its canonical `/<slug>/...` route and exact
-Icecast mount; one station's outage does not mark the platform or other stations
+The periodic service `vanilla-dream-radio-dns-monitor.service` runs
+`python -B -m app.platform.dns_monitor`; the same `app.platform.domains.collect`
+path powers the owner's manual check (`POST /api/platform/domains/check`). It
+probes the platform itself (`/` SPA and `/api/public/stations` plus
+topology/certificate checks), never the removed single-station
+`/api/public/now-playing` or `/radio.mp3`. The snapshot separates DNS
+(`ok`/`mismatch`/`unconfigured`/`unknown`), HTTPS connection/certificate, page
+and public API (`ok`/`http_error`/`invalid`/`unavailable`/`unknown`) and
+aggregate broadcast state (`no_stations`/`stopped`/`on_air`/`unavailable`/
+`degraded`); a page/API error is not reported as a certificate/HTTPS error.
+Primary promotion requires a fresh confirmed check. A platform with zero
+stations, only hidden stations or only stopped stations is a normal state and
+must not be reported as a DNS/HTTPS failure. Each broadcasting station is
+observed separately by its canonical `/<slug>/...` route and exact Icecast
+mount; one station's outage does not mark the platform or other stations
 offline. DNS/origins remain shared infrastructure: station creation does not
 create DNS zones, wildcard/CNAME records, Caddy sites or DNSHE timers, and deploy
 never duplicates them per station.

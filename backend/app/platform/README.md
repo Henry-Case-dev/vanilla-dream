@@ -1,6 +1,6 @@
 # Platform gateway (`app.platform`)
 
-The multi-station control plane for Vanilla Dream Radio 2.1.0. It owns the
+The multi-station control plane for Vanilla Dream Radio 2.1.1. It owns the
 platform SQLite registry (`accounts`, sessions, invitations, password resets,
 stations/ACL, defaults/overrides, shared QRNG, backups, resources and routing),
 serves the public station API and station-admin proxy, and never runs inside a
@@ -31,7 +31,7 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | `VD_PLATFORM_STATION_HOST` | `127.0.0.1` | Station backend bind host used by gateway |
 | `VD_PLATFORM_ICECAST_URL` | `http://127.0.0.1:8101` | Shared Icecast base URL |
 | `VD_MIN_FREE_BYTES` | `3221225472` | Disk reserve checked for create/backup/restore |
-| `VD_PLATFORM_DISK_RESERVE_BYTES` | `VD_MIN_FREE_BYTES` (3 GiB) | OS/Adminbot floor enforced by the shared station disk reservation ledger; defaults to the existing `VD_MIN_FREE_BYTES` reserve |
+| `VD_PLATFORM_DISK_RESERVE_BYTES` | `VD_MIN_FREE_BYTES` (3 GiB) | fallback OS/Adminbot floor used by the shared disk ledger when no persisted owner setting `disk_reserve_bytes` exists; the owner setting applies to every station immediately |
 | `VD_PLATFORM_ANU_API_KEY` / `VD_ANU_API_KEY` | empty | One-time seed for the encrypted global ANU key (stored encrypted on first start; never returned) |
 | `VD_ANU_API_URL`, `VD_LFDR_API_URL` | upstream ANU/LfDR URLs | Provider endpoints |
 | `VD_PLATFORM_ANU_MONTHLY_QUOTA` (fallback `VD_ANU_MONTHLY_QUOTA`) | `100` | Monthly ANU request budget per key identity |
@@ -57,7 +57,8 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `platform_settings(key, value, updated_at)` — `default_bitrate`,
   `default_schedule_timezone`, `default_transition`, `backup_policy`,
   `backup_next_run_at`, `backup_last_auto_run_at`, encrypted global ANU key,
-  `anu_generation`, `defaults_revision`, CSRF pepper
+  `anu_generation`, `defaults_revision`, persisted owner `disk_reserve_bytes`,
+  CSRF pepper
 - `backups(id, station_id, type settings_data/full, trigger_type manual/auto, state, cancel_requested, file_name, size_bytes, estimate_bytes, created_by, created_at, started_at, finished_at, error, restored_at, verified)`
 - `quota_ledger(key_digest, month, used, updated_at, PRIMARY KEY(key_digest, month))`
 - `idempotency_keys(scope, idempotency_key, account_id, request_hash, status_code, response_json, created_at, expires_at)`
@@ -258,20 +259,28 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `last_used_at` from the per-station `station_anu_state` table
   (music-shuffle bytes only; station/draft logo generation never updates it).
 - Lifecycle: `POST /api/admin/stations/{slug}/start|stop|restart` call the
-  narrow runtime helper (`stationctl.sh`); `skip` proxies to the station
-  backend `/api/admin/station/skip`. `start`/`restart` push effective settings
-  BEFORE calling the runner; if a pending bitrate change reports
-  `restart_required` for an already-playing station, only that station is
-  restarted, while stopped stations never trigger an extra engine start/restart
-  before the requested lifecycle action. Lifecycle failure returns 502 and
-  records `last_lifecycle_error` without changing desired state.
+  root provisioning worker (fixed worker runner) and synchronize platform DB
+  `desired_state`/`observed_state`/`last_lifecycle_error` (start/restart success
+  → `playing/running`, stop success → `stopped/stopped`, failure → sanitized
+  error without fake success); `skip` proxies to the station backend
+  `/api/admin/station/skip`. `start`/`restart` push effective settings BEFORE
+  calling the runner; if a pending bitrate change reports `restart_required` for
+  an already-playing station, only that station is restarted, while stopped
+  stations never trigger an extra engine start/restart before the requested
+  lifecycle action. Failure returns 502 with `error_id`/`correlation_id`.
+  Station-originated engine mutations use the internal lifecycle endpoint
+  (see below) which performs the same worker call/state sync. Station backend
+  storage status is proxied at `GET /api/admin/stations/{slug}/storage/disk`
+  (station route `/api/admin/storage/disk`) and exposes only shared ledger
+  aggregates; a probe failure is 503, never fake zeros.
 - Delete: `GET /api/admin/stations/{slug}/delete-preview` and
   `DELETE /api/admin/stations/{slug} {confirm_name}` are owner-only. Preview
   returns `data_bytes`, `file_count`, `active_stream`, `confirm_name`.
   Mismatched confirm name → 422. Deletion marks `deleting=1`, stops the station
-  via the helper, calls `deprovision` (which removes the Icecast mount, rewrites
-  `icecast.xml` and SIGHUPs the active shared Icecast without restarting it),
-  removes local directories, and only then deletes the registry row/ACL. Cleanup
+  through the root provisioning worker, calls `deprovision` (which removes the
+  Icecast mount, rewrites `icecast.xml` and SIGHUPs the active shared Icecast
+  without restarting it), removes local directories, and only then deletes the
+  registry row/ACL. Cleanup
   failures are never swallowed: the tombstone remains hidden with
   `deleting=1`, `deleting_error_id` and `last_lifecycle_error`, returns
   `delete_incomplete` with `error_id`/`correlation_id`, and is safely retried by
@@ -302,6 +311,21 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   which forwards `{"default_playlist_id": ...}` to the station backend.
   **Frontend contract change:** switch default-playlist saves from
   `PUT /api/admin/stations/{slug}/settings` to this endpoint.
+
+## Admin UI route contract
+
+- Sidebar sections: Обзор, Медиатека, Плейлисты, Расписание, Настройки; no
+  separate «Управление» block or «Все станции» item. The playlist list and
+  account block remain; the station switcher lists accessible stations with
+  logos/statuses, search (large lists), scrolling, long names and mobile
+  layout, and hosts «Все станции» plus «Создать радио» when `can_create`.
+- Unified settings: `/admin/settings/station` (redirects to
+  `/admin/stations/<slug>/settings` or shows the no-station/create state),
+  `/admin/settings/admins` (owner), `/admin/settings/platform` (owner), with
+  `/admin/settings` redirecting to the appropriate tab; legacy `/admin/admins`
+  and `/admin/platform/*` redirect to the matching tab. Owners see all tabs;
+  ordinary admins see only «Станция»; server ACL, unsaved guard, direct links,
+  refresh and back/forward work.
 
 ## Station backend integration (for station runtime Builder / D)
 
@@ -433,7 +457,11 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   incoming multipart bodies are reserved through the same ledger by the
   station ASGI guard, and written bytes are handed back with `note_written`
   across ingest, staging, replacements, single downloads, ZIP exports and
-  backup archives.
+  backup archives. The upload dialog renders a compact total/used/available/
+  reserve meter with segments, pre-upload warning and concrete 507
+  reason/available bytes (or an honest unavailable state). There are no
+  artificial quotas; deleting music and managing broadcast stay available at
+  the reserve limit, and automatic data deletion never happens.
 
 - Engine lifecycle internal endpoint (station backend -> gateway -> root
   provision worker):
@@ -474,11 +502,16 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
   station_id)`), never the shared gateway master; station backends bind only
   loopback; Caddy must never expose `/internal/*` or `/api/internal/*`.
+  In platform mode the station backend uses this token for the gateway internal
+  engine lifecycle endpoint instead of mutating systemd locally; read-only
+  `is-active`/`show` probes remain local and `VD_PLATFORM_MODE=0` keeps the
+  legacy local runner for unit tests.
 - Each station directory has `app.db`, `music/`, `covers/` (with `playlists/`),
   `runtime/`, `exports/`, `logs/`, and a convenience `station.json`
   (`id, slug, name, port, paths, updated_at`). The gateway allocates immutable
   `id`/`port` and creates dirs/config; the station runtime creates/initializes
-  its own `app.db` and systemd units via the provisioning/runtime helper.
+  its own `app.db`; unit provisioning/lifecycle is performed by the root
+  provisioning worker (or an explicit local runner fallback in tests).
 
 ### Deployment permission model (OPS contract)
 
@@ -537,10 +570,11 @@ station UID can read it via the shared group.
 - Restore validates archive paths/types, manifest station/backup/type identity,
   SQLite `PRAGMA integrity_check`, slug collision, disk reserve (two ledger
   claims for temporary extracted + final target size, released in `finally`),
-  stops the target station via the runtime helper, extracts to an isolated temp dir, swaps
-  only that station's DB/files with rollback on failure, restores metadata from
-  manifest (keeping current ANU key; restoring deleted station provisions the
-  station helper and reuses the same id/slug), rewrites `station.json`, invokes
+  stops the target station through the root provisioning worker, extracts to an
+  isolated temp dir, swaps only that station's DB/files with rollback on
+  failure, restores metadata from manifest (keeping current ANU key; restoring
+  a deleted station provisions it through the worker with the same id/slug),
+  rewrites `station.json`, invokes
   `fix_ownership` **before** starting backend/engine (failure rolls back files
   and DB and deprovisions a newly restored station), keeps a non-playing
   station stopped (only its management backend is started), restarts if it was
@@ -562,7 +596,7 @@ station UID can read it via the shared group.
   accepted.
 - `GET /api/platform/domains` returns the sanitized DNS/topology DTO plus
   configured origins (`requires_station:false`); the periodic
-  `python -m app.platform.dns_monitor` service and owner `POST
+  `python -B -m app.platform.dns_monitor` service and owner `POST
   /api/platform/domains/check` share the same `domains.collect` collector
   (`/` + SPA root and `/api/public/stations` on the pinned IP, plus reused
   topology probes), never old single-station routes. The snapshot separates
