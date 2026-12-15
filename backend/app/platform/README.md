@@ -21,8 +21,9 @@ DNS fields (`VD_DNS_*`) are read by `PlatformSettings` so `app.dns_status`,
 | `VD_PLATFORM_SECRET_FILE` | `<platform db dir>/platform.secret` | 0600 secret file used for key encryption and per-station token derivation |
 | `VD_PLATFORM_DATA_DIR` (fallback `VD_PLATFORM_STATION_ROOT`) | `/srv/vanilla-dream-radio/stations` | Station directories root (matches `station_provision.py` / `stationctl.sh`) |
 | `VD_PLATFORM_BACKUPS_DIR` | `<db dir>/backups` | Backup archives and staging |
-| `VD_PUBLIC_BASE_URL` | `https://vanilladream.duckdns.org` | Primary public origin |
-| `VD_PUBLIC_ORIGINS` | derived by `app.public_origins` | Allowed HTTPS origin pool |
+| `VD_PUBLIC_BASE_URL` | `https://vanilladream.duckdns.org` | Legacy seed/fallback only; a persisted `public_primary_url` preference wins when valid inside the allowlist |
+| `VD_PUBLIC_ORIGINS` | derived by `app.public_origins` | Authoritative deployment allowlist of valid HTTPS origins |
+| `VD_PLATFORM_PROVISION_SOCKET` | `""` (production env sets `/run/vanilla-dream-radio/provision.sock`) | Root provisioning worker UNIX socket (newline JSON + HMAC token); absent/unconfigured deployments fall back to `VD_PLATFORM_RUNTIME_COMMAND` |
 | `VD_SECURE_COOKIES` | `1` | Session cookie `Secure` flag (set `0` only for isolated local HTTP stands) |
 | `VD_PLATFORM_INTERNAL_TOKEN` | empty | Platform master secret material for deployment env; no longer sent to stations (per-station tokens derive from `platform.secret`, see below) |
 | `VD_PLATFORM_STATION_PORT_START` | `8201` | First station backend port |
@@ -48,7 +49,7 @@ HMAC token derivation (same formula as `deploy/station_provision.py`).
 - `sessions(id, account_id, token_hash UNIQUE, created_at, expires_at, last_seen)`
 - `invitations(id, token_hash UNIQUE, created_by, station_ids JSON, can_create, ttl_hours, created_at, expires_at, accepted_at, accepted_by, revoked_at)`
 - `password_reset_tokens(id, token_hash UNIQUE, account_id, created_by, created_at, expires_at, used_at, revoked_at)`
-- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
+- `stations(id PK, slug UNIQUE, name, description, genre, stream_name, icon, color, visible, order_index, port UNIQUE, data_dir, created_at, updated_at, revision, deleting, deleting_started_at, provision_state ready/pending/failed, provision_error_id, provision_started_at, provision_fence, create_account_id, create_idempotency_key, create_request_hash, create_reservation_owner, bitrate_override NULL, timezone_override NULL, transition_override NULL, anu_mode inherit/own, anu_key_encrypted, anu_key_digest, desired_state, observed_state, last_lifecycle_error)`
 - `station_admins(account_id, station_id, granted_at)`
 - `slug_history(slug PK, station_id, first_used_at, last_used_at, released_at, previous_station_id, previous_last_used_at, previous_released_at)` — every slug ever assigned; auto slug generation never reuses history, explicit free assignment is allowed, and a failed new station rollback restores the prior owner/release state instead of deleting history
 - `station_anu_state(station_id PK FK, last_used_source, last_used_at)` — per-station last source of music-shuffle byte requests (logo picks do not update it)
@@ -112,11 +113,22 @@ contain tokens, passwords or ANU keys.
 ## Public endpoints
 
 - `GET /api/public/stations` → `{stations:[...]}` visible only, stable order
-  (`order_index, created_at, id`); hidden stations are omitted.
+  (`order_index, created_at, id`); hidden, pending and failed stations are
+  omitted.
 - `GET /api/public/stations/{slug}` → public station object (hidden direct link
   allowed; unknown slug 404). Includes `id, slug, name, description, genre,
-  stream_name, icon, color, urls, origins`; `urls` uses the requested allowed
-  origin when `Host` is one of `VD_PUBLIC_ORIGINS`, otherwise primary.
+  stream_name, icon, color, urls, origins, primary_url, reserve_url,
+  request_origin`; `urls` uses the requested allowed origin when `Host` is one
+  of the `VD_PUBLIC_ORIGINS` allowlist, otherwise the persisted primary.
+  `origins` is always primary-first with explicit `primary`/`reserve`/`role`
+  fields from the single platform resolver (`app.platform.origins`). Domain
+  roles never depend on list order, request Host or health checks. Startup
+  backfills a missing `platform_settings.public_primary_url` from the
+  validated station database `settings.public_base_url`, then the deployment
+  seed; `migrate_v2.py` stores the old database's validated effective value.
+  Owner-only `PUT/POST /api/platform/domains/primary {primary_url}` validates
+  against the allowlist, persists atomically and pushes effective settings to
+  every ready station.
 - `GET /api/public/stations/{slug}/now-playing|history|events|cover/{id}|playlist-cover/{id}`
   proxies to the station backend `/api/public/...`. Only these exact
   SAFE-ID paths (`now-playing`, `history`, `events`, `cover/<[A-Za-z0-9_-]+>`,
@@ -132,20 +144,39 @@ contain tokens, passwords or ANU keys.
   name). Content types `audio/x-mpegurl`, `audio/x-scpls`.
 - `GET|HEAD /{slug}/radio.mp3`: streams the shared Icecast mount
   `/s-<station_id>.mp3` (streaming response, `Accept-Encoding: identity`,
-  upstream `icy-*` headers preserved); never buffers the stream and never
-  redirects audio to HTML. Missing mount → JSON 404/503.
+  upstream `icy-*` headers preserved). UTF-8 `icy-name`/`icy-description`/
+  `icy-genre` values are sanitized (CR/LF/NUL/control stripped) and mapped 1:1
+  through latin-1 framing so the original UTF-8 bytes reach the client;
+  `Icy-MetaData` is forwarded only when the client requested it; HEAD closes
+  upstream without a body and client disconnect/cancellation closes the
+  upstream stream. Never buffers the stream and never redirects audio to HTML.
+  Missing mount → JSON 404/503.
 - Legacy single-station root routes (`/radio.mp3`, `/radio.m3u`, `/radio.pls`,
   `/api/public/now-playing`, `/api/public/history`) are not registered (404).
 
 ## Station admin endpoints
 
 `GET /api/admin/stations` lists owner=all / admin=assigned, including hidden.
-`POST /api/admin/stations` requires owner or `can_create`; when the runtime
-runner exposes `provision`/`deprovision` (the production
-`vd-stationctl provision|deprovision` helper) station directories, systemd
-enablement and Icecast mount synchronization are performed through that narrow
-helper; otherwise (tests/local stands) the gateway creates the directory layout
-itself. Body `name` (required),
+`POST /api/admin/stations` requires owner or `can_create` (otherwise 403 before
+any side effects). Creation is a durable short-transaction lifecycle: reserve
+station id/slug/port/ACL/idempotency/pending state+fence and a disk claim in a
+short write transaction; run the runtime worker `provision` (or local layout)
+plus `start_backend`, health readiness and effective-settings push *outside*
+any SQLite write lock; then publish `ready`/order/idempotency response/audit in
+one short transaction. Pending/failed rows never appear in public or admin
+catalogs. Failures stop/deprovision/remove only the new station and confirm
+compensation before saying cancellations completed; if cleanup fails the row
+stays `failed` with `provision_error_id` (hidden, repairable) and is safely
+retried on the next request/startup recovery. Responses carry compact
+`error_id`/`correlation_id`; technical worker/stderr detail stays in sanitized
+logs and never reaches the admin. Repeated same idempotency key waits for an
+in-flight creation and returns the stored 201 only after readiness; parallel
+different creations do not block the gateway. In production the narrow root
+worker is called over `VD_PLATFORM_PROVISION_SOCKET` with
+`HMAC-SHA256(platform.secret[:32], b"provision-worker")` and fixed actions
+(`provision|deprovision|start|stop|restart|start_backend|stop_backend|
+start_engine|stop_engine|fix_ownership|sync_icecast|status`); when no socket is
+configured (local/unit tests) the command runner is used. Body `name` (required),
 optional `slug` (else transliterated unique auto slug), `description`, `genre`,
 `stream_name`, `visible` (default `true`), `icon`+`color` (both or neither;
 neither uses shared QRNG) and optional `Idempotency-Key` header or

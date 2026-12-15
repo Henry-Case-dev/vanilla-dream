@@ -60,6 +60,7 @@ import type {
   NowStation,
   NowTrack,
   OriginBroadcast,
+  OriginRoles,
   OriginBroadcastState,
   OriginCertificateStatus,
   PassRemainder,
@@ -112,6 +113,13 @@ import type {
   UploadItemState,
   UploadResponse,
 } from './types';
+import {
+  normalizePublicOrigin,
+  originFromServerUrl,
+  originRolesFromPayload,
+  parseOriginPoolPayload,
+  updateOriginPoolFromPayload,
+} from './origins';
 
 /* ------------------------------------------------------------------ */
 /* Типы-помощники для разбора ответов                                  */
@@ -592,10 +600,19 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
       !parsed.port &&
       parsed.hostname.includes('.') &&
       !/^[\d.]+$/.test(parsed.hostname);
-    if ((!publicHttps && !localHttp) || parsed.origin !== origin ||
-        typeof data.primary !== 'boolean' || entries.has(origin)) {
+    if ((!publicHttps && !localHttp) || parsed.origin !== origin || entries.has(origin)) {
       throw contractError('адрес станции');
     }
+    const primaryFlag = typeof data.primary === 'boolean'
+      ? data.primary
+      : typeof data.reserve === 'boolean'
+        ? (data.reserve ? false : null)
+        : data.role === 'primary'
+          ? true
+          : data.role === 'reserve' || data.role === 'backup' || data.role === 'secondary'
+            ? false
+            : null;
+    if (primaryFlag === null) throw contractError('адрес станции');
     const detail = isObject(data.detail) ? data.detail : {};
     const records = ['A', 'AAAA'].map((key) => {
       const record = detail[key];
@@ -635,7 +652,7 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
         : 'unknown';
     entries.set(origin, {
       id: asString(data.id) || parsed.hostname, label: parsed.hostname,
-      origin, primary: data.primary, status: originStatus,
+      origin, primary: primaryFlag, status: originStatus,
       checkedAt: utcTimestamp(data.checked_at, 'дата проверки адреса'), records, observers,
       httpsChecked: isObject(detail.https), httpsStatusCode: asNumber(https.http_status),
       pageStatusCode: asNumber(https.page_status),
@@ -649,6 +666,87 @@ export function normalizeOrigins(raw: unknown): PublicOrigin[] {
     throw contractError('основной адрес');
   }
   return list.sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+
+function primaryFlagFromOriginItem(data: JsonObject): boolean | null {
+  if (typeof data.primary === 'boolean') return data.primary;
+  if (typeof data.reserve === 'boolean' && data.reserve) return false;
+  if (typeof data.role === 'string') {
+    const role = data.role.toLowerCase();
+    if (role === 'primary' || role === 'main') return true;
+    if (role === 'reserve' || role === 'backup' || role === 'secondary') return false;
+  }
+  return null;
+}
+
+function originEntryFromRoles(origin: string, primary: boolean): JsonObject {
+  const host = origin.replace(/^https?:\/\//, '');
+  return { id: host, label: host, origin, primary };
+}
+
+function rolesFromSource(source: JsonObject): OriginRoles | undefined {
+  const roles = originRolesFromPayload(source);
+  return roles.primary || roles.allowlist.length > 0 || roles.reserve.length > 0
+    ? roles
+    : undefined;
+}
+
+/**
+ * Принимает и новые `origins`/`primary`/`reserve`/`allowlist`, и текущие
+ * `public_origins` с явным флагом primary. Роль никогда не выводится из
+ * порядка списка: только из явного DTO.
+ */
+function normalizeOriginsPayload(
+  source: JsonObject,
+  rawList: unknown,
+  what: string,
+): PublicOrigin[] {
+  const roles = parseOriginPoolPayload(source);
+  const derivePrimary = (origin: string): boolean | null => {
+    if (roles.primary) return origin === roles.primary;
+    if (roles.allowlist.length === 1 && roles.allowlist[0] === origin) return true;
+    return null;
+  };
+  if (Array.isArray(rawList)) {
+    const entries = rawList.map((item) => {
+      if (typeof item === 'string') {
+        const origin = normalizePublicOrigin(item);
+        if (!origin) throw contractError(what);
+        const primary = derivePrimary(origin);
+        if (primary === null) throw contractError('основной адрес');
+        return originEntryFromRoles(origin, primary);
+      }
+      const data = requireObject(item, what);
+      let origin: string | null = null;
+      if (data.origin !== undefined) {
+        origin = normalizePublicOrigin(data.origin);
+      } else {
+        const candidate = data.url ?? data.href ??
+          (isObject(data.urls) ? (data.urls.origin ?? data.urls.stream ?? data.urls.player) : undefined);
+        if (candidate !== undefined) {
+          origin = normalizePublicOrigin(candidate) ?? originFromServerUrl(candidate);
+        }
+      }
+      const entryOrigin = origin ?? asString(data.origin);
+      const explicit = primaryFlagFromOriginItem(data);
+      const patched: JsonObject = origin && data.origin !== origin ? { ...data, origin } : data;
+      if (explicit !== null) return patched;
+      const primary = derivePrimary(entryOrigin);
+      if (primary === null) return patched;
+      return { ...patched, origin: data.origin ?? origin ?? entryOrigin, primary };
+    });
+    return normalizeOrigins(entries);
+  }
+  if (roles.present) {
+    if (roles.origins.length === 0) return [];
+    let primary = roles.primary;
+    if (!primary && roles.origins.length === 1) primary = roles.origins[0] ?? null;
+    if (!primary) throw contractError('основной адрес');
+    return normalizeOrigins(
+      roles.origins.map((origin) => originEntryFromRoles(origin, origin === primary)),
+    );
+  }
+  return normalizeOrigins([]);
 }
 
 const ORIGIN_BROADCAST_STATES: readonly OriginBroadcastState[] = [
@@ -786,10 +884,16 @@ export function normalizeAdminOriginsStatus(raw: unknown): AdminOriginsStatus {
   const providers = data.providers == null
     ? null
     : requireArray(data.providers, 'DNS-провайдеры').map(normalizeProvider);
+  const rawOrigins = data.origins ?? data.public_origins ?? data.publicOrigins;
+  if (rawOrigins === undefined && !parseOriginPoolPayload(data).present) {
+    throw contractError('статус доменов');
+  }
+  const origins = normalizeOriginsPayload(data, rawOrigins, 'статус доменов');
   return {
     primaryId: asStringOrNull(data.primary_id),
     configOnly: nullableBoolean(data.config_only),
-    origins: normalizeOrigins(data.origins),
+    origins,
+    originRoles: originRolesFromPayload(data),
     registration: normalizeRegistration(data.registration),
     hiddenPrimary: normalizeHiddenPrimary(data.hidden_primary),
     providers,
@@ -823,7 +927,12 @@ function normalizeNowStation(raw: unknown): NowStation {
     statusLabel: asStringOrNull(station.status_label),
     reason: asStringOrNull(station.reason),
     desired,
-    publicOrigins: normalizeOrigins(station.public_origins ?? station.publicOrigins ?? []),
+    publicOrigins: normalizeOriginsPayload(
+      station,
+      station.public_origins ?? station.publicOrigins ?? station.origins,
+      'адрес станции',
+    ),
+    originRoles: rolesFromSource(station),
     streamUrl: asString(station.stream_url ?? station.streamUrl),
     m3uUrl: asString(station.m3u_url ?? station.m3uUrl),
     plsUrl: asString(station.pls_url ?? station.plsUrl),
@@ -1850,10 +1959,25 @@ export function normalizeStationSummary(raw: unknown): StationSummary | null {
   const listeners = isObject(listenersRaw)
     ? asNumber(listenersRaw.count)
     : asNumber(listenersRaw);
+  let publicOrigins: PublicOrigin[] = [];
+  let originRoles: OriginRoles | undefined;
+  try {
+    publicOrigins = normalizeOriginsPayload(
+      nested,
+      nested.public_origins ?? nested.publicOrigins ?? nested.origins,
+      'адрес станции',
+    );
+    originRoles = rolesFromSource(nested);
+  } catch {
+    publicOrigins = [];
+    originRoles = undefined;
+  }
   return {
     id: id || slug,
     slug,
     name,
+    publicOrigins,
+    originRoles,
     description: asStringOrNull(pickField(nested, 'description')),
     genre: asStringOrNull(pickField(nested, 'genre')),
     streamName: asStringOrNull(pickField(nested, 'stream_name', 'streamName')),
@@ -2088,6 +2212,7 @@ export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): Station
     overrides,
     effective,
     defaults,
+    originRoles: rolesFromSource(merged),
     anu: normalizeStationAnu(root, merged, effectiveRaw),
     raw: merged,
   };
@@ -2152,20 +2277,91 @@ export function normalizeStationDeletePreview(
   };
 }
 
+function shareLinkString(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (isObject(value)) {
+    const nested = pickField(value, 'url', 'href', 'link', 'primary_url', 'reserve_url');
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  return null;
+}
+
 export function normalizeShareLinks(raw: unknown, tokenFallback = ''): ShareLinks {
   const data = isObject(raw) ? raw : {};
   const links = isObject(data.links) ? data.links : isObject(data.urls) ? data.urls : {};
-  const token = asStringOrNull(pickField(data, 'token') ?? pickField(links, 'token')) ?? (tokenFallback || null);
-  const primary = asStringOrNull(
-    pickField(data, 'primary_url', 'url', 'link', 'invite_url', 'reset_url')
-    ?? pickField(links, 'primary', 'primary_url', 'url'),
+  const roles = parseOriginPoolPayload(data);
+  const topLink = (key: string): unknown => {
+    const value = data[key];
+    if (value === undefined) return undefined;
+    if (typeof value === 'boolean') return undefined;
+    return value;
+  };
+  const tokenFromLink = (value: unknown): string | null => {
+    if (isObject(value)) {
+      const token = pickField(value, 'token');
+      if (typeof token === 'string' && token) return token;
+    }
+    return null;
+  };
+  const token =
+    asStringOrNull(
+      pickField(data, 'token') ??
+      pickField(links, 'token') ??
+      tokenFromLink(data.primary_link) ??
+      tokenFromLink(links.primary_link),
+    ) ?? (tokenFallback || null);
+  let primary = shareLinkString(
+    topLink('primary_url') ??
+    topLink('url') ??
+    topLink('link') ??
+    topLink('invite_url') ??
+    topLink('reset_url') ??
+    topLink('primary') ??
+    pickField(links, 'primary', 'primary_url', 'url', 'primary_link', 'link'),
   );
-  const reserve = asStringOrNull(
-    pickField(data, 'reserve_url', 'backup_url', 'reserve', 'alternative_url')
-    ?? pickField(links, 'reserve', 'reserve_url', 'backup', 'alternate'),
+  let reserve = shareLinkString(
+    topLink('reserve_url') ??
+    topLink('backup_url') ??
+    topLink('reserve') ??
+    topLink('alternative_url') ??
+    pickField(links, 'reserve', 'reserve_url', 'backup', 'alternate', 'reserve_link'),
   );
-  const expiresAt = asStringOrNull(pickField(data, 'expires_at', 'expiresAt') ?? pickField(links, 'expires_at'));
-  return { primary, reserve, token, expiresAt };
+  if (reserve === primary) reserve = null;
+
+  const entrySources: unknown[] = [];
+  for (const value of [
+    Array.isArray(data.links) ? data.links : null,
+    Array.isArray(data.origins) ? data.origins : null,
+    Array.isArray(links.all) ? links.all : null,
+    Array.isArray(links.origins) ? links.origins : null,
+    Array.isArray(links.links) ? links.links : null,
+  ]) {
+    if (value) entrySources.push(value);
+  }
+  for (const source of entrySources) {
+    for (const item of source as unknown[]) {
+      if (typeof item !== 'object' || item === null) continue;
+      const entry = item as JsonObject;
+      const url = shareLinkString(entry) ?? shareLinkString(entry.url) ?? shareLinkString(entry.href);
+      if (!url) continue;
+      let isPrimary = primaryFlagFromOriginItem(entry);
+      const origin = normalizePublicOrigin(entry.origin) ?? originFromServerUrl(entry.origin ?? url);
+      if (isPrimary === null && origin && roles.primary) isPrimary = origin === roles.primary;
+      if (isPrimary === true) {
+        primary = primary ?? url;
+      } else if (isPrimary === false) {
+        reserve = reserve ?? (url !== primary ? url : null);
+      }
+    }
+  }
+  if (reserve === primary) reserve = null;
+  const expiresAt = asStringOrNull(
+    pickField(data, 'expires_at', 'expiresAt') ?? pickField(links, 'expires_at'),
+  );
+  const originRoles = roles.primary || roles.allowlist.length > 0 || roles.reserve.length > 0
+    ? originRolesFromPayload(data)
+    : undefined;
+  return { primary, reserve, token, expiresAt, originRoles };
 }
 
 export function normalizeInviteDetails(raw: unknown): InviteDetails {
@@ -2608,6 +2804,7 @@ function normalizeAnuCheckOutcome(raw: unknown): AnuCheckOutcome {
 
 async function publicStations(publicOrigin = '', signal?: AbortSignal): Promise<StationSummary[]> {
   const raw = await request<unknown>('/api/public/stations', { publicOrigin, anonymous: true, signal });
+  updateOriginPoolFromPayload(raw);
   return normalizePublicStationList(raw);
 }
 
@@ -2615,6 +2812,7 @@ async function publicStation(slug: string, publicOrigin = '', signal?: AbortSign
   const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}`, {
     publicOrigin, anonymous: true, signal,
   });
+  updateOriginPoolFromPayload(raw);
   return normalizePublicStation(raw);
 }
 
@@ -2626,6 +2824,7 @@ async function publicNowPlaying(
   const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}/now-playing`, {
     publicOrigin, anonymous: true, signal,
   });
+  updateOriginPoolFromPayload(raw);
   return normalizeNowPlaying(raw);
 }
 
@@ -2638,6 +2837,7 @@ async function publicHistory(
   const raw = await request<unknown>(`/api/public/stations/${encodeURIComponent(slug)}/history`, {
     query: { limit }, publicOrigin, anonymous: true, signal,
   });
+  updateOriginPoolFromPayload(raw);
   return pickArray(raw, 'items')
     .map(normalizeHistoryEntry)
     .filter((entry): entry is HistoryEntry => entry !== null);
@@ -2704,7 +2904,9 @@ async function authChangePassword(current: string, next: string): Promise<void> 
 /* ------------------------------------------------------------------ */
 
 async function stationsList(): Promise<StationSummary[]> {
-  return normalizeStationList(await request<unknown>('/api/admin/stations'));
+  const raw = await request<unknown>('/api/admin/stations');
+  updateOriginPoolFromPayload(raw);
+  return normalizeStationList(raw);
 }
 
 async function stationCreate(payload: {
@@ -2724,6 +2926,7 @@ async function stationCreate(payload: {
   };
   if (payload.slug) body.slug = payload.slug;
   const raw = await request<unknown>('/api/admin/stations', { method: 'POST', body });
+  updateOriginPoolFromPayload(raw);
   const station = normalizeStationSummary(raw);
   if (station) return station;
   if (isObject(raw) && isObject(raw.station)) {
@@ -2755,6 +2958,7 @@ async function stationTracksCount(slug: string): Promise<number> {
 
 async function stationConfigGet(slug: string): Promise<StationConfig> {
   const raw = await request<unknown>(stationAdminPath('/config', slug));
+  updateOriginPoolFromPayload(raw);
   return normalizeStationConfig(raw, slug);
 }
 
@@ -2765,6 +2969,7 @@ async function stationConfigUpdate(slug: string, patch: StationConfigPatch): Pro
     method: 'PUT',
     body,
   });
+  updateOriginPoolFromPayload(raw);
   if (
     isObject(raw) &&
     (raw.slug !== undefined || raw.name !== undefined || raw.station !== undefined ||
@@ -2885,6 +3090,8 @@ async function platformDomainsGet(check: boolean, signal: AbortSignal): Promise<
     method: check ? 'POST' : 'GET',
     signal,
   });
+  const parsed = parseOriginPoolPayload(raw);
+  updateOriginPoolFromPayload(raw, { replaceAllowlist: parsed.hasAllowlist });
   return normalizeAdminOriginsStatus(raw);
 }
 
@@ -3004,6 +3211,7 @@ async function platformAccountResetPassword(accountId: string): Promise<ShareLin
     `/api/platform/accounts/${encodeURIComponent(accountId)}/reset-password`,
     { method: 'POST', body: {} },
   );
+  updateOriginPoolFromPayload(raw);
   return normalizeShareLinks(raw);
 }
 
@@ -3024,6 +3232,7 @@ async function platformInvitationCreate(payload: {
       ttl_hours: payload.ttlHours,
     },
   });
+  updateOriginPoolFromPayload(raw);
   return normalizeInvitationCreated(raw);
 }
 
@@ -3779,6 +3988,7 @@ async function servicesGet(): Promise<ServiceInfo[]> {
 
 async function linksGet(signal: AbortSignal): Promise<AdminLinks> {
   const data = requireObject(await request<unknown>(stationAdminPath('/links'), { signal }), 'ссылки на трансляцию');
+  updateOriginPoolFromPayload(data);
   const rawGroups = requireArray(data.origins ?? [], 'ссылки по адресам');
   const groupsData = rawGroups.map((value) => requireObject(value, 'адрес ссылок'));
   const origins = normalizeOrigins(groupsData.map((group) => ({

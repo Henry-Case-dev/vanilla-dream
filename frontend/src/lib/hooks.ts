@@ -21,7 +21,12 @@ export const RESOURCE_TIMEOUT_MESSAGE = 'Сервер не ответил вов
 export function useResource<T>(
   loader: (signal: AbortSignal) => Promise<T>,
   deps: unknown[] = [],
-  options: { pollMs?: number; timeoutMs?: number; retryMs?: number } = {},
+  options: {
+    pollMs?: number;
+    timeoutMs?: number;
+    retryMs?: number;
+    retryBackoff?: readonly number[];
+  } = {},
 ): Resource<T> {
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
@@ -29,6 +34,9 @@ export function useResource<T>(
   timeoutRef.current = options.timeoutMs;
   const retryRef = useRef(options.retryMs);
   retryRef.current = options.retryMs;
+  const retryBackoffRef = useRef(options.retryBackoff);
+  retryBackoffRef.current = options.retryBackoff;
+  const retryAttempt = useRef(0);
 
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +67,10 @@ export function useResource<T>(
   const run = useCallback(async (silent = false) => {
     const id = ++requestId.current;
     clearRetry();
-    if (!silent) setLoading(true);
+    if (!silent) {
+      retryAttempt.current = 0;
+      setLoading(true);
+    }
     let timedOut = false;
     let timer: number | null = null;
     try {
@@ -75,12 +86,18 @@ export function useResource<T>(
       }
       const result = await loaderRef.current(controller.signal);
       if (id !== requestId.current || !mounted.current) return;
+      retryAttempt.current = 0;
       setData(result);
       setError(null);
     } catch (caught) {
       if (id !== requestId.current || !mounted.current) return;
       setError(timedOut ? RESOURCE_TIMEOUT_MESSAGE : errorMessage(caught));
-      const retry = retryRef.current;
+      const backoff = retryBackoffRef.current;
+      let retry = retryRef.current;
+      if (backoff && backoff.length > 0) {
+        retry = backoff[Math.min(retryAttempt.current, backoff.length - 1)];
+        retryAttempt.current += 1;
+      }
       if (retry && retry > 0) {
         retryTimer.current = window.setTimeout(() => {
           retryTimer.current = null;

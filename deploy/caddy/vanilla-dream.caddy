@@ -17,10 +17,14 @@ __HTTPS_HOSTS__ {
 	@api path /api/*
 	@station_stream path_regexp station_stream ^/[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?/radio\.(mp3|m3u|pls)$
 	@legacy_audio path_regexp legacy_audio ^/.*\.(mp3|m3u|pls)$
+	@origins path /origins.json
 	@spa_asset path /assets/*
 
 	route {
 		respond @api_internal 404
+		reverse_proxy @origins 127.0.0.1:8100 {
+			header_up Host {host}
+		}
 		reverse_proxy @api 127.0.0.1:8100 {
 			header_up Host {host}
 		}

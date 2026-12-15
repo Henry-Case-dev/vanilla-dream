@@ -1,4 +1,8 @@
-# Vanilla Dream Radio 2.0.0: the platform service gets exactly one narrowly
-# validated root helper. No generic sudo, no arbitrary systemctl or shell.
+# Vanilla Dream Radio 2.0.1: the gateway delegates station lifecycle to the
+# root vanilla-dream-radio-provision.service over /run/vanilla-dream-radio/
+# provision.sock. The gateway unit sets NoNewPrivileges=yes, so it cannot use
+# setuid sudo at all. The narrow validated vd-stationctl helper stays
+# root-owned for manual/recovery use; no generic sudo, arbitrary systemctl or
+# shell is permitted.
 Defaults:vdradio !requiretty
 vdradio ALL=(root) NOPASSWD: /usr/local/sbin/vd-stationctl

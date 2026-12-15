@@ -430,6 +430,43 @@ def _effective_anu_key(settings: dict[str, str], env: dict[str, str]) -> str:
     return env.get("VD_ANU_API_KEY", "") or saved
 
 
+
+_ORIGIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_PUBLIC_ORIGIN_RE = re.compile(rf"https://{_ORIGIN_LABEL}(?:\.{_ORIGIN_LABEL})+")
+
+
+def _normalize_public_origin(value: object) -> str:
+    text = str(value or "").strip().rstrip("/")
+    if not text or not text.isascii():
+        return ""
+    lowered = text.lower()
+    if not _PUBLIC_ORIGIN_RE.fullmatch(lowered) or len(lowered) > 260:
+        return ""
+    return lowered
+
+
+def _migration_public_origins(env: dict[str, str]) -> list[str]:
+    result: list[str] = []
+    for raw in str(env.get("VD_PUBLIC_ORIGINS") or "").split(","):
+        origin = _normalize_public_origin(raw)
+        if origin and origin not in result:
+            result.append(origin)
+    return result
+
+
+def _effective_public_primary(settings: dict[str, str], env: dict[str, str]) -> str:
+    allowlist = _migration_public_origins(env)
+    old_value = _normalize_public_origin(settings.get("public_base_url"))
+    env_value = _normalize_public_origin(env.get("VD_PUBLIC_BASE_URL"))
+    if old_value and (not allowlist or old_value in allowlist):
+        return old_value
+    if env_value and (not allowlist or env_value in allowlist):
+        return env_value
+    if allowlist:
+        return allowlist[0]
+    return env_value or old_value
+
+
 def _derive_station_id(old_db: Path, name: str, public_base: str) -> str:
     seed = f"vdr-v2:{old_db}:{name}:{public_base}".encode("utf-8")
     return "st_" + hashlib.sha256(seed).hexdigest()[:12]
@@ -1065,6 +1102,9 @@ def migrate(
                 settings_to_store.append(("anu_monthly_quota", str(anu_quota)))
             if env.get("VD_PUBLIC_ORIGINS"):
                 settings_to_store.append(("public_origins", env["VD_PUBLIC_ORIGINS"]))
+            migrated_primary = _effective_public_primary(settings, env)
+            if migrated_primary:
+                settings_to_store.append(("public_primary_url", migrated_primary))
             for key, value in settings_to_store:
                 _write_platform_setting(conn, key, str(value), overwrite=True)
 
@@ -1187,6 +1227,7 @@ def migrate(
         "old_db_backup": str(old_db_backup),
         "counts": info["counts"],
         "anu_configured": bool(anu_key),
+        "public_primary_url": _effective_public_primary(settings, env),
     }
 
 

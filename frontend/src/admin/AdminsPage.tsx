@@ -18,6 +18,7 @@ import { api, ApiError, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
+import { getOriginPool, originFromServerUrl } from '../lib/origins';
 import type {
   AdminAccount,
   InvitationCreated,
@@ -37,18 +38,37 @@ function stationKey(station: { id: string | null; slug: string | null }): string
   return station.id || station.slug || '';
 }
 
+function shareUrl(value: string | null, fallbackOrigin: string | null): string | null {
+  if (!value) return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (fallbackOrigin && value.startsWith('/')) {
+    return `${fallbackOrigin.replace(/\/+$/, '')}${value}`;
+  }
+  return value;
+}
+
 function linkUrls(links: ShareLinks, token: string | null, kind: 'invite' | 'reset'): {
   primary: string | null;
   reserve: string | null;
 } {
-  let primary = links.primary;
-  if (!primary) {
-    const effectiveToken = links.token ?? token;
-    if (effectiveToken) {
-      primary = `${window.location.origin}/${kind}/${encodeURIComponent(effectiveToken)}`;
-    }
+  const pool = getOriginPool();
+  const roles = links.originRoles;
+  const primaryOrigin = pool.primary ?? roles?.primary ?? null;
+  const reserveOrigin = roles?.reserve[0] ?? pool.reserve[0] ?? null;
+  const effectiveToken = links.token ?? token;
+  const encoded = effectiveToken ? encodeURIComponent(effectiveToken) : '';
+  let primary = shareUrl(links.primary, primaryOrigin ?? originFromServerUrl(links.primary));
+  if (!primary && encoded) {
+    const origin = primaryOrigin ?? window.location.origin;
+    primary = `${origin.replace(/\/+$/, '')}/${kind}/${encoded}`;
   }
-  return { primary, reserve: links.reserve };
+  let reserve = shareUrl(links.reserve, reserveOrigin ?? originFromServerUrl(links.reserve));
+  if (!reserve && encoded) {
+    const origin = reserveOrigin;
+    if (origin) reserve = `${origin.replace(/\/+$/, '')}/${kind}/${encoded}`;
+  }
+  if (reserve && primary && reserve === primary) reserve = null;
+  return { primary, reserve };
 }
 
 function ShareLinksView({
@@ -81,19 +101,22 @@ function ShareLinksView({
         <p className="form-error">Сервер не вернул ссылку</p>
       )}
       {urls.reserve && (
-        <label className="share-links__row">
-          <span className="field__label">Резервная ссылка</span>
-          <span className="share-links__input-row">
-            <input
-              className="input"
-              readOnly
-              value={urls.reserve}
-              aria-label="Резервная ссылка"
-              onFocus={(event) => event.currentTarget.select()}
-            />
-            <CopyButton value={urls.reserve} label="Копировать резервную ссылку" />
-          </span>
-        </label>
+        <details className="share-links__details">
+          <summary>Резервная ссылка</summary>
+          <label className="share-links__row">
+            <span className="field__label">Резервная ссылка</span>
+            <span className="share-links__input-row">
+              <input
+                className="input"
+                readOnly
+                value={urls.reserve}
+                aria-label="Резервная ссылка"
+                onFocus={(event) => event.currentTarget.select()}
+              />
+              <CopyButton value={urls.reserve} label="Копировать резервную ссылку" />
+            </span>
+          </label>
+        </details>
       )}
     </div>
   );

@@ -119,6 +119,13 @@ export type OriginCertificateStatus =
   | 'invalid'
   | 'unknown';
 
+/** Роли публичных адресов из единого серверного resolver. */
+export interface OriginRoles {
+  primary: string | null;
+  reserve: string[];
+  allowlist: string[];
+}
+
 export interface PublicOrigin {
   id: string;
   label: string;
@@ -199,6 +206,7 @@ export interface AdminOriginsStatus {
   primaryId: string | null;
   configOnly: boolean | null;
   origins: PublicOrigin[];
+  originRoles?: OriginRoles;
   registration: DomainRegistration | null;
   hiddenPrimary: HiddenPrimaryStatus | null;
   providers: AuthoritativeDnsProvider[] | null;
@@ -207,6 +215,7 @@ export interface AdminOriginsStatus {
 
 export interface NowStation {
   publicOrigins: PublicOrigin[];
+  originRoles?: OriginRoles;
   id: string | null;
   slug: string;
   name: string;
@@ -889,6 +898,8 @@ export interface AuthUser {
 
 export interface StationSummary {
   id: string;
+  publicOrigins?: PublicOrigin[];
+  originRoles?: OriginRoles;
   slug: string;
   name: string;
   description: string | null;
@@ -947,6 +958,7 @@ export interface StationConfig {
   overrides: StationConfigOverrides;
   effective: StationConfigEffective;
   defaults: StationConfigEffective | null;
+  originRoles?: OriginRoles;
   anu: StationAnuStatus;
   raw: Record<string, unknown>;
 }
@@ -1132,6 +1144,7 @@ export interface ShareLinks {
   reserve: string | null;
   token: string | null;
   expiresAt: string | null;
+  originRoles?: OriginRoles;
 }
 
 export interface InvitationCreated {

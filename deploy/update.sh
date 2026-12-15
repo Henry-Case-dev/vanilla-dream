@@ -424,6 +424,10 @@ rollback_release() {
     mv -Tf "$APP_DIR/current.tmp" "$APP_DIR/current" || restore_errors=1
   fi
   systemctl daemon-reload || restore_errors=1
+  if [[ -f /etc/systemd/system/vanilla-dream-radio-provision.service ]] \
+    && systemctl is-active --quiet vanilla-dream-radio-provision.service 2>/dev/null; then
+    systemctl restart vanilla-dream-radio-provision.service || restore_errors=1
+  fi
   if [[ "$VENV_TOUCHED" == "1" ]]; then
     restore_venv_link "$APP_DIR" "$PREV_VENV_LINK" "$PREV_VENV_DIR" || restore_errors=1
     VENV_TOUCHED=0
@@ -727,7 +731,8 @@ MIGRATED_STATION_ENGINE_STARTED=0
 CONFIG_NAMES=(
   liquidsoap.liq env icecast.xml icecast-source-password icecast-relay-password
   slice api.service liquidsoap.service station@.service liquidsoap@.service
-  icecast.service backup.service backup.timer sudoers stationctl logrotate tmpfiles
+  icecast.service backup.service backup.timer provision.service sudoers
+  stationctl logrotate tmpfiles
 )
 CONFIG_PATHS=(
   "$ETC_DIR/liquidsoap.liq" "$ETC_DIR/env" "$ETC_DIR/icecast.xml"
@@ -740,6 +745,7 @@ CONFIG_PATHS=(
   /etc/systemd/system/vanilla-dream-radio-icecast.service
   /etc/systemd/system/vanilla-dream-radio-backup.service
   /etc/systemd/system/vanilla-dream-radio-backup.timer
+  /etc/systemd/system/vanilla-dream-radio-provision.service
   /etc/sudoers.d/vanilla-dream-radio
   /usr/local/sbin/vd-stationctl
   /etc/logrotate.d/vanilla-dream-radio
@@ -838,7 +844,7 @@ python3 -IB "$REL/deploy/platform_env.py" "$STAGE/env" || die 'Check the platfor
 python3 -IB "$REL/deploy/radio_env.py" "$STAGE/env" || die 'Check the radio environment.'
 install -o root -g root -m 0644 "$REL/radio/liquidsoap.liq" "$STAGE/liquidsoap.liq"
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio.slice" "$STAGE/vanilla-dream-radio.slice"
-for unit in api icecast backup; do
+for unit in api icecast backup provision; do
   install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-$unit.service" "$STAGE/vanilla-dream-radio-$unit.service"
 done
 install -o root -g root -m 0644 "$REL/deploy/systemd/vanilla-dream-radio-station@.service" "$STAGE/vanilla-dream-radio-station@.service"
@@ -964,6 +970,8 @@ install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /srv/vanilla-dream-radio/mu
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio/exports
 install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 /var/lib/vanilla-dream-radio/backups
+install -d -o root -g "$RADIO_GROUP" -m 0750 /run/vanilla-dream-radio
+install -d -o "$RADIO_USER" -g "$RADIO_GROUP" -m 0750 /run/vanilla-dream-radio/icecast
 # The settings/registry tables store the ANU API key and account hashes. Keep
 # database files and WAL/SHM sidecars private to the service user; root keeps
 # access for backups.
@@ -978,7 +986,7 @@ install -o root -g "$RADIO_USER" -m 0640 "$STAGE/env" "$ETC_DIR/env"
 install -o root -g root -m 0644 "$STAGE/liquidsoap.liq" "$ETC_DIR/liquidsoap.liq"
 ENGINE_SCRIPT_APPLIED=1
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio.slice" /etc/systemd/system/vanilla-dream-radio.slice
-for unit in api icecast backup; do
+for unit in api icecast backup provision; do
   install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-$unit.service" "/etc/systemd/system/vanilla-dream-radio-$unit.service"
 done
 install -o root -g root -m 0644 "$STAGE/vanilla-dream-radio-station@.service" /etc/systemd/system/vanilla-dream-radio-station@.service
@@ -1054,6 +1062,20 @@ if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
     || rollback_and_die "could not normalize frontend permissions"
 fi
 
+log "Restarting provision worker"
+if ! systemctl enable vanilla-dream-radio-provision.service >/dev/null 2>&1 \
+  || ! systemctl restart vanilla-dream-radio-provision.service; then
+  rollback_and_die "provision worker did not restart"
+fi
+worker_ok=0
+for _ in $(seq 1 40); do
+  if [[ -S /run/vanilla-dream-radio/provision.sock ]]; then worker_ok=1; break; fi
+  sleep 0.25
+done
+if [[ $worker_ok -ne 1 ]]; then
+  rollback_and_die "provision worker socket did not appear"
+fi
+
 log "Migrating station data and preparing platform runtime"
 # Stop the legacy single-engine unit before moving media/DB. Its old config is
 # preserved in the rollback snapshot.
@@ -1120,6 +1142,7 @@ for sid in "${STATION_IDS[@]}"; do
     engine_was_active=1
   fi
   old_station_liq_sha="$(sha256sum "$station_etc/liquidsoap.liq" 2>/dev/null | cut -d' ' -f1 || true)"
+  old_station_liq_env_sha="$(sha256sum "$station_etc/liquidsoap.env.liq" 2>/dev/null | cut -d' ' -f1 || true)"
   old_station_env_sha="$(sha256sum "$station_env_file" 2>/dev/null | cut -d' ' -f1 || true)"
   if [[ -f "$station_env_file" ]]; then
     "$RELEASE_VENV/bin/python" -IB "$REL/deploy/station_provision.py" refresh \
@@ -1131,6 +1154,7 @@ for sid in "${STATION_IDS[@]}"; do
       || rollback_and_die "station $sid configuration refresh failed"
   fi
   new_station_liq_sha="$(sha256sum "$station_etc/liquidsoap.liq" 2>/dev/null | cut -d' ' -f1 || true)"
+  new_station_liq_env_sha="$(sha256sum "$station_etc/liquidsoap.env.liq" 2>/dev/null | cut -d' ' -f1 || true)"
   new_station_env_sha="$(sha256sum "$station_env_file" 2>/dev/null | cut -d' ' -f1 || true)"
   if [[ "$station_was_active" == "1" && -z "$MIGRATION_STATION_ID" ]]; then
     if [[ "$BACKEND_CHANGED" == "1" || "$STATION_UNIT_CHANGED" == "1" || "$old_station_liq_sha" != "$new_station_liq_sha" || "$old_station_env_sha" != "$new_station_env_sha" ]]; then
@@ -1141,7 +1165,7 @@ for sid in "${STATION_IDS[@]}"; do
       log "Station $sid unchanged — backend keeps running"
     fi
   fi
-  if [[ "$engine_was_active" == "1" && ( "$old_station_liq_sha" != "$new_station_liq_sha" || "$UNIT_CHANGED" == "1" ) ]]; then
+  if [[ "$engine_was_active" == "1" && ( "$old_station_liq_sha" != "$new_station_liq_sha" || "$old_station_liq_env_sha" != "$new_station_liq_env_sha" || "$old_station_env_sha" != "$new_station_env_sha" || "$UNIT_CHANGED" == "1" ) ]]; then
     ENGINE_RESTART_IDS+=("$sid")
   fi
 done

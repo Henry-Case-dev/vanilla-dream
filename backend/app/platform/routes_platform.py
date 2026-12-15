@@ -20,6 +20,7 @@ from . import (
     backups,
     db,
     domains,
+    origins,
     proxy,
     resources,
     services,
@@ -127,7 +128,7 @@ def get_defaults(
 ):
     defaults = defaults_payload(conn)
     rows = conn.execute(
-        "SELECT * FROM stations WHERE deleting = 0 ORDER BY order_index ASC, created_at ASC, id ASC"
+        "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' ORDER BY order_index ASC, created_at ASC, id ASC"
     ).fetchall()
     revision = _defaults_revision(conn)
     return {
@@ -254,7 +255,7 @@ async def put_defaults(
     if previous["default_transition"] != new_defaults["default_transition"]:
         changed_fields.append("default_transition")
     rows = conn.execute(
-        "SELECT * FROM stations WHERE deleting = 0 ORDER BY order_index ASC, created_at ASC, id ASC"
+        "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' ORDER BY order_index ASC, created_at ASC, id ASC"
     ).fetchall()
     affected = []
     for row in rows:
@@ -318,7 +319,7 @@ def get_global_anu(
 
 async def _push_global_anu_to_inheriting(request: Request, conn) -> tuple[list, list]:
     rows = conn.execute(
-        "SELECT * FROM stations WHERE deleting = 0 AND anu_mode <> 'own' "
+        "SELECT * FROM stations WHERE deleting = 0 AND provision_state = 'ready' AND anu_mode <> 'own' "
         "ORDER BY order_index ASC, created_at ASC, id ASC"
     ).fetchall()
     results = []
@@ -479,19 +480,96 @@ async def check_global_anu(
 def get_domains(
     request: Request,
     session: dict = Depends(require_owner_read),
+    conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    return domains.snapshot(request.app.state.settings, clock.now())
+    return domains.snapshot(request.app.state.settings, clock.now(), conn)
 
 
 @router.post("/api/platform/domains/check")
 async def check_domains(
     request: Request,
     session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
     await domains.collect(request.app.state.settings, clock.now())
-    return domains.snapshot(request.app.state.settings, clock.now())
+    return domains.snapshot(request.app.state.settings, clock.now(), conn)
+
+
+async def _change_primary_origin(
+    request: Request, session: dict, conn: sqlite3.Connection, clock: Clock
+):
+    body = await _json_body(request)
+    raw = (
+        body.get("primary_url")
+        or body.get("public_primary_url")
+        or body.get("public_base_url")
+        or body.get("origin")
+        or body.get("primary")
+    )
+    settings = request.app.state.settings
+    try:
+        primary = origins.validate_primary(settings, str(raw or ""))
+    except ValueError:
+        raise ApiError(
+            422,
+            "invalid_primary_origin",
+            "Выберите основной адрес из настроенных доменов.",
+            {"primary_url": "Адрес не входит в список доменов платформы."},
+        ) from None
+    stamp = to_iso(clock.now()) or ""
+    with db.transaction(conn):
+        db.set_setting(conn, origins.PREFERENCE_KEY, primary, stamp)
+        db.log_audit(
+            conn,
+            stamp,
+            session["account_id"],
+            "platform.domains.primary",
+            None,
+            {"primary": primary},
+        )
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE provision_state = 'ready' AND deleting = 0 "
+        "ORDER BY order_index ASC, created_at ASC, id ASC"
+    ).fetchall()
+    apply_results = []
+    qrng = request.app.state.qrng
+    for row in rows:
+        payload = runtime_effective_payload(conn, settings, row, qrng)
+        push = await proxy.push_effective_settings_with_retry(
+            request.app, row, payload, attempts=4, delay=0.2
+        )
+        apply_results.append(
+            {
+                "station_id": row["id"],
+                "slug": row["slug"],
+                "applied": bool(push.get("applied")),
+                "error": push.get("error"),
+            }
+        )
+    snapshot = domains.snapshot(settings, clock.now(), conn)
+    return {
+        "ok": True,
+        **snapshot,
+        "applied_stations": [
+            item["station_id"] for item in apply_results if item["applied"]
+        ],
+        "apply_results": apply_results,
+    }
+
+
+@router.put("/api/platform/domains/primary")
+@router.post("/api/platform/domains/primary")
+@router.put("/api/platform/domains")
+@router.post("/api/platform/domains")
+async def change_primary_origin(
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    return await _change_primary_origin(request, session, conn, clock)
 
 
 # ---------------------------------------------------------------------------
@@ -790,6 +868,7 @@ async def create_invitation_endpoint(
         token,
         "invite",
         f"/api/invitations/{token}",
+        conn=conn,
     )
     with db.transaction(conn):
         db.log_audit(
@@ -907,6 +986,7 @@ def create_password_reset_endpoint(
         token,
         "reset",
         f"/api/password-reset/{token}",
+        conn=conn,
     )
     with db.transaction(conn):
         db.log_audit(

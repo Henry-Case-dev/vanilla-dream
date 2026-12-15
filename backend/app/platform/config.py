@@ -99,6 +99,7 @@ class PlatformSettings:
     runtime_runner: object = None
     service_inspector: object = None
     disk_usage: object = None
+    provision_socket: str = ""
 
     def __post_init__(self) -> None:
         seed = normalize_public_base(
@@ -120,10 +121,26 @@ class PlatformSettings:
                 origins = (seed, *origins)
             object.__setattr__(self, "public_origins", origins)
         else:
+            raw_origins = self.public_origins
+            if isinstance(raw_origins, str):
+                values = raw_origins.split(",")
+                if not any(value.strip(" ") for value in values):
+                    raw_origins = None
+            elif raw_origins is not None and not any(
+                str(value).strip(" ") for value in raw_origins
+            ):
+                raw_origins = None
+            # VD_PUBLIC_BASE_URL is only a legacy seed/fallback for the
+            # persisted primary preference.  The deployment allowlist is
+            # authoritative membership; an old env seed outside it must not
+            # stop the gateway from starting or reintroduce that origin.
             object.__setattr__(
                 self,
                 "public_origins",
-                configured_origins(self.public_origins, seed_origin),
+                configured_origins(
+                    raw_origins,
+                    seed_origin if raw_origins is None else None,
+                ),
             )
         if self.public_http_base_url:
             legacy = self.public_http_base_url
@@ -217,6 +234,7 @@ class PlatformSettings:
             internal_token=internal_token,
             station_port_start=_env_int("VD_PLATFORM_STATION_PORT_START", 8201),
             runtime_command=runtime_command,
+            provision_socket=_env("VD_PLATFORM_PROVISION_SOCKET", "") or "",
             station_backend_host=_env("VD_PLATFORM_STATION_HOST", "127.0.0.1")
             or "127.0.0.1",
             icecast_base_url=(

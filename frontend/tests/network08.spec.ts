@@ -796,6 +796,9 @@ test('owner invites, revokes and sees invitation states; non-owner loses owner-o
   const primary = created.getByLabel('Основная ссылка');
   const reserve = created.getByLabel('Резервная ссылка');
   const primaryUrl = await primary.inputValue();
+  expect(created.locator('.share-links__row').first()).toContainText('Основная ссылка');
+  const reserveDetails = created.locator('.share-links__details');
+  await reserveDetails.locator('summary').press('Enter');
   const reserveUrl = await reserve.inputValue();
   expect(primaryUrl).toMatch(/\/invite\/[^/]+$/);
   const token = decodeURIComponent(primaryUrl.split('/invite/')[1] ?? '');
@@ -830,6 +833,64 @@ test('owner invites, revokes and sees invitation states; non-owner loses owner-o
   await expect(page.getByRole('link', { name: 'Администраторы' })).toHaveCount(0);
   await page.goto('/admin/platform');
   await expect(page.getByText('Раздел доступен только владельцу платформы.')).toBeVisible();
+});
+
+test('invite links follow API primary/reserve roles and keep the same token', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/origins`);
+  await request.get(`${BASE}/api/mock/primary?host=reserve.example`);
+  await page.goto('/admin/admins');
+  await expect(page.getByRole('heading', { name: 'Администраторы' })).toBeVisible();
+  await page.getByRole('button', { name: 'Пригласить' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Пригласить администратора' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('checkbox', { name: /Vanilla Dream Radio/ }).check();
+  await dialog.getByRole('button', { name: 'Создать приглашение' }).click();
+  const created = page.getByRole('dialog', { name: 'Приглашение создано' });
+  await expect(created).toBeVisible();
+  await expect(created.locator('.share-links__row').first()).toContainText('Основная ссылка');
+  const primaryUrl = await created.getByLabel('Основная ссылка').inputValue();
+  expect(primaryUrl).toMatch(/^https:\/\/reserve\.example\/invite\/[^/]+$/);
+  const token = decodeURIComponent(primaryUrl.split('/invite/')[1] ?? '');
+  const details = created.locator('.share-links__details');
+  await expect(details.locator('summary')).toHaveText('Резервная ссылка');
+  await details.locator('summary').press('Enter');
+  const reserveUrl = await created.getByLabel('Резервная ссылка').inputValue();
+  expect(reserveUrl).toBe(`https://radio.example/invite/${encodeURIComponent(token)}`);
+  expect(decodeURIComponent(reserveUrl.split('/invite/')[1] ?? '')).toBe(token);
+  const copyPrimary = created.locator('.share-links__row').first().locator('.copy-btn');
+  await copyPrimary.click();
+  await expect(copyPrimary).toHaveAttribute('aria-label', 'Скопировано');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(primaryUrl);
+  const copyReserve = details.locator('.copy-btn');
+  await copyReserve.click();
+  await expect(copyReserve).toHaveAttribute('aria-label', 'Скопировано');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reserveUrl);
+
+  // Тот же порядок ролей и одинаковый токен для reset-ссылки.
+  const accepted = await request.post(`${BASE}/api/invitations/${token}/accept`, {
+    data: { username: 'friend', password: 'secret-pass-1' },
+  });
+  expect(accepted.ok()).toBeTruthy();
+  await request.get(`${BASE}/api/mock/set-user?username=owner&role=owner`);
+  await page.goto('/admin/admins');
+  await expect(page.locator('.admin-row').filter({ hasText: 'friend' })).toBeVisible();
+  await page.getByRole('button', { name: 'Действия с администратором friend' }).click();
+  await page.getByRole('menuitem', { name: 'Сбросить пароль' }).click();
+  const resetDialog = page.getByRole('dialog', { name: 'Сбросить пароль администратора?' });
+  await resetDialog.getByRole('button', { name: 'Создать ссылку' }).click();
+  await expect(resetDialog.locator('.share-links__row').first()).toContainText('Основная ссылка');
+  const resetPrimary = await resetDialog.getByLabel('Основная ссылка').inputValue();
+  expect(resetPrimary).toMatch(/^https:\/\/reserve\.example\/reset\/[^/]+$/);
+  const resetToken = decodeURIComponent(resetPrimary.split('/reset/')[1] ?? '');
+  const resetDetails = resetDialog.locator('.share-links__details');
+  await expect(resetDetails.locator('summary')).toHaveText('Резервная ссылка');
+  await resetDetails.locator('summary').press('Enter');
+  const resetReserve = await resetDialog.getByLabel('Резервная ссылка').inputValue();
+  expect(resetReserve).toBe(`https://radio.example/reset/${encodeURIComponent(resetToken)}`);
+  expect(decodeURIComponent(resetReserve.split('/reset/')[1] ?? '')).toBe(resetToken);
 });
 
 test('invitation acceptance creates an account once, reset link works once, owner can reset and revoke', async ({
@@ -893,11 +954,14 @@ test('invitation acceptance creates an account once, reset link works once, owne
   const resetDialog = page.getByRole('dialog', { name: 'Сбросить пароль администратора?' });
   await expect(resetDialog).toContainText('friend');
   await resetDialog.getByRole('button', { name: 'Создать ссылку' }).click();
+  await expect(resetDialog.locator('.share-links__row').first()).toContainText('Основная ссылка');
   const resetPrimary = await resetDialog.getByLabel('Основная ссылка').inputValue();
+  await resetDialog.locator('.share-links__details > summary').press('Enter');
   const resetReserve = await resetDialog.getByLabel('Резервная ссылка').inputValue();
   expect(resetPrimary).toMatch(/\/reset\/[^/]+$/);
   expect(resetReserve).toContain('/reset/');
   const resetToken = resetPrimary.split('/reset/')[1] ?? '';
+  expect(resetReserve.split('/reset/')[1]).toBe(resetToken);
   await resetDialog.getByRole('button', { name: 'Готово' }).click();
 
   const resetPage = await context.newPage();

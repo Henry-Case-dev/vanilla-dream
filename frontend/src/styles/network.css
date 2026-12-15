@@ -1479,3 +1479,48 @@
     height: 16px;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Роли публичных адресов: primary / reserve                           */
+/* ------------------------------------------------------------------ */
+
+.link-group__connection {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.public-connection-note {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+}
+
+.share-links__details,
+.domain-list__reserves {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+.share-links__details > summary,
+.domain-list__reserves > summary {
+  padding: 4px 0 8px;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.share-links__hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.link-group__reserve-role {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 560;
+  margin: 8px 0 4px;
+  color: var(--text-secondary);
+}

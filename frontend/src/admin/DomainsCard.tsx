@@ -472,9 +472,17 @@ export function DomainsCard({ refreshToken = 0 }: { refreshToken?: number }) {
             <h3 className="domains-section__title">Адреса платформы</h3>
             <div className="domain-list">
               {!origins.length && <p>Адреса не настроены.</p>}
-              {origins.map((origin) => (
+              {origins.filter((origin) => origin.primary).map((origin) => (
                 <OriginRow key={origin.origin} origin={origin} stale={originStale(origin)} />
               ))}
+              {origins.some((origin) => !origin.primary) && (
+                <details className="domain-list__reserves">
+                  <summary>Резервные адреса</summary>
+                  {origins.filter((origin) => !origin.primary).map((origin) => (
+                    <OriginRow key={origin.origin} origin={origin} stale={originStale(origin)} />
+                  ))}
+                </details>
+              )}
             </div>
             <p className="domains-note">
               {checked ? `Проверено: ${formatDateTime(checked)}` : 'Проверок пока не было'}

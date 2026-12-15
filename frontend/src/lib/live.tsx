@@ -14,6 +14,14 @@ import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
 import type { HistoryEntry, NowPlaying, NowStation, StationState, StationSummary } from './types';
 import { LAST_ADMIN_STATION_KEY } from './auth';
+import {
+  bootstrapOriginPool,
+  normalizePublicOrigin,
+  platformAllowedOrigins,
+  updateOriginPoolFromPayload,
+  useOriginPool,
+  type OriginPool,
+} from './origins';
 
 export type FeedState = 'connecting' | 'live' | 'polling';
 
@@ -219,12 +227,78 @@ function feedAbortError(): DOMException {
   return new DOMException('Запрос отменён', 'AbortError');
 }
 
+export interface OriginFallbackOptions<T> {
+  timeoutMs?: number;
+  onOrigin?: (origin: string) => void;
+  shouldStop?: (error: unknown) => boolean;
+  setTimeout?: (handler: () => void, delay: number) => number;
+  clearTimeout?: (id: number) => void;
+  load: (origin: string, signal: AbortSignal) => Promise<T>;
+}
+
+/**
+ * Последовательный fallback по пулу origins для любых публичных чтений.
+ *
+ * Каждая попытка ограничена собственным таймаутом; при ошибке/зависании
+ * берётся следующий адрес. Внешняя отмена обрывает текущую попытку и не
+ * превращается в ошибку сети. Порядок кандидатов задаёт вызывающая сторона
+ * (рабочий origin → текущий → резервы), а не роли доменов.
+ */
+export async function loadPublicWithFallback<T>(
+  candidates: string[],
+  signal: AbortSignal,
+  options: OriginFallbackOptions<T>,
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
+  const schedule = options.setTimeout ?? ((handler, delay) => window.setTimeout(handler, delay));
+  const cancel = options.clearTimeout ?? ((id) => window.clearTimeout(id));
+  const ordered = Array.from(new Set(candidates));
+  if (ordered.length === 0) ordered.push('');
+  let lastError: unknown;
+
+  for (const origin of ordered) {
+    if (signal.aborted) throw feedAbortError();
+    const controller = new AbortController();
+    const abortAttempt = () => controller.abort();
+    signal.addEventListener('abort', abortAttempt, { once: true });
+    if (signal.aborted) controller.abort();
+    let timedOut = false;
+    const timer = schedule(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const data = await options.load(origin, controller.signal);
+      if (signal.aborted) throw feedAbortError();
+      if (controller.signal.aborted) {
+        if (timedOut) {
+          lastError = new PublicFeedTimeoutError();
+          continue;
+        }
+        throw feedAbortError();
+      }
+      options.onOrigin?.(origin);
+      return data;
+    } catch (caught) {
+      if (signal.aborted) throw feedAbortError();
+      if (!timedOut && controller.signal.aborted) throw feedAbortError();
+      lastError = timedOut ? new PublicFeedTimeoutError() : caught;
+      if (options.shouldStop?.(lastError)) break;
+    } finally {
+      signal.removeEventListener('abort', abortAttempt);
+      cancel(timer);
+    }
+  }
+  throw lastError ?? new PublicFeedTimeoutError();
+}
+
 export interface PublicHistoryFallbackOptions {
   timeoutMs?: number;
   slug?: string;
   load?: (origin: string, signal: AbortSignal) => Promise<HistoryEntry[]>;
   setTimeout?: (handler: () => void, delay: number) => number;
   clearTimeout?: (id: number) => void;
+  onOrigin?: (origin: string) => void;
 }
 
 /**
@@ -239,47 +313,16 @@ export async function loadPublicHistory(
   signal: AbortSignal,
   options: PublicHistoryFallbackOptions = {},
 ): Promise<HistoryEntry[]> {
-  const timeoutMs = options.timeoutMs ?? PUBLIC_API_TIMEOUT_MS;
   const load = options.load ??
     ((origin, attemptSignal) =>
       api.public.history(options.slug ?? '', 6, origin || window.location.origin, attemptSignal));
-  const schedule = options.setTimeout ?? ((handler, delay) => window.setTimeout(handler, delay));
-  const cancel = options.clearTimeout ?? ((id) => window.clearTimeout(id));
-  let lastError: unknown;
-
-  for (const origin of candidates) {
-    if (signal.aborted) throw feedAbortError();
-    const controller = new AbortController();
-    const abortAttempt = () => controller.abort();
-    signal.addEventListener('abort', abortAttempt, { once: true });
-    // Сигнал мог быть отменён между проверкой и подпиской.
-    if (signal.aborted) controller.abort();
-    let timedOut = false;
-    const timer = schedule(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const data = await load(origin, controller.signal);
-      if (signal.aborted) throw feedAbortError();
-      if (controller.signal.aborted) {
-        if (timedOut) {
-          lastError = new PublicFeedTimeoutError();
-          continue;
-        }
-        throw feedAbortError();
-      }
-      return data;
-    } catch (caught) {
-      if (signal.aborted) throw feedAbortError();
-      if (!timedOut && controller.signal.aborted) throw feedAbortError();
-      lastError = timedOut ? new PublicFeedTimeoutError() : caught;
-    } finally {
-      signal.removeEventListener('abort', abortAttempt);
-      cancel(timer);
-    }
-  }
-  throw lastError ?? new PublicFeedTimeoutError();
+  return loadPublicWithFallback(candidates, signal, {
+    timeoutMs: options.timeoutMs,
+    onOrigin: options.onOrigin,
+    load,
+    setTimeout: options.setTimeout,
+    clearTimeout: options.clearTimeout,
+  });
 }
 
 export type LiveMode = 'public' | 'admin-station' | 'admin-global' | 'none';
@@ -307,6 +350,13 @@ interface LiveContextValue {
   reserveEntry: string | null;
   playbackOrigin: string;
   setPlaybackOrigin: (origin: string) => void;
+  /** Общеплатформенный пул разрешённых origins (primary/reserve/allowlist). */
+  originPool: OriginPool;
+  /** Последний успешно ответивший origin (сохраняется при смене станции). */
+  workingOrigin: string;
+  /** Текущий origin данных/потока для пометки соединения через резерв. */
+  connectionOrigin: string;
+  noteWorkingOrigin: (origin: string) => void;
   publicOrigin: string;
   now: NowPlaying | null;
   control: StationState | null;
@@ -401,36 +451,14 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const publicDirectSlug = publicDirectMatch ? decodeURIComponent(publicDirectMatch[1] ?? '') : null;
   const isAdminGlobal = isAdminPath && !adminStationMatch;
 
+  const originPool = useOriginPool();
+  useEffect(() => {
+    void bootstrapOriginPool();
+  }, []);
   const [catalog, setCatalog] = useState<StationSummary[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogToken, setCatalogToken] = useState(0);
-
-  useEffect(() => {
-    if (!isPublicSurface) {
-      setCatalog([]);
-      setCatalogLoading(false);
-      setCatalogError(null);
-      return;
-    }
-    const controller = new AbortController();
-    setCatalogLoading(true);
-    api.public
-      .stations('', controller.signal)
-      .then((list) => {
-        if (controller.signal.aborted) return;
-        setCatalog(list);
-        setCatalogError(null);
-      })
-      .catch((caught) => {
-        if (controller.signal.aborted) return;
-        setCatalogError(errorMessage(caught));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCatalogLoading(false);
-      });
-    return () => controller.abort();
-  }, [isPublicSurface, catalogToken]);
 
   let mode: LiveMode = 'none';
   let routeSlug: string | null = null;
@@ -487,12 +515,16 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const [playbackOrigin, setPlayback] = useState('');
   const [reserveEntry, setReserveEntry] = useState<string | null>(null);
   const [dataOrigin, setDataOrigin] = useState('');
+  const initialOrigin = normalizePublicOrigin(window.location.origin) ?? window.location.origin;
+  const [workingOrigin, setWorkingOrigin] = useState(initialOrigin);
 
   const activeSlugRef = useRef<string | null>(slug);
   activeSlugRef.current = slug;
   const modeRef = useRef<LiveMode>(mode);
   modeRef.current = mode;
-  const allowedOrigins = useRef<string[]>([]);
+  const workingOriginRef = useRef(workingOrigin);
+  workingOriginRef.current = workingOrigin;
+  const stationOriginsRef = useRef<string[]>([]);
   const revisionRef = useRef(0);
   const serverTimeRef = useRef<string | null>(null);
   const generationRef = useRef(0);
@@ -512,8 +544,105 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   );
   const publicOrigin = dataOrigin !== window.location.origin &&
     currentNow?.station.publicOrigins.some((item) => item.origin === dataOrigin) ? dataOrigin : '';
+  const connectionOrigin = playbackOrigin || dataOrigin || workingOrigin || window.location.origin;
   const publicOriginRef = useRef(publicOrigin);
   publicOriginRef.current = publicOrigin;
+
+  const noteWorkingOrigin = useCallback((origin: string) => {
+    const canonical = normalizePublicOrigin(origin || window.location.origin);
+    if (!canonical) return;
+    workingOriginRef.current = canonical;
+    setWorkingOrigin((previous) => (previous === canonical ? previous : canonical));
+  }, []);
+
+  const preferredWorkingArg = useCallback((): string => {
+    const current = workingOriginRef.current;
+    return current && current !== window.location.origin ? current : '';
+  }, []);
+
+  const requestCandidates = useCallback(
+    (): string[] => feedCandidates(
+      preferredWorkingArg(),
+      platformAllowedOrigins(stationOriginsRef.current),
+      window.location.origin,
+    ),
+    [preferredWorkingArg],
+  );
+  // Каталог: общеплатформенный пул origins, ограниченные попытки, single-flight
+  // (новый запрос отменяет предыдущий) и backoff после полного отказа.
+  useEffect(() => {
+    if (!isPublicSurface) {
+      setCatalog([]);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      return;
+    }
+    let cancelled = false;
+    let active: AbortController | null = null;
+    let retryTimer: number | null = null;
+    let backoffIndex = 0;
+    let sequence = 0;
+
+    const run = async (initial: boolean): Promise<void> => {
+      if (cancelled) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const requestId = ++sequence;
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      if (initial) setCatalogLoading(true);
+      try {
+        const list = await loadPublicWithFallback(
+          requestCandidates(),
+          controller.signal,
+          {
+            load: (origin, signal) =>
+              api.public.stations(origin || window.location.origin, signal),
+            onOrigin: (origin) => {
+              if (!cancelled && requestId === sequence) noteWorkingOrigin(origin);
+            },
+          },
+        );
+        if (cancelled || controller.signal.aborted || requestId !== sequence) return;
+        for (const station of list) {
+          if (station.publicOrigins?.length) {
+            updateOriginPoolFromPayload(station.publicOrigins);
+          }
+        }
+        setCatalog(list);
+        setCatalogError(null);
+        setCatalogLoading(false);
+        backoffIndex = 0;
+      } catch (caught) {
+        if (cancelled || controller.signal.aborted || requestId !== sequence) return;
+        if (caught instanceof DOMException && caught.name === 'AbortError') return;
+        setCatalogError(errorMessage(caught));
+        setCatalogLoading(false);
+        const delay = PUBLIC_FEED_BACKOFF_MS[
+          Math.min(backoffIndex, PUBLIC_FEED_BACKOFF_MS.length - 1)
+        ] ?? 30_000;
+        backoffIndex += 1;
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          void run(false);
+        }, delay);
+      }
+    };
+    const onOnline = () => {
+      if (!cancelled) void run(false);
+    };
+    void run(true);
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      active?.abort();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [isPublicSurface, catalogToken, noteWorkingOrigin, requestCandidates]);
 
   const statusCurrent: KeyedStatus = status.slug === slug
     ? status
@@ -560,17 +689,22 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
   const setPlaybackOrigin = useCallback((origin: string) => {
     setPlayback(origin);
-    if (origin && origin !== window.location.origin && allowedOrigins.current.includes(origin)) {
-      setDataOrigin(origin);
+    if (!origin) return;
+    const canonical = normalizePublicOrigin(origin);
+    if (!canonical) return;
+    noteWorkingOrigin(canonical);
+    if (canonical !== window.location.origin) {
+      setDataOrigin(canonical);
     }
-  }, []);
+  }, [noteWorkingOrigin]);
 
-  // Смена станции: закрыть старые подписки, очистить данные и счётчики.
+  // Смена станции: очищаем только станционные снимки. Пул origins и
+  // последний рабочий origin (health policy) остаются общеплатформенными.
   useEffect(() => {
     generationRef.current += 1;
     revisionRef.current = 0;
     serverTimeRef.current = null;
-    allowedOrigins.current = [];
+    stationOriginsRef.current = [];
     controlRef.current = null;
     mountedControlRequest.current += 1;
     setDataOrigin('');
@@ -615,8 +749,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     }
     revisionRef.current = parsed.station.revision;
     serverTimeRef.current = parsed.serverTime;
-    allowedOrigins.current = parsed.station.publicOrigins.map((item) => item.origin);
+    const stationOrigins = parsed.station.publicOrigins.map((item) => item.origin);
+    stationOriginsRef.current = stationOrigins;
     if (parsed.station.publicOrigins.length) {
+      updateOriginPoolFromPayload(parsed.station.publicOrigins);
       const entry = parsed.station.publicOrigins.find((item) => item.origin === window.location.origin);
       setReserveEntry((previous) => previous ?? (entry && !entry.primary ? entry.origin : ''));
     }
@@ -641,11 +777,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const forSlug = slug;
     const generation = generationRef.current;
     const feed = new PublicFeed({
-      candidates: () => feedCandidates(
-        publicOriginRef.current,
-        allowedOrigins.current,
-        window.location.origin,
-      ),
+      candidates: () => requestCandidates(),
       load: (origin, signal) =>
         api.public.nowPlaying(forSlug, origin || window.location.origin, signal),
       accept: (parsed, origin) => {
@@ -653,7 +785,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         return applySnapshotRef.current(parsed, origin, forSlug);
       },
       onOrigin: (origin) => {
-        if (activeSlugRef.current === forSlug) setDataOrigin(origin);
+        if (activeSlugRef.current !== forSlug) return;
+        setDataOrigin(origin);
+        noteWorkingOrigin(origin);
       },
       onError: (caught) => {
         if (disposed.current || activeSlugRef.current !== forSlug) return;
@@ -681,7 +815,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       feed.dispose();
       if (feedRef.current === feed) feedRef.current = null;
     };
-  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus]);
+  }, [slug, stationForbidden, stationNotFound, waitingPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin]);
 
   const loadOnce = useCallback((): Promise<void> => {
     return feedRef.current?.request() ?? Promise.resolve();
@@ -712,7 +846,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
     const connect = () => {
       if (activeSlugRef.current !== forSlug) return;
-      if (publicOriginRef.current) {
+      if (
+        publicOriginRef.current ||
+        (workingOriginRef.current && workingOriginRef.current !== window.location.origin)
+      ) {
         patchStatus(forSlug, { feed: 'polling' });
         startPolling();
         return;
@@ -737,6 +874,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         try {
           const parsed = normalizeNowPlaying(JSON.parse(event.data) as unknown);
           if (applySnapshotRef.current(parsed, '', forSlug)) {
+            noteWorkingOrigin('');
             patchStatus(forSlug, { feed: 'live' });
             stopPolling();
           }
@@ -769,21 +907,54 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       stopPolling();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
-  }, [slug, publicOrigin, stationForbidden, stationNotFound, waitingPublicDetail, loadOnce, patchStatus]);
+  }, [slug, publicOrigin, workingOrigin, stationForbidden, stationNotFound, waitingPublicDetail, loadOnce, patchStatus, noteWorkingOrigin]);
 
   // Детальная карточка нужна для прямой ссылки на скрытую/неизвестную станцию.
   useEffect(() => {
     if (!slug || !needsPublicDetail) return;
     const forSlug = slug;
-    const controller = new AbortController();
-    api.public
-      .station(forSlug, '', controller.signal)
-      .then((detail) => {
-        if (controller.signal.aborted || activeSlugRef.current !== forSlug) return;
+    let cancelled = false;
+    let active: AbortController | null = null;
+    let retryTimer: number | null = null;
+    let backoffIndex = 0;
+    let sequence = 0;
+
+    const run = async (): Promise<void> => {
+      if (cancelled) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const requestId = ++sequence;
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      try {
+        const detail = await loadPublicWithFallback(
+          requestCandidates(),
+          controller.signal,
+          {
+            load: (origin, signal) =>
+              api.public.station(forSlug, origin || window.location.origin, signal),
+            onOrigin: (origin) => {
+              if (!cancelled && requestId === sequence) noteWorkingOrigin(origin);
+            },
+          },
+        );
+        if (cancelled || controller.signal.aborted || requestId !== sequence) return;
+        if (activeSlugRef.current !== forSlug) return;
+        if (detail.publicOrigins?.length) {
+          stationOriginsRef.current = detail.publicOrigins.map((item) => item.origin);
+          updateOriginPoolFromPayload(detail.publicOrigins);
+        } else if (detail.originRoles) {
+          updateOriginPoolFromPayload(detail.originRoles);
+        }
         patchStatus(forSlug, { detail, detailResolved: true });
-      })
-      .catch((caught) => {
-        if (controller.signal.aborted || activeSlugRef.current !== forSlug) return;
+        backoffIndex = 0;
+      } catch (caught) {
+        if (cancelled || controller.signal.aborted || requestId !== sequence) return;
+        if (caught instanceof DOMException && caught.name === 'AbortError') return;
+        if (activeSlugRef.current !== forSlug) return;
         if (caught instanceof ApiError && (caught.status === 404 || caught.status === 410)) {
           patchStatus(forSlug, {
             notFound: true,
@@ -791,13 +962,27 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             error: 'Радиостанция не найдена',
             detailResolved: true,
           });
-        } else {
-          // Сетевой сбой: пробуем получить данные через общий пул origins.
-          patchStatus(forSlug, { detailResolved: true });
+          return;
         }
-      });
-    return () => controller.abort();
-  }, [slug, needsPublicDetail, patchStatus]);
+        // Сетевой сбой: не блокируем now-playing и повторяем с backoff.
+        patchStatus(forSlug, { detailResolved: true });
+        const delay = PUBLIC_FEED_BACKOFF_MS[
+          Math.min(backoffIndex, PUBLIC_FEED_BACKOFF_MS.length - 1)
+        ] ?? 30_000;
+        backoffIndex += 1;
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          if (!cancelled && activeSlugRef.current === forSlug) void run();
+        }, delay);
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+      active?.abort();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [slug, needsPublicDetail, patchStatus, requestCandidates, noteWorkingOrigin]);
 
   // Отзыв доступа к станции из админки: закрыть подписки и очистить данные.
   useEffect(() => {
@@ -909,6 +1094,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       reserveEntry,
       playbackOrigin,
       setPlaybackOrigin,
+      originPool,
+      workingOrigin,
+      connectionOrigin,
+      noteWorkingOrigin,
       publicOrigin,
       now: currentNow,
       control,
@@ -936,6 +1125,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       reserveEntry,
       playbackOrigin,
       setPlaybackOrigin,
+      originPool,
+      workingOrigin,
+      connectionOrigin,
+      noteWorkingOrigin,
       publicOrigin,
       currentNow,
       control,

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLive } from './live';
+import { platformAllowedOrigins } from './origins';
 import {
   PlaybackController,
   type PlaybackAdapter,
@@ -73,25 +74,34 @@ function stationStreamUrls(
     return { streamUrl: resolvedServer, alternatives: [] };
   }
   const path = `/${encodeURIComponent(slug)}/radio.mp3`;
-  const urls = origins.map((item) => `${item.origin}${path}`);
-  const preferred = urls.find((url) => url.startsWith(`${preferredOrigin}`)) ?? urls[0] ?? '';
-  const primary = preferred || resolvedServer;
+  const urls = Array.from(new Set(origins.map((item) => `${item.origin}${path}`)));
+  const preferredUrl = preferredOrigin ? `${originWithoutSlash(preferredOrigin)}${path}` : '';
+  const primary = (preferredUrl && urls.includes(preferredUrl) ? preferredUrl : '')
+    || (resolvedServer && urls.includes(resolvedServer) ? resolvedServer : '')
+    || urls[0]
+    || resolvedServer;
   const alternatives = urls.filter((url) => url !== primary);
   const serverResolved = resolvedServer && resolvedServer !== primary ? resolvedServer : '';
   if (serverResolved && !alternatives.includes(serverResolved)) alternatives.push(serverResolved);
   return { streamUrl: primary, alternatives };
 }
 
+function originWithoutSlash(origin: string): string {
+  return origin.endsWith('/') ? origin.slice(0, -1) : origin;
+}
+
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const { now, setPlaybackOrigin, stationSlug, stationKey } = useLive();
+  const { now, setPlaybackOrigin, stationSlug, stationKey, workingOrigin } = useLive();
   const slug = stationSlug ?? now?.station.slug ?? '';
-  const origins = now?.station.publicOrigins ?? [];
-  const preferred = origins.find((item) => item.origin === window.location.origin) ?? origins[0];
+  const stationOrigins = now?.station.publicOrigins ?? [];
+  const allowedOrigins = platformAllowedOrigins(stationOrigins);
+  const origins = allowedOrigins.map((origin) => ({ origin }));
+  const preferredOrigin = workingOrigin || window.location.origin;
   const resolved = stationStreamUrls(
     slug,
     now?.station.streamUrl ?? '',
     origins,
-    preferred?.origin ?? '',
+    preferredOrigin,
   );
   const streamUrl = resolved.streamUrl;
   const alternativesKey = resolved.alternatives.join('|');

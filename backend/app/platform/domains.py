@@ -15,34 +15,51 @@ import ssl
 from datetime import datetime
 
 from app import dns_probes, dns_status, dnshe
-from app.public_origins import origin_entries
 from app.util import ApiError, atomic_write_text, parse_iso, to_iso
+
+from . import db, origins
 
 
 def _path(settings):
     return settings.db_path.parent / "dns-observations.json"
 
 
-def _entries_for_snapshot(settings):
+def _resolved_for_snapshot(settings, conn=None) -> dict:
+    if conn is not None:
+        return origins.resolve(conn, settings)
+    opened = db.open_db(settings)
     try:
-        primary_id, entries = origin_entries(
-            settings.public_origins, settings.public_base_url
-        )
-    except ValueError:
-        primary_id, entries = "", []
-    return primary_id, entries
+        return origins.resolve(opened, settings)
+    finally:
+        opened.close()
 
 
-def snapshot(settings, now: datetime) -> dict:
-    primary_id, entries = _entries_for_snapshot(settings)
+def _entries_for_snapshot(settings, conn=None):
+    resolved = _resolved_for_snapshot(settings, conn)
+    return resolved["primary_id"], resolved["origins"], resolved
+
+
+def snapshot(settings, now: datetime, conn=None) -> dict:
+    try:
+        primary_id, entries, resolved = _entries_for_snapshot(settings, conn)
+    except Exception:  # noqa: BLE001 - configuration fallback must not break GET
+        resolved = origins.resolve(None, settings)
+        primary_id, entries = resolved["primary_id"], resolved["origins"]
     data = dns_status.snapshot(settings, entries, now)
     return {
         "primary_id": primary_id,
+        "primary": resolved["primary"],
+        "primary_url": resolved["primary_url"],
+        "reserve": resolved["reserve"],
+        "reserve_url": resolved["reserve_url"],
+        "allowlist": list(resolved["allowlist"]),
+        "roles": resolved["origins"],
         "config_only": True,
         **data,
         "configured": {
-            "public_base_url": settings.public_base_url,
-            "public_origins": list(settings.public_origins or ()),
+            "public_base_url": resolved["primary"],
+            "public_primary_url": resolved["primary"],
+            "public_origins": list(resolved["allowlist"]),
             "dns_domain": settings.dns_domain or None,
             "monitoring_configured": bool(settings.dns_domain or settings.dns_ipv4),
             "requires_station": False,
@@ -152,9 +169,10 @@ async def collect(settings, now: datetime) -> None:
         previous = dns_status._load(settings)
         if dns_status._is_fresh(previous.get("checked_at"), now, dns_status.MIN_INTERVAL):
             return
+        resolved = _resolved_for_snapshot(settings)
         origins = (
-            settings.public_origins
-            if settings.public_base_url.startswith("https://")
+            tuple(resolved["allowlist"])
+            if resolved["primary"].startswith("https://")
             else ()
         )
         semaphore = asyncio.Semaphore(8)

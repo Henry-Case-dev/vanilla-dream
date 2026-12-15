@@ -5,6 +5,7 @@ import {
   PublicFeedTimeoutError,
   feedCandidates,
   loadPublicHistory,
+  loadPublicWithFallback,
 } from '../../src/lib/live';
 import type { HistoryEntry, NowPlaying } from '../../src/lib/types';
 
@@ -398,5 +399,78 @@ describe('loadPublicHistory', () => {
     abort.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(aborted).toBe(true);
+  });
+});
+
+
+describe('loadPublicWithFallback', () => {
+  it('tries allowed origins sequentially with a per-attempt timeout and reports the working one', async () => {
+    const clock = new ManualClock();
+    const calls: string[] = [];
+    const used: string[] = [];
+    const done = loadPublicWithFallback(
+      ['https://slow.example', 'https://primary.example', 'https://reserve.example'],
+      new AbortController().signal,
+      {
+        timeoutMs: 3500,
+        load: (origin, attempt) => {
+          calls.push(origin);
+          if (origin === 'https://slow.example') return hanging(attempt);
+          if (origin === 'https://primary.example') {
+            return Promise.reject(new Error('503'));
+          }
+          return Promise.resolve('ok');
+        },
+        onOrigin: (origin) => used.push(origin),
+        setTimeout: clock.setTimeout,
+        clearTimeout: clock.clearTimeout,
+      },
+    );
+    await tick();
+    expect(calls).toEqual(['https://slow.example']);
+    clock.advance(3500);
+    const result = await done;
+    expect(result).toBe('ok');
+    expect(calls).toEqual([
+      'https://slow.example',
+      'https://primary.example',
+      'https://reserve.example',
+    ]);
+    expect(used).toEqual(['https://reserve.example']);
+  });
+
+  it('cancels a pending attempt without trying reserves when the caller aborts', async () => {
+    const abort = new AbortController();
+    const calls: string[] = [];
+    let aborted = false;
+    const pending = loadPublicWithFallback(['https://primary.example', 'https://reserve.example'], abort.signal, {
+      load: (origin, attempt) => {
+        calls.push(origin);
+        return origin === 'https://primary.example'
+          ? hanging(attempt, () => {
+              aborted = true;
+            })
+          : Promise.resolve('reserve');
+      },
+      ...inertTimers,
+    });
+    await tick();
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(aborted).toBe(true);
+    expect(calls).toEqual(['https://primary.example']);
+  });
+
+  it('lets the caller stop fallback on a terminal response', async () => {
+    const calls: string[] = [];
+    await expect(loadPublicWithFallback(['https://a.example', 'https://b.example'], new AbortController().signal, {
+      load: (origin) => {
+        calls.push(origin);
+        return Promise.reject({ status: 404 });
+      },
+      shouldStop: (error) => (error as { status?: number }).status === 404,
+      ...inertTimers,
+    })).rejects.toMatchObject({ status: 404 });
+    expect(calls).toEqual(['https://a.example']);
   });
 });

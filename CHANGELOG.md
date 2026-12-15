@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1 — исправление создания станций и ролей доменов
+
+- FIX-01: root provisioning worker вне mount namespace gateway (`vanilla-dream-radio-provision.service`, UNIX socket с HMAC-аутентификацией); durable/idempotent lifecycle создания станции вне SQLite write-lock с pending/repairable компенсацией, health/readiness и безопасными correlation ID ошибок; пустые description/genre больше не ломают Liquidsoap-конфиг.
+- FIX-02: единый resolver ролей доменов: `https://vanilla-dream.cc.cd` — primary, `https://vanilladream.duckdns.org` — reserve; persisted preference из allowlist, недеструктивный backfill из effective station DB при обновлении, единые DTO для public API/ссылок/M3U/PLS/SSR/приглашений/reset/Platform Domains; `/origins.json` bootstrap.
+- FIX-03: сохранение платформенного origin pool при смене станции и fallback A→B через reserve; per-mount Icecast source credentials (уникальные user/password на станцию, подтверждено Icecast 2.4.4); UTF-8/ICY headers и условный Icy-MetaData в streaming proxy; тесты lifecycle, origins, CORS, invite/reset, миграции.
+
 ## 2.0.0 — многостанционная платформа
 
 ### Архитектура и изоляция

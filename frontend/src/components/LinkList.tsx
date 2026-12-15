@@ -49,35 +49,40 @@ function GroupRows({ group, title }: { group: RadioLinkGroup; title?: string }) 
 }
 
 export function LinkList({ links, groups, emptyHint = 'Сервер ещё не сформировал ссылки' }: LinkListProps) {
-  const { playbackOrigin, reserveEntry } = useLive();
-  const currentOrigin = playbackOrigin || reserveEntry;
-  const activeIndex = groups?.findIndex((group) => group.origin.origin === currentOrigin) ?? -1;
-  const primaryIndex = groups?.findIndex((group) => group.origin.primary) ?? -1;
-  const selectedIndex = activeIndex >= 0 ? activeIndex : primaryIndex;
-  const orderedGroups = groups && selectedIndex >= 0
-    ? [groups[selectedIndex], ...groups.filter((_, index) => index !== selectedIndex)]
-    : [];
-  if (orderedGroups.length > 0) {
-    const [selected, ...remaining] = orderedGroups;
-    const primaryRemaining = remaining.filter((group) => group.origin.primary);
-    const reserveRemaining = remaining.filter((group) => !group.origin.primary);
+  const { connectionOrigin } = useLive();
+  const primaryGroup = groups?.find((group) => group.origin.primary) ?? null;
+  const reserveGroups = groups?.filter((group) => !group.origin.primary) ?? [];
+  if (groups && groups.length > 0) {
     return (
       <div className="link-groups">
-        <section aria-label={selected.origin.primary ? 'Основной адрес' : 'Резервный адрес'}>
-          <div className="link-group__role">{selected.origin.primary ? 'Основной адрес' : 'Резервный адрес'}</div>
-          <div className="link-group__origin">{selected.origin.label}</div>
-          <GroupRows group={selected} />
-        </section>
-        {primaryRemaining.length > 0 && (
-          <details key="primary" className="link-groups__details">
-            <summary>Основной адрес</summary>
-            {primaryRemaining.map((group) => <GroupRows key={group.origin.origin} group={group} title={group.origin.label} />)}
-          </details>
+        {primaryGroup && (
+          <section
+            aria-label="Основной адрес"
+            data-origin-role="primary"
+            data-current-connection={primaryGroup.origin.origin === connectionOrigin ? 'true' : undefined}
+          >
+            <div className="link-group__role">Основной адрес</div>
+            <div className="link-group__origin">{primaryGroup.origin.label}</div>
+            <GroupRows group={primaryGroup} />
+          </section>
         )}
-        {reserveRemaining.length > 0 && (
-          <details key="reserves" className="link-groups__details">
+        {reserveGroups.length > 0 && (
+          <details className="link-groups__details">
             <summary>Резервные ссылки</summary>
-            {reserveRemaining.map((group) => <GroupRows key={group.origin.origin} group={group} title={group.origin.label} />)}
+            {reserveGroups.map((group) => (
+              <section
+                key={group.origin.origin}
+                aria-label="Резервный адрес"
+                data-origin-role="reserve"
+                data-current-connection={group.origin.origin === connectionOrigin ? 'true' : undefined}
+              >
+                <div className="link-group__reserve-role">Резервный адрес</div>
+                <GroupRows group={group} title={group.origin.label} />
+                {group.origin.origin === connectionOrigin && (
+                  <p className="link-group__connection">Текущее соединение</p>
+                )}
+              </section>
+            ))}
           </details>
         )}
         {links.filter((link) => link.key === 'http_mp3').map((link) => <LinkRow key={link.url} link={link} />)}

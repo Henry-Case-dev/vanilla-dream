@@ -18,15 +18,18 @@ from app.util import ApiError, Clock, to_iso
 from . import db, proxy, registry
 from .registry import (
     account_station_payloads,
+    begin_station_create,
     check_acl,
+    compensate_station_create,
     config_payload,
-    create_station,
     delete_preview,
     delete_station,
     existing_combos,
     get_station_by_id,
     get_station_by_slug,
     has_station_access,
+    new_error_id,
+    publish_station_create,
     require_station_by_slug,
     runtime_effective_payload,
     station_payload,
@@ -178,7 +181,7 @@ async def list_stations(
 ):
     settings = request.app.state.settings
     account = session["account"]
-    base = request_base(request, settings)
+    base = request_base(request, settings, conn)
     rows = registry.account_station_rows(conn, account)
     health = await asyncio.gather(
         *(proxy.fetch_station_health(request.app, row) for row in rows),
@@ -187,7 +190,7 @@ async def list_stations(
     stations = []
     for row, item in zip(rows, health):
         health_data = item if isinstance(item, dict) else None
-        payload = station_payload(settings, row, base=base, include_runtime=True)
+        payload = station_payload(settings, row, base=base, include_runtime=True, conn=conn)
         payload.update(proxy.health_enrichment(row, health_data))
         stations.append(payload)
     is_owner = account["role"] == "owner"
@@ -199,6 +202,22 @@ async def list_stations(
         "can_delete": is_owner,
         "can_manage_platform": is_owner,
     }
+
+
+class _CreateStageError(Exception):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = 502,
+        correlation_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.correlation_id = correlation_id
 
 
 @router.post("/api/admin/stations", status_code=201)
@@ -214,72 +233,121 @@ async def create_station_endpoint(
         idem or body.get("idempotency_key") or ""
     ).strip()[:200] or None
     settings = request.app.state.settings
+    account = session["account"]
+    qrng = request.app.state.qrng
+    ledger = request.app.state.disk_ledger
     runner = make_runner(settings, getattr(request.app.state, "runtime_runner", None))
-    status, payload, created = await asyncio.to_thread(
-        create_station,
-        conn,
-        settings,
-        clock,
-        request.app.state.qrng,
-        session["account"],
-        body,
-        idempotency_key=idem_key,
-        runner=runner,
-        include_created=True,
-        ledger=request.app.state.disk_ledger,
-    )
-    if created:
-        station_id = payload["station"]["id"]
-        station_row = get_station_by_id(conn, station_id)
 
-        async def _rollback_created() -> None:
-            await asyncio.to_thread(
-                registry.rollback_created_station,
-                conn,
-                settings,
-                clock,
-                runner,
-                station_id,
-                idempotency_key=idem_key,
-                account_id=session["account_id"],
+    async def _wait_or_reject(row: dict) -> None:
+        if row["provision_state"] == "pending":
+            event = registry._active_create_event(row["id"])
+            if event is not None:
+                await asyncio.to_thread(event.wait, 180.0)
+                return
+        compensation = await asyncio.to_thread(
+            compensate_station_create,
+            conn,
+            settings,
+            clock,
+            runner,
+            row["id"],
+            error_code="station_create_retry",
+            error_id=row.get("provision_error_id") or new_error_id(),
+            actor_id=account["id"],
+            ledger=ledger,
+        )
+        if not compensation.get("compensated"):
+            raise registry._creation_failure_error(
+                "station_create_failed",
+                "Не удалось создать радио.",
+                compensation,
+                correlation_id=None,
             )
 
+    try:
+        await asyncio.to_thread(
+            registry.recover_pending_creations, settings, clock, runner
+        )
+    except Exception:  # noqa: BLE001 - recovery is retried explicitly below
+        pass
+    while True:
+        pending = await asyncio.to_thread(
+            begin_station_create,
+            conn,
+            settings,
+            clock,
+            qrng,
+            account,
+            body,
+            idempotency_key=idem_key,
+            ledger=ledger,
+        )
+        if pending["kind"] == "replay":
+            return JSONResponse(pending["payload"], status_code=pending["status"])
+        if pending["kind"] == "existing_pending":
+            await _wait_or_reject(pending["row"])
+            continue
+
+        station_id = pending["station_id"]
+        correlation_id: str | None = registry.new_correlation_id()
         try:
-            result = await asyncio.to_thread(runner, "start_backend", station_id)
-            if isinstance(result, dict) and result.get("ok") is False:
-                raise RuntimeError("start_backend failed")
-        except Exception:
-            await _rollback_created()
-            raise ApiError(
-                502,
-                "station_start_failed",
-                "Не удалось запустить службу станции. Изменения отменены.",
-            ) from None
-        health = (
-            await proxy.wait_station_ready(
+            try:
+                provision_result = await asyncio.to_thread(
+                    registry.provision_station_create, settings, runner, pending
+                )
+                if provision_result.get("correlation_id"):
+                    correlation_id = provision_result["correlation_id"]
+            except OSError as exc:
+                raise _CreateStageError(
+                    "station_create_failed",
+                    "Не удалось подготовить каталоги станции.",
+                    status_code=500,
+                ) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise _CreateStageError(
+                    "station_provision_failed",
+                    "Не удалось подготовить службы станции.",
+                    correlation_id=getattr(exc, "correlation_id", None),
+                ) from exc
+
+            try:
+                result = await asyncio.to_thread(
+                    run_lifecycle, runner, station_id, "start_backend"
+                )
+                if isinstance(result, dict) and result.get("ok") is False:
+                    raise RuntimeError("start_backend failed")
+                if isinstance(result, dict) and result.get("correlation_id"):
+                    correlation_id = str(result["correlation_id"]) or correlation_id
+            except Exception as exc:  # noqa: BLE001
+                extra = getattr(exc, "extra", None)
+                if isinstance(extra, dict) and extra.get("correlation_id"):
+                    correlation_id = str(extra["correlation_id"]) or correlation_id
+                raise _CreateStageError(
+                    "station_start_failed",
+                    "Не удалось запустить службу станции.",
+                    correlation_id=correlation_id,
+                ) from exc
+
+            station_row = dict(pending["row"])
+            health = await proxy.wait_station_ready(
                 request.app,
                 station_row,
                 timeout=settings.station_start_timeout,
                 interval=settings.station_start_poll_interval,
             )
-            if station_row is not None
-            else None
-        )
-        if health is None:
-            await _rollback_created()
-            raise ApiError(
-                502,
-                "station_health_failed",
-                "Станция не ответила на проверку готовности. Изменения отменены.",
-            )
-        # Bind defaults/overrides and status-only ANU config before the station
-        # is exposed or ever started; failure rolls the new station back.
-        if station_row is not None:
-            effective_payload = runtime_effective_payload(
+            if health is None:
+                raise _CreateStageError(
+                    "station_health_failed",
+                    "Станция не ответила на проверку готовности.",
+                    correlation_id=correlation_id,
+                )
+
+            effective_payload = await asyncio.to_thread(
+                runtime_effective_payload,
                 conn,
                 settings,
-                station_row,
-                request.app.state.qrng,
+                pending["row"],
+                qrng,
             )
             effective_push = await proxy.push_effective_settings_with_retry(
                 request.app,
@@ -289,29 +357,77 @@ async def create_station_endpoint(
                 delay=0.1,
             )
             if not effective_push.get("applied"):
-                await _rollback_created()
-                raise ApiError(
-                    502,
+                raise _CreateStageError(
                     "station_effective_settings_failed",
-                    "Не удалось применить настройки станции. Изменения отменены.",
+                    "Не удалось применить настройки станции.",
+                    correlation_id=correlation_id,
                 )
-            payload["runtime_apply"] = effective_push
-            if idem_key:
+
+            status, payload = await asyncio.to_thread(
+                publish_station_create,
+                conn,
+                settings,
+                clock,
+                qrng,
+                account["id"],
+                pending,
+                effective_push=effective_push,
+                correlation_id=correlation_id,
+            )
+        except BaseException as exc:
+            if isinstance(exc, ApiError) and exc.code == "insufficient_disk":
+                registry._finish_active_create(station_id)
+                raise
+            stage_code = "station_create_failed"
+            stage_message = "Не удалось создать радио."
+            status_code = 502
+            if isinstance(exc, _CreateStageError):
+                stage_code = exc.code
+                stage_message = exc.message
+                status_code = exc.status_code
+                correlation_id = exc.correlation_id or correlation_id
+            elif isinstance(exc, ApiError) and exc.code in (
+                "station_publication_conflict",
+                "station_dir_exists",
+            ):
+                stage_code = exc.code
+                stage_message = exc.message
+            try:
+                compensation = await asyncio.to_thread(
+                    compensate_station_create,
+                    conn,
+                    settings,
+                    clock,
+                    runner,
+                    station_id,
+                    error_code=stage_code,
+                    error_id=new_error_id(),
+                    correlation_id=correlation_id,
+                    actor_id=account["id"],
+                    ledger=ledger,
+                )
+            except Exception:  # noqa: BLE001 - cleanup state stays repairable
+                compensation = {"compensated": False, "deleted": False}
+            registry._finish_active_create(station_id)
+            raise registry._creation_failure_error(
+                stage_code,
+                stage_message,
+                compensation,
+                correlation_id=correlation_id,
+                status_code=status_code,
+            ) from exc
+        else:
+            if pending.get("ledger_owner"):
                 try:
-                    with db.transaction(conn):
-                        conn.execute(
-                            "UPDATE idempotency_keys SET response_json = ? "
-                            "WHERE scope = 'station_create' AND idempotency_key = ? "
-                            "AND account_id = ?",
-                            (
-                                json.dumps(payload, ensure_ascii=False),
-                                idem_key,
-                                session["account_id"],
-                            ),
-                        )
-                except sqlite3.Error:
+                    await asyncio.to_thread(
+                        ledger.release_owner,
+                        pending["ledger_owner"],
+                        settings=settings,
+                    )
+                except Exception:  # noqa: BLE001 - startup cleanup removes orphan claims
                     pass
-    return JSONResponse(payload, status_code=status)
+            registry._finish_active_create(station_id)
+            return JSONResponse(payload, status_code=status)
 
 
 @router.post("/api/admin/logo/random")
@@ -367,7 +483,7 @@ def get_station_config(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = _station_and_acl(conn, session, slug)
-    base = request_base(request, request.app.state.settings)
+    base = request_base(request, request.app.state.settings, conn)
     return config_payload(
         conn,
         request.app.state.settings,
@@ -533,7 +649,7 @@ async def _lifecycle_endpoint(
         ):
             lifecycle_action = "restart"
     try:
-        await asyncio.to_thread(
+        lifecycle_result = await asyncio.to_thread(
             run_lifecycle, runner, row["id"], lifecycle_action
         )
     except ApiError as exc:
@@ -565,7 +681,12 @@ async def _lifecycle_endpoint(
     return {
         "ok": True,
         "action": action,
-        "station": station_payload(settings, fresh),
+        "correlation_id": (
+            lifecycle_result.get("correlation_id")
+            if isinstance(lifecycle_result, dict)
+            else None
+        ),
+        "station": station_payload(settings, fresh, conn=conn),
         "runtime": {
             "desired_state": fresh["desired_state"],
             "observed_state": fresh["observed_state"],

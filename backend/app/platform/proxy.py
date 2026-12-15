@@ -225,10 +225,37 @@ async def push_effective_settings_with_retry(
 
 
 def _safe_header_value(value: str) -> str:
-    # HTTP/1.x headers are latin-1; artist/station metadata may be UTF-8 and
-    # must never crash the streaming proxy. Keep the valid latin-1 portion.
-    text = str(value).replace("\r", " ").replace("\n", " ")
-    return text.encode("latin-1", "ignore").decode("latin-1").strip()
+    """Sanitize an upstream header value while preserving UTF-8 bytes 1:1.
+
+    Starlette encodes response header values as latin-1.  Mapping the UTF-8
+    bytes of the logical value through latin-1 (``encode("utf-8") ->
+    decode("latin-1")``) makes the wire bytes the original UTF-8 sequence, so
+    Cyrillic station metadata survives instead of being dropped.  CR/LF/NUL
+    and other control characters are stripped/replaced to prevent header
+    injection; an empty result is not emitted.
+    """
+
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value).translate(
+            bytes(32 if (b < 0x20 or b == 0x7F) else b for b in range(256))
+        ).strip()
+        if not raw:
+            return ""
+        # Preserve raw header bytes 1:1 through Starlette's latin-1 framing.
+        return raw.decode("latin-1")
+    text = str(value or "")
+    cleaned = "".join(
+        " " if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch
+        for ch in text
+    )
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return ""
+    try:
+        encoded = cleaned.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = cleaned.encode("utf-8", "replace")
+    return encoded.decode("latin-1")
 
 
 async def proxy_station_request(
@@ -323,6 +350,8 @@ async def proxy_station_request(
                             break
                     if chunk:
                         yield chunk
+        except asyncio.CancelledError:
+            raise
         finally:
             await upstream.aclose()
             await client.aclose()
@@ -366,12 +395,26 @@ def _rewrite_cover_fields(value, base: str, slug: str):
     return value
 
 
-def rewrite_public_payload(settings, station_row, payload: dict, base: str) -> dict:
+def rewrite_public_payload(
+    settings,
+    station_row,
+    payload: dict,
+    base: str,
+    *,
+    conn=None,
+    resolved: dict | None = None,
+) -> dict:
     if not isinstance(payload, dict):
         return payload
+    from . import origins as origins_module
+
+    if resolved is None and conn is not None:
+        resolved = origins_module.resolve(conn, settings)
     result = _rewrite_cover_fields(payload, base, station_row["slug"])
     urls = station_urls(base, station_row["slug"])
-    origins = station_origins_urls(settings, station_row["slug"])
+    origins = station_origins_urls(
+        settings, station_row["slug"], conn=conn, resolved=resolved
+    )
     station = result.get("station")
     if isinstance(station, dict):
         station["id"] = station_row["id"]
@@ -390,11 +433,27 @@ def rewrite_public_payload(settings, station_row, payload: dict, base: str) -> d
         station["public_origins"] = origins
         station["urls"] = urls
         station["origins"] = origins
+        if resolved is not None:
+            station["primary_url"] = resolved["primary_url"]
+            station["reserve_url"] = resolved["reserve_url"]
+            station["request_origin"] = base
     result["urls"] = urls
+    if resolved is not None:
+        result["primary_url"] = resolved["primary_url"]
+        result["reserve_url"] = resolved["reserve_url"]
+        result["request_origin"] = base
     return result
 
 
-def rewrite_sse_line(settings, station_row, line: str, base: str) -> str:
+def rewrite_sse_line(
+    settings,
+    station_row,
+    line: str,
+    base: str,
+    *,
+    conn=None,
+    resolved: dict | None = None,
+) -> str:
     prefix = "data:"
     if not line.startswith(prefix):
         return line
@@ -408,7 +467,9 @@ def rewrite_sse_line(settings, station_row, line: str, base: str) -> str:
         return line
     if not isinstance(payload, dict):
         return line
-    rewritten = rewrite_public_payload(settings, station_row, payload, base)
+    rewritten = rewrite_public_payload(
+        settings, station_row, payload, base, conn=conn, resolved=resolved
+    )
     return prefix + " " + json.dumps(rewritten, ensure_ascii=False)
 
 
@@ -540,8 +601,20 @@ def health_enrichment(station_row, health: dict | None) -> dict:
 
 
 def public_station_payload(
-    settings, station_row, base: str, *, health: dict | None = None
+    settings,
+    station_row,
+    base: str,
+    *,
+    health: dict | None = None,
+    conn=None,
+    resolved: dict | None = None,
 ) -> dict:
+    from . import origins as origins_module
+
+    if resolved is None and conn is not None:
+        resolved = origins_module.resolve(conn, settings)
+    if resolved is not None:
+        base = base or resolved["primary"]
     extra = health_enrichment(station_row, health)
     return {
         "id": station_row["id"],
@@ -558,7 +631,12 @@ def public_station_payload(
         "status": extra["status"],
         "listeners": extra["listeners"],
         "urls": station_urls(base, station_row["slug"]),
-        "origins": station_origins_urls(settings, station_row["slug"]),
+        "origins": station_origins_urls(
+            settings, station_row["slug"], conn=conn, resolved=resolved
+        ),
+        "primary_url": resolved["primary_url"] if resolved is not None else None,
+        "reserve_url": resolved["reserve_url"] if resolved is not None else None,
+        "request_origin": base,
     }
 
 
@@ -567,16 +645,25 @@ async def proxy_icecast_mount(request: Request, station_row):
 
     settings = request.app.state.settings
     url = f"{settings.icecast_base_url}/s-{station_row['id']}.mp3"
+    method = "HEAD" if request.method.upper() == "HEAD" else "GET"
     client = _client_for(request.app, "icecast", STREAM_TIMEOUT)
+    upstream_headers = {
+        "Accept": "audio/mpeg",
+        "Accept-Encoding": "identity",
+    }
+    requested_metadata = request.headers.get("icy-metadata")
+    if requested_metadata is not None:
+        clean_metadata = "".join(
+            ch for ch in str(requested_metadata).strip()
+            if ch.isdigit()
+        )[:8]
+        if clean_metadata:
+            upstream_headers["Icy-MetaData"] = clean_metadata
     try:
         upstream_request = client.build_request(
-            "GET",
+            method,
             url,
-            headers={
-                "Accept": "audio/mpeg",
-                "Icy-MetaData": "1",
-                "Accept-Encoding": "identity",
-            },
+            headers=upstream_headers,
         )
         upstream = await client.send(upstream_request, stream=True)
     except Exception:  # noqa: BLE001
@@ -623,6 +710,8 @@ async def proxy_icecast_mount(request: Request, station_row):
             async for chunk in upstream.aiter_raw():
                 if chunk:
                     yield chunk
+        except asyncio.CancelledError:
+            raise
         finally:
             await upstream.aclose()
             await client.aclose()

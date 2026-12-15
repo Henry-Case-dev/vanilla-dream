@@ -24,9 +24,10 @@ import { EmptyState, InlineError, LoadingState } from '../components/States';
 import { IconButton, MetaRow, ProgressBar } from '../components/ui';
 import { VolumeControl } from '../components/VolumeControl';
 import { useAudio } from '../lib/audio';
-import { useLive, feedCandidates, loadPublicHistory } from '../lib/live';
+import { useLive, feedCandidates, loadPublicHistory, PUBLIC_FEED_BACKOFF_MS } from '../lib/live';
 import { useResource } from '../lib/hooks';
 import { api, linksByOrigin, publicLinksFromStation } from '../lib/api';
+import { platformAllowedOrigins } from '../lib/origins';
 import { formatDuration, formatTime, formatUntil, effectiveSourceName, pluralRu } from '../lib/format';
 import { describeStationStatus } from '../lib/status';
 import type { HistoryEntry, StationSummary } from '../lib/types';
@@ -207,6 +208,10 @@ export function PublicPlayerPage() {
     catalogError,
     reloadCatalog,
     notFound,
+    originPool,
+    workingOrigin,
+    connectionOrigin,
+    noteWorkingOrigin,
   } = live;
 
   const visible = useMemo(
@@ -228,30 +233,43 @@ export function PublicPlayerPage() {
   const stationColor = station?.color ?? stationInfo?.color ?? null;
   const stationDescription = station?.description ?? stationInfo?.description ?? null;
   const historySignal = now?.historyRevision ?? now?.track?.startedAt ?? null;
-  const historyOrigins = station?.publicOrigins.map((item) => item.origin) ?? [];
+  const historyOrigins = platformAllowedOrigins(
+    station?.publicOrigins.map((item) => item.origin) ?? [],
+  );
   const historyOriginsKey = historyOrigins.join('|');
   const historySlug = currentSlug;
   const historyReady = Boolean(
     historySlug && (visible.some((station) => station.slug === historySlug) || stationInfo || now),
   );
+  const workingArg = workingOrigin && workingOrigin !== window.location.origin ? workingOrigin : '';
+  const preferredHistoryOrigin = publicOrigin || workingArg;
 
-  // История идёт по тому же пулу адресов, что и метаданные, только выбранной станции.
+  // История идёт по тому же общеплатформенному пулу origins, только выбранной станции.
   const history = useResource<HistoryView>(
     async (signal) => {
       if (!historyReady) return { slug: historySlug, items: [] };
       const items = await loadPublicHistory(
-        feedCandidates(publicOrigin, historyOrigins, window.location.origin),
+        feedCandidates(preferredHistoryOrigin, historyOrigins, window.location.origin),
         signal,
         {
           slug: historySlug,
+          onOrigin: (origin) => noteWorkingOrigin(origin),
           load: (origin, attemptSignal) =>
             api.public.history(historySlug, 6, origin || window.location.origin, attemptSignal),
         },
       );
       return { slug: historySlug, items };
     },
-    [historySignal, publicOrigin, historyOriginsKey, historySlug, historyReady],
-    { retryMs: 6000 },
+    [
+      historySignal,
+      publicOrigin,
+      preferredHistoryOrigin,
+      historyOriginsKey,
+      historySlug,
+      historyReady,
+      noteWorkingOrigin,
+    ],
+    { retryMs: 6000, retryBackoff: PUBLIC_FEED_BACKOFF_MS },
   );
   const historyView = history.data && history.data.slug === currentSlug ? history.data : null;
 
@@ -260,9 +278,26 @@ export function PublicPlayerPage() {
 
   const links = useMemo(() => (station ? publicLinksFromStation(station) : []), [station]);
   const linkGroups = useMemo(() => {
-    if (!station?.publicOrigins.length) return undefined;
-    return linksByOrigin(station.publicOrigins, links, station.slug || currentSlug);
+    const origins = station?.publicOrigins ?? [];
+    if (!origins.length) return undefined;
+    return linksByOrigin(origins, links, station?.slug || currentSlug);
   }, [station, links, currentSlug]);
+  let connectionRole: 'primary' | 'reserve' | null = null;
+  if (connectionOrigin) {
+    const entry = station?.publicOrigins.find((item) => item.origin === connectionOrigin);
+    if (entry) {
+      connectionRole = entry.primary ? 'primary' : 'reserve';
+    } else if (station?.originRoles?.primary === connectionOrigin) {
+      connectionRole = 'primary';
+    } else if (station?.originRoles?.reserve.includes(connectionOrigin)) {
+      connectionRole = 'reserve';
+    } else if (originPool.primary === connectionOrigin) {
+      connectionRole = 'primary';
+    } else if (originPool.reserve.includes(connectionOrigin)) {
+      connectionRole = 'reserve';
+    }
+  }
+  const connectedViaReserve = connectionRole === 'reserve';
 
   const progress = useMemo(() => {
     if (!track) return null;
@@ -729,6 +764,11 @@ export function PublicPlayerPage() {
           <div className="public-section__head">
             <h2 id="links-title">Прямые ссылки для интернет-радиоплееров и совместимых приложений</h2>
           </div>
+          {connectedViaReserve && (
+            <p className="public-section__hint public-connection-note" role="status">
+              Подключено через резервный адрес
+            </p>
+          )}
           {links.length > 0 || (station?.publicOrigins.length ?? 0) > 0 ? (
             <LinkList links={links} groups={linkGroups} />
           ) : (

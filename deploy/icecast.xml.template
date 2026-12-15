@@ -1,10 +1,12 @@
 <icecast>
-  <!-- Vanilla Dream Radio 2.0.0 — shared Icecast 2.4.4 configuration template.
+  <!-- Vanilla Dream Radio 2.0.1 — shared Icecast 2.4.4 configuration template.
        One shared Icecast serves independent station mounts /s-<station_id>.mp3.
-       Each mount has its own source username/password (Icecast 2.4 per-mount
-       source credentials). Station mounts are rendered from station env files
-       by deploy/icecast_config.py; no mount is changed on start/stop/rename.
-       Legacy single-station root mounts are intentionally absent. -->
+       Icecast 2.4.4 enforces each explicit mount block's <username>/<password>
+       for source clients (client_check_source_auth), so station source
+       credentials are mount-scoped and never shared. Mounts are rendered from
+       root-owned station env files by deploy/icecast_config.py; SIGHUP applies
+       additions/removals without restarting active sources. Legacy single-
+       station root mounts are intentionally absent. -->
   <location>Vanilla Dream Radio</location>
   <admin>admin@vanilladream.duckdns.org</admin>
 
@@ -20,8 +22,9 @@
   </limits>
 
   <authentication>
-    <!-- Global source password is only a fallback for compatible legacy
-         sources until migration; stations use their per-mount credentials. -->
+    <!-- Operator-only fallback for an unlisted mount. It is never copied into
+         station env/Liquidsoap config; stations authenticate with their own
+         per-mount <username>/<password> blocks below. -->
     <source-password>__SOURCE_PASSWORD__</source-password>
     <relay-password>__RELAY_PASSWORD__</relay-password>
     <admin-user>vdadmin</admin-user>
@@ -49,7 +52,7 @@ __STATION_MOUNTS__
     <logdir>/var/log/vanilla-dream-radio/icecast</logdir>
     <webroot>/usr/share/icecast2/web</webroot>
     <adminroot>/usr/share/icecast2/admin</adminroot>
-    <pidfile>/run/vanilla-dream-radio/icecast.pid</pidfile>
+    <pidfile>/run/vanilla-dream-radio/icecast/icecast.pid</pidfile>
     <alias source="/" destination="/status.xsl"/>
   </paths>
 
