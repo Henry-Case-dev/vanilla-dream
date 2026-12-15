@@ -633,6 +633,20 @@ def test_primary_verified_requires_online_tls_page_and_api(tmp_path):
     detail["dns"] = {"status": "ok", "mismatch": False}
     _write_snapshot(settings, stamp, detail=detail)
     assert dns_status.primary_verified(settings, origin, now) is False
+    # A healthy-looking DNS snapshot without an explicit boolean mismatch flag
+    # (or with a non-boolean value) is legacy/partial and must fail closed.
+    for invalid_mismatch in (None, "false", 0, 1, True):
+        detail = json.loads(json.dumps(healthy))
+        if invalid_mismatch is True:
+            detail["dns"]["mismatch"] = True
+        elif invalid_mismatch is None:
+            detail["dns"].pop("mismatch")
+        else:
+            detail["dns"]["mismatch"] = invalid_mismatch
+        _write_snapshot(settings, stamp, detail=detail)
+        assert (
+            dns_status.primary_verified(settings, origin, now) is False
+        ), invalid_mismatch
     for field in ("page", "api"):
         detail = json.loads(json.dumps(healthy))
         detail[field] = {"status": "ok"}
@@ -663,7 +677,11 @@ def test_primary_verified_requires_online_tls_page_and_api(tmp_path):
             },
         }
     )
-    assert safe["dns"] == {"status": "unknown", "mismatch": False, "expected_ipv4": None}
+    assert safe["dns"] == {"status": "unknown", "mismatch": None, "expected_ipv4": None}
+    for raw_dns in ({}, {"status": "ok"}, {"mismatch": None}, {"mismatch": "false"}, {"mismatch": 0}):
+        assert dns_status._safe_detail({"dns": raw_dns})["dns"]["mismatch"] is None
+    assert dns_status._safe_detail({"dns": {"mismatch": True}})["dns"]["mismatch"] is True
+    assert dns_status._safe_detail({"dns": {"mismatch": False}})["dns"]["mismatch"] is False
     assert safe["page"] == {"status": "unknown", "http_status": None}
     assert safe["api"] == {"status": "invalid", "http_status": 500}
     assert safe["https"]["connection_status"] == "unknown"

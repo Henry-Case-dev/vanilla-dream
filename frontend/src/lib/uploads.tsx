@@ -13,6 +13,11 @@ import { uploadTrack } from './upload';
 import type { DiskSpaceStatus, UploadBatch, UploadResponse } from './types';
 import { notifyDataChanged } from './refresh';
 import { useAuth } from './auth';
+import {
+  pendingUploadBytes,
+  pendingUploadItems,
+  serverRecordedUploadError,
+} from './upload-state';
 
 export type LocalUploadPreflight = 'checking' | 'held' | 'ready';
 
@@ -81,13 +86,11 @@ function storeBatch(id: string | null, stationSlug: string | null): void {
   }
 }
 
-function unconfirmedItems(items: LocalUploadItem[]): LocalUploadItem[] {
-  return items.filter((item) => item.status === 'queued' && item.preflight !== 'ready');
-}
-
-function unconfirmedBytes(items: LocalUploadItem[]): number {
-  return unconfirmedItems(items).reduce((sum, item) => sum + item.file.size, 0);
-}
+type BatchRefreshResult =
+  | { kind: 'ok'; batch: UploadBatch }
+  | { kind: 'stale' }
+  | { kind: 'missing' }
+  | { kind: 'error' };
 
 export function UploadProvider({
   children,
@@ -107,6 +110,7 @@ export function UploadProvider({
   const [preflight, setPreflight] = useState<UploadPreflightState>(IDLE_PREFLIGHT);
   const localItemsRef = useRef<LocalUploadItem[]>(localItems);
   const preflightRef = useRef<UploadPreflightState>(preflight);
+  const batchRef = useRef<UploadBatch | null>(batch);
   const preflightSeq = useRef(0);
   const diskSeq = useRef(0);
   const batchIdRef = useRef<string | null>(batchId);
@@ -116,6 +120,7 @@ export function UploadProvider({
 
   localItemsRef.current = localItems;
   preflightRef.current = preflight;
+  batchRef.current = batch;
   batchIdRef.current = batchId;
 
   useEffect(() => {
@@ -141,35 +146,43 @@ export function UploadProvider({
 
   const clearBatch = useCallback(() => {
     applyBatchId(null);
+    batchRef.current = null;
     setBatch(null);
     setBatchError(null);
     // Ошибки, оставшиеся только на клиенте, тоже относятся к закрытой операции.
     commitItems((items) => items.filter((item) =>
       item.status === 'queued' || item.status === 'uploading'));
-    if (unconfirmedItems(localItemsRef.current).length === 0) {
+    if (pendingUploadItems(localItemsRef.current).length === 0) {
       preflightSeq.current += 1;
       setPreflight(IDLE_PREFLIGHT);
     }
   }, [applyBatchId, commitItems]);
 
-  const refresh = useCallback(async () => {
+  const refreshResult = useCallback(async (): Promise<BatchRefreshResult> => {
     const id = batchIdRef.current;
-    if (!id || !stationSlug) return;
+    if (!id || !stationSlug) return { kind: 'stale' };
     try {
       const next = await api.admin.uploads.get(id);
       // Пока шёл запрос, операцию могли закрыть или заменить — не воскрешаем её.
-      if (!mounted.current || batchIdRef.current !== id) return;
+      if (!mounted.current || batchIdRef.current !== id) return { kind: 'stale' };
+      batchRef.current = next;
       setBatch(next);
       setBatchError(null);
+      return { kind: 'ok', batch: next };
     } catch (caught) {
-      if (!mounted.current) return;
+      if (!mounted.current || batchIdRef.current !== id) return { kind: 'stale' };
       if (caught instanceof ApiError && caught.status === 404) {
         clearBatch();
-        return;
+        return { kind: 'missing' };
       }
       setBatchError(errorMessage(caught));
+      return { kind: 'error' };
     }
   }, [clearBatch, stationSlug]);
+
+  const refresh = useCallback(async (): Promise<void> => {
+    await refreshResult();
+  }, [refreshResult]);
 
   const refreshDisk = useCallback(async (): Promise<DiskSpaceStatus | null> => {
     if (!mounted.current) return null;
@@ -199,7 +212,7 @@ export function UploadProvider({
     const seq = ++preflightSeq.current;
     setPreflight({
       phase: 'checking',
-      selectedBytes: unconfirmedBytes(localItemsRef.current),
+      selectedBytes: pendingUploadBytes(localItemsRef.current),
       availableBytes: null,
     });
     const nextDisk = await refreshDisk();
@@ -208,28 +221,31 @@ export function UploadProvider({
       // Состояние диска недоступно: не показываем фиктивные значения и не
       // блокируем отправку. Сервер всё равно проверяет место при загрузке.
       commitItems((items) => items.map((item) =>
-        item.status === 'queued' && item.preflight !== 'ready'
+        item.status === 'queued'
           ? { ...item, preflight: 'ready' }
           : item));
       setPreflight({ phase: 'unavailable', selectedBytes: 0, availableBytes: null });
       return;
     }
-    const pending = unconfirmedItems(localItemsRef.current);
+    // Preflight проверяет весь ещё не отправленный объём (queued/held/
+    // checking/ready). Файлы status='uploading' уже отражены серверным
+    // available_bytes через ledger резервирование, поэтому их не считаем.
+    const pending = pendingUploadItems(localItemsRef.current);
     if (pending.length === 0) {
       setPreflight(IDLE_PREFLIGHT);
       return;
     }
-    const selectedBytes = unconfirmedBytes(pending);
+    const selectedBytes = pendingUploadBytes(pending);
     if (selectedBytes <= nextDisk.availableBytes) {
       commitItems((items) => items.map((item) =>
-        item.status === 'queued' && item.preflight !== 'ready'
+        item.status === 'queued'
           ? { ...item, preflight: 'ready' }
           : item));
       setPreflight(IDLE_PREFLIGHT);
       return;
     }
     commitItems((items) => items.map((item) =>
-      item.status === 'queued' && item.preflight !== 'ready'
+      item.status === 'queued'
         ? { ...item, preflight: 'held' }
         : item));
     setPreflight({
@@ -259,8 +275,10 @@ export function UploadProvider({
     if (files.length === 0) return;
     const now = Date.now();
     commitItems((items) => [
+      // Даже уже готовые к отправке файлы перепроверяем вместе с новыми:
+      // иначе их объём не попадёт в суммарный preflight.
       ...items.map((item) =>
-        item.status === 'queued' && item.preflight !== 'ready'
+        item.status === 'queued'
           ? { ...item, preflight: 'checking' as const }
           : item),
       ...files.map((file, index) => ({
@@ -287,7 +305,7 @@ export function UploadProvider({
             preflight: 'checking' as const,
           };
         }
-        if (item.status === 'queued' && item.preflight !== 'ready') {
+        if (item.status === 'queued') {
           return { ...item, preflight: 'checking' as const };
         }
         return item;
@@ -304,13 +322,27 @@ export function UploadProvider({
     const next = localItems.find((item) => item.status === 'queued' && item.preflight === 'ready');
     if (!next) return;
     processing.current = true;
+    const uploadBatchId = batchIdRef.current;
+    // Снимок уже известных серверных строк нужен, чтобы отличить новую
+    // error-строку этого запроса от старой ошибки с тем же именем файла.
+    const knownItemIds = new Set((batchRef.current?.items ?? []).map((item) => item.id));
     commitItems((items) =>
       items.map((item) =>
         item.key === next.key ? { ...item, status: 'uploading', progress: 0, error: null } : item),
     );
 
+    const markLocalError = (text: string) => {
+      commitItems((items) =>
+        items.map((item) =>
+          item.key === next.key && item.status === 'uploading'
+            ? { ...item, status: 'error', progress: 0, error: text }
+            : item,
+        ),
+      );
+    };
+
     const handle = uploadTrack(next.file, {
-      batchId: batchIdRef.current,
+      batchId: uploadBatchId,
       stationSlug,
       onProgress: (percent) => {
         commitItems((items) =>
@@ -327,37 +359,60 @@ export function UploadProvider({
         if (result.status === 'added') notifyDataChanged();
         void refresh();
       })
-      .catch((caught) => {
+      .catch(async (caught) => {
+        if (!mounted.current) return;
         const message = errorMessage(caught);
         const status = caught instanceof ApiError ? caught.status : 0;
-        // Сервер сам записывает ошибку файла в пакет (413/422/500/507), если
-        // batch_id уже существует. Не дублируем её локальной строкой.
+        const current = localItemsRef.current.find((item) => item.key === next.key);
+        if (!current) return;
+        // Сервер обычно сам записывает ошибку файла в пакет (413/422/500/507),
+        // если batch_id уже существует. Но middleware может вернуть 507 до
+        // маршрута и не создать error-item — тогда строку ошибки нельзя терять.
         const recordedByServer =
-          Boolean(batchIdRef.current) && [413, 422, 500, 507].includes(status);
-        if (recordedByServer) {
-          commitItems((items) => items.filter((item) => item.key !== next.key));
-          void refresh();
+          Boolean(uploadBatchId) && [413, 422, 500, 507].includes(status);
+        if (!recordedByServer) {
+          markLocalError(
+            caught instanceof ApiError && caught.code === 'aborted' ? 'Загрузка отменена' : message,
+          );
           return;
         }
-        commitItems((items) =>
-          items.map((item) =>
-            item.key === next.key
-              ? {
-                  ...item,
-                  status: 'error',
-                  progress: 0,
-                  error: caught instanceof ApiError && caught.code === 'aborted' ? 'Загрузка отменена' : message,
-                }
-              : item,
-          ),
-        );
+        const refreshed = await refreshResult();
+        if (!mounted.current) return;
+        const still = localItemsRef.current.find((item) => item.key === next.key);
+        if (!still) return;
+        if (refreshed.kind === 'stale') {
+          // Пока проверяли пакет, операцию закрыли или заменили — не
+          // воскрешаем строку закрытой операции.
+          commitItems((items) => items.filter((item) => item.key !== next.key));
+          return;
+        }
+        if (refreshed.kind === 'missing') {
+          // Пакет исчез на сервере; причину ошибки файла всё равно сохраняем.
+          markLocalError(message);
+          return;
+        }
+        if (batchIdRef.current !== uploadBatchId) {
+          commitItems((items) => items.filter((item) => item.key !== next.key));
+          return;
+        }
+        if (still.status !== 'uploading') return;
+        if (
+          refreshed.kind === 'ok' &&
+          serverRecordedUploadError(refreshed.batch, next.file.name, knownItemIds)
+        ) {
+          commitItems((items) => items.filter((item) => item.key !== next.key));
+          return;
+        }
+        // Сервер не сохранил error-item (middleware 507) или refresh не удался:
+        // сохраняем локальную ошибку с конкретным доступным объёмом.
+        markLocalError(message);
       })
       .finally(() => {
         processing.current = false;
         activeUpload.current = null;
         commitItems((items) => [...items]);
       });
-  }, [localItems, applyBatchId, refresh, stationSlug, commitItems]);
+  }, [localItems, applyBatchId, refresh, refreshResult, stationSlug, commitItems]);
 
   // Пока сервер обрабатывает файлы или остались нерешённые совпадения,
   // держим счётчики и список актуальными без ручного обновления.

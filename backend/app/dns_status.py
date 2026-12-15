@@ -103,10 +103,11 @@ def _safe_detail(value) -> dict:
     dns = value.get("dns")
     if isinstance(dns, dict):
         state = dns.get("status")
+        mismatch = dns.get("mismatch")
         expected_ipv4 = dns.get("expected_ipv4")
         result["dns"] = {
             "status": state if state in {"ok", "mismatch", "unconfigured", "unknown"} else "unknown",
-            "mismatch": dns.get("mismatch") is True,
+            "mismatch": mismatch if isinstance(mismatch, bool) else None,
             "expected_ipv4": (
                 expected_ipv4
                 if isinstance(expected_ipv4, str) and _is_ipv4(expected_ipv4)

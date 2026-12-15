@@ -16,6 +16,7 @@ import { Modal } from '../components/Modal';
 import { InlineError } from '../components/States';
 import { useUploads } from '../lib/uploads';
 import type { LocalUploadItem } from '../lib/uploads';
+import { pendingUploadBytes } from '../lib/upload-state';
 import type { UploadBatchItem, UploadItemState } from '../lib/types';
 import { duplicateReasonLabel } from '../lib/media';
 import { formatBytes } from '../lib/format';
@@ -199,8 +200,10 @@ export function UploadDialog({
     return () => window.clearInterval(interval);
   }, [open, uploading, active, refreshDisk]);
 
-  const selectedBytes = localItems.reduce((sum, item) => sum + item.file.size, 0);
-  const liveWarning = diskSpaceWarning(disk, selectedBytes);
+  // Только ещё не отправленные файлы: объём загружающихся уже учтён
+  // серверным available_bytes через резервирование/запись ledger.
+  const pendingBytes = pendingUploadBytes(localItems);
+  const liveWarning = diskSpaceWarning(disk, pendingBytes);
   const heldWarning = preflight.phase === 'held' && preflight.availableBytes !== null
     ? { selectedBytes: preflight.selectedBytes, availableBytes: preflight.availableBytes }
     : null;

@@ -372,7 +372,10 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   gateway verifies token↔station↔ready/non-deleting row, invokes the same
   worker, updates platform DB and returns `error_id`/`correlation_id` on 502.
   A shared per-station gateway lock serializes admin lifecycle actions and this
-  endpoint across the worker call and DB update; a worker `station_stopped`
+  endpoint across the worker call and DB update (effective-settings HTTP
+  pushes/retries run outside the lock, before and after that critical section,
+  so a starting backend's lifespan auto-start cannot deadlock with the gateway);
+  a worker `station_stopped`
   rejection syncs platform `stopped/stopped`, and `station_state_unavailable`
   records the error without overwriting desired/observed state.
   The worker mutation lock serializes actions and refuses

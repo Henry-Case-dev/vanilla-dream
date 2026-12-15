@@ -488,7 +488,11 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   sanitized error code; stop failure -> desired unchanged, sanitized error
   code. A shared per-station gateway lock serializes the platform lifecycle
   endpoints and this internal engine endpoint across the worker call and DB
-  update, so platform state order matches worker action order. Success returns
+  update, so platform state order matches worker action order. The lock is not
+  held during effective-settings HTTP pushes/retries: pre-apply runs before
+  acquiring it and the post-start push/retry after releasing it, so a starting
+  station backend's lifespan auto-start cannot deadlock with the gateway.
+  Success returns
   `{ok:true, station_id, action, correlation_id, desired_state, observed_state,
   revision}`. Worker failures return 502 `detail.code='engine_lifecycle_failed'`
   with a Russian message and `error_id`/`correlation_id`; raw stderr is never

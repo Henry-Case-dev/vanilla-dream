@@ -519,6 +519,7 @@ function defaultDiskState() {
     availableOverride: null,
     fail: false,
     upload507: false,
+    upload507Middleware: false,
     uploadDelayMs: 0,
   };
 }
@@ -1965,6 +1966,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.searchParams.has('fail')) stateMedia.disk.fail = url.searchParams.get('fail') === '1';
     if (url.searchParams.has('upload_507')) stateMedia.disk.upload507 = url.searchParams.get('upload_507') === '1';
+    if (url.searchParams.has('upload_507_middleware')) {
+      stateMedia.disk.upload507Middleware = url.searchParams.get('upload_507_middleware') === '1';
+    }
     if (url.searchParams.has('upload_delay_ms')) {
       const delay = Number(url.searchParams.get('upload_delay_ms'));
       stateMedia.disk.uploadDelayMs = Number.isFinite(delay) && delay >= 0 ? Math.trunc(delay) : 0;
@@ -3110,24 +3114,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (route === '/api/admin/tracks/upload' && req.method === 'POST') {
-      const attempt = { filename: null, started_at: nowIso() };
+      const attempt = { filename: null, batch_id: null, started_at: nowIso() };
       stateMedia.uploadAttempts.push(attempt);
       const buffer = await readRaw(req);
       const filename = multipartFilename(buffer);
-      attempt.filename = filename;
       const requestedBatch = multipartField(buffer, 'batch_id');
-      let batch = requestedBatch ? stateMedia.batches.get(requestedBatch) : null;
-      if (!batch) {
-        batch = { id: requestedBatch || nextId('b'), items: [], cancelled: false };
-        stateMedia.batches.set(batch.id, batch);
-      }
+      attempt.filename = filename;
+      attempt.batch_id = requestedBatch || null;
       if (stateMedia.disk.uploadDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, stateMedia.disk.uploadDelayMs));
       }
       const lower = filename.toLowerCase();
       const base = filename.replace(/\.[^.]+$/, '');
       const size = Math.max(1024, buffer.length);
-      if (stateMedia.disk.upload507) {
+      const spaceDenial = () => {
         const disk = stateMedia.disk;
         const available = currentDiskAvailable(
           disk.freeBytes,
@@ -3136,18 +3136,8 @@ const server = http.createServer(async (req, res) => {
           disk.availableOverride,
         );
         const message = `Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: ${formatMockBytes(available)}.`;
-        batch.items.push({
-          id: nextId('u'),
-          filename,
-          size,
-          state: 'error',
-          reason: null,
-          metadata: null,
-          matches: [],
-          decision: null,
-          error: message,
-        });
-        return json(res, 507, {
+        return {
+          message,
           detail: {
             code: 'not_enough_space',
             message,
@@ -3160,7 +3150,33 @@ const server = http.createServer(async (req, res) => {
             floor_bytes: disk.systemReserveBytes,
             min_free_bytes: disk.systemReserveBytes,
           },
+        };
+      };
+      if (stateMedia.disk.upload507Middleware) {
+        // Like UploadSpaceMiddleware: reject before the route runs, so no
+        // batch is created and no error item is recorded in it.
+        const denial = spaceDenial();
+        return json(res, 507, { detail: denial.detail });
+      }
+      let batch = requestedBatch ? stateMedia.batches.get(requestedBatch) : null;
+      if (!batch) {
+        batch = { id: requestedBatch || nextId('b'), items: [], cancelled: false };
+        stateMedia.batches.set(batch.id, batch);
+      }
+      if (stateMedia.disk.upload507) {
+        const denial = spaceDenial();
+        batch.items.push({
+          id: nextId('u'),
+          filename,
+          size,
+          state: 'error',
+          reason: null,
+          metadata: null,
+          matches: [],
+          decision: null,
+          error: denial.message,
         });
+        return json(res, 507, { detail: denial.detail });
       }
       if (lower.includes('bad')) {
         const item = {

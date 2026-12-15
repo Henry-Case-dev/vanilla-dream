@@ -306,7 +306,9 @@ topology/certificate checks), never the removed single-station
 and public API (`ok`/`http_error`/`invalid`/`unavailable`/`unknown`) and
 aggregate broadcast state (`no_stations`/`stopped`/`on_air`/`unavailable`/
 `degraded`); a page/API error is not reported as a certificate/HTTPS error.
-Primary promotion requires a fresh confirmed check. A platform with zero
+Primary promotion requires a fresh confirmed check, including an explicit
+boolean `detail.dns.mismatch` value; a missing or non-boolean flag fails closed.
+A platform with zero
 stations, only hidden stations or only stopped stations is a normal state and
 must not be reported as a DNS/HTTPS failure. Each broadcasting station is
 observed separately by its canonical `/<slug>/...` route and exact Icecast

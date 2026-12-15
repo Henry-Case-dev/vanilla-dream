@@ -8,6 +8,7 @@ provisioning worker.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import sqlite3
@@ -773,6 +774,128 @@ def test_gateway_internal_and_admin_lifecycle_are_serialized(tmp_path):
         row = _platform_station_row(env, sid)
         assert row["desired_state"] == "playing"
         assert row["observed_state"] == "running"
+
+
+def test_admin_start_post_push_retry_does_not_hold_lifecycle_lock(tmp_path):
+    """A starting station backend auto-start must not deadlock with admin start.
+
+    Reproduces the interleaving where the admin start pushed effective settings
+    after the runner while the station backend lifespan simultaneously called
+    the internal start_engine endpoint: holding the per-station lock across the
+    post-push retry blocked the station and stalled the gateway.
+    """
+
+    import httpx
+
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Interleaved Start",
+            slug="interleaved-start",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid = station["id"]
+        slug = station["slug"]
+        token = station_token(env, sid)
+        internal_headers = {
+            "X-VD-Platform-Token": token,
+            "X-VD-Station-Id": sid,
+        }
+
+        events: list[tuple] = []
+
+        class RecordingRunner:
+            def __call__(self, action, station_id):
+                events.append(("runner", action))
+                return {"ok": True, "action": action, "station_id": station_id}
+
+        env.app.state.runtime_runner = RecordingRunner()
+
+        class InterleavedStationTransport(httpx.AsyncBaseTransport):
+            def __init__(self, inner):
+                self.inner = inner
+                self.effective_calls = 0
+                self.push_waiting = threading.Event()
+                self.autostart_done = threading.Event()
+
+            async def handle_async_request(self, request):
+                if request.url.path in {
+                    "/api/internal/station/effective-settings",
+                    "/api/internal/platform/effective-settings",
+                }:
+                    self.effective_calls += 1
+                    call_number = self.effective_calls
+                    events.append(("effective", call_number))
+                    if call_number <= 2:
+                        # Station backend is still stopped during pre-apply;
+                        # the proxy tries both canonical effective-settings paths.
+                        raise httpx.ConnectError("station stopped", request=request)
+                    if call_number == 3:
+                        # Post-runner retry: the station backend is starting and
+                        # its lifespan auto-start needs the internal endpoint.
+                        self.push_waiting.set()
+                        completed = await asyncio.to_thread(
+                            self.autostart_done.wait, 2.0
+                        )
+                        events.append(("push_unblocked", completed))
+                        if not completed:
+                            raise httpx.ConnectError(
+                                "post-push blocked by lifecycle lock", request=request
+                            )
+                return await self.inner.handle_async_request(request)
+
+        inner_transport = env.app.state.station_transport
+        transport = InterleavedStationTransport(inner_transport)
+        env.app.state.station_transport = transport
+        env.station.effective_calls.clear()
+
+        results: dict[str, object] = {}
+
+        def simulate_station_autostart():
+            assert transport.push_waiting.wait(3.0)
+            results["autostart"] = env.client.post(
+                "/internal/platform/engine/lifecycle",
+                headers=internal_headers,
+                json={"station_id": sid, "action": "start_engine"},
+            )
+            transport.autostart_done.set()
+
+        def admin_start():
+            results["admin"] = env.client.post(
+                f"/api/admin/stations/{slug}/start",
+                headers=env.owner_headers,
+            )
+
+        autostart_thread = threading.Thread(target=simulate_station_autostart)
+        admin_thread = threading.Thread(target=admin_start)
+        autostart_thread.start()
+        admin_thread.start()
+        admin_thread.join(timeout=5.0)
+        autostart_thread.join(timeout=5.0)
+        assert not admin_thread.is_alive(), events
+        assert not autostart_thread.is_alive(), events
+
+        assert results["admin"].status_code == 200, results["admin"].text
+        assert results["autostart"].status_code == 200, results["autostart"].text
+        assert transport.effective_calls == 3
+        assert results["admin"].json()["runtime_apply"]["applied"] is True
+        assert results["autostart"].json()["desired_state"] == "playing"
+        assert results["autostart"].json()["observed_state"] == "running"
+
+        # The internal start_engine ran while the admin post-push retry was
+        # still in flight, proving the HTTP push did not hold the lifecycle lock.
+        assert ("runner", "start") in events
+        assert ("runner", "start_engine") in events
+        assert events.index(("effective", 3)) < events.index(("runner", "start_engine"))
+        assert events.index(("runner", "start_engine")) < events.index(("push_unblocked", True))
+        assert events.index(("runner", "start")) < events.index(("effective", 3))
+
+        row = _platform_station_row(env, sid)
+        assert row["desired_state"] == "playing"
+        assert row["observed_state"] == "running"
+        assert row["last_lifecycle_error"] is None
+        assert len(env.station.effective_calls) == 1
 
 
 # ---------------------------------------------------------------------------

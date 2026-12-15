@@ -635,29 +635,35 @@ async def _lifecycle_endpoint(
     runner = make_runner(
         settings, getattr(request.app.state, "runtime_runner", None)
     )
+    fresh_before_apply = get_station_by_id(conn, row["id"])
+    pre_apply = None
+    if action in ("start", "restart") and fresh_before_apply is not None:
+        # Push effective settings BEFORE the runner starts/restarts the engine
+        # so the station uses current defaults/overrides/ANU marker on the
+        # very first start. A pending bitrate change on an already-playing
+        # station requires the runner's restart action for this station only.
+        # The HTTP push must stay outside the shared lifecycle lock: a starting
+        # station backend runs its own lifespan auto-start, which calls the
+        # internal engine endpoint and needs that lock before it can serve us.
+        effective_payload = runtime_effective_payload(
+            conn, settings, fresh_before_apply, qrng
+        )
+        pre_apply = await proxy.push_effective_settings(
+            request.app, fresh_before_apply, effective_payload
+        )
     lock = station_lifecycle_lock(request.app, row["id"])
     async with lock:
         fresh_before = get_station_by_id(conn, row["id"])
-        pre_apply = None
         lifecycle_action = action
-        if action in ("start", "restart") and fresh_before is not None:
-            # Push effective settings BEFORE the runner starts/restarts the engine
-            # so the station uses current defaults/overrides/ANU marker on the
-            # very first start. A pending bitrate change on an already-playing
-            # station requires the runner's restart action for this station only.
-            effective_payload = runtime_effective_payload(
-                conn, settings, fresh_before, qrng
-            )
-            pre_apply = await proxy.push_effective_settings(
-                request.app, fresh_before, effective_payload
-            )
-            if (
-                action == "start"
-                and pre_apply.get("applied")
-                and pre_apply.get("restart_required")
-                and fresh_before["desired_state"] == "playing"
-            ):
-                lifecycle_action = "restart"
+        if (
+            action == "start"
+            and fresh_before is not None
+            and pre_apply is not None
+            and pre_apply.get("applied")
+            and pre_apply.get("restart_required")
+            and fresh_before["desired_state"] == "playing"
+        ):
+            lifecycle_action = "restart"
         try:
             lifecycle_result = await asyncio.to_thread(
                 run_lifecycle, runner, row["id"], lifecycle_action
@@ -680,33 +686,34 @@ async def _lifecycle_endpoint(
             update_lifecycle_state, conn, clock, row["id"], action, ok=True
         )
         fresh = get_station_by_id(conn, row["id"])
-        runtime_apply = None
-        if fresh is not None and action in ("start", "restart"):
-            if pre_apply is not None and pre_apply.get("applied"):
-                runtime_apply = pre_apply
-            else:
-                effective_payload = runtime_effective_payload(
-                    conn, settings, fresh, qrng
-                )
-                runtime_apply = await proxy.push_effective_settings_with_retry(
-                    request.app, fresh, effective_payload, attempts=8, delay=0.4
-                )
-        result = {
-            "ok": True,
-            "action": action,
-            "correlation_id": (
-                lifecycle_result.get("correlation_id")
-                if isinstance(lifecycle_result, dict)
-                else None
-            ),
-            "station": station_payload(settings, fresh, conn=conn),
-            "runtime": {
-                "desired_state": fresh["desired_state"],
-                "observed_state": fresh["observed_state"],
-                "last_error": fresh["last_lifecycle_error"],
-            },
-            "runtime_apply": runtime_apply,
-        }
+    runtime_apply = None
+    if fresh is not None and action in ("start", "restart"):
+        if pre_apply is not None and pre_apply.get("applied"):
+            runtime_apply = pre_apply
+        else:
+            effective_payload = runtime_effective_payload(
+                conn, settings, fresh, qrng
+            )
+            runtime_apply = await proxy.push_effective_settings_with_retry(
+                request.app, fresh, effective_payload, attempts=8, delay=0.4
+            )
+    latest = get_station_by_id(conn, row["id"]) or fresh
+    result = {
+        "ok": True,
+        "action": action,
+        "correlation_id": (
+            lifecycle_result.get("correlation_id")
+            if isinstance(lifecycle_result, dict)
+            else None
+        ),
+        "station": station_payload(settings, latest, conn=conn),
+        "runtime": {
+            "desired_state": latest["desired_state"],
+            "observed_state": latest["observed_state"],
+            "last_error": latest["last_lifecycle_error"],
+        },
+        "runtime_apply": runtime_apply,
+    }
     return result
 
 @router.post("/api/admin/stations/{slug}/start")

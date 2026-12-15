@@ -226,6 +226,208 @@ test('server-recorded 507 keeps the concrete available volume in the batch error
   const errorRow = dialog.locator('.upload-item--error');
   await expect(errorRow).toContainText('Доступно для загрузки: 1000 Б');
   await expect(errorRow).not.toContainText('{"detail"');
+  // The server error item is shown once, without a duplicate local row.
+  await expect(errorRow).toHaveCount(1);
+  await page.waitForTimeout(400);
+  await expect(errorRow).toHaveCount(1);
+});
+
+test('middleware 507 on an existing batch keeps the local error row and available volume', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    available: 1000000,
+    upload_507: 0,
+    upload_507_middleware: 0,
+    upload_delay_ms: 0,
+  });
+  const dialog = await openUploadDialog(page);
+  const input = dialog.getByLabel('Выбрать аудиофайлы для загрузки');
+  await input.setInputFiles({
+    name: 'first-ok.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.from('audio-ok'),
+  });
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 10_000 });
+  const storedBatchId = await page.evaluate(() => {
+    const entry = Object.entries(window.localStorage).find(([key]) =>
+      key.startsWith('vd.upload.batch'),
+    );
+    return entry ? entry[1] : null;
+  });
+  expect(storedBatchId).toBeTruthy();
+
+  await setDisk(request, { available: 1000, upload_507: 0, upload_507_middleware: 1 });
+  await input.setInputFiles({
+    name: 'second-middleware.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 1),
+  });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
+
+  const errorRow = dialog.locator('.upload-item--error');
+  await expect(errorRow).toHaveCount(1);
+  await expect(errorRow).toContainText('second-middleware.mp3');
+  await expect(errorRow).toContainText('Доступно для загрузки: 1000 Б');
+  await expect(errorRow).not.toContainText('{"detail"');
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(errorRow).toHaveCount(1);
+
+  const attempts = await (await request.get(`${BASE}/api/mock/upload-attempts`)).json();
+  expect(attempts.attempts).toHaveLength(2);
+  expect(attempts.attempts[1].filename).toBe('second-middleware.mp3');
+  expect(attempts.attempts[1].batch_id).toBe(storedBatchId);
+
+  // The middleware rejection never reached the route: no server error item was added.
+  const batchResponse = await request.get(`${BASE}/api/admin/uploads/${storedBatchId}`, {
+    headers: { cookie: 'mock_session=1' },
+  });
+  expect(batchResponse.ok()).toBe(true);
+  const batchData = await batchResponse.json();
+  expect(batchData.batch.items).toHaveLength(1);
+  expect(batchData.batch.items[0].filename).toBe('first-ok.mp3');
+  expect(batchData.batch.items[0].state).toBe('added');
+});
+
+test('single middleware 507 without batch keeps local error row and clears warning', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    available: 1000,
+    upload_507: 0,
+    upload_507_middleware: 1,
+    upload_delay_ms: 0,
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'single-middleware.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 2),
+  });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1000 Б');
+  await dialog.getByRole('button', { name: 'Всё равно загрузить' }).click();
+
+  const errorRow = dialog.locator('.upload-item--error');
+  await expect(errorRow).toHaveCount(1);
+  await expect(errorRow).toContainText('single-middleware.mp3');
+  await expect(errorRow).toContainText('Доступно для загрузки: 1000 Б');
+  await expect(errorRow).not.toContainText('{"detail"');
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
+
+  const storedBatchId = await page.evaluate(() => {
+    const entry = Object.entries(window.localStorage).find(([key]) =>
+      key.startsWith('vd.upload.batch'),
+    );
+    return entry ? entry[1] : null;
+  });
+  expect(storedBatchId).toBeNull();
+  const attempts = await (await request.get(`${BASE}/api/mock/upload-attempts`)).json();
+  expect(attempts.attempts).toHaveLength(1);
+  expect(attempts.attempts[0].filename).toBe('single-middleware.mp3');
+  expect(attempts.attempts[0].batch_id).toBeNull();
+});
+
+test('preflight includes ready queued files when a new file is added', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    available: 2048,
+    upload_507: 0,
+    upload_507_middleware: 0,
+    upload_delay_ms: 5000,
+  });
+  let uploadRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/tracks/upload')) uploadRequests += 1;
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  const input = dialog.getByLabel('Выбрать аудиофайлы для загрузки');
+  await input.setInputFiles({
+    name: 'a-uploading.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1024, 1),
+  });
+  await expect(dialog.locator('.upload-item--uploading')).toContainText('a-uploading.mp3');
+
+  // Server ledger already accounts A, so B fits into the remaining volume and
+  // waits as a ready queued file behind A.
+  await setDisk(request, { available: 1536 });
+  await input.setInputFiles({
+    name: 'b-ready.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1024, 2),
+  });
+  await expect(dialog.locator('.upload-item--queued .upload-item__status')).toHaveText(
+    'Ожидает',
+    { timeout: 10_000 },
+  );
+  expect(uploadRequests).toBe(1);
+
+  // B (ready, queued) + C = 2,00 КБ > 1,50 КБ available: the warning must
+  // appear before either B or C starts.
+  await input.setInputFiles({
+    name: 'c-new.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(1024, 3),
+  });
+  const warning = dialog.locator('.upload-disk-warning');
+  await expect(warning).toContainText('Выбрано 2,00 КБ');
+  await expect(warning).toContainText('доступно для загрузки 1,50 КБ');
+  await expect(dialog.getByRole('button', { name: 'Всё равно загрузить' })).toBeVisible();
+  await page.waitForTimeout(250);
+  expect(uploadRequests).toBe(1);
+
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 15_000 });
+  expect(uploadRequests).toBe(1);
+});
+
+test('live warning excludes uploading file already accounted by server available and updates', async ({
+  page,
+  request,
+}) => {
+  await setDisk(request, {
+    reset: 1,
+    available: 4096,
+    upload_507: 0,
+    upload_507_middleware: 0,
+    upload_delay_ms: 5000,
+  });
+  const dialog = await openUploadDialog(page);
+  await expect(dialog.locator('.upload-disk__bar')).toBeVisible();
+  await dialog.getByLabel('Выбрать аудиофайлы для загрузки').setInputFiles({
+    name: 'slow.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: Buffer.alloc(2048, 4),
+  });
+  await expect(dialog.locator('.upload-item--uploading')).toContainText('slow.mp3');
+
+  // While the file is uploading, the server's available_bytes already excludes
+  // its reserved/written bytes; it must not be counted again as a selection.
+  await setDisk(request, { available: 500 });
+  await dialog
+    .locator('.upload-disk')
+    .getByRole('button', { name: 'Обновить данные о месте на диске' })
+    .click();
+  await expect(dialog.locator('.upload-disk')).toContainText('Доступно для загрузки 500 Б');
+  await expect(dialog.locator('.upload-item--uploading')).toBeVisible();
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
+
+  await expect(dialog.getByText('Добавлено: 1')).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.locator('.upload-disk-warning')).toHaveCount(0);
 });
 
 test('upload dialog shows honest unavailable state with retry instead of fake zeros', async ({
