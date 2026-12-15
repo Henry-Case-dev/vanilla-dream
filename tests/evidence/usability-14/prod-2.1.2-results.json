@@ -1,0 +1,4596 @@
+{
+  "task": "VD-RADIO-USABILITY-14-VERIFY production live 2.1.2",
+  "executed_at": "2026-12-15T20:10Z–21:06Z UTC",
+  "verdict": "PASS",
+  "verdict_note": "Recheck 4f43acc (2026-12-15 21:48–22:02 UTC): PASS; PROD-212-01 resolved (permissions 2918704 + WAL-safe immutable read-only 4f43acc). Исходный отчёт 5c79f99 сохранён ниже.",
+  "candidate": {
+    "code_candidate": "c470679",
+    "deployed_release": "5c79f999da8f0bf86d3be535b130379d5f9c08cf",
+    "version": "2.1.2",
+    "base": "2.1.1 production 95c53a6",
+    "recheck_deployed_release": "4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+    "recheck_previous_release": "5c79f999da8f0bf86d3be535b130379d5f9c08cf"
+  },
+  "urls": {
+    "primary": "https://vanilla-dream.cc.cd",
+    "reserve": "https://vanilladream.duckdns.org"
+  },
+  "material_defects": [
+    {
+      "id": "PROD-212-01",
+      "severity": "material",
+      "title": "Owner delete-preview не может прочитать active/pending счётчики треков в production (null / «Неизвестно»)",
+      "expected": "GET /api/admin/stations/{slug}/delete-preview и DeleteStationDialog показывают активные треки, pending-треки/байты отдельно (после B-фикса).",
+      "actual": "В production у временной станции с треком и pending-строкой (pending_delete=1, файл на диске) delete-preview вернул tracks=null, active_tracks=null, pending_delete_tracks=null, pending_delete_bytes=null; UI диалога удаления станции показывает «Треков (активных) Неизвестно». При пустой станции — то же самое. bytes/backup/revision/can_delete при этом корректны (341 КБ, backup_bytes=0, revision 50).",
+      "evidence": [
+        "DELETE-PROD-3 observations.preview.countsKnown=false",
+        "results-delete-station previewApi.data tracks/active/pending=null; dialogText «Треков (активных) Неизвестно»",
+        "screenshot prod-2.1.2-delete-station-dialog-1366.png"
+      ],
+      "cause": "backend/app/platform/registry.py::_station_track_usage открывает /srv/vanilla-dream-radio/stations/<id>/app.db от пользователя gateway vdradio, но app.db имеет режим 0600 и владельца vdradio-st_<id>:vdradio (backend/app/db.py::DB_FILE_MODE=0o600); sqlite3.connect(...mode=ro) падает «unable to open database file», функция возвращает null; unit-тесты не воспроизводят production-разделение UID.",
+      "impact": "Владелец на production не видит реальные active/pending counts и pending bytes в preview удаления станции; функция B-фикса (разделение active/pending) фактически недоступна. Удаление при этом работает, stale revision 409 работает.",
+      "status": "resolved",
+      "resolved_in": "4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+      "resolution": "Station files normalized to 0660 group vdradio with setgid dirs (2918704) and preview reads app.db via db.read_only_connection: mode=ro when WAL/SHM sidecar pair exists or mode=ro&immutable=1 when closed WAL has no sidecars, never creating sidecars (4f43acc). Recheck confirmed active/pending/bytes and 0/0/0 counts non-null in API/UI desktop+mobile, sidecars unchanged."
+    }
+  ],
+  "baseline": {
+    "executed_at": "2026-12-15T19:57:08Z",
+    "release": "/opt/vanilla-dream-radio/releases/5c79f999da8f0bf86d3be535b130379d5f9c08cf",
+    "version": "2.1.2",
+    "services": {
+      "vanilla-dream-radio-api": "active",
+      "vanilla-dream-radio-provision": "active",
+      "vanilla-dream-radio-icecast": "active",
+      "vanilla-dream-radio-dns-primary": "active",
+      "vanilla-dream-radio-dns-monitor.timer": "active",
+      "vanilla-dream-radio-backup.timer": "active",
+      "vanilla-dream-radio-dnshe-renew.timer": "active",
+      "admin_bot": "active",
+      "vanilla-dream-radio-station@st_105239ab2e39": "active",
+      "vanilla-dream-radio-liquidsoap@st_105239ab2e39": "active"
+    },
+    "frontend_assets": {
+      "vanilla-dream.cc.cd": {
+        "status": "200",
+        "refs": [
+          "assets/index-D-DsNdNQ.js",
+          "assets/index-Dl0WWgcY.css"
+        ],
+        "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+      },
+      "vanilladream.duckdns.org": {
+        "status": "200",
+        "refs": [
+          "assets/index-D-DsNdNQ.js",
+          "assets/index-Dl0WWgcY.css"
+        ],
+        "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+      }
+    },
+    "platform": {
+      "accounts": [
+        {
+          "id": "acc_838bf78695ca",
+          "username": "test",
+          "role": "admin",
+          "can_create": 1,
+          "revoked_at": null
+        },
+        {
+          "id": "acc_fb546a717cf5",
+          "username": "Henry-Case-dev",
+          "role": "owner",
+          "can_create": 1,
+          "revoked_at": null
+        }
+      ],
+      "station_admins": [
+        {
+          "account_id": "acc_fb546a717cf5",
+          "station_id": "st_105239ab2e39"
+        }
+      ],
+      "stations": [
+        {
+          "id": "st_105239ab2e39",
+          "slug": "vanilla-dream",
+          "name": "Vanilla Dream Radio",
+          "visible": 1,
+          "desired_state": "playing",
+          "observed_state": "running",
+          "maintenance": 0,
+          "maintenance_since": null,
+          "maintenance_reason": null,
+          "revision": 3,
+          "deleting": 0,
+          "provision_state": "ready",
+          "port": 8201,
+          "data_dir": "/srv/vanilla-dream-radio/stations/st_105239ab2e39"
+        }
+      ],
+      "invitations_count": 3,
+      "invitation_ids": [
+        "inv_972f7dd20a32",
+        "inv_cbe926093f22",
+        "inv_75b1ed740f24"
+      ],
+      "sessions_count": 2,
+      "session_ids": [
+        "ses_0be0c40aef828ee0aa6ba087",
+        "ses_6b954a13c81bda8624d9b552"
+      ],
+      "disk_reservations_count": 0,
+      "platform_operations_count": 0,
+      "slug_history": [
+        {
+          "slug": "vanilla-dream",
+          "station_id": "st_105239ab2e39",
+          "first_used_at": "2026-12-14T22:06:54+00:00",
+          "last_used_at": "2026-12-14T22:06:54+00:00",
+          "released_at": null,
+          "previous_station_id": null,
+          "previous_last_used_at": null,
+          "previous_released_at": null
+        },
+        {
+          "slug": "testovoe-radio",
+          "station_id": "st_791dca511669",
+          "first_used_at": "2026-12-15T07:13:13.273Z",
+          "last_used_at": "2026-12-15T12:55:56.730Z",
+          "released_at": "2026-12-15T12:55:56.730Z",
+          "previous_station_id": null,
+          "previous_last_used_at": null,
+          "previous_released_at": null
+        }
+      ],
+      "station_anu_state": [
+        {
+          "station_id": "st_105239ab2e39",
+          "last_used_source": "anu",
+          "last_used_at": "2026-12-15T19:52:52+00:00"
+        }
+      ],
+      "storage_settings": {
+        "default_bitrate": "128",
+        "default_schedule_timezone": "Asia/Magadan",
+        "default_transition": "after_track",
+        "backup_policy": "{\"auto_backups\": false, \"type\": \"settings_data\", \"station_ids\": \"all\", \"interval_hours\": 24, \"retention_keep\": 1}",
+        "public_origins": "https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
+        "defaults_revision": "1",
+        "public_primary_url": "https://vanilla-dream.cc.cd",
+        "disk_reserve_bytes": "3221225472"
+      }
+    },
+    "vanilla": {
+      "tracks": 140,
+      "playlists": [
+        {
+          "id": "library",
+          "name": "Вся медиатека"
+        },
+        {
+          "id": "fc51728a48404aa191446b13ad73da11",
+          "name": "Приснись нам, Земля"
+        }
+      ],
+      "playlist_tracks": 140,
+      "history": 8581,
+      "settings": {
+        "station_name": "Vanilla Dream Radio",
+        "public_base_url": "https://vanilla-dream.cc.cd",
+        "bitrate": "128",
+        "timezone": "Asia/Magadan",
+        "schedule_enabled": "0",
+        "default_transition": "after_track",
+        "desired_state": "playing"
+      },
+      "queue_positions": 7
+    },
+    "predeploy_backups": [
+      {
+        "path": "/var/backups/vanilla-dream-radio/pre-deploy/platform-20261215T195244Z.db",
+        "mode": "0o600",
+        "owner": 0,
+        "size": 204800,
+        "integrity": "ok"
+      },
+      {
+        "path": "/var/backups/vanilla-dream-radio/pre-deploy/station-st_105239ab2e39-20261215T195244Z.db",
+        "mode": "0o600",
+        "owner": 0,
+        "size": 2830336,
+        "integrity": "ok"
+      }
+    ],
+    "dns_registration": {
+      "domain": "vanilla-dream.cc.cd",
+      "action": "not_due",
+      "error_code": null,
+      "auto_renew": true,
+      "never_expires": false,
+      "expires_at": "2027-12-14T00:52:32.000Z",
+      "checked_at": "2026-12-15T04:27:29.455Z",
+      "last_success_at": "2026-12-15T04:27:29.455Z"
+    },
+    "dns_snapshot": {
+      "checked_at": "2026-12-15T19:55:21.395Z",
+      "origins": {
+        "https://vanilla-dream.cc.cd": {
+          "status": "online"
+        },
+        "https://vanilladream.duckdns.org": {
+          "status": "online"
+        }
+      },
+      "hidden_primary": {
+        "status": "online",
+        "serial": "3",
+        "checked_at": "2026-12-15T19:55:21.395Z",
+        "service_active": true,
+        "zone_valid": true,
+        "zone_modified_at": "2026-12-14T05:56:30.704Z"
+      },
+      "delegation": {
+        "ns": [
+          "ns0.1984.is",
+          "ns1.ledns.eu",
+          "ns2.1984.is",
+          "ns2.ledns.eu"
+        ],
+        "ds_present": false,
+        "checked_at": "2026-12-15T19:55:21.395Z",
+        "parent_consensus": true,
+        "ds_consensus": true,
+        "disagreement": false
+      }
+    },
+    "icecast_mounts": [
+      {
+        "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+        "bitrate": "channels=2;samplerate=44100;bitrate=128",
+        "title": "Cirrus Minør - Spirited Away"
+      }
+    ],
+    "station_dirs": [
+      "st_105239ab2e39"
+    ],
+    "station_etc": [
+      "st_105239ab2e39"
+    ],
+    "vdradio_users": [
+      "vdradio",
+      "vdradio-st_105239ab2e39"
+    ],
+    "vdradio_groups": [
+      "vdradio",
+      "vdradio-st_105239ab2e39"
+    ],
+    "testovoe_absent": true,
+    "config_perms_match_final": true,
+    "recovery_unit_same_release": true
+  },
+  "final_baseline": {
+    "time_utc": "2026-12-15T21:04:12Z",
+    "release": "/opt/vanilla-dream-radio/releases/5c79f999da8f0bf86d3be535b130379d5f9c08cf",
+    "version": "2.1.2",
+    "services": {
+      "vanilla-dream-radio-api": "active",
+      "vanilla-dream-radio-provision": "active",
+      "vanilla-dream-radio-icecast": "active",
+      "vanilla-dream-radio-dns-primary": "active",
+      "vanilla-dream-radio-dns-monitor.timer": "active",
+      "vanilla-dream-radio-backup.timer": "active",
+      "vanilla-dream-radio-dnshe-renew.timer": "active",
+      "admin_bot": "active",
+      "vanilla-dream-radio-station@st_105239ab2e39": "active",
+      "vanilla-dream-radio-liquidsoap@st_105239ab2e39": "active"
+    },
+    "adminbot_health_status": "200",
+    "gateway_public_status": "200",
+    "gateway_public_stations": [
+      {
+        "id": "st_105239ab2e39",
+        "slug": "vanilla-dream",
+        "status": "on_air",
+        "desired_state": "playing",
+        "maintenance": false,
+        "visible": true
+      }
+    ],
+    "legacy": {
+      "vanilla-dream.cc.cd": {
+        "/radio.mp3": "404",
+        "/api/public/now-playing": "404",
+        "/api/internal/health": "404"
+      },
+      "vanilladream.duckdns.org": {
+        "/radio.mp3": "404",
+        "/api/public/now-playing": "404",
+        "/api/internal/health": "404"
+      }
+    },
+    "origins_primary": {
+      "primary": "https://vanilla-dream.cc.cd",
+      "reserve": "https://vanilladream.duckdns.org",
+      "allowlist": [
+        "https://vanilla-dream.cc.cd",
+        "https://vanilladream.duckdns.org"
+      ]
+    },
+    "assets": {
+      "vanilla-dream.cc.cd": {
+        "status": "200",
+        "refs": [
+          "assets/index-D-DsNdNQ.js",
+          "assets/index-Dl0WWgcY.css"
+        ],
+        "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+      },
+      "vanilladream.duckdns.org": {
+        "status": "200",
+        "refs": [
+          "assets/index-D-DsNdNQ.js",
+          "assets/index-Dl0WWgcY.css"
+        ],
+        "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+      }
+    },
+    "frontend_dist_files": {
+      "index-D-DsNdNQ.js": {
+        "size": 933289,
+        "sha256": "8b9474947a8aa20a083995050d824a9f7bbab4556ed73edfdc07a95f982ad996"
+      },
+      "index-Dl0WWgcY.css": {
+        "size": 157329,
+        "sha256": "447ff8fefa3b9bc830a8e26b2ec70d0b0e6bceddcba8b4d70992a8e0af182654"
+      },
+      "index.html": {
+        "size": 810,
+        "sha256": "934c00d0ad136a3259d19d611d2791ca8d08fffcd9c14c4ab57091e60bbfb681"
+      }
+    },
+    "vanilla_1": {
+      "tracks": 140,
+      "pending_delete_tracks": 0,
+      "playlists": [
+        {
+          "id": "library",
+          "name": "Вся медиатека",
+          "system": 1
+        },
+        {
+          "id": "fc51728a48404aa191446b13ad73da11",
+          "name": "Приснись нам, Земля",
+          "system": 0
+        }
+      ],
+      "playlist_tracks": 140,
+      "history": 8601,
+      "settings": {
+        "station_name": "Vanilla Dream Radio",
+        "public_base_url": "https://vanilla-dream.cc.cd",
+        "bitrate": "128",
+        "timezone": "Asia/Magadan",
+        "schedule_enabled": "0",
+        "default_transition": "after_track",
+        "desired_state": "playing"
+      },
+      "queue_positions": 7,
+      "current_track": {
+        "id": "cc122f8d1b71470ab1af5a89a4258cde",
+        "started_at": "2026-12-15T21:02:55.870Z"
+      }
+    },
+    "vanilla_2": {
+      "tracks": 140,
+      "pending_delete_tracks": 0,
+      "playlists": [
+        {
+          "id": "library",
+          "name": "Вся медиатека",
+          "system": 1
+        },
+        {
+          "id": "fc51728a48404aa191446b13ad73da11",
+          "name": "Приснись нам, Земля",
+          "system": 0
+        }
+      ],
+      "playlist_tracks": 140,
+      "history": 8601,
+      "settings": {
+        "station_name": "Vanilla Dream Radio",
+        "public_base_url": "https://vanilla-dream.cc.cd",
+        "bitrate": "128",
+        "timezone": "Asia/Magadan",
+        "schedule_enabled": "0",
+        "default_transition": "after_track",
+        "desired_state": "playing"
+      },
+      "queue_positions": 7,
+      "current_track": {
+        "id": "cc122f8d1b71470ab1af5a89a4258cde",
+        "started_at": "2026-12-15T21:02:55.870Z"
+      }
+    },
+    "vanilla_history": {
+      "baseline_history": 8581,
+      "final_history": 8601,
+      "delta": 20,
+      "grew": true,
+      "note": "history обновляется по завершении треков; 2.2-секундный sample не попал на границу трека, сравнение с baseline +20"
+    },
+    "predeploy_backups": [
+      {
+        "path": "/var/backups/vanilla-dream-radio/pre-deploy/platform-20261215T195244Z.db",
+        "mode": "0o600",
+        "uid": 0,
+        "size": 204800,
+        "integrity": "ok"
+      },
+      {
+        "path": "/var/backups/vanilla-dream-radio/pre-deploy/station-st_105239ab2e39-20261215T195244Z.db",
+        "mode": "0o600",
+        "uid": 0,
+        "size": 2830336,
+        "integrity": "ok"
+      }
+    ],
+    "migration_manifest_exists": true,
+    "recovery_unit_matches": true,
+    "recovery_unit_timeouts": "TimeoutStartSec=240\nTimeoutStopSec=30",
+    "dns_registration": {
+      "domain": "vanilla-dream.cc.cd",
+      "action": "not_due",
+      "error_code": null,
+      "auto_renew": true,
+      "never_expires": false,
+      "expires_at": "2027-12-14T00:52:32.000Z",
+      "checked_at": "2026-12-15T04:27:29.455Z",
+      "last_success_at": "2026-12-15T04:27:29.455Z"
+    },
+    "dns_snapshot": {
+      "checked_at": "2026-12-15T21:00:05.069Z",
+      "origins": {
+        "https://vanilla-dream.cc.cd": {
+          "status": "online",
+          "detail": {
+            "dns": {
+              "status": "ok",
+              "mismatch": false,
+              "expected_ipv4": "192.255.209.205"
+            },
+            "page": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "api": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "https": {
+              "connection_status": "ok",
+              "certificate_status": "valid",
+              "certificate_expires_at": "2027-03-14T05:02:09.000Z",
+              "error": null,
+              "http_status": 200,
+              "page_status": 200
+            },
+            "broadcast": {
+              "state": "on_air",
+              "stations_total": 2,
+              "on_air": 1,
+              "stopped": 1,
+              "unavailable": 0,
+              "unknown": 0,
+              "desired": null,
+              "status": null,
+              "stream_ok": true,
+              "streams": {
+                "checked": 1,
+                "ok": 1,
+                "failed": 0,
+                "unavailable": 0,
+                "not_checked": 1
+              },
+              "stations": [
+                {
+                  "slug": "vanilla-dream",
+                  "visible": true,
+                  "desired": "playing",
+                  "status": "on_air",
+                  "stream_ok": true,
+                  "stream_status": "ok"
+                },
+                {
+                  "slug": "exp212-q7a",
+                  "visible": false,
+                  "desired": "stopped",
+                  "status": "off",
+                  "stream_ok": null,
+                  "stream_status": "not_checked"
+                }
+              ]
+            }
+          }
+        },
+        "https://vanilladream.duckdns.org": {
+          "status": "online",
+          "detail": {
+            "dns": {
+              "status": "ok",
+              "mismatch": false,
+              "expected_ipv4": "192.255.209.205"
+            },
+            "page": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "api": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "https": {
+              "connection_status": "ok",
+              "certificate_status": "valid",
+              "certificate_expires_at": "2027-02-22T18:02:02.000Z",
+              "error": null,
+              "http_status": 200,
+              "page_status": 200
+            },
+            "broadcast": {
+              "state": "on_air",
+              "stations_total": 2,
+              "on_air": 1,
+              "stopped": 1,
+              "unavailable": 0,
+              "unknown": 0,
+              "desired": null,
+              "status": null,
+              "stream_ok": true,
+              "streams": {
+                "checked": 1,
+                "ok": 1,
+                "failed": 0,
+                "unavailable": 0,
+                "not_checked": 1
+              },
+              "stations": [
+                {
+                  "slug": "vanilla-dream",
+                  "visible": true,
+                  "desired": "playing",
+                  "status": "on_air",
+                  "stream_ok": true,
+                  "stream_status": "ok"
+                },
+                {
+                  "slug": "exp212-q7a",
+                  "visible": false,
+                  "desired": "stopped",
+                  "status": "off",
+                  "stream_ok": null,
+                  "stream_status": "not_checked"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "hidden_primary": {
+        "status": "online",
+        "serial": "3",
+        "checked_at": "2026-12-15T21:00:05.069Z",
+        "service_active": true,
+        "zone_valid": true,
+        "zone_modified_at": "2026-12-14T05:56:30.704Z"
+      },
+      "delegation": {
+        "ns": [
+          "ns0.1984.is",
+          "ns1.ledns.eu",
+          "ns2.1984.is",
+          "ns2.ledns.eu"
+        ],
+        "ds_present": false,
+        "checked_at": "2026-12-15T21:00:05.069Z",
+        "parent_consensus": true,
+        "ds_consensus": true,
+        "disagreement": false
+      }
+    },
+    "icecast_mounts": [
+      {
+        "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+        "audio_info": "channels=2;samplerate=44100;bitrate=128",
+        "title": "Iketa - Sky"
+      }
+    ],
+    "station_dirs": [
+      "st_105239ab2e39"
+    ],
+    "station_etc": [
+      "st_105239ab2e39"
+    ],
+    "vdradio_users": [
+      "vdradio",
+      "vdradio-st_105239ab2e39"
+    ],
+    "vdradio_groups": [
+      "vdradio",
+      "vdradio-st_105239ab2e39"
+    ],
+    "station_units": [
+      "  vanilla-dream-radio-liquidsoap@st_105239ab2e39.service loaded active running Vanilla Dream Radio Liquidsoap engine st_105239ab2e39",
+      "  vanilla-dream-radio-station@st_105239ab2e39.service    loaded active running Vanilla Dream Radio station st_105239ab2e39 backend"
+    ],
+    "temp_station_absent": true,
+    "testovoe_absent": true,
+    "dnshe_timer": "active",
+    "dns_snapshot_clean": {
+      "checked_at": "2026-12-15T21:05:20.851Z",
+      "origins": {
+        "https://vanilla-dream.cc.cd": {
+          "status": "online",
+          "detail": {
+            "dns": {
+              "status": "ok",
+              "mismatch": false,
+              "expected_ipv4": "192.255.209.205"
+            },
+            "page": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "api": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "https": {
+              "connection_status": "ok",
+              "certificate_status": "valid",
+              "certificate_expires_at": "2027-03-14T05:02:09.000Z",
+              "error": null,
+              "http_status": 200,
+              "page_status": 200
+            },
+            "broadcast": {
+              "state": "on_air",
+              "stations_total": 1,
+              "on_air": 1,
+              "stopped": 0,
+              "unavailable": 0,
+              "unknown": 0,
+              "desired": null,
+              "status": null,
+              "stream_ok": true,
+              "streams": {
+                "checked": 1,
+                "ok": 1,
+                "failed": 0,
+                "unavailable": 0,
+                "not_checked": 0
+              },
+              "stations": [
+                {
+                  "slug": "vanilla-dream",
+                  "visible": true,
+                  "desired": "playing",
+                  "status": "on_air",
+                  "stream_ok": true,
+                  "stream_status": "ok"
+                }
+              ]
+            }
+          }
+        },
+        "https://vanilladream.duckdns.org": {
+          "status": "online",
+          "detail": {
+            "dns": {
+              "status": "ok",
+              "mismatch": false,
+              "expected_ipv4": "192.255.209.205"
+            },
+            "page": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "api": {
+              "status": "ok",
+              "http_status": 200
+            },
+            "https": {
+              "connection_status": "ok",
+              "certificate_status": "valid",
+              "certificate_expires_at": "2027-02-22T18:02:02.000Z",
+              "error": null,
+              "http_status": 200,
+              "page_status": 200
+            },
+            "broadcast": {
+              "state": "on_air",
+              "stations_total": 1,
+              "on_air": 1,
+              "stopped": 0,
+              "unavailable": 0,
+              "unknown": 0,
+              "desired": null,
+              "status": null,
+              "stream_ok": true,
+              "streams": {
+                "checked": 1,
+                "ok": 1,
+                "failed": 0,
+                "unavailable": 0,
+                "not_checked": 0
+              },
+              "stations": [
+                {
+                  "slug": "vanilla-dream",
+                  "visible": true,
+                  "desired": "playing",
+                  "status": "on_air",
+                  "stream_ok": true,
+                  "stream_status": "ok"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "hidden_primary": {
+        "status": "online",
+        "serial": "3",
+        "checked_at": "2026-12-15T21:05:20.851Z",
+        "service_active": true,
+        "zone_valid": true,
+        "zone_modified_at": "2026-12-14T05:56:30.704Z"
+      },
+      "delegation": {
+        "ns": [
+          "ns0.1984.is",
+          "ns1.ledns.eu",
+          "ns2.1984.is",
+          "ns2.ledns.eu"
+        ],
+        "ds_present": false,
+        "checked_at": "2026-12-15T21:05:20.851Z",
+        "parent_consensus": true,
+        "ds_consensus": true,
+        "disagreement": false
+      }
+    },
+    "final_confirmed_at": "2026-12-15T21:06:30Z"
+  },
+  "final_platform": {
+    "accounts": [
+      {
+        "id": "acc_838bf78695ca",
+        "username": "test",
+        "role": "admin",
+        "can_create": 1,
+        "revoked_at": null
+      },
+      {
+        "id": "acc_fb546a717cf5",
+        "username": "Henry-Case-dev",
+        "role": "owner",
+        "can_create": 1,
+        "revoked_at": null
+      }
+    ],
+    "station_admins": [
+      {
+        "account_id": "acc_fb546a717cf5",
+        "station_id": "st_105239ab2e39"
+      }
+    ],
+    "stations": [
+      {
+        "id": "st_105239ab2e39",
+        "slug": "vanilla-dream",
+        "name": "Vanilla Dream Radio",
+        "visible": 1,
+        "desired_state": "playing",
+        "observed_state": "running",
+        "maintenance": 0,
+        "maintenance_since": null,
+        "maintenance_reason": null,
+        "revision": 3,
+        "deleting": 0,
+        "provision_state": "ready",
+        "port": 8201,
+        "data_dir": "/srv/vanilla-dream-radio/stations/st_105239ab2e39"
+      }
+    ],
+    "invitations": [
+      {
+        "id": "inv_972f7dd20a32",
+        "can_create": 1,
+        "accepted_at": "2026-12-15T03:51:25.128Z",
+        "accepted_by": "acc_838bf78695ca",
+        "revoked_at": null,
+        "expires_at": "2026-12-18T03:48:46.023Z"
+      },
+      {
+        "id": "inv_cbe926093f22",
+        "can_create": 1,
+        "accepted_at": null,
+        "accepted_by": null,
+        "revoked_at": null,
+        "expires_at": "2026-12-18T11:51:57.115Z"
+      },
+      {
+        "id": "inv_75b1ed740f24",
+        "can_create": 1,
+        "accepted_at": null,
+        "accepted_by": null,
+        "revoked_at": null,
+        "expires_at": "2026-12-18T12:33:29.457Z"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "ses_0be0c40aef828ee0aa6ba087",
+        "account_id": "acc_fb546a717cf5",
+        "created_at": "2026-12-15T03:35:33.824Z"
+      },
+      {
+        "id": "ses_6b954a13c81bda8624d9b552",
+        "account_id": "acc_fb546a717cf5",
+        "created_at": "2026-12-15T12:56:26.372Z"
+      }
+    ],
+    "slug_history": [
+      {
+        "slug": "vanilla-dream",
+        "station_id": "st_105239ab2e39",
+        "first_used_at": "2026-12-14T22:06:54+00:00",
+        "last_used_at": "2026-12-14T22:06:54+00:00",
+        "released_at": null,
+        "previous_station_id": null,
+        "previous_last_used_at": null,
+        "previous_released_at": null
+      },
+      {
+        "slug": "testovoe-radio",
+        "station_id": "st_791dca511669",
+        "first_used_at": "2026-12-15T07:13:13.273Z",
+        "last_used_at": "2026-12-15T12:55:56.730Z",
+        "released_at": "2026-12-15T12:55:56.730Z",
+        "previous_station_id": null,
+        "previous_last_used_at": null,
+        "previous_released_at": null
+      }
+    ],
+    "station_anu_state": [
+      {
+        "station_id": "st_105239ab2e39",
+        "last_used_source": "anu",
+        "last_used_at": "2026-12-15T19:52:52+00:00"
+      }
+    ],
+    "settings": {
+      "default_bitrate": "128",
+      "default_schedule_timezone": "Asia/Magadan",
+      "default_transition": "after_track",
+      "backup_policy": "{\"auto_backups\": false, \"type\": \"settings_data\", \"station_ids\": \"all\", \"interval_hours\": 24, \"retention_keep\": 1}",
+      "public_origins": "https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
+      "defaults_revision": "1",
+      "public_primary_url": "https://vanilla-dream.cc.cd",
+      "disk_reserve_bytes": "3221225472"
+    },
+    "disk_reservations": [],
+    "platform_operations_count": 0,
+    "idempotency_keys_count": 2,
+    "audit_log_count": 87,
+    "tables_counts": {
+      "accounts": 2,
+      "audit_log": 87,
+      "backups": 0,
+      "disk_reservations": 0,
+      "idempotency_keys": 2,
+      "invitations": 3,
+      "platform_operations": 0,
+      "platform_settings": 17,
+      "quota_ledger": 1,
+      "sessions": 2,
+      "slug_history": 2,
+      "sqlite_sequence": null,
+      "station_admins": 1,
+      "station_anu_state": 1,
+      "stations": 1
+    }
+  },
+  "public_fallback": [
+    {
+      "name": "PUBLIC-PROD-1 healthy primary + real local play + About/Links + mobile",
+      "status": "PASS",
+      "durationMs": 12708,
+      "observations": {
+        "title": "Подключаемся к эфиру…",
+        "attrs": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilla-dream.cc.cd"
+        },
+        "links": {
+          "phrase": false,
+          "linksPhrase": false,
+          "connectedClass": 0,
+          "noteClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "vanilla-dream.cc.cd",
+              "urls": [
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "https://vanilla-dream.cc.cd/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": null,
+              "label": "vanilladream.duckdns.org",
+              "urls": [
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                "https://vanilladream.duckdns.org/vanilla-dream/"
+              ]
+            }
+          ],
+          "linksText": "Основной адрес vanilla-dream.cc.cd Прямой MP3 https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3 Скопировать Прямой MP3 M3U-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u PLS-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.pls Веб-плеер https://vanilla-dream.cc.cd/vanilla-dream/ Резервные ссылки Vanilla Dream Radio Панель управления"
+        },
+        "about": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilla-dream.cc.cd"
+        },
+        "aboutText": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 0 слушателей Метаданные vanilla-dream.cc.cd · основной Адрес станции: /vanilla-dream/",
+        "audio1": {
+          "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.65361,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "audio2": {
+          "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 1.556679,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "mobileOverflow": {
+          "innerWidth": 320,
+          "docScrollWidth": 320,
+          "overflow": false
+        },
+        "errors": {
+          "pageErrors": [],
+          "consoleErrors": [],
+          "badResponses": []
+        }
+      }
+    },
+    {
+      "name": "PUBLIC-PROD-2 healthy reserve-domain page: factual roles + real reserve local play",
+      "status": "PASS",
+      "durationMs": 12326,
+      "observations": {
+        "title": "Подключаемся к эфиру…",
+        "attrs": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "links": {
+          "phrase": false,
+          "linksPhrase": false,
+          "connectedClass": 0,
+          "noteClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": null,
+              "label": "vanilla-dream.cc.cd",
+              "urls": [
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "https://vanilla-dream.cc.cd/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": "true",
+              "label": "vanilladream.duckdns.org",
+              "urls": [
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                "https://vanilladream.duckdns.org/vanilla-dream/"
+              ]
+            }
+          ],
+          "linksText": "Основной адрес vanilla-dream.cc.cd Прямой MP3 https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3 Скопировать Прямой MP3 M3U-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u PLS-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.pls Веб-плеер https://vanilla-dream.cc.cd/vanilla-dream/ Резервные ссылки Vanilla Dream Radio Панель управления"
+        },
+        "about": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "aboutText": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 0 слушателей Метаданные vanilladream.duckdns.org · резервный Адрес станции: /vanilla-dream/",
+        "audio1": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.629981,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "audio2": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 1.433234,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "errors": {
+          "pageErrors": [],
+          "consoleErrors": [],
+          "badResponses": []
+        }
+      }
+    },
+    {
+      "name": "PUBLIC-PROD-3 fallback reserve metadata/history/queue/cover/audio; recovery primary keeps audio; new play primary; re-fallback",
+      "status": "PASS",
+      "durationMs": 36371,
+      "observations": {
+        "fb": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "aboutFb0": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "aboutFb": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "https://vanilladream.duckdns.org",
+          "audioRole": "reserve",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "aboutFbText": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 0 слушателей Метаданные vanilladream.duckdns.org · резервный Аудиопоток vanilladream.duckdns.org · резервный Адрес станции: /vanilla-dream/",
+        "audioFb": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.704434,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "fbLinks": {
+          "phrase": false,
+          "linksPhrase": false,
+          "connectedClass": 0,
+          "noteClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": null,
+              "label": "vanilla-dream.cc.cd",
+              "urls": [
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "https://vanilla-dream.cc.cd/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": "true",
+              "label": "vanilladream.duckdns.org",
+              "urls": [
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                "https://vanilladream.duckdns.org/vanilla-dream/"
+              ]
+            }
+          ],
+          "linksText": "Основной адрес vanilla-dream.cc.cd Прямой MP3 https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3 Скопировать Прямой MP3 M3U-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u PLS-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.pls Веб-плеер https://vanilla-dream.cc.cd/vanilla-dream/ Резервные ссылки Vanilla Dream Radio Панель управления"
+        },
+        "recoveryMs": 8603,
+        "rec": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "https://vanilladream.duckdns.org",
+          "audioRole": "reserve",
+          "lastWorking": "https://vanilla-dream.cc.cd"
+        },
+        "beforeRec": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.808864,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "afterRec": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 9.419173,
+          "readyState": 4,
+          "networkState": 1
+        },
+        "afterRec2": {
+          "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 10.322259,
+          "readyState": 4,
+          "networkState": 1
+        },
+        "aboutRec": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "https://vanilladream.duckdns.org",
+          "audioRole": "reserve",
+          "lastWorking": "https://vanilla-dream.cc.cd"
+        },
+        "aboutRecText": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 1 слушатель Метаданные vanilla-dream.cc.cd · основной Аудиопоток vanilladream.duckdns.org · резервный Адрес станции: /vanilla-dream/",
+        "recLinks": {
+          "phrase": false,
+          "linksPhrase": false,
+          "connectedClass": 0,
+          "noteClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "vanilla-dream.cc.cd",
+              "urls": [
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "https://vanilla-dream.cc.cd/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": "true",
+              "label": "vanilladream.duckdns.org",
+              "urls": [
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                "https://vanilladream.duckdns.org/vanilla-dream/"
+              ]
+            }
+          ],
+          "linksText": "Основной адрес vanilla-dream.cc.cd Прямой MP3 https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3 Скопировать Прямой MP3 M3U-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u PLS-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.pls Веб-плеер https://vanilla-dream.cc.cd/vanilla-dream/ Резервные ссылки Vanilla Dream Radio Панель управления"
+        },
+        "newLaunch": {
+          "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+          "paused": false,
+          "time": 0.457035,
+          "readyState": 3,
+          "networkState": 2
+        },
+        "newLinks": {
+          "phrase": false,
+          "linksPhrase": false,
+          "connectedClass": 0,
+          "noteClass": 0,
+          "summary": "Резервные ссылки",
+          "groups": [
+            {
+              "role": "primary",
+              "connected": "true",
+              "label": "vanilla-dream.cc.cd",
+              "urls": [
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "https://vanilla-dream.cc.cd/vanilla-dream/"
+              ]
+            },
+            {
+              "role": "reserve",
+              "connected": null,
+              "label": "vanilladream.duckdns.org",
+              "urls": [
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                "https://vanilladream.duckdns.org/vanilla-dream/"
+              ]
+            }
+          ],
+          "linksText": "Основной адрес vanilla-dream.cc.cd Прямой MP3 https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3 Скопировать Прямой MP3 M3U-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u PLS-плейлист https://vanilla-dream.cc.cd/vanilla-dream/radio.pls Веб-плеер https://vanilla-dream.cc.cd/vanilla-dream/ Резервные ссылки Vanilla Dream Radio Панель управления"
+        },
+        "aboutRe": {
+          "metadataOrigin": "https://vanilladream.duckdns.org",
+          "metadataRole": "reserve",
+          "audioOrigin": "https://vanilladream.duckdns.org",
+          "audioRole": "reserve",
+          "lastWorking": "https://vanilladream.duckdns.org"
+        },
+        "errors": {
+          "pageErrors": [],
+          "consoleErrors": 11,
+          "badResponses": 0
+        },
+        "reserveRequests": 15,
+        "primaryRequests": 28
+      }
+    }
+  ],
+  "final_public_check": [
+    {
+      "origin": "https://vanilla-dream.cc.cd",
+      "attrs": {
+        "m": "https://vanilla-dream.cc.cd",
+        "mr": "primary",
+        "a": "",
+        "lw": "https://vanilla-dream.cc.cd"
+      },
+      "phrase": false,
+      "note": 0,
+      "title": "Подключаемся к эфиру…",
+      "about": {
+        "m": "https://vanilla-dream.cc.cd",
+        "mr": "primary",
+        "a": ""
+      },
+      "audio": {
+        "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+        "paused": false,
+        "time": 0.327453
+      },
+      "errors": []
+    },
+    {
+      "origin": "https://vanilladream.duckdns.org",
+      "attrs": {
+        "m": "https://vanilladream.duckdns.org",
+        "mr": "reserve",
+        "a": "",
+        "lw": "https://vanilladream.duckdns.org"
+      },
+      "phrase": false,
+      "note": 0,
+      "title": "Подключаемся к эфиру…",
+      "about": {
+        "m": "https://vanilladream.duckdns.org",
+        "mr": "reserve",
+        "a": ""
+      },
+      "audio": {
+        "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "paused": false,
+        "time": 0.357844
+      },
+      "errors": []
+    }
+  ],
+  "owner_services_acl": {
+    "acl": {
+      "adminPlatformServices": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "adminStationServiceStop": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "adminGlobalRestart": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "anonStationServiceStop": {
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "anonGlobalRestart": {
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "adminRestartAlias": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "adminStationRestartAlias": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "adminConfigApply": {
+        "status": 200,
+        "code": null
+      }
+    },
+    "stopAction": {
+      "status": 200,
+      "json": {
+        "ok": true,
+        "action": "stop",
+        "maintenance": true,
+        "maintenance_state": "maintenance",
+        "operation_id": "op_f513582476b47e61",
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+            "status": "inactive"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+            "status": "inactive"
+          }
+        },
+        "runtime": {
+          "desired_state": "playing",
+          "observed_state": "stopped",
+          "last_error": null
+        }
+      }
+    },
+    "servicesBefore": {
+      "status": 200,
+      "stations": [
+        {
+          "id": "st_105239ab2e39",
+          "slug": "vanilla-dream",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "maintenance": false,
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_105239ab2e39.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_105239ab2e39.service",
+            "status": "active"
+          }
+        },
+        {
+          "id": "st_fc69fedfbf11",
+          "slug": "exp212-q7a",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "maintenance": false,
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+            "status": "active"
+          }
+        }
+      ]
+    },
+    "servicesAfterStop": {
+      "id": "st_fc69fedfbf11",
+      "slug": "exp212-q7a",
+      "name": "Проверка 212 QA",
+      "desired_state": "playing",
+      "observed_state": "stopped",
+      "maintenance": true,
+      "maintenance_state": "maintenance",
+      "maintenance_since": "2026-12-15T20:13:35.631Z",
+      "maintenance_reason": "owner_service_stop",
+      "backend": {
+        "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+        "status": "inactive"
+      },
+      "engine": {
+        "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+        "status": "inactive"
+      }
+    },
+    "publicAfterStop": {
+      "slug": "exp212-q7a",
+      "status": "off",
+      "desired": "playing",
+      "desired_state": "playing",
+      "maintenance": true,
+      "maintenance_state": "maintenance",
+      "maintenance_reason": "owner_service_stop",
+      "reason": "maintenance"
+    },
+    "blocked": {
+      "start": {
+        "status": 409,
+        "code": "maintenance_active",
+        "message": "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен."
+      },
+      "stationStart": {
+        "status": 409,
+        "code": "maintenance_active",
+        "message": "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен."
+      },
+      "playlistPlay": {
+        "status": 409,
+        "code": "maintenance_active",
+        "message": "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен."
+      },
+      "playlistRestart": {
+        "status": 409,
+        "code": "maintenance_active",
+        "message": "Станция остановлена на техническое обслуживание. Запуск эфира временно недоступен."
+      }
+    },
+    "blockedNoSideEffects": true,
+    "productStopInMaintenance": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "keys": [
+          "ok",
+          "action",
+          "correlation_id",
+          "station",
+          "runtime",
+          "runtime_apply",
+          "station_state_sync",
+          "station_state_synced",
+          "station_sync"
+        ]
+      }
+    },
+    "servicesAfterPStop": {
+      "id": "st_fc69fedfbf11",
+      "slug": "exp212-q7a",
+      "name": "Проверка 212 QA",
+      "desired_state": "stopped",
+      "observed_state": "stopped",
+      "maintenance": true,
+      "maintenance_state": "maintenance",
+      "maintenance_since": "2026-12-15T20:13:35.631Z",
+      "maintenance_reason": "owner_service_stop",
+      "backend": {
+        "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+        "status": "inactive"
+      },
+      "engine": {
+        "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+        "status": "inactive"
+      }
+    },
+    "publicAfterPStop": {
+      "slug": "exp212-q7a",
+      "status": "off",
+      "desired": "stopped",
+      "desired_state": "stopped",
+      "maintenance": true,
+      "maintenance_state": "maintenance",
+      "maintenance_reason": "owner_service_stop",
+      "reason": "maintenance"
+    },
+    "ownerStartStopped": {
+      "status": 200,
+      "json": {
+        "ok": true,
+        "action": "start",
+        "maintenance": false,
+        "maintenance_state": "normal",
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+            "status": "inactive"
+          }
+        },
+        "runtime": {
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "last_error": null
+        }
+      }
+    },
+    "servicesAfterOwnerStartStopped": {
+      "id": "st_fc69fedfbf11",
+      "slug": "exp212-q7a",
+      "name": "Проверка 212 QA",
+      "desired_state": "stopped",
+      "observed_state": "stopped",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_since": null,
+      "maintenance_reason": null,
+      "backend": {
+        "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+        "status": "active"
+      },
+      "engine": {
+        "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+        "status": "inactive"
+      }
+    },
+    "ownerRestartStopped": {
+      "status": 200,
+      "json": {
+        "ok": true,
+        "action": "restart",
+        "maintenance": false,
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+            "status": "inactive"
+          }
+        },
+        "runtime": {
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "last_error": null
+        }
+      }
+    },
+    "servicesAfterOwnerRestartStopped": {
+      "id": "st_fc69fedfbf11",
+      "slug": "exp212-q7a",
+      "name": "Проверка 212 QA",
+      "desired_state": "stopped",
+      "observed_state": "stopped",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_since": null,
+      "maintenance_reason": null,
+      "backend": {
+        "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+        "status": "active"
+      },
+      "engine": {
+        "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+        "status": "inactive"
+      }
+    },
+    "ownerRestartPlaying": {
+      "status": 200,
+      "json": {
+        "ok": true,
+        "action": "restart",
+        "maintenance": false,
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+            "status": "active"
+          }
+        },
+        "runtime": {
+          "desired_state": "playing",
+          "observed_state": "running",
+          "last_error": null
+        }
+      }
+    },
+    "servicesAfterOwnerRestartPlaying": {
+      "id": "st_fc69fedfbf11",
+      "slug": "exp212-q7a",
+      "name": "Проверка 212 QA",
+      "desired_state": "playing",
+      "observed_state": "running",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_since": null,
+      "maintenance_reason": null,
+      "backend": {
+        "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+        "status": "active"
+      },
+      "engine": {
+        "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+        "status": "active"
+      }
+    },
+    "dbBlockedBefore": {
+      "settings": {
+        "desired_state": "playing",
+        "state_revision": "15",
+        "queue_revision": "28",
+        "applied_revision": "15",
+        "selected_playlist_id": "library",
+        "playback_mode": "playlist",
+        "pending_source": "",
+        "_source_sig:library": "{\"ids\": [\"ad455efb782249e4bbc823178a8c340f\", \"a49cea8cea19415f96923a1871756b2a\", \"0e3da20a1b5d48c08a0df3490cd28ab2\", \"4c628d78804549fea7e8a02f945e49c1\"], \"repeat\": \"all\", \"shuffle\": true}",
+        "_data_generation": "c093521ae9cf6cf3981a1b56179c70bf",
+        "_station_status_snapshot": "{\"desired\": \"playing\", \"reason\": \"playing\", \"state\": \"on_air\"}"
+      },
+      "tracks": 4,
+      "pending_delete_tracks": 0,
+      "playlists": 1,
+      "playlist_tracks": 0,
+      "queue_positions": 2,
+      "history": 7
+    },
+    "dbBlockedAfter": {
+      "settings": {
+        "desired_state": "playing",
+        "state_revision": "15",
+        "queue_revision": "28",
+        "applied_revision": "15",
+        "selected_playlist_id": "library",
+        "playback_mode": "playlist",
+        "pending_source": "",
+        "_source_sig:library": "{\"ids\": [\"ad455efb782249e4bbc823178a8c340f\", \"a49cea8cea19415f96923a1871756b2a\", \"0e3da20a1b5d48c08a0df3490cd28ab2\", \"4c628d78804549fea7e8a02f945e49c1\"], \"repeat\": \"all\", \"shuffle\": true}",
+        "_data_generation": "c093521ae9cf6cf3981a1b56179c70bf",
+        "_station_status_snapshot": "{\"desired\": \"playing\", \"reason\": \"playing\", \"state\": \"on_air\"}"
+      },
+      "tracks": 4,
+      "pending_delete_tracks": 0,
+      "playlists": 1,
+      "playlist_tracks": 0,
+      "queue_positions": 2,
+      "history": 7
+    },
+    "publicAfterOwnerStartStopped": {
+      "slug": "exp212-q7a",
+      "status": "off",
+      "desired": "stopped",
+      "desired_state": "stopped",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_reason": null,
+      "reason": null
+    },
+    "publicAfterOwnerRestartStopped": {
+      "slug": "exp212-q7a",
+      "status": "off",
+      "desired": "stopped",
+      "desired_state": "stopped",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_reason": null,
+      "reason": null
+    },
+    "publicAfterProductStart": {
+      "slug": "exp212-q7a",
+      "status": "starting",
+      "desired": "playing",
+      "desired_state": "playing",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_reason": null,
+      "reason": null
+    },
+    "publicAfterOwnerRestartPlaying": {
+      "slug": "exp212-q7a",
+      "status": "error",
+      "desired": "playing",
+      "desired_state": "playing",
+      "maintenance": false,
+      "maintenance_state": "normal",
+      "maintenance_reason": null,
+      "reason": null
+    }
+  },
+  "security_checks": {
+    "station_unix_user_provision_sock": "CONNECT_DENIED PermissionError errno=13; sock_writable_rc=1 (0660 root:vdradio, user vdradio-st_<id> is not in vdradio)",
+    "station_unix_user_systemctl": "rc=1 Interactive authentication required; unit remained unchanged"
+  },
+  "global_recovery_wiring": {
+    "templateUnit": {
+      "path": "/etc/systemd/system/vanilla-dream-radio-platform-recovery@.service",
+      "matchesRelease": "identical",
+      "timeoutStart": "TimeoutStartUSec=4min",
+      "timeoutStop": "TimeoutStopUSec=30s",
+      "execStart": "ExecStart=/usr/bin/python3 -I /opt/vanilla-dream-radio/current/deploy/platform_recovery.py --operation-id %i",
+      "user": "User=root",
+      "verify": "rc=0"
+    },
+    "workerAllowlist": [
+      "80:        \"platform_restart\",",
+      "330:        if action == \"platform_restart\":",
+      "343:        if action != \"platform_restart\" and data.get(\"operation_id\") not in (None, \"\"):",
+      "352:        elif action == \"platform_restart\":",
+      "622:    if req.action != \"platform_restart\" or not req.operation_id:",
+      "696:    if req.action == \"platform_restart\":"
+    ],
+    "gatewayCode": [
+      "812:@router.post(\"/api/platform/services/radio/restart\", status_code=202)",
+      "931:@router.get(\"/api/platform/services/operations/{operation_id}\")"
+    ],
+    "operationSchema": {
+      "columns": [
+        "id",
+        "scope",
+        "action",
+        "station_id",
+        "status",
+        "started_at",
+        "finished_at",
+        "current_step",
+        "error_id",
+        "error",
+        "affected_stations",
+        "result_stations",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "dispatch_attempts",
+        "last_dispatch_at"
+      ],
+      "recent": [
+        {
+          "id": "op_f41f3a4a38dc63dc",
+          "scope": "station",
+          "action": "restart",
+          "station_id": "st_fc69fedfbf11",
+          "status": "completed",
+          "current_step": "completed",
+          "created_by": "acc_fb546a717cf5",
+          "created_at": "2026-12-15T20:15:10.790Z",
+          "finished_at": "2026-12-15T20:15:10.790Z",
+          "dispatch_attempts": 0,
+          "last_dispatch_at": null
+        },
+        {
+          "id": "op_b0b072ae987fd5eb",
+          "scope": "station",
+          "action": "restart",
+          "station_id": "st_fc69fedfbf11",
+          "status": "completed",
+          "current_step": "completed",
+          "created_by": "acc_fb546a717cf5",
+          "created_at": "2026-12-15T20:14:56.156Z",
+          "finished_at": "2026-12-15T20:14:56.156Z",
+          "dispatch_attempts": 0,
+          "last_dispatch_at": null
+        },
+        {
+          "id": "op_281cdf34f15ffe93",
+          "scope": "station",
+          "action": "start",
+          "station_id": "st_fc69fedfbf11",
+          "status": "completed",
+          "current_step": "completed",
+          "created_by": "acc_fb546a717cf5",
+          "created_at": "2026-12-15T20:14:50.153Z",
+          "finished_at": "2026-12-15T20:14:50.153Z",
+          "dispatch_attempts": 0,
+          "last_dispatch_at": null
+        },
+        {
+          "id": "op_f513582476b47e61",
+          "scope": "station",
+          "action": "stop",
+          "station_id": "st_fc69fedfbf11",
+          "status": "completed",
+          "current_step": "completed",
+          "created_by": "acc_fb546a717cf5",
+          "created_at": "2026-12-15T20:13:35.631Z",
+          "finished_at": "2026-12-15T20:13:35.631Z",
+          "dispatch_attempts": 0,
+          "last_dispatch_at": null
+        }
+      ],
+      "all_radio_count": 0,
+      "total": 4
+    },
+    "gatewayStatusPaths": {
+      "ownerServices": {
+        "status": 200,
+        "keys": [
+          "services",
+          "stations",
+          "station_count",
+          "platform_operation",
+          "maintenance"
+        ],
+        "stations": [
+          {
+            "id": "st_105239ab2e39",
+            "slug": "vanilla-dream",
+            "maintenance": false,
+            "backend": "active",
+            "engine": "active"
+          },
+          {
+            "id": "st_fc69fedfbf11",
+            "slug": "exp212-q7a",
+            "maintenance": false,
+            "backend": "active",
+            "engine": "active"
+          }
+        ],
+        "platform_operation": null
+      },
+      "ownerOperationLookup": {
+        "id": "op_f41f3a4a38dc63dc",
+        "status": 200,
+        "fields": {
+          "scope": "station",
+          "action": "restart",
+          "status": "completed",
+          "keys": [
+            "operation_id",
+            "scope",
+            "action",
+            "station_id",
+            "status",
+            "started_at",
+            "finished_at",
+            "current_step",
+            "error_id",
+            "error",
+            "stations",
+            "affected_stations"
+          ]
+        }
+      },
+      "invalidOperationId": {
+        "status": 404,
+        "code": "operation_not_found"
+      },
+      "adminOperationLookup": {
+        "status": 403,
+        "code": "forbidden"
+      },
+      "anonOperationLookup": {
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "adminRestart": 403,
+      "anonRestart": 401
+    },
+    "statusDir": "80:    operations_stale_status_timeout_seconds: float | None = None\n272:            operations_stale_status_timeout_seconds=_env_float(",
+    "limitation": "Full live POST /api/platform/services/radio/restart was intentionally NOT executed on production; wiring/ACL/CSRF/unit/schema/worker allowlist verified read-only; executor behavior covered by local/isolated fake-systemd tests (release evidence)."
+  },
+  "playlist_crud": {
+    "mutations": [
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists",
+        "body": {
+          "name": "Плейлист 212 QA",
+          "description": "Описание 212"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks",
+        "body": {
+          "track_ids": [
+            "ad455efb782249e4bbc823178a8c340f"
+          ],
+          "state_revision": 145
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks",
+        "body": {
+          "track_ids": [
+            "ad455efb782249e4bbc823178a8c340f"
+          ],
+          "state_revision": 147
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks",
+        "body": {
+          "track_ids": [
+            "a49cea8cea19415f96923a1871756b2a"
+          ],
+          "state_revision": 148
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "name": "Плейлист 212 QA обновлён",
+          "description": "Новое описание 212",
+          "state_revision": 149
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "name": "Плейлист 212 QA обновлён",
+          "description": "Новое описание 212",
+          "state_revision": 150
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/order",
+        "body": {
+          "track_ids": [
+            "a49cea8cea19415f96923a1871756b2a",
+            "ad455efb782249e4bbc823178a8c340f"
+          ],
+          "state_revision": 150
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/order",
+        "body": {
+          "track_ids": [
+            "a49cea8cea19415f96923a1871756b2a",
+            "ad455efb782249e4bbc823178a8c340f"
+          ],
+          "state_revision": 152
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks/a49cea8cea19415f96923a1871756b2a",
+        "body": {
+          "state_revision": 153
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks/a49cea8cea19415f96923a1871756b2a",
+        "body": {
+          "state_revision": 156
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/rotation",
+        "body": {
+          "state_revision": 157
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/rotation",
+        "body": {
+          "state_revision": 158
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks",
+        "body": {
+          "track_ids": [
+            "4c628d78804549fea7e8a02f945e49c1"
+          ],
+          "state_revision": 159
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks/4c628d78804549fea7e8a02f945e49c1",
+        "body": {
+          "state_revision": 161
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "shuffle": false,
+          "state_revision": 162
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "shuffle": false,
+          "state_revision": 163
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "repeat_mode": "all",
+          "state_revision": 163
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "state_revision": 164
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb",
+        "body": {
+          "state_revision": 166
+        }
+      }
+    ],
+    "bumps": [
+      {
+        "step": "add",
+        "revBefore": 145,
+        "revAfter": 146,
+        "shuffle": true,
+        "attempts": 1
+      },
+      {
+        "step": "edit",
+        "revBefore": 149,
+        "revAfter": 150,
+        "shuffle": false,
+        "attempts": 1
+      },
+      {
+        "step": "order",
+        "revBefore": 150,
+        "revAfter": 151,
+        "shuffle": true,
+        "attempts": 1
+      },
+      {
+        "step": "remove",
+        "revBefore": 153,
+        "revAfter": 154,
+        "shuffle": false,
+        "attempts": 1
+      },
+      {
+        "step": "rotation",
+        "revBefore": 157,
+        "revAfter": 158,
+        "shuffle": true,
+        "attempts": 1
+      },
+      {
+        "step": "settings-shuffle",
+        "revBefore": 162,
+        "revAfter": 163,
+        "shuffle": false,
+        "attempts": 1
+      },
+      {
+        "step": "delete",
+        "revBefore": 165,
+        "revAfter": 166,
+        "shuffle": true,
+        "attempts": 2
+      }
+    ],
+    "staleResponses": [
+      {
+        "status": 409,
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks"
+      },
+      {
+        "status": 409,
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb"
+      },
+      {
+        "status": 409,
+        "method": "PUT",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/order"
+      },
+      {
+        "status": 409,
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/tracks/a49cea8cea19415f96923a1871756b2a"
+      },
+      {
+        "status": 409,
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb/rotation"
+      },
+      {
+        "status": 409,
+        "method": "PATCH",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb"
+      },
+      {
+        "status": 409,
+        "method": "DELETE",
+        "path": "/api/admin/stations/exp212-q7a/playlists/5840c407795a45ce9fec9053c0725bfb"
+      }
+    ],
+    "errors": {
+      "page": [],
+      "console": [
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 409 ()",
+        "Failed to load resource: the server responded with a status of 404 ()"
+      ]
+    },
+    "playlistId": "5840c407795a45ce9fec9053c0725bfb",
+    "addStale": {
+      "alert": "Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите. Данные обновлены — проверьте выбор и повторите добавление.",
+      "search": "Tone A 212",
+      "selectedClass": "pick-row is-selected",
+      "countAfterStale": 0
+    },
+    "editStale": {
+      "alert": "Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите. Данные обновлены — проверьте изменения и повторите действие.",
+      "name": "Плейлист 212 QA обновлён",
+      "desc": "Новое описание 212",
+      "serverName": "Плейлист 212 QA"
+    },
+    "orderBefore": [
+      "Tone A 212",
+      "Tone B 212"
+    ],
+    "orderAfterStale": {
+      "ui": [
+        "Tone A 212",
+        "Tone B 212"
+      ],
+      "server": [
+        "Tone A 212",
+        "Tone B 212"
+      ]
+    },
+    "orderAfter": {
+      "ui": [
+        "Tone B 212",
+        "Tone A 212"
+      ],
+      "server": [
+        "Tone B 212",
+        "Tone A 212"
+      ]
+    },
+    "removeAfterStaleCount": 2,
+    "rotationAfterStale": {
+      "status": 200,
+      "has": false
+    },
+    "rotationAfter": {
+      "has": true
+    },
+    "tmRemoveTries": 1,
+    "settingsShuffle": {
+      "before": true,
+      "after": false,
+      "revisions": [
+        162,
+        163
+      ]
+    },
+    "settingsRepeat": {
+      "before": "none",
+      "after": "all",
+      "lastRevision": 163
+    },
+    "deleteStale": {
+      "alert": "Состояние эфира уже изменилось в другой вкладке. Обновите данные и повторите. Данные обновлены — проверьте изменения и повторите действие.",
+      "exists": true
+    },
+    "revMutationCount": 18,
+    "revRevisions": [
+      "POST tracks rev=145",
+      "POST tracks rev=147",
+      "POST tracks rev=148",
+      "PATCH 5840c407795a45ce9fec9053c0725bfb rev=149",
+      "PATCH 5840c407795a45ce9fec9053c0725bfb rev=150",
+      "PUT order rev=150",
+      "PUT order rev=152",
+      "DELETE a49cea8cea19415f96923a1871756b2a rev=153",
+      "DELETE a49cea8cea19415f96923a1871756b2a rev=156",
+      "POST rotation rev=157",
+      "POST rotation rev=158",
+      "POST tracks rev=159",
+      "DELETE 4c628d78804549fea7e8a02f945e49c1 rev=161",
+      "PATCH 5840c407795a45ce9fec9053c0725bfb rev=162",
+      "PATCH 5840c407795a45ce9fec9053c0725bfb rev=163",
+      "PATCH 5840c407795a45ce9fec9053c0725bfb rev=163",
+      "DELETE 5840c407795a45ce9fec9053c0725bfb rev=164",
+      "DELETE 5840c407795a45ce9fec9053c0725bfb rev=166"
+    ]
+  },
+  "config_apply_retry": {
+    "results": [
+      {
+        "name": "CONFIG-PROD-1 bitrate change restart_required + admin product restart apply; Vanilla untouched",
+        "status": "PASS",
+        "durationMs": 65702,
+        "observations": {
+          "beforeVal": "128",
+          "curBitrate": 128,
+          "targetBitrate": 192,
+          "beforeMountBitrate": 128,
+          "putStatus": 200,
+          "runtimeApply": {
+            "applied": true,
+            "status_code": 200,
+            "path": "/api/internal/station/effective-settings",
+            "restart_required": true,
+            "response": {
+              "ok": true,
+              "applied": {
+                "bitrate": 192,
+                "timezone": "Asia/Magadan",
+                "default_transition": "immediate",
+                "anu": {
+                  "mode": "inherit",
+                  "configured": true
+                }
+              },
+              "restart_required": true,
+              "revision": 34
+            }
+          },
+          "restartFlagBefore": {
+            "bitrate": "192",
+            "default_transition": "immediate",
+            "desired_state": "playing",
+            "_platform_bitrate_restart_required": "1",
+            "state_revision": "244",
+            "applied_revision": "244"
+          },
+          "mountsBeforeRestart": {
+            "http://localhost:8101/s-st_105239ab2e39.mp3": {
+              "audio_info": "channels=2;samplerate=44100;bitrate=128",
+              "title": "10GRI - Night Traffic"
+            },
+            "http://localhost:8101/s-st_fc69fedfbf11.mp3": {
+              "audio_info": "channels=2;samplerate=44100;bitrate=128",
+              "title": "QA 212 - Tone D 212"
+            }
+          },
+          "bannerText": "Сохранено, но требуется перезапуск движка Новый битрейт вступит в силу после короткого перезапуска движка этой станции. Другие станции не затрагиваются; эфир прервётся на несколько секунд, слушатели переподключатся. Перезапустить эфир для применения битрейта",
+          "actionLabel": "Перезапустить эфир для применения битрейта",
+          "applyStatus": 200,
+          "applyBody": {
+            "ok": true,
+            "restarted": true,
+            "runtime_apply": {
+              "applied": true,
+              "status_code": 200,
+              "path": "/api/internal/station/effective-settings",
+              "restart_required": false,
+              "response": {
+                "ok": true,
+                "applied": {
+                  "bitrate": 192,
+                  "timezone": "Asia/Magadan",
+                  "default_transition": "immediate",
+                  "anu": {
+                    "mode": "inherit",
+                    "configured": true
+                  }
+                },
+                "restart_required": true,
+                "revision": 34
+              },
+              "restarted": true
+            },
+            "error_id": null
+          },
+          "after": {
+            "tempSettings": {
+              "bitrate": "192",
+              "default_transition": "immediate",
+              "desired_state": "playing",
+              "_platform_bitrate_restart_required": null,
+              "state_revision": "250",
+              "applied_revision": "250"
+            },
+            "mounts": {
+              "http://localhost:8101/s-st_105239ab2e39.mp3": {
+                "audio_info": "channels=2;samplerate=44100;bitrate=128",
+                "title": "10GRI - Night Traffic"
+              },
+              "http://localhost:8101/s-st_fc69fedfbf11.mp3": {
+                "audio_info": "channels=2;samplerate=44100;bitrate=192",
+                "title": "QA 212 - Tone D 212"
+              }
+            },
+            "decodeTemp": {
+              "status": 0,
+              "bitrate": 192,
+              "hasAudio": true
+            },
+            "bannerCount": 0,
+            "bannerDangerCount": 0
+          },
+          "vanBeforeStatus": "on_air",
+          "vanAfter": {
+            "public": {
+              "id": "st_105239ab2e39",
+              "slug": "vanilla-dream",
+              "name": "Vanilla Dream Radio",
+              "description": "Круглосуточный сиреневый эфир",
+              "genre": "Eclectic",
+              "stream_name": "Vanilla Dream Radio",
+              "icon": "Waves",
+              "color": "#D7A8F0",
+              "visible": true,
+              "desired": "playing",
+              "desired_state": "playing",
+              "status": "on_air",
+              "listeners": 0,
+              "maintenance": false,
+              "maintenance_state": "normal",
+              "maintenance_since": null,
+              "maintenance_reason": null,
+              "reason": null,
+              "urls": {
+                "player": "https://vanilla-dream.cc.cd/vanilla-dream/",
+                "stream": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "mp3": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                "m3u": "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                "pls": "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                "api": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream",
+                "metadata": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/now-playing",
+                "history": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/history",
+                "events": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/events"
+              },
+              "origins": [
+                {
+                  "id": "vanilla-dream.cc.cd",
+                  "origin": "https://vanilla-dream.cc.cd",
+                  "label": "vanilla-dream.cc.cd",
+                  "primary": true,
+                  "reserve": false,
+                  "role": "primary",
+                  "urls": {
+                    "player": "https://vanilla-dream.cc.cd/vanilla-dream/",
+                    "stream": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                    "mp3": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+                    "m3u": "https://vanilla-dream.cc.cd/vanilla-dream/radio.m3u",
+                    "pls": "https://vanilla-dream.cc.cd/vanilla-dream/radio.pls",
+                    "api": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream",
+                    "metadata": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/now-playing",
+                    "history": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/history",
+                    "events": "https://vanilla-dream.cc.cd/api/public/stations/vanilla-dream/events"
+                  }
+                },
+                {
+                  "id": "vanilladream.duckdns.org",
+                  "origin": "https://vanilladream.duckdns.org",
+                  "label": "vanilladream.duckdns.org",
+                  "primary": false,
+                  "reserve": true,
+                  "role": "reserve",
+                  "urls": {
+                    "player": "https://vanilladream.duckdns.org/vanilla-dream/",
+                    "stream": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                    "mp3": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+                    "m3u": "https://vanilladream.duckdns.org/vanilla-dream/radio.m3u",
+                    "pls": "https://vanilladream.duckdns.org/vanilla-dream/radio.pls",
+                    "api": "https://vanilladream.duckdns.org/api/public/stations/vanilla-dream",
+                    "metadata": "https://vanilladream.duckdns.org/api/public/stations/vanilla-dream/now-playing",
+                    "history": "https://vanilladream.duckdns.org/api/public/stations/vanilla-dream/history",
+                    "events": "https://vanilladream.duckdns.org/api/public/stations/vanilla-dream/events"
+                  }
+                }
+              ],
+              "primary_url": "https://vanilla-dream.cc.cd",
+              "reserve_url": "https://vanilladream.duckdns.org",
+              "request_origin": "https://vanilla-dream.cc.cd"
+            },
+            "mounts": {
+              "http://localhost:8101/s-st_105239ab2e39.mp3": {
+                "audio_info": "channels=2;samplerate=44100;bitrate=128",
+                "title": "10GRI - Night Traffic"
+              },
+              "http://localhost:8101/s-st_fc69fedfbf11.mp3": {
+                "audio_info": "channels=2;samplerate=44100;bitrate=192",
+                "title": "QA 212 - Tone A 212"
+              }
+            },
+            "decode": {
+              "status": 0,
+              "bitrate": 128,
+              "hasAudio": true
+            }
+          }
+        }
+      },
+      {
+        "name": "CONFIG-PROD-2 retry apply while station maintenance/backend down -> owner start -> Повторить применение",
+        "status": "PASS",
+        "durationMs": 26630,
+        "observations": {
+          "stopStatus": 200,
+          "stopMaintenance": true,
+          "servicesDown": {
+            "id": "st_fc69fedfbf11",
+            "slug": "exp212-q7a",
+            "name": "Проверка 212 QA",
+            "desired_state": "playing",
+            "observed_state": "stopped",
+            "maintenance": true,
+            "maintenance_state": "maintenance",
+            "maintenance_since": "2026-12-15T20:38:50.740Z",
+            "maintenance_reason": "owner_service_stop",
+            "backend": {
+              "unit": "vanilla-dream-radio-station@st_fc69fedfbf11.service",
+              "status": "inactive"
+            },
+            "engine": {
+              "unit": "vanilla-dream-radio-liquidsoap@st_fc69fedfbf11.service",
+              "status": "inactive"
+            }
+          },
+          "targetTransition": "after_track",
+          "curTransVal": "immediate",
+          "putWhileDown": {
+            "status": 200,
+            "runtime_apply": {
+              "applied": false,
+              "error": "unreachable"
+            },
+            "effective": {
+              "bitrate": 192,
+              "timezone": "Asia/Magadan",
+              "schedule_timezone": "Asia/Magadan",
+              "transition": "after_track",
+              "default_transition": "after_track",
+              "stream_name": "Проверка 212 QA",
+              "anu": {
+                "mode": "inherit",
+                "configured": true,
+                "has_key": true,
+                "has_own_key": false,
+                "own_configured": false,
+                "shared_configured": true,
+                "effective_configured": true,
+                "state": "connected",
+                "last_check_at": "2026-12-15T20:38:11+00:00",
+                "last_error": null,
+                "key_masked": "••••••••",
+                "generation": 1,
+                "quota": {
+                  "provider": "anu",
+                  "scope": "key",
+                  "limit": 100,
+                  "used": 84,
+                  "remaining": 16,
+                  "month": "2026-12",
+                  "persisted": true
+                },
+                "sources": {
+                  "anu": {
+                    "configured": true,
+                    "state": "connected",
+                    "buffered_bytes": 1022,
+                    "last_error": null,
+                    "last_error_at": null,
+                    "last_success_at": "2026-12-15T20:38:11+00:00",
+                    "last_used_at": "2026-12-15T20:38:11+00:00"
+                  },
+                  "lfdr": {
+                    "configured": true,
+                    "state": "unknown",
+                    "buffered_bytes": 0,
+                    "last_error": null,
+                    "last_error_at": null,
+                    "last_success_at": null,
+                    "last_used_at": null
+                  },
+                  "local": {
+                    "configured": true,
+                    "state": "available"
+                  }
+                },
+                "last_used": {
+                  "source": "anu",
+                  "at": "2026-12-15T20:38:11+00:00"
+                },
+                "last_source": "anu",
+                "last_used_source": "anu",
+                "last_used_at": "2026-12-15T20:38:11+00:00"
+              }
+            }
+          },
+          "downBannerText": "Битрейт сохранён в платформе, но не применён на станции служба станции недоступна. Эфир и метаданные могут оставаться старыми. Повторите применение после восстановления связи со станцией. Повторить применение",
+          "downRetryLabel": "Повторить применение",
+          "ownerStartStatus": 200,
+          "ownerStartMaintenance": false,
+          "retryApply": {
+            "status": 200,
+            "body": {
+              "ok": true,
+              "restarted": false,
+              "error_id": null,
+              "runtime_apply": {
+                "applied": true,
+                "status_code": 200,
+                "path": "/api/internal/station/effective-settings",
+                "restart_required": false,
+                "response": {
+                  "ok": true,
+                  "applied": {
+                    "bitrate": 192,
+                    "timezone": "Asia/Magadan",
+                    "default_transition": "after_track",
+                    "anu": {
+                      "mode": "inherit",
+                      "configured": true
+                    }
+                  },
+                  "restart_required": false,
+                  "revision": 39
+                }
+              }
+            }
+          },
+          "afterConfig": {
+            "revision": 39,
+            "effective": {
+              "bitrate": 192,
+              "transition": "after_track"
+            },
+            "overrides": {}
+          },
+          "tempSettingsAfter": {
+            "bitrate": "192",
+            "default_transition": "after_track",
+            "desired_state": "playing",
+            "_platform_bitrate_restart_required": null,
+            "state_revision": "260",
+            "applied_revision": "259"
+          }
+        }
+      },
+      {
+        "name": "CONFIG-PROD-3 owner effective-settings/apply safe retry no value changes + ACL",
+        "status": "PASS",
+        "durationMs": 11393,
+        "observations": {
+          "applyStatus": 200,
+          "applyBody": {
+            "ok": true,
+            "applied_stations": [
+              "st_105239ab2e39",
+              "st_fc69fedfbf11"
+            ],
+            "failed": [],
+            "failed_count": 0,
+            "restart_required": false,
+            "restart_stations": [],
+            "apply_results": [
+              {
+                "station_id": "st_105239ab2e39",
+                "slug": "vanilla-dream",
+                "applied": true,
+                "error": null,
+                "status_code": 200,
+                "path": "/api/internal/station/effective-settings",
+                "restart_required": false
+              },
+              {
+                "station_id": "st_fc69fedfbf11",
+                "slug": "exp212-q7a",
+                "applied": true,
+                "error": null,
+                "status_code": 200,
+                "path": "/api/internal/station/effective-settings",
+                "restart_required": false
+              }
+            ]
+          },
+          "settingsUnchanged": true,
+          "anuUnchanged": true,
+          "configValuesUnchanged": {
+            "vanillaBitrate": 128,
+            "vanillaTransition": "after_track",
+            "vanillaRevision": 3,
+            "tempBitrate": 192,
+            "tempTransition": "after_track",
+            "tempRevision": 39
+          },
+          "configUnchanged": true,
+          "vanillaStatus": {
+            "before": "on_air",
+            "after": "on_air"
+          },
+          "acl": {
+            "admin": 403,
+            "anon": 401
+          }
+        }
+      }
+    ],
+    "mutations": [
+      {
+        "method": "PUT",
+        "path": "/api/admin/stations/exp212-q7a/config",
+        "body": {
+          "bitrate": 192,
+          "transition": "immediate",
+          "revision": 33
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/config/apply",
+        "body": null
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/stations/exp212-q7a/config",
+        "body": {
+          "bitrate": 192,
+          "transition": "after_track",
+          "revision": 36
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/stations/exp212-q7a/config/apply",
+        "body": null
+      }
+    ],
+    "errors": {
+      "page": [],
+      "console": [
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()",
+        "Failed to load resource: the server responded with a status of 502 ()"
+      ]
+    }
+  },
+  "deletion_and_files": {
+    "errors": {
+      "page": [],
+      "console": [
+        "Failed to load resource: the server responded with a status of 503 ()"
+      ]
+    },
+    "initial": {
+      "count": 4,
+      "tracks": [
+        "Tone A 212",
+        "Tone B 212",
+        "Tone C 212",
+        "Tone D 212"
+      ],
+      "files": 4
+    },
+    "results": [
+      {
+        "name": "DELETE-PROD-1 duplicate copy upload+decision+delete duplicate file (independent copy honesty)",
+        "status": "PASS",
+        "durationMs": 53252,
+        "observations": {
+          "copyId": "4a4f13992dd449cab59798665846840b",
+          "originalId": "1423e258ce0f4aaca277d3c048c6d8b9",
+          "distinctPaths": true,
+          "copyPath": "4a4f13992dd449cab59798665846840b.mp3",
+          "originalPath": "1423e258ce0f4aaca277d3c048c6d8b9.mp3",
+          "decideStatus": 200,
+          "deleteStatus": 200,
+          "deleteBody": {
+            "deleted": true,
+            "pending": false,
+            "playlists_count": 0,
+            "mode": "now",
+            "current": false,
+            "pending_reason": null,
+            "pending_reason_code": null,
+            "file_removed": true,
+            "shared_file": false,
+            "skipped": false
+          },
+          "countBefore": 4,
+          "countAfter": 4,
+          "ledger": 0
+        }
+      },
+      {
+        "name": "DELETE-PROD-2 unused mode=now physical delete, DB/file/UI/counters/ledger",
+        "status": "PASS",
+        "durationMs": 10455,
+        "observations": {
+          "trackId": "1423e258ce0f4aaca277d3c048c6d8b9",
+          "title": "Tone A 212",
+          "path": "1423e258ce0f4aaca277d3c048c6d8b9.mp3",
+          "status": 200,
+          "deleteBody": {
+            "deleted": true,
+            "pending": false,
+            "playlists_count": 0,
+            "mode": "now",
+            "current": false,
+            "pending_reason": null,
+            "pending_reason_code": null,
+            "file_removed": true,
+            "shared_file": false,
+            "skipped": false
+          },
+          "resultText": "",
+          "countBefore": 4,
+          "countAfter": 3,
+          "filesBefore": 4,
+          "filesAfter": 3,
+          "playlistTracks": 0,
+          "uiRowAfter": 0,
+          "ledger": 0
+        }
+      },
+      {
+        "name": "DELETE-PROD-3 pending current mode=after holds file, preview/stale-revision 409, auto-purge on track change",
+        "status": "PASS",
+        "durationMs": 21371,
+        "observations": {
+          "track": {
+            "id": "079aefbf06b74ef2926e303ea8f62513",
+            "title": "Tone B 212",
+            "path": "079aefbf06b74ef2926e303ea8f62513.mp3",
+            "size": 56530,
+            "sha256": "ea855d3aad46f5cd4172c62603605b77f4fe6d9ed53d3b5a82c253cffc5089d5",
+            "pending_delete": 0,
+            "pending_delete_reason": null,
+            "pending_delete_at": null,
+            "pending_delete_mode": null,
+            "duplicate_of": null,
+            "duplicate_kind": null,
+            "source_filename": "toneB.mp3"
+          },
+          "airTag": 1,
+          "status": 200,
+          "body": {
+            "deleted": false,
+            "pending": true,
+            "playlists_count": 0,
+            "mode": "after",
+            "current": true,
+            "pending_reason": "Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.",
+            "pending_reason_code": "current_track",
+            "file_removed": false,
+            "shared_file": false,
+            "skipped": false
+          },
+          "resultText": "Удалить трек из медиатеки? Tone B 212 QA 212 Не входит в пользовательские плейлисты Сейчас в эфире Ожидает удаления Трек исключён из медиатеки и плейлистов, но файл ещё не удалён с диска. Файл удалится после освобождения движком. Причина: Трек ещё звучит в эфире — файл будет удалён после завершения или переключения. Список и счётчики уже обновлены; файл ещё занимает место на диске. Закрыть",
+          "held": {
+            "rowExists": true,
+            "pending_delete": 1,
+            "pending_delete_reason": "current_track",
+            "pending_delete_mode": "after",
+            "fileExists": true,
+            "ledger": 0,
+            "uiText": "Удалить трек из медиатеки?\nTone B 212\nQA 212\nНе входит в пользовательские плейлисты\nСейчас в эфире\nОжидает удаления\n\nТрек исключён из медиатеки и плейлистов, но файл ещё не удалён с диска. Файл удалится после освобождения движком.\n\nПричина: Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.\n\nСписок и счётчики уже обновлены; файл ещё занимает место на диске.\n\nЗакрыть"
+          },
+          "preview": {
+            "status": 200,
+            "station_id": "st_fc69fedfbf11",
+            "revision": 43,
+            "tracks": null,
+            "pending_delete_tracks": null,
+            "pending_delete_bytes": null,
+            "total_bytes": 530931,
+            "music_bytes": 177740,
+            "db_bytes": 352256,
+            "backup_bytes": 0,
+            "sizes": {
+              "total_bytes": 530931,
+              "data_bytes": 530931,
+              "total_with_backups_bytes": 530931,
+              "music_bytes": 177740,
+              "cover_bytes": 0,
+              "db_bytes": 352256,
+              "tracks": null,
+              "active_tracks": null,
+              "pending_delete_tracks": null,
+              "pending_delete_bytes": null,
+              "backup_bytes": 0,
+              "backup_files": 0,
+              "file_count": 9
+            },
+            "can_delete": true,
+            "countsKnown": false
+          },
+          "staleDelete": {
+            "status": 409,
+            "code": "station_changed",
+            "stillExists": 200
+          },
+          "purgedMs": 3301,
+          "after": {
+            "rowExists": false,
+            "fileExists": false,
+            "ledger": 0,
+            "count": 2
+          }
+        }
+      },
+      {
+        "name": "DELETE-PROD-4 bulk delete mode=after maps/reasons, UI summary, stop purges",
+        "status": "PASS",
+        "durationMs": 18382,
+        "observations": {
+          "beforeCount": 2,
+          "status": 200,
+          "bulkBody": {
+            "marked": [
+              "6d07dbbde3c6406789c206db031a1324",
+              "6bc2ed29d1db47fcad6f229f186bef6c"
+            ],
+            "deleted": [
+              "6bc2ed29d1db47fcad6f229f186bef6c"
+            ],
+            "purged": [
+              "6bc2ed29d1db47fcad6f229f186bef6c"
+            ],
+            "pending": [
+              "6d07dbbde3c6406789c206db031a1324"
+            ],
+            "pending_reasons": {
+              "6d07dbbde3c6406789c206db031a1324": "Трек ещё звучит в эфире — файл будет удалён после завершения или переключения."
+            },
+            "file_removed": {
+              "6d07dbbde3c6406789c206db031a1324": false,
+              "6bc2ed29d1db47fcad6f229f186bef6c": true
+            },
+            "shared_files": {
+              "6d07dbbde3c6406789c206db031a1324": false,
+              "6bc2ed29d1db47fcad6f229f186bef6c": false
+            },
+            "mode": "after"
+          },
+          "resultText": "Удалить выбранные треки? Часть файлов ожидает удаления Исключено из медиатеки 2 Удалено с диска 1 Ожидает удаления 1 Не найдено 0 Из них текущий трек в эфире 1 Файлы, ожидающие удаления, ещё занимают место на диске и удалятся после освобождения движком. Причина: Трек ещё звучит в эфире — файл будет удалён после завершения или переключения. Tone D 212 Ожидает удаления Трек ещё звучит в эфире — файл будет удалён после завершения или переключения. Tone C 212 Удалён с диска Закрыть",
+          "heldPending": 1,
+          "after": {
+            "tracks": 0,
+            "files": 0,
+            "ledger": 0
+          }
+        }
+      },
+      {
+        "name": "DELETE-PROD-5 sync-failure current mode=now with engine stopped -> structured pending 502 engine_sync_failed UI + stop purge",
+        "status": "PASS",
+        "durationMs": 0,
+        "observations": {
+          "trackId": "186eec3fabb944ef96abb02134a38dc6",
+          "airTag": 1,
+          "status": 502,
+          "detail": {
+            "code": "engine_sync_failed",
+            "message": "Не удалось подтвердить очередь перед удалением. Трек исключён и будет удалён позже.",
+            "track_id": "186eec3fabb944ef96abb02134a38dc6",
+            "deleted": false,
+            "pending": true,
+            "pending_reason": "Движок ещё не подтвердил новую очередь — удаление повторится автоматически.",
+            "pending_reason_code": "queue_sync_failed",
+            "file_removed": false,
+            "shared_file": false,
+            "mode": "now",
+            "current": true,
+            "skipped": false
+          },
+          "uiResult": "Удалить трек из медиатеки? Long Tone 212 QA 212 Не входит в пользовательские плейлисты Ожидает удаления Трек исключён из медиатеки, ожидает удаления после подтверждения движка. Причина: Движок ещё не подтвердил обновлённую очередь Список и счётчики уже обновлены; файл ещё занимает место на диске. Закрыть Повторить",
+          "pendingHeld": {
+            "reason": "queue_sync_failed",
+            "mode": "now",
+            "fileExists": true
+          },
+          "after": {
+            "tracks": 0,
+            "files": 0,
+            "ledger": 0,
+            "desired": "stopped"
+          },
+          "publicStatus": "off",
+          "errors": []
+        }
+      }
+    ]
+  },
+  "station_delete_preview_and_cleanup": {
+    "previewApi": {
+      "status": 200,
+      "data": {
+        "station_id": "st_fc69fedfbf11",
+        "revision": 50,
+        "tracks": null,
+        "active_tracks": null,
+        "pending_delete_tracks": null,
+        "pending_delete_bytes": null,
+        "total_bytes": 348962,
+        "music_bytes": 0,
+        "cover_bytes": 0,
+        "db_bytes": 348160,
+        "backup_bytes": 0,
+        "backups_preserved": true,
+        "file_count": 3,
+        "can_delete": true
+      }
+    },
+    "staleDeleteOnFinal": {
+      "status": 409,
+      "code": "station_changed",
+      "stillExists": 200
+    },
+    "rowText": "Проверка 212 QA Нет данных …",
+    "dialogText": "Удалить радио? Действие необратимо. Будут удалены медиатека, плейлисты, история и данные только этой станции. Станция Проверка 212 QA · /exp212-q7a/ Треков (активных) Неизвестно Объём данных 341 КБ Музыка 0 Б Обложки 0 Б База данных 340 КБ Эфир Остановлен Материалы перед удалением На странице платформы можно создать резервную копию Освободится не весь объём сразу: часть места могут удерживать файловая система и открытые файлы. Медиатека и экспорт Плейлисты Резервные копии на странице платформы Подтвердите удаление Введите название станции Проверка 212 QA , чтобы удалить её без возможности восстановления. Сервер повторно проверит актуальное состояние при подтверждении. Название станции для подтверждения Отмена Удалить навсегда",
+    "deleteResponse": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "deleted_station_id": "st_fc69fedfbf11",
+        "slug": "exp212-q7a",
+        "correlation_id": "req_f241ff9736adb5fe",
+        "keys": [
+          "ok",
+          "deleted_station_id",
+          "slug",
+          "correlation_id",
+          "backups_preserved",
+          "backup_files",
+          "backup_bytes",
+          "station_dir_removed"
+        ]
+      }
+    },
+    "stationRowAfter": 0,
+    "pageErrors": [],
+    "stationsAfter": {
+      "status": 200,
+      "keys": [
+        "stations",
+        "count",
+        "is_owner",
+        "can_create",
+        "can_delete",
+        "can_manage_platform"
+      ],
+      "slugs": [
+        "vanilla-dream"
+      ]
+    },
+    "publicAfter": [
+      {
+        "slug": "vanilla-dream",
+        "status": "on_air"
+      }
+    ]
+  },
+  "disk_reserve": {
+    "initial": {
+      "status": 200,
+      "reserve_bytes": 3221225472,
+      "min_reserve_bytes": 536870912,
+      "reserved_bytes": 0
+    },
+    "apiBelowMin": {
+      "status": 422,
+      "code": "invalid_reserve_bytes",
+      "message": "Системный резерв не может быть меньше 512 МиБ: это защищает ОС, базы SQLite/WAL, журналы и Adminbot от заполнения диска.",
+      "min": 536870912,
+      "after": 3221225472
+    },
+    "uiInitial": {
+      "value": "3",
+      "hint": "Сейчас на сервере: 3,00 ГБ (3221225472 Б) · минимум: 512 МБ"
+    },
+    "uiBelowMin": {
+      "disabled": true,
+      "hint": "Сейчас на сервере: 3,00 ГБ (3221225472 Б) · минимум: 512 МБ · будет сохранено: 256 МБ (268435456 Б)",
+      "errorCount": 0
+    },
+    "uiSet35": {
+      "reserve_bytes": 3758096384
+    },
+    "uiAfter35": {
+      "value": "3.5",
+      "hint": "Сейчас на сервере: 3,50 ГБ (3758096384 Б) · минимум: 512 МБ"
+    },
+    "apiAfter35": {
+      "ok": true,
+      "reserve_bytes": 3758096384,
+      "system_reserve_bytes": 3758096384,
+      "min_reserve_bytes": 536870912,
+      "default_reserve_bytes": 3221225472,
+      "persisted": true,
+      "disk": {
+        "available": true,
+        "total_bytes": 105557643264,
+        "used_bytes": 71411871744,
+        "free_bytes": 34145771520,
+        "min_free_bytes": 3758096384,
+        "system_reserve_bytes": 3758096384,
+        "floor_bytes": 3758096384,
+        "reserved_bytes": 0,
+        "available_bytes": 30387675136,
+        "reserve_ok": true,
+        "backups_bytes": 0
+      }
+    },
+    "stationStorage35": {
+      "status": 200,
+      "reserve": 3758096384,
+      "available": 30387642368,
+      "reserved": 0
+    },
+    "uiRestore3": {
+      "reserve_bytes": 3221225472
+    },
+    "uiAfter3": {
+      "value": "3",
+      "hint": "Сейчас на сервере: 3,00 ГБ (3221225472 Б) · минимум: 512 МБ"
+    },
+    "apiAfter3": {
+      "ok": true,
+      "reserve_bytes": 3221225472,
+      "system_reserve_bytes": 3221225472,
+      "min_reserve_bytes": 536870912,
+      "default_reserve_bytes": 3221225472,
+      "persisted": true,
+      "disk": {
+        "available": true,
+        "total_bytes": 105557643264,
+        "used_bytes": 71411888128,
+        "free_bytes": 34145755136,
+        "min_free_bytes": 3221225472,
+        "system_reserve_bytes": 3221225472,
+        "floor_bytes": 3221225472,
+        "reserved_bytes": 0,
+        "available_bytes": 30924529664,
+        "reserve_ok": true,
+        "backups_bytes": 0
+      }
+    },
+    "stationStorage3": {
+      "status": 200,
+      "reserve": 3221225472,
+      "available": 30924496896,
+      "reserved": 0
+    },
+    "pageErrors": [],
+    "uploadDialogReserveText": "Системный резерв 3,00 ГБ"
+  },
+  "monitoring_dns_adminbot": {
+    "timer": {
+      "active": "active",
+      "next": "Tue 2026-12-15 21:00:13 UTC           14s Tue 2026-12-15 20:55:21 UTC  4min 37s ago vanilla-dream-radio-dns-monitor.timer vanilla-dream-radio-dns-monitor.service",
+      "recent": "Dec 15 20:40:17 vps159032-gqg systemd[1]: Starting vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS...\nDec 15 20:40:19 vps159032-gqg systemd[1]: vanilla-dream-radio-dns-monitor.service: Deactivated successfully.\nDec 15 20:40:19 vps159032-gqg systemd[1]: Finished vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS.\nDec 15 20:45:10 vps159032-gqg systemd[1]: Starting vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS...\nDec 15 20:45:12 vps159032-gqg systemd[1]: vanilla-dream-radio-dns-monitor.service: Deactivated successfully.\nDec 15 20:45:12 vps159032-gqg systemd[1]: Finished vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS.\nDec 15 20:50:00 vps159032-gqg systemd[1]: Starting vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS...\nDec 15 20:50:01 vps159032-gqg systemd[1]: vanilla-dream-radio-dns-monitor.service: Deactivated successfully.\nDec 15 20:50:01 vps159032-gqg systemd[1]: Finished vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS.\nDec 15 20:55:21 vps159032-gqg systemd[1]: Starting vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS...\nDec 15 20:55:22 vps159032-gqg systemd[1]: vanilla-dream-radio-dns-monitor.service: Deactivated successfully.\nDec 15 20:55:22 vps159032-gqg systemd[1]: Finished vanilla-dream-radio-dns-monitor.service - Check Vanilla Dream Radio DNS and HTTPS."
+    },
+    "hide": {
+      "status": 200,
+      "visibleAfter": false
+    },
+    "catalogHidden": {
+      "slugs": [
+        "vanilla-dream"
+      ],
+      "hasTemp": false,
+      "hasVanilla": true
+    },
+    "snapshotAfter": {
+      "checked_at": "2026-12-15T21:00:05.069Z",
+      "updated": true
+    },
+    "registration": {
+      "domain": "vanilla-dream.cc.cd",
+      "action": "not_due",
+      "error_code": null,
+      "auto_renew": true,
+      "expires_at": "2027-12-14T00:52:32.000Z",
+      "checked_at": "2026-12-15T04:27:29.455Z",
+      "last_success_at": "2026-12-15T04:27:29.455Z"
+    },
+    "adminbot": {
+      "health": "200",
+      "active": "active"
+    },
+    "domainsCardText": "Домены и доступность Проверить АДРЕСА ПЛАТФОРМЫ vanilla-dream.cc.cd Основной адрес DNS: OK HTTPS: OK Сертификат: Действителен, до 14 мар. 2027 г., 05:02 Страница: 200 API: 200 Эфир: В эфире Доступен Резервные адреса Проверено: 15 дек. 2026 г., 21:00 DNS-ПРОВАЙДЕРЫ DNS-провайдеры готовы: 2 из 2 le_dns Синхронизирован NS-серверы 1984 Hosting Синхронизирован NS-серверы РЕГИСТРАЦИЯ ДОМЕНА Домен vanilla-dream.cc.cd Срок 14 дек. 2027 г., 00:52 Автопродление Автопродление включено Последняя успешная проверка 15 дек. 2026 г., 04:27 Технические подробности ",
+    "uiErrors": [],
+    "check": {
+      "status": 200,
+      "checked_at_hidden_primary": "2026-12-15T21:00:05.069Z",
+      "hidden_primary": {
+        "status": "online",
+        "serial": "3",
+        "checked_at": "2026-12-15T21:00:05.069Z",
+        "zone_modified_at": "2026-12-14T05:56:30.704Z",
+        "service_active": true,
+        "zone_valid": true
+      },
+      "delegation": {
+        "status": "synchronized",
+        "ns": [
+          "ns0.1984.is",
+          "ns1.ledns.eu",
+          "ns2.1984.is",
+          "ns2.ledns.eu"
+        ],
+        "ds_present": false,
+        "checked_at": "2026-12-15T21:00:05.069Z"
+      },
+      "origins": [
+        {
+          "id": "vanilla-dream.cc.cd",
+          "status": "online",
+          "dns": {
+            "status": "ok",
+            "mismatch": false,
+            "expected_ipv4": "192.255.209.205"
+          },
+          "https": {
+            "http_status": 200,
+            "page_status": 200,
+            "certificate_expires_at": "2027-03-14T05:02:09.000Z",
+            "certificate_status": "valid",
+            "connection_status": "ok",
+            "error": null
+          },
+          "page": {
+            "status": "ok",
+            "http_status": 200
+          },
+          "api": {
+            "status": "ok",
+            "http_status": 200
+          },
+          "broadcast": {
+            "state": "on_air",
+            "desired": null,
+            "status": null,
+            "stream_ok": true,
+            "stations_total": 2,
+            "on_air": 1,
+            "stopped": 1,
+            "unavailable": 0,
+            "unknown": 0,
+            "streams": {
+              "checked": 1,
+              "ok": 1,
+              "failed": 0,
+              "unavailable": 0,
+              "not_checked": 1
+            },
+            "stations": [
+              {
+                "slug": "vanilla-dream",
+                "visible": true,
+                "desired": "playing",
+                "status": "on_air",
+                "stream_ok": true,
+                "stream_status": "ok"
+              },
+              {
+                "slug": "exp212-q7a",
+                "visible": false,
+                "desired": "stopped",
+                "status": "off",
+                "stream_ok": null,
+                "stream_status": "not_checked"
+              }
+            ]
+          }
+        },
+        {
+          "id": "vanilladream.duckdns.org",
+          "status": "online",
+          "dns": {
+            "status": "ok",
+            "mismatch": false,
+            "expected_ipv4": "192.255.209.205"
+          },
+          "https": {
+            "http_status": 200,
+            "page_status": 200,
+            "certificate_expires_at": "2027-02-22T18:02:02.000Z",
+            "certificate_status": "valid",
+            "connection_status": "ok",
+            "error": null
+          },
+          "page": {
+            "status": "ok",
+            "http_status": 200
+          },
+          "api": {
+            "status": "ok",
+            "http_status": 200
+          },
+          "broadcast": {
+            "state": "on_air",
+            "desired": null,
+            "status": null,
+            "stream_ok": true,
+            "stations_total": 2,
+            "on_air": 1,
+            "stopped": 1,
+            "unavailable": 0,
+            "unknown": 0,
+            "streams": {
+              "checked": 1,
+              "ok": 1,
+              "failed": 0,
+              "unavailable": 0,
+              "not_checked": 1
+            },
+            "stations": [
+              {
+                "slug": "vanilla-dream",
+                "visible": true,
+                "desired": "playing",
+                "status": "on_air",
+                "stream_ok": true,
+                "stream_status": "ok"
+              },
+              {
+                "slug": "exp212-q7a",
+                "visible": false,
+                "desired": "stopped",
+                "status": "off",
+                "stream_ok": null,
+                "stream_status": "not_checked"
+              }
+            ]
+          }
+        }
+      ],
+      "registration": {
+        "domain": "vanilla-dream.cc.cd",
+        "expires_at": "2027-12-14T00:52:32.000Z",
+        "observed_expires_at": "2027-12-14T00:52:32.000Z",
+        "never_expires": false,
+        "auto_renew": true,
+        "checked_at": "2026-12-15T04:27:29.455Z",
+        "last_success_at": "2026-12-15T04:27:29.455Z",
+        "error": null,
+        "error_code": null,
+        "state": "automatic",
+        "action": "not_due",
+        "renewed_until": null,
+        "charge_unconfirmed": false,
+        "charged_amount": null,
+        "last_renewal": null,
+        "renewal_window_days": 180,
+        "pending": false,
+        "warning": null
+      }
+    }
+  },
+  "observations": [
+    "Browser Use (реальные клики по видимым элементам) открыл оба домена, About/Links/play/stop; встроенный Chromium Browser Use выставлял audio src и paused=false, но не доводил readyState/currentTime до воспроизведения (readyState=0, currentTime=0 за 12 с) на обоих доменах. Playwright Chromium на тех же production-потоках реально воспроизводил MP3 (currentTime рос, один <audio>), ffmpeg decode обоих доменов 352800 байт PCM за 2 с (128 kb/s). Это ограничение окружения Browser Use, не продукта.",
+    "При первых единичных прогонах healthy primary один раз произошёл кратковременный сетевой сбой primary API и UI перешёл на reserve; 5/5 повторных загрузок healthy primary и финальный прогон стабильно primary (без reserve).",
+    "Anonymous на owner endpoints получает 401 unauthorized (admin 403 forbidden, owner без/с неверным CSRF 403 csrf_failed); это соответствует контракту аутентификации.",
+    "Sync-failure текущего трека при остановленном Liquidsoap дал структурированный pending 502 engine_sync_failed (pending=true, reason_code=queue_sync_failed) на длинном треке; на коротком 7с треке гонка с окончанием трека могла дать 200/503 skip_failed — для детерминированной проверки использован 30с трек."
+  ],
+  "limitations": [
+    "Полный live global restart POST /api/platform/services/radio/restart намеренно НЕ исполнялся на production (по инструкции); проверены unit/TimeoutStartSec=240/TimeoutStopSec=30, worker allowlist platform_restart, gateway endpoint/status path, schema dispatch_attempts/last_dispatch_at, ACL/CSRF и операции/status; поведение executor покрыто локальными/изолированными fake-systemd тестами в release evidence.",
+    "History Vanilla Dream выросла с 8581 (baseline) до 8601 (+20) за время приёмки; 2.2-секундный сэмпл в финале не попал на границу трека, поэтому сравнение сделано с baseline.",
+    "Секреты (сессионные cookie/токены, пароли, ANU-ключи/дайджесты, invite-токены) в evidence не включены; временные файлы /tmp/opencode/vd-prod-2.1.2 удалены после записи evidence."
+  ],
+  "evidence_files": {
+    "markdown": "tests/evidence/usability-14/production-live-2.1.2.md",
+    "json": "tests/evidence/usability-14/prod-2.1.2-results.json",
+    "screenshots": "tests/evidence/usability-14/prod-2.1.2-*.png"
+  },
+  "baseline_parity": {
+    "accounts": true,
+    "station_admins": true,
+    "stations_slug_ids": true,
+    "invitations": true,
+    "sessions": true,
+    "storage_settings": true,
+    "slug_history": true,
+    "station_anu_state": true,
+    "disk_reservations_empty": true,
+    "platform_operations_zero": true,
+    "vanilla_tracks_140": true,
+    "vanilla_playlists_2": true,
+    "vanilla_playlist_tracks_140": true,
+    "vanilla_settings_same": true,
+    "vanilla_history_grew_vs_base": true,
+    "config_perms_same": true,
+    "dns_clean_total_1": true,
+    "testovoe_and_temp_absent": true
+  },
+  "final_public_recheck": {
+    "time_utc": "2026-12-15T21:05:50Z",
+    "url": "https://vanilla-dream.cc.cd/vanilla-dream/",
+    "title": "Sky",
+    "attrs": {
+      "metadataOrigin": "https://vanilla-dream.cc.cd",
+      "metadataRole": "primary",
+      "lastWorking": "https://vanilla-dream.cc.cd"
+    },
+    "phrase": false,
+    "errors": []
+  },
+  "previous_verdict": "FAIL (5c79f99 / PROD-212-01)",
+  "recheck": {
+    "executed_at": "2026-12-15T21:48–22:02 UTC",
+    "verdict": "PASS",
+    "reason": "PROD-212-01 resolved after 2918704 permissions + 4f43acc WAL-safe read-only; all targeted production checks passed.",
+    "candidate": {
+      "code_candidate": "c470679",
+      "fix_commits": [
+        "2918704 fix(platform): keep station DB group modes for delete preview",
+        "4f43acc fix(platform): use safe read-only SQLite mode for closed WAL DBs"
+      ],
+      "deployed_release": "4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+      "previous_release": "5c79f999da8f0bf86d3be535b130379d5f9c08cf",
+      "version": "2.1.2",
+      "base": "5c79f99",
+      "delta_review": "APPROVED (per task statement)"
+    },
+    "deploy_identity": {
+      "release": "/opt/vanilla-dream-radio/releases/4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+      "version": "2.1.2",
+      "releases": [
+        "291870424a3c3d9d3db6261674d051af51e92b87",
+        "4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+        "5c79f999da8f0bf86d3be535b130379d5f9c08cf"
+      ],
+      "services": {
+        "vanilla-dream-radio-api": "active",
+        "vanilla-dream-radio-provision": "active",
+        "vanilla-dream-radio-icecast": "active",
+        "vanilla-dream-radio-dns-primary": "active",
+        "vanilla-dream-radio-dns-monitor.timer": "active",
+        "vanilla-dream-radio-backup.timer": "active",
+        "vanilla-dream-radio-dnshe-renew.timer": "active",
+        "admin_bot": "active",
+        "vanilla-dream-radio-station@st_105239ab2e39": "active",
+        "vanilla-dream-radio-liquidsoap@st_105239ab2e39": "active"
+      },
+      "adminbot_health_status": "200",
+      "gateway_public_status": "200",
+      "gateway_public_stations": [
+        {
+          "id": "st_105239ab2e39",
+          "slug": "vanilla-dream",
+          "status": "on_air",
+          "desired_state": "playing",
+          "maintenance": false
+        }
+      ],
+      "legacy": {
+        "vanilla-dream.cc.cd": {
+          "/radio.mp3": "404",
+          "/api/public/now-playing": "404",
+          "/api/internal/health": "404"
+        },
+        "vanilladream.duckdns.org": {
+          "/radio.mp3": "404",
+          "/api/public/now-playing": "404",
+          "/api/internal/health": "404"
+        }
+      },
+      "origins_primary": {
+        "primary": "https://vanilla-dream.cc.cd",
+        "reserve": "https://vanilladream.duckdns.org",
+        "allowlist": [
+          "https://vanilla-dream.cc.cd",
+          "https://vanilladream.duckdns.org"
+        ]
+      },
+      "assets": {
+        "vanilla-dream.cc.cd": {
+          "status": "200",
+          "refs": [
+            "assets/index-D-DsNdNQ.js",
+            "assets/index-Dl0WWgcY.css"
+          ],
+          "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+        },
+        "vanilladream.duckdns.org": {
+          "status": "200",
+          "refs": [
+            "assets/index-D-DsNdNQ.js",
+            "assets/index-Dl0WWgcY.css"
+          ],
+          "sha256_index": "0230d42fbf8f92c672af862a5be07bae0a9bd326a8340b3e51eec2c320379341"
+        }
+      },
+      "frontend_dist_files": {
+        "index-D-DsNdNQ.js": {
+          "size": 933289,
+          "sha256": "8b9474947a8aa20a083995050d824a9f7bbab4556ed73edfdc07a95f982ad996"
+        },
+        "index-Dl0WWgcY.css": {
+          "size": 157329,
+          "sha256": "447ff8fefa3b9bc830a8e26b2ec70d0b0e6bceddcba8b4d70992a8e0af182654"
+        },
+        "index.html": {
+          "size": 810,
+          "sha256": "934c00d0ad136a3259d19d611d2791ca8d08fffcd9c14c4ab57091e60bbfb681"
+        }
+      },
+      "update_log_lines": [
+        "normalized 1 station data trees",
+        "== Deployed 4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+        "  current -> /opt/vanilla-dream-radio/releases/4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+        "  platform db permissions: 600 vdradio:vdradio"
+      ],
+      "predeploy_backups": [
+        {
+          "path": "/var/backups/vanilla-dream-radio/pre-deploy/platform-20261215T214654Z.db",
+          "mode": "0o600",
+          "uid": 0,
+          "size": 253952,
+          "integrity": "ok"
+        },
+        {
+          "path": "/var/backups/vanilla-dream-radio/pre-deploy/station-st_105239ab2e39-20261215T214654Z.db",
+          "mode": "0o600",
+          "uid": 0,
+          "size": 2842624,
+          "integrity": "ok"
+        }
+      ],
+      "migration_manifest_exists": true,
+      "recovery_unit_matches": true,
+      "recovery_unit_timeouts": "TimeoutStartSec=240\nTimeoutStopSec=30"
+    },
+    "permissions_and_wal": {
+      "perms": {
+        "var_lib_dir": {
+          "mode": "0o750",
+          "uid": "vdradio",
+          "gid": "vdradio",
+          "size": 4096,
+          "mtime_ns": 1797372007152088511
+        },
+        "platform_db": {
+          "mode": "0o600",
+          "uid": "vdradio",
+          "gid": "vdradio",
+          "size": 253952,
+          "mtime_ns": 1797371848686845348
+        },
+        "platform_db_wal": null,
+        "platform_db_shm": null,
+        "station_root": {
+          "mode": "0o755",
+          "uid": "root",
+          "gid": "root",
+          "size": 4096,
+          "mtime_ns": 1797371843635869602
+        },
+        "vanilla_dir": {
+          "mode": "0o2770",
+          "uid": "vdradio-st_105239ab2e39",
+          "gid": "vdradio",
+          "size": 4096,
+          "mtime_ns": 1797372008157083735
+        },
+        "vanilla_app_db": {
+          "mode": "0o660",
+          "uid": "vdradio-st_105239ab2e39",
+          "gid": "vdradio",
+          "size": 2842624,
+          "mtime_ns": 1797372008155083744
+        },
+        "vanilla_app_db_wal": null,
+        "vanilla_app_db_shm": null,
+        "backups_dir": {
+          "mode": "0o750",
+          "uid": "vdradio",
+          "gid": "vdradio",
+          "size": 4096,
+          "mtime_ns": 1797285748401497035
+        }
+      },
+      "gateway_read_only": {
+        "checks": {
+          "mode=ro&immutable=1": {
+            "rc": 0,
+            "out": "140 2 8617",
+            "err": ""
+          }
+        },
+        "sidecars_before": {
+          "app.db": {
+            "mode": "0o660",
+            "uid": "vdradio-st_105239ab2e39",
+            "gid": "vdradio",
+            "size": 2842624,
+            "mtime_ns": 1797372008155083744
+          },
+          "app.db-wal": null,
+          "app.db-shm": null,
+          "app.db-journal": null
+        },
+        "sidecars_after": {
+          "app.db": {
+            "mode": "0o660",
+            "uid": "vdradio-st_105239ab2e39",
+            "gid": "vdradio",
+            "size": 2842624,
+            "mtime_ns": 1797372008155083744
+          },
+          "app.db-wal": null,
+          "app.db-shm": null,
+          "app.db-journal": null
+        },
+        "sidecars_unchanged": true,
+        "missing_paths_check": {
+          "rc": 1,
+          "out": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nsqlite3.OperationalError: unable to open database file",
+          "err": ""
+        }
+      },
+      "gateway_read_only_earlier_mode_ro": {
+        "rc": 0,
+        "out": "140 2 8614",
+        "note": "runuser -u vdradio raw mode=ro read succeeded earlier; product read_only_connection uses immutable=1 when no sidecars so preview does not create gateway-owned sidecars"
+      },
+      "other_access_denied": {
+        "app.db": "PermissionError",
+        "platform.db": "PermissionError"
+      },
+      "missing_paths_denied": {
+        "rc": 1,
+        "out": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nsqlite3.OperationalError: unable to open database file",
+        "err": ""
+      },
+      "platform_db_sidecars_absent": true,
+      "station_group_mode": "2770 vdradio-st_105239ab2e39:vdradio; app.db 0660 vdradio-st_105239ab2e39:vdradio, other=0; sidecars absent at final check (when present 0660 group vdradio)"
+    },
+    "preview_active_pending": {
+      "station": {
+        "id": "st_8b4417985db0",
+        "slug": "exp212-rchk"
+      },
+      "uploads": [
+        {
+          "file": "recheck-long.mp3",
+          "status": 201,
+          "trackId": "37a7dfb9ba4344d79fd4b148f3ce1736",
+          "title": "Recheck Long 212",
+          "size": 360607,
+          "error": null,
+          "reused": true
+        },
+        {
+          "file": "recheck-b.mp3",
+          "status": 201,
+          "trackId": "a7085a8723d2443f878c91b0e66d7617",
+          "title": "Recheck B 212",
+          "size": 64689,
+          "error": null,
+          "reused": true
+        },
+        {
+          "file": "recheck-c.mp3",
+          "status": 201,
+          "trackId": "a74ec872d2f5443386d03b5679078434",
+          "title": "Recheck C 212",
+          "size": 72630,
+          "error": null,
+          "reused": true
+        }
+      ],
+      "current": {
+        "id": "37a7dfb9ba4344d79fd4b148f3ce1736",
+        "title": "Recheck Long 212",
+        "started_at": "2026-12-15T21:53:21.550Z"
+      },
+      "deletePending": {
+        "status": 200,
+        "body": {
+          "deleted": false,
+          "pending": true,
+          "playlists_count": 0,
+          "mode": "after",
+          "current": true,
+          "pending_reason": "Трек ещё звучит в эфире — файл будет удалён после завершения или переключения.",
+          "pending_reason_code": "current_track",
+          "file_removed": false,
+          "shared_file": false,
+          "skipped": false
+        }
+      },
+      "preview": {
+        "station_id": "st_8b4417985db0",
+        "revision": 2,
+        "slug": "exp212-rchk",
+        "name": "Проверка 212 Recheck",
+        "confirm_name": "Проверка 212 Recheck",
+        "tracks": 2,
+        "active_tracks": 2,
+        "pending_delete_tracks": 1,
+        "pending_delete_bytes": 360607,
+        "total_bytes": 860173,
+        "data_bytes": 860173,
+        "music_bytes": 497926,
+        "cover_bytes": 0,
+        "db_bytes": 361200,
+        "backup_bytes": 0,
+        "file_count": 9,
+        "can_delete": true,
+        "active_air": true,
+        "active_stream": true,
+        "desired": "playing",
+        "desired_state": "playing",
+        "observed_state": "running",
+        "delete_status": "ready",
+        "backups_preserved": true,
+        "requires_owner": true,
+        "sizes": {
+          "total_bytes": 860173,
+          "data_bytes": 860173,
+          "total_with_backups_bytes": 860173,
+          "music_bytes": 497926,
+          "cover_bytes": 0,
+          "db_bytes": 361200,
+          "tracks": 2,
+          "active_tracks": 2,
+          "pending_delete_tracks": 1,
+          "pending_delete_bytes": 360607,
+          "backup_bytes": 0,
+          "backup_files": 0,
+          "file_count": 9
+        }
+      },
+      "checks": {
+        "tracks": 2,
+        "activeTracks": 2,
+        "pendingTracks": 1,
+        "pendingBytes": 360607,
+        "sizes": {
+          "tracks": 2,
+          "active_tracks": 2,
+          "pending_delete_tracks": 1,
+          "pending_delete_bytes": 360607,
+          "total_bytes": 860173,
+          "music_bytes": 497926,
+          "db_bytes": 361200
+        },
+        "notNull": true,
+        "activeExpected": 2,
+        "pendingExpected": 1,
+        "pendingBytesExpected": 360607,
+        "sizesConsistent": true
+      },
+      "ui": {
+        "dialogText": "Удалить радио? Действие необратимо. Будут удалены медиатека, плейлисты, история и данные только этой станции. Станция Проверка 212 Recheck · /exp212-rchk/ Треков (активных) 2 трека Ожидают удаления файлов 1 трек · 352 КБ Объём данных 695 КБ Музыка 486 КБ Обложки 0 Б База данных 208 КБ Эфир Сейчас в эфире — будет остановлен Материалы перед удалением На странице платформы можно создать резервную копию Файлы, ожидающие удаления, занимают место на диске, пока очистка не завершится. Освободится не весь объём сразу: часть места могут удерживать файловая система и открытые файлы. Медиатека и экспорт Плейлисты Резервные копии на странице платформы Подтвердите удаление Введите название станции Проверка 212 Recheck , чтобы удалить её без возможности восстановления. Сервер повторно проверит актуальное состояние при подтверждении. Название станции для подтверждения Отмена Удалить навсегда",
+        "mobileOverflow": {
+          "innerWidth": 390,
+          "scrollWidth": 390,
+          "overflow": false
+        },
+        "checks": {
+          "hasUnknown": false,
+          "showsActive": true,
+          "showsPending": true,
+          "showsBytes": true,
+          "mobileNoOverflow": true,
+          "pageErrors": []
+        },
+        "screenshots": [
+          "tests/evidence/usability-14/prod-2.1.2-preview-active-pending-1366.png",
+          "tests/evidence/usability-14/prod-2.1.2-preview-active-pending-390.png"
+        ]
+      }
+    },
+    "preview_empty_stopped_wal": {
+      "emptyDb": {
+        "tracks": [],
+        "files": []
+      },
+      "servicesStop": {
+        "status": 200,
+        "ok": true,
+        "maintenance": true,
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_8b4417985db0.service",
+            "status": "inactive"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_8b4417985db0.service",
+            "status": "inactive"
+          }
+        },
+        "runtime": {
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "last_error": null
+        }
+      },
+      "preview": {
+        "station_id": "st_8b4417985db0",
+        "revision": 4,
+        "slug": "exp212-rchk",
+        "name": "Проверка 212 Recheck",
+        "confirm_name": "Проверка 212 Recheck",
+        "tracks": 0,
+        "active_tracks": 0,
+        "pending_delete_tracks": 0,
+        "pending_delete_bytes": 0,
+        "total_bytes": 214039,
+        "data_bytes": 214039,
+        "music_bytes": 0,
+        "cover_bytes": 0,
+        "db_bytes": 212992,
+        "backup_bytes": 0,
+        "file_count": 3,
+        "can_delete": true,
+        "active_air": false,
+        "active_stream": false,
+        "desired": "stopped",
+        "desired_state": "stopped",
+        "observed_state": "stopped",
+        "delete_status": "ready",
+        "backups_preserved": true,
+        "requires_owner": true,
+        "sizes": {
+          "total_bytes": 214039,
+          "data_bytes": 214039,
+          "total_with_backups_bytes": 214039,
+          "music_bytes": 0,
+          "cover_bytes": 0,
+          "db_bytes": 212992,
+          "tracks": 0,
+          "active_tracks": 0,
+          "pending_delete_tracks": 0,
+          "pending_delete_bytes": 0,
+          "backup_bytes": 0,
+          "backup_files": 0,
+          "file_count": 3
+        }
+      },
+      "sidecarsBeforePreview": {
+        "dir": {
+          "mode": "0o2770",
+          "uid": "vdradio-st_8b4417985db0",
+          "gid": "vdradio"
+        },
+        "files": {
+          "st_8b4417985db0": {
+            "mode": "0o2770",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 4096,
+            "mtime_ns": 1797371672338698000
+          },
+          "app.db": {
+            "mode": "0o660",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 212992,
+            "mtime_ns": 1797371665308732400
+          },
+          "app.db-wal": null,
+          "app.db-shm": null,
+          "app.db-journal": null
+        }
+      },
+      "sidecarsAfterPreview": {
+        "dir": {
+          "mode": "0o2770",
+          "uid": "vdradio-st_8b4417985db0",
+          "gid": "vdradio"
+        },
+        "files": {
+          "st_8b4417985db0": {
+            "mode": "0o2770",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 4096,
+            "mtime_ns": 1797371672338698000
+          },
+          "app.db": {
+            "mode": "0o660",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 212992,
+            "mtime_ns": 1797371665308732400
+          },
+          "app.db-wal": null,
+          "app.db-shm": null,
+          "app.db-journal": null
+        }
+      },
+      "sidecarDiff": {
+        "app.db": {
+          "before": {
+            "mode": "0o660",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 212992,
+            "mtime_ns": 1797371665308732400
+          },
+          "after": {
+            "mode": "0o660",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 212992,
+            "mtime_ns": 1797371665308732400
+          },
+          "same": true
+        },
+        "app.db-wal": {
+          "before": null,
+          "after": null,
+          "same": true
+        },
+        "app.db-shm": {
+          "before": null,
+          "after": null,
+          "same": true
+        },
+        "app.db-journal": {
+          "before": null,
+          "after": null,
+          "same": true
+        }
+      },
+      "servicesStart": {
+        "status": 200,
+        "ok": true,
+        "maintenance": false,
+        "services": {
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_8b4417985db0.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_8b4417985db0.service",
+            "status": "inactive"
+          }
+        },
+        "runtime": {
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "last_error": null
+        }
+      },
+      "afterStart": {
+        "services": {
+          "id": "st_8b4417985db0",
+          "slug": "exp212-rchk",
+          "name": "Проверка 212 Recheck",
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "maintenance": false,
+          "maintenance_state": "normal",
+          "maintenance_since": null,
+          "maintenance_reason": null,
+          "backend": {
+            "unit": "vanilla-dream-radio-station@st_8b4417985db0.service",
+            "status": "active"
+          },
+          "engine": {
+            "unit": "vanilla-dream-radio-liquidsoap@st_8b4417985db0.service",
+            "status": "inactive"
+          }
+        },
+        "stateStatus": 200,
+        "stateDesired": "stopped",
+        "stateStatusField": "off"
+      },
+      "sidecarsAfterStart": {
+        "dir": {
+          "mode": "0o2770",
+          "uid": "vdradio-st_8b4417985db0",
+          "gid": "vdradio"
+        },
+        "files": {
+          "st_8b4417985db0": {
+            "mode": "0o2770",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 4096,
+            "mtime_ns": 1797371686553628700
+          },
+          "app.db": {
+            "mode": "0o660",
+            "uid": "vdradio-st_8b4417985db0",
+            "gid": "vdradio",
+            "size": 212992,
+            "mtime_ns": 1797371682532648400
+          },
+          "app.db-wal": null,
+          "app.db-shm": null,
+          "app.db-journal": null
+        }
+      },
+      "checks": {
+        "activeTracks": 0,
+        "pendingTracks": 0,
+        "pendingBytes": 0,
+        "tracks": 0,
+        "sizes": {
+          "active_tracks": 0,
+          "pending_delete_tracks": 0,
+          "pending_delete_bytes": 0
+        },
+        "notNull": true,
+        "zeros": true,
+        "sizesZero": true,
+        "sidecarsUnchanged": true,
+        "noNewSidecars": true,
+        "noBadOwnersAfter": true,
+        "afterStartBackendActive": true,
+        "afterStartEngineInactive": true,
+        "afterStartStateReachable": true,
+        "afterStartSidecarsOwnedCorrectly": true
+      },
+      "ui": {
+        "previewApi": {
+          "status": 200,
+          "active": 0,
+          "pending": 0,
+          "pendingBytes": 0,
+          "totalBytes": 214039,
+          "dbBytes": 212992,
+          "fileCount": 3
+        },
+        "dialogText": "Удалить радио? Действие необратимо. Будут удалены медиатека, плейлисты, история и данные только этой станции. Станция Проверка 212 Recheck · /exp212-rchk/ Треков (активных) 0 треков Объём данных 209 КБ Музыка 0 Б Обложки 0 Б База данных 208 КБ Эфир Остановлен Материалы перед удалением На странице платформы можно создать резервную копию Освободится не весь объём сразу: часть места могут удерживать файловая система и открытые файлы. Медиатека и экспорт Плейлисты Резервные копии на странице платформы Подтвердите удаление Введите название станции Проверка 212 Recheck , чтобы удалить её без возможности восстановления. Сервер повторно проверит актуальное состояние при подтверждении. Название станции для подтверждения Отмена Удалить навсегда",
+        "mobileOverflow": {
+          "innerWidth": 390,
+          "scrollWidth": 390,
+          "overflow": false
+        },
+        "checks": {
+          "hasUnknown": false,
+          "showsZero": true,
+          "noPendingLine": true,
+          "showsStopped": true,
+          "mobileNoOverflow": true,
+          "pageErrors": []
+        },
+        "stopAgain": {
+          "status": 200,
+          "maintenance": true,
+          "services": {
+            "backend": {
+              "unit": "vanilla-dream-radio-station@st_8b4417985db0.service",
+              "status": "inactive"
+            },
+            "engine": {
+              "unit": "vanilla-dream-radio-liquidsoap@st_8b4417985db0.service",
+              "status": "inactive"
+            }
+          }
+        },
+        "startAgain": {
+          "status": 200,
+          "maintenance": false,
+          "services": {
+            "backend": {
+              "unit": "vanilla-dream-radio-station@st_8b4417985db0.service",
+              "status": "active"
+            },
+            "engine": {
+              "unit": "vanilla-dream-radio-liquidsoap@st_8b4417985db0.service",
+              "status": "inactive"
+            }
+          }
+        },
+        "screenshots": [
+          "tests/evidence/usability-14/prod-2.1.2-preview-empty-stopped-1366.png",
+          "tests/evidence/usability-14/prod-2.1.2-preview-empty-stopped-390.png"
+        ]
+      },
+      "station_deleted": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "deleted_station_id": "st_8b4417985db0",
+          "slug": "exp212-rchk",
+          "correlation_id": "req_9d5e13c315f0de32",
+          "backups_preserved": true,
+          "backup_files": 0,
+          "backup_bytes": 0,
+          "station_dir_removed": true
+        }
+      },
+      "preview_before_delete": {
+        "status": 200,
+        "station_id": "st_8b4417985db0",
+        "revision": 10,
+        "active": 0,
+        "pending": 0,
+        "pendingBytes": 0,
+        "totalBytes": 214039,
+        "dbBytes": 212992,
+        "fileCount": 3
+      }
+    },
+    "public_vanilla_onair": {
+      "public_recheck": {
+        "checks": {
+          "primaryNoPhrase": true,
+          "primaryAboutOk": true,
+          "primaryAudioPlaying": true,
+          "reserveNoPhrase": true,
+          "reserveAboutOk": true,
+          "reserveAudioPlaying": true,
+          "decodePrimary352800": true,
+          "decodeReserve352800": true,
+          "noPageErrors": true
+        },
+        "decode": {
+          "primary": {
+            "status": 0,
+            "bytes": 352800,
+            "stderr": ""
+          },
+          "reserve": {
+            "status": 0,
+            "bytes": 352800,
+            "stderr": ""
+          }
+        },
+        "pages": [
+          {
+            "origin": "https://vanilla-dream.cc.cd",
+            "title": "Groan Of Clouds",
+            "attrs": {
+              "m": "https://vanilla-dream.cc.cd",
+              "mr": "primary",
+              "a": "",
+              "lw": "https://vanilla-dream.cc.cd"
+            },
+            "phrase": false,
+            "note": 0,
+            "links": {
+              "phrase": false,
+              "connectedClass": 0,
+              "groups": [
+                {
+                  "role": "primary",
+                  "connected": "true",
+                  "label": "vanilla-dream.cc.cd"
+                },
+                {
+                  "role": "reserve",
+                  "connected": null,
+                  "label": "vanilladream.duckdns.org"
+                }
+              ]
+            },
+            "about": {
+              "m": "https://vanilla-dream.cc.cd",
+              "mr": "primary",
+              "a": "",
+              "ar": "",
+              "text": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 0 слушателей Метаданные vanilla-dream.cc.cd · основной Адрес станции: /vanilla-dream/"
+            },
+            "audio1": {
+              "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+              "paused": false,
+              "time": 0.33646,
+              "ready": 3
+            },
+            "audio2": {
+              "src": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3",
+              "paused": false,
+              "time": 1.242426,
+              "ready": 3,
+              "count": 1
+            },
+            "errors": []
+          },
+          {
+            "origin": "https://vanilladream.duckdns.org",
+            "title": "Groan Of Clouds",
+            "attrs": {
+              "m": "https://vanilladream.duckdns.org",
+              "mr": "reserve",
+              "a": "",
+              "lw": "https://vanilladream.duckdns.org"
+            },
+            "phrase": false,
+            "note": 0,
+            "links": {
+              "phrase": false,
+              "connectedClass": 0,
+              "groups": [
+                {
+                  "role": "primary",
+                  "connected": null,
+                  "label": "vanilla-dream.cc.cd"
+                },
+                {
+                  "role": "reserve",
+                  "connected": "true",
+                  "label": "vanilladream.duckdns.org"
+                }
+              ]
+            },
+            "about": {
+              "m": "https://vanilladream.duckdns.org",
+              "mr": "reserve",
+              "a": "",
+              "ar": "",
+              "text": "Vanilla Dream Radio Eclectic Круглосуточный сиреневый эфир Состояние эфира В эфире Текущий источник Приснись нам, Земля Битрейт 128 кбит/с Слушатели 0 слушателей Метаданные vanilladream.duckdns.org · резервный Адрес станции: /vanilla-dream/"
+            },
+            "audio1": {
+              "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+              "paused": false,
+              "time": 0.396539,
+              "ready": 3
+            },
+            "audio2": {
+              "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+              "paused": false,
+              "time": 1.304885,
+              "ready": 3,
+              "count": 1
+            },
+            "errors": []
+          }
+        ]
+      },
+      "history_baseline_8581_previous_final_8601_recheck_start_8614_final": 8617,
+      "history_grew_during_recheck": true,
+      "pids_start": {
+        "vanilla-dream-radio-liquidsoap@st_105239ab2e39": 4145208,
+        "vanilla-dream-radio-station@st_105239ab2e39": 297209
+      },
+      "pids_final": {
+        "vanilla-dream-radio-liquidsoap@st_105239ab2e39": {
+          "MainPID": "4145208",
+          "ActiveState": "active"
+        },
+        "vanilla-dream-radio-station@st_105239ab2e39": {
+          "MainPID": "297209",
+          "ActiveState": "active"
+        }
+      },
+      "no_vanilla_restart": true,
+      "vanilla": {
+        "tracks": 140,
+        "pending_delete_tracks": 0,
+        "playlists": [
+          {
+            "id": "library",
+            "name": "Вся медиатека",
+            "system": 1
+          },
+          {
+            "id": "fc51728a48404aa191446b13ad73da11",
+            "name": "Приснись нам, Земля",
+            "system": 0
+          }
+        ],
+        "playlist_tracks": 140,
+        "history": 8617,
+        "settings": {
+          "station_name": "Vanilla Dream Radio",
+          "public_base_url": "https://vanilla-dream.cc.cd",
+          "bitrate": "128",
+          "timezone": "Asia/Magadan",
+          "schedule_enabled": "0",
+          "default_transition": "after_track",
+          "desired_state": "playing"
+        },
+        "current_track": {
+          "id": "e8abf60ce4014642a0e0a0edef69f3d3",
+          "started_at": "2026-12-15T21:57:59.830Z"
+        }
+      },
+      "icecast_mounts": [
+        {
+          "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+          "audio_info": "channels=2;samplerate=44100;bitrate=128",
+          "title": "Spacyboi - Groan Of Clouds"
+        }
+      ],
+      "dns_registration": {
+        "domain": "vanilla-dream.cc.cd",
+        "action": "not_due",
+        "error_code": null,
+        "auto_renew": true,
+        "never_expires": false,
+        "expires_at": "2027-12-14T00:52:32.000Z",
+        "checked_at": "2026-12-15T04:27:29.455Z",
+        "last_success_at": "2026-12-15T04:27:29.455Z"
+      },
+      "dns_snapshot": {
+        "checked_at": "2026-12-15T21:55:12.679Z",
+        "origins": {
+          "https://vanilla-dream.cc.cd": {
+            "status": "online",
+            "detail": {
+              "dns": {
+                "status": "ok",
+                "mismatch": false,
+                "expected_ipv4": "192.255.209.205"
+              },
+              "page": {
+                "status": "ok",
+                "http_status": 200
+              },
+              "api": {
+                "status": "ok",
+                "http_status": 200
+              },
+              "https": {
+                "connection_status": "ok",
+                "certificate_status": "valid",
+                "certificate_expires_at": "2027-03-14T05:02:09.000Z",
+                "error": null,
+                "http_status": 200,
+                "page_status": 200
+              },
+              "broadcast": {
+                "state": "on_air",
+                "stations_total": 2,
+                "on_air": 1,
+                "stopped": 1,
+                "unavailable": 0,
+                "unknown": 0,
+                "desired": null,
+                "status": null,
+                "stream_ok": true,
+                "streams": {
+                  "checked": 1,
+                  "ok": 1,
+                  "failed": 0,
+                  "unavailable": 0,
+                  "not_checked": 1
+                },
+                "stations": [
+                  {
+                    "slug": "vanilla-dream",
+                    "visible": true,
+                    "desired": "playing",
+                    "status": "on_air",
+                    "stream_ok": true,
+                    "stream_status": "ok"
+                  },
+                  {
+                    "slug": "exp212-rchk",
+                    "visible": true,
+                    "desired": "stopped",
+                    "status": "off",
+                    "stream_ok": null,
+                    "stream_status": "not_checked"
+                  }
+                ]
+              }
+            }
+          },
+          "https://vanilladream.duckdns.org": {
+            "status": "online",
+            "detail": {
+              "dns": {
+                "status": "ok",
+                "mismatch": false,
+                "expected_ipv4": "192.255.209.205"
+              },
+              "page": {
+                "status": "ok",
+                "http_status": 200
+              },
+              "api": {
+                "status": "ok",
+                "http_status": 200
+              },
+              "https": {
+                "connection_status": "ok",
+                "certificate_status": "valid",
+                "certificate_expires_at": "2027-02-22T18:02:02.000Z",
+                "error": null,
+                "http_status": 200,
+                "page_status": 200
+              },
+              "broadcast": {
+                "state": "on_air",
+                "stations_total": 2,
+                "on_air": 1,
+                "stopped": 1,
+                "unavailable": 0,
+                "unknown": 0,
+                "desired": null,
+                "status": null,
+                "stream_ok": true,
+                "streams": {
+                  "checked": 1,
+                  "ok": 1,
+                  "failed": 0,
+                  "unavailable": 0,
+                  "not_checked": 1
+                },
+                "stations": [
+                  {
+                    "slug": "vanilla-dream",
+                    "visible": true,
+                    "desired": "playing",
+                    "status": "on_air",
+                    "stream_ok": true,
+                    "stream_status": "ok"
+                  },
+                  {
+                    "slug": "exp212-rchk",
+                    "visible": true,
+                    "desired": "stopped",
+                    "status": "off",
+                    "stream_ok": null,
+                    "stream_status": "not_checked"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "hidden_primary": {
+          "status": "online",
+          "serial": "3",
+          "checked_at": "2026-12-15T21:55:12.679Z",
+          "service_active": true,
+          "zone_valid": true,
+          "zone_modified_at": "2026-12-14T05:56:30.704Z"
+        },
+        "delegation": {
+          "ns": [
+            "ns0.1984.is",
+            "ns1.ledns.eu",
+            "ns2.1984.is",
+            "ns2.ledns.eu"
+          ],
+          "ds_present": false,
+          "checked_at": "2026-12-15T21:55:12.679Z",
+          "parent_consensus": true,
+          "ds_consensus": true,
+          "disagreement": false
+        }
+      },
+      "certificates": "unchanged: cc.cd 2026-12-14..2027-03-14; duckdns 2026-11-24..2027-02-22"
+    },
+    "cleanup_final_baseline": {
+      "delete_response": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "deleted_station_id": "st_8b4417985db0",
+          "slug": "exp212-rchk",
+          "correlation_id": "req_9d5e13c315f0de32",
+          "backups_preserved": true,
+          "backup_files": 0,
+          "backup_bytes": 0,
+          "station_dir_removed": true
+        }
+      },
+      "public_after": [
+        {
+          "slug": "vanilla-dream",
+          "status": "on_air",
+          "desired_state": "playing"
+        }
+      ],
+      "platform_counts": {
+        "accounts": 2,
+        "audit_log": 91,
+        "backups": 0,
+        "disk_reservations": 0,
+        "idempotency_keys": 2,
+        "invitations": 3,
+        "platform_operations": 0,
+        "platform_settings": 17,
+        "quota_ledger": 1,
+        "sessions": 2,
+        "slug_history": 2,
+        "station_admins": 1,
+        "station_anu_state": 1,
+        "stations": 1
+      },
+      "platform": {
+        "accounts": [
+          {
+            "id": "acc_838bf78695ca",
+            "username": "test",
+            "role": "admin",
+            "can_create": 1,
+            "revoked_at": null
+          },
+          {
+            "id": "acc_fb546a717cf5",
+            "username": "Henry-Case-dev",
+            "role": "owner",
+            "can_create": 1,
+            "revoked_at": null
+          }
+        ],
+        "stations": [
+          {
+            "id": "st_105239ab2e39",
+            "slug": "vanilla-dream",
+            "name": "Vanilla Dream Radio",
+            "visible": 1,
+            "desired_state": "playing",
+            "observed_state": "running",
+            "maintenance": 0,
+            "revision": 3,
+            "deleting": 0,
+            "provision_state": "ready"
+          }
+        ],
+        "station_admins": [
+          {
+            "account_id": "acc_fb546a717cf5",
+            "station_id": "st_105239ab2e39"
+          }
+        ],
+        "invitations": [
+          {
+            "id": "inv_972f7dd20a32",
+            "accepted_by": "acc_838bf78695ca",
+            "revoked_at": null
+          },
+          {
+            "id": "inv_cbe926093f22",
+            "accepted_by": null,
+            "revoked_at": null
+          },
+          {
+            "id": "inv_75b1ed740f24",
+            "accepted_by": null,
+            "revoked_at": null
+          }
+        ],
+        "sessions": [
+          {
+            "id": "ses_0be0c40aef828ee0aa6ba087",
+            "account_id": "acc_fb546a717cf5",
+            "created_at": "2026-12-15T03:35:33.824Z"
+          },
+          {
+            "id": "ses_6b954a13c81bda8624d9b552",
+            "account_id": "acc_fb546a717cf5",
+            "created_at": "2026-12-15T12:56:26.372Z"
+          }
+        ],
+        "slug_history": [
+          {
+            "slug": "vanilla-dream",
+            "station_id": "st_105239ab2e39",
+            "released_at": null
+          },
+          {
+            "slug": "testovoe-radio",
+            "station_id": "st_791dca511669",
+            "released_at": "2026-12-15T12:55:56.730Z"
+          }
+        ],
+        "station_anu_state": [
+          {
+            "station_id": "st_105239ab2e39",
+            "last_used_source": "anu",
+            "last_used_at": "2026-12-15T21:47:04+00:00"
+          }
+        ],
+        "settings": {
+          "default_bitrate": "128",
+          "default_schedule_timezone": "Asia/Magadan",
+          "default_transition": "after_track",
+          "backup_policy": "{\"auto_backups\": false, \"type\": \"settings_data\", \"station_ids\": \"all\", \"interval_hours\": 24, \"retention_keep\": 1}",
+          "public_origins": "https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org",
+          "defaults_revision": "1",
+          "public_primary_url": "https://vanilla-dream.cc.cd",
+          "disk_reserve_bytes": "3221225472"
+        },
+        "disk_reservations": [],
+        "platform_operations_count": 0,
+        "idempotency_keys_count": 2,
+        "audit_log_count": 91
+      },
+      "station_dirs": [
+        "st_105239ab2e39"
+      ],
+      "station_etc": [
+        "st_105239ab2e39"
+      ],
+      "vdradio_users": [
+        "vdradio",
+        "vdradio-st_105239ab2e39"
+      ],
+      "vdradio_groups": [
+        "vdradio",
+        "vdradio-st_105239ab2e39"
+      ],
+      "station_units": [
+        "  vanilla-dream-radio-liquidsoap@st_105239ab2e39.service loaded active running Vanilla Dream Radio Liquidsoap engine st_105239ab2e39",
+        "  vanilla-dream-radio-station@st_105239ab2e39.service    loaded active running Vanilla Dream Radio station st_105239ab2e39 backend"
+      ],
+      "temp_station_absent": true,
+      "testovoe_absent": true,
+      "audit_log_note": "audit_log содержит историю операций (91 строк); временные станции/аккаунты/приглашения/сессии/операции/slug_history/idempotency строки удалены; baseline counts совпадают (accounts 2, stations 1, invitations 3, sessions 2, operations 0, ledger 0, idempotency 2)"
+    },
+    "baseline_parity_recheck": {
+      "accounts": true,
+      "stations": true,
+      "invitations": true,
+      "sessions": true,
+      "station_admins": true,
+      "slug_history": true,
+      "storage_settings": true,
+      "vanilla_tracks_140": true,
+      "vanilla_playlists_2": true,
+      "vanilla_playlist_tracks_140": true,
+      "vanilla_settings_same": true,
+      "vanilla_history_grew": true,
+      "temp_and_testovoe_absent": true,
+      "platform_operations_zero": true,
+      "disk_reservations_empty": true,
+      "reserve_3gib": true,
+      "dns_not_due": true,
+      "legacy_404": true,
+      "slug_history_normalized": true
+    },
+    "observations": [
+      "Во время раннего ручного read-only теста gateway (raw mode=ro на Vanilla app.db) SQLite создал на короткое время app.db-wal/shm with vdradio ownership; station backend при следующей записи восстановил корректное состояние (PIDs не менялись, on_air не прерывался), после чего финальный immutable=1 read и preview sidecars не создают. Продуктовый read_only_connection использует immutable=1 для закрытой WAL БД.",
+      "Один ранний замер public player на reserve-домене кратковременно получил metadata/audio с primary из-за сетевого сбоя; повторный прогон 2/2 и debug 3/3 стабильно reserve/reserve; оба домена healthy без reserve-фразы, About фактические роли, реальный звук подтверждён."
+    ],
+    "limitations": [
+      "Recheck точечный: проверены deploy/perms/WAL-safe preview active/pending/empty/stopped и Vanilla/on-air/DNS/Adminbot; полный набор CRUD/owner services/fallback-recovery остаётся покрыт предыдущим production evidence 5c79f99 (frontend не менялся) и локальными тестами.",
+      "Полный live global restart по-прежнему намеренно не запускался на production."
+    ],
+    "screenshots": [
+      "tests/evidence/usability-14/prod-2.1.2-preview-active-pending-1366.png",
+      "tests/evidence/usability-14/prod-2.1.2-preview-active-pending-390.png",
+      "tests/evidence/usability-14/prod-2.1.2-preview-empty-stopped-1366.png",
+      "tests/evidence/usability-14/prod-2.1.2-preview-empty-stopped-390.png"
+    ]
+  }
+}

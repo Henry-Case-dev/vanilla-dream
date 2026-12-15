@@ -1,6 +1,13 @@
 # Release 2.1.2 — управление эфиром, достоверное удаление и согласованные контракты
 
-- **Кандидат (code candidate):** `c470679` (ветка
+- **Финальный deployed/release commit:** `4f43acc77dc2a76578ef9ad908e3f7139512bc48`
+  (`VERSION=2.1.2`; code base `c470679` + PROD-212-01 fix `2918704`
+  permissions + `4f43acc` WAL-safe read-only connector);
+  `/opt/vanilla-dream-radio/current` -> `/opt/vanilla-dream-radio/releases/4f43acc77dc2a76578ef9ad908e3f7139512bc48`.
+  Code/review/rendered/CI/deploy/production live на `4f43acc` закрыты;
+  тег `v2.1.2` будет установлен на deployed `4f43acc` при финализации;
+  остаётся административная фиксация этого evidence-коммита и main push.
+- **Кандидат (code candidate, history):** `c470679` (ветка
   `feat/usability14-integration`; база 2.1.1 `034f01d`/production `95c53a6`).
   `c470679` = `22493f1` (`715a5b2` + docs/evidence) + FIX-LIVE2 `18ef064`
   (`server_time` в `/api/admin/station/state`, admin-control-first rollback
@@ -14,11 +21,10 @@
   (версия/docs/evidence) + `4806c18` FIX-A (F1/F6), `d6505a7` FIX-C-BACKEND
   (F2/F3/F5), `e2f434e` FIX-C-UI (F2/F3/F5), `18a51f7` (+ `f64fce1`) FIX-B
   (F4), `a013d48` PUBLIC-FALLBACK и merge-коммиты; `f6a475a` — тест-фикс
-  поверх `0c743c7`. Финальный docs/evidence commit будет поверх; code candidate
-  прошёл независимое ревью (`CODE_REVIEW_CLEAN`), rendered/browser проверку
-  **PASS** и hosted CI run `49621157159` (см. ниже); финальный Reviewer
-  APPROVED на финальный evidence commit, отдельный CI run после push и
-  production live ещё предстоят.
+  поверх `0c743c7`. Code candidate прошёл независимое ревью
+  (`CODE_REVIEW_CLEAN`), rendered/browser проверку **PASS** и hosted CI
+  run `49621157159`; последующие PROD-212-01 fix-коммиты `2918704`/`4f43acc`,
+  production приёмка/recheck и CI — ниже.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-USABILITY-14.md`](../../plans/VD-RADIO-USABILITY-14.md)
   (в allowlist репозитория).
 - **Документация:** [README](../../README.md),
@@ -240,8 +246,8 @@
   и mount удалены 12:55:56Z; подтверждённых orphan нет. Остались только
   pre-deploy снимки БД `/var/backups/vanilla-dream-radio/pre-deploy/station-st_791dca511669-*.db`
   (`root 0600`, retention) и имена в `/etc/vanilla-dream-radio/account-backups/`;
-  Vanilla Dream (`st_105239ab2e39`) и Adminbot не затронуты. Production пока
-  работает на 2.1.1 (`95c53a6`).
+  Vanilla Dream (`st_105239ab2e39`) и Adminbot не затронуты; на момент
+  диагностики production работал на 2.1.1 (`95c53a6`).
 - **C-AUDIT:** [`usability-14/c-action-audit.md`](usability-14/c-action-audit.md) —
   матрица действий §6 и дефекты `R13-01..04`, `C-1..C-6`. Воспроизведение
   R13-02 и контролируемая ФС: [`usability-14/c-r13-02-repro.py`](usability-14/c-r13-02-repro.py).
@@ -316,13 +322,64 @@ backend-тест, поэтому frontend-дерево эквивалентно)
   production-поток; zoom 200% проверен эквивалентным CSS-viewport 683×384;
   Browser Use — собственный headless Chromium на временном профиле; реальные
   production-домены (primary/reserve DNS/TLS/аудио), systemd/Liquidsoap/
-  Icecast и живой global recovery проверяются после deploy.
+  Icecast проверены отдельной production-приёмкой (см. ниже).
+
+## Production-приёмка 2.1.2 и PROD-212-01
+
+- **Первая production-приёмка (`5c79f99`, 2026-12-15 20:10–21:06 UTC) — FAIL по
+  одному материальному дефекту `PROD-212-01`:** owner `delete-preview` отдавал
+  `tracks/active_tracks/pending_delete_tracks/pending_delete_bytes = null`,
+  потому что gateway `vdradio` не мог открыть `app.db` станции с режимом `0600`
+  владельца `vdradio-st_<id>`. Остальные сценарии были **PASS**: deploy identity/
+  health/baseline, public fallback обоих доменов (реальный MP3/ffmpeg/DNS/TLS),
+  owner services/maintenance/ACL, playlist CRUD/revision, config apply/retry и
+  admin bitrate restart, удаление/pending/bulk/sync-failure, disk reserve,
+  DomainsCard/hidden-станция/DNS/Adminbot и cleanup baseline.
+- **Исправление:** `2918704` — station dir `2770` setgid, `app.db`/WAL/SHM
+  `0660` group `vdradio`, other=0, platform state `0750`/`0600`;
+  normalize-existing в `deploy/update.sh` и `deploy/migrate_v2.py` без остановки
+  эфира. `4f43acc` — WAL-safe read-only connector: при существующих `wal`+`shm`
+  используется `mode=ro`, без sidecars — `immutable=1`, partial/symlink/journal
+  — fail-closed; применён к normalize platform DB и owner delete-preview.
+  Delta-ревью исправления — **APPROVED**.
+- **Deploy и повторный recheck (`4f43acc`, 21:48–22:02 UTC) — PASS:**
+  update log `normalized 1 station data trees`; `/opt/vanilla-dream-radio/current`
+  -> release `4f43acc`, `VERSION=2.1.2`, frontend assets прежние. Проверены
+  permissions (`platform.db`/secret `0600`, station dir `2770`, `app.db`/WAL/SHM
+  `0660` group `vdradio`, other/nobody — `PermissionError`), owner preview
+  active/pending (пример `tracks=2 / active=2 / pending=1 / 360607 B`,
+  UI «2 трека / Ожидают удаления 1 трек · 352 КБ»), empty/stopped `0/0/0/0` без
+  создания sidecars (WAL-safe), Vanilla PID/on_air/реальное аудио primary+reserve
+  без перерыва, public fallback на обоих доменах, Adminbot `/healthz` 200, DNS
+  `action=not_due`, cleanup и baseline восстановлены. **`PROD-212-01` resolved.**
+  История первого FAIL + recheck PASS сохранена в
+  [`usability-14/production-live-2.1.2.md`](usability-14/production-live-2.1.2.md)
+  и [`usability-14/prod-2.1.2-results.json`](usability-14/prod-2.1.2-results.json).
+- **Проверки после фикса:** backend full **1107 passed, 20 skipped**
+  ([`usability-14/prod212-wal-backend-tests.log`](usability-14/prod212-wal-backend-tests.log));
+  frontend/rendered evidence без изменений относительно предыдущего PASS
+  (frontend-дерево идентично).
+- **Ограничение:** полный live global restart на production намеренно **не
+  исполнялся**; проверены wiring/unit (идентичен release, `TimeoutStartSec=240`/
+  `TimeoutStopSec=30`), ACL/CSRF/schema/worker allowlist/status, executor покрыт
+  тестами/изолированными проверками. Это остаётся явным ограничением, а не
+  заявленным успешным live-restart.
 
 ## Hosted CI
 
-- Run **`49621157159`** на `ecc1140`: все **5 jobs completed successfully**:
-  Backend tests **9m17s**, Frontend typecheck/unit/build **36s**, Frontend
-  Playwright mock suite **12m14s**, infrastructure **34s**, secret-scan **5s**.
+- Run **`49655200144`** на финальном deployed `4f43acc`: все **5 jobs completed
+  successfully** — Backend tests **7m28s**, Frontend typecheck/unit/build **24s**,
+  Frontend Playwright mock suite **11m06s**, infrastructure (Shell/deploy/DNS)
+  **32s**, secret-scan **8s**.
+- Run **`49652542496`** (фактический `head_sha=2918704`, FIX permissions):
+  публичная страница показывает все 5 jobs completed successfully
+  (`in_progress/queued/failure = 0`), API run conclusion `success`: Backend
+  tests **8m28s**, Frontend typecheck/unit/build **40s**, Frontend Playwright
+  mock suite **12m03s**, infrastructure **46s**, secret-scan **8s**.
+- **История:** run **`49621157159`** на `ecc1140` — все 5 jobs completed
+  successfully (Backend 9m17s, Frontend 36s, Playwright 12m14s, infrastructure
+  34s, secret-scan 5s); run **`49630235999`** на `5c79f99` — все 5 jobs
+  completed successfully.
 - Финальный docs/evidence commit будет проверен отдельным CI run после push;
   статус этого нового run на момент коммита ещё не известен и не выдумывается.
 
@@ -347,6 +404,11 @@ backend-тест, поэтому frontend-дерево эквивалентно)
   `logs/` (13 файлов: `playwright-full.log`, `typecheck-unit-build.log`,
   `browser-use-observations.json`, `results-*.json`, `verify-*.log`) и
   `README.md`.
+- Production-приёмка: `production-live-2.1.2.md` (первый FAIL `5c79f99` +
+  recheck PASS `4f43acc`), `prod-2.1.2-results.json`, `prod-2.1.2-*.png`
+  (**39 PNG**, включая 4 новых preview-скриншота active/pending и
+  empty/stopped 1366/390), `prod212-wal-backend-tests.log` (1107 passed,
+  20 skipped).
 - Отчёты и воспроизведение: `b-production-diagnosis.md`, `c-action-audit.md`,
   `c-r13-02-repro.py`, `a-ui-full-playwright.log`.
 - A UI screenshots (`a-ui-shots/`): `overview-owner-on-air-{1920,1366,390,320}.png`,
@@ -417,26 +479,24 @@ backend-тест, поэтому frontend-дерево эквивалентно)
   порядках (public-first и admin-control-first), затем новый снимок
   применяется; heartbeat-тест recovery детерминирован (`c470679`).
 
-## Ограничения и что ещё предстоит
+## Ограничения и финальные статусы
 
-- **Статусы:** code candidate `c470679`/`ecc1140` — code review
-  `CODE_REVIEW_CLEAN`, rendered/browser verification **PASS**, hosted CI run
-  `49621157159` успешен. Остаётся: финальный **Reviewer APPROVED** на финальный
-  evidence commit; отдельный **CI run** финального evidence commit после push
-  (ещё не выполнялся); **production deploy и live-приёмка** — оба production
-  домена public fallback (healthy/fallback/recovery, реальное аудио), реальные
-  systemd/Liquidsoap/Icecast, owner services/maintenance, global recovery
-  wiring, heartbeat/timeout. Production сейчас остаётся на 2.1.1. Ревью и
-  rendered verification на предыдущих SHA (`0c743c7`, `f6a475a`, `f28781c`,
-  `86ff42a`, `6f34397`, `715a5b2`, `22493f1`) — история.
-- **Systemd:** контейнер без systemd (PID1 `docker-init`), поэтому полный live
-  global restart через root oneshot в нём не исполнялся; требуется
-  production-подобная/изолированная systemd-проверка либо явное отражение как
-  ограничения. В production/isolated необходимо проверить реальные systemd/
-  Liquidsoap/Icecast, owner services/maintenance, wiring global recovery,
-  heartbeat/атомарный status, `TimeoutStartSec=240`/`TimeoutStopSec=30`,
-  dispatch/reconciliation, ограничения и возвращение durable результата. В
-  production также проверить public fallback на обоих доменах
-  (primary/reserve) с реальным аудио и возвратом primary.
-- **Production live:** секция production-приёмки намеренно не заполнена до
-  deploy/verify; никакие секреты в evidence не включались.
+- **Статусы:** code/review/rendered/CI/deploy/production live на финальном
+  deployed `4f43acc` закрыты; `PROD-212-01` resolved; production работает на
+  2.1.2. Тег `v2.1.2` будет установлен на deployed `4f43acc` при финализации;
+  остаётся административная фиксация этого evidence-коммита и main push
+  (отдельный CI run нового evidence-коммита после push ещё не выполнялся).
+  Ревью и rendered verification на предыдущих SHA (`0c743c7`, `f6a475a`,
+  `f28781c`, `86ff42a`, `6f34397`, `715a5b2`, `22493f1`, `ecc1140`, `5c79f99`)
+  — история.
+- **Systemd / global recovery:** контейнер без systemd (PID1 `docker-init`),
+  поэтому полный live global restart через root oneshot в нём не исполнялся.
+  На production проверены реальные systemd/Liquidsoap/Icecast, owner
+  services/maintenance/ACL, public fallback обоих доменов, wiring/unit
+  (`TimeoutStartSec=240`/`TimeoutStopSec=30`), permissions и durable status;
+  сам **полный live global restart на production намеренно не исполнялся**,
+  executor покрыт тестами/изолированными проверками — это явное ограничение.
+- **Production live:** первая приёмка `5c79f99` (FAIL `PROD-212-01`) и recheck
+  `4f43acc` (PASS, `PROD-212-01` resolved) сохранены в
+  `production-live-2.1.2.md`/`prod-2.1.2-results.json`; секреты в evidence не
+  включались.
