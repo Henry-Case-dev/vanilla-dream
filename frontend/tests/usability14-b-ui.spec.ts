@@ -566,8 +566,15 @@ test('bulk delete reports purged, pending, not found and current without double 
   await expect(result).toContainText('Ожидает удаления1');
   await expect(result).toContainText('Не найдено1');
   await expect(result).toContainText('Из них текущий трек в эфире1');
-  await expect(result).toContainText('Причина: Файл используется в текущем эфире');
+  await expect(result).toContainText('Причина: Трек ещё звучит в эфире');
   await expect(result).toContainText('Эфир переключён на следующий доступный трек');
+  // Карты ответа показываются по каждому треку, а не общим fallback.
+  const perTrack = result.locator('.delete-track-results__item');
+  await expect(perTrack).toHaveCount(3);
+  await expect(perTrack.filter({ hasText: 'Ночной трамвай' })).toContainText('Ожидает удаления');
+  await expect(perTrack.filter({ hasText: 'Ночной трамвай' })).toContainText('Трек ещё звучит в эфире');
+  await expect(perTrack.filter({ hasText: 'Сирень в апреле' })).toContainText('Удалён с диска');
+  await expect(perTrack.filter({ hasText: 'Сиреневый дождь' })).toContainText('Не найден');
   const toast = page.locator('.toast--info').last();
   await expect(toast).toContainText('Удалено с диска: 1');
   await expect(toast).toContainText('Ожидает удаления: 1');
@@ -635,6 +642,186 @@ test('bulk delete error keeps selection and retries cleanly', async ({ page }) =
   await expect(dialog).toBeHidden();
   await expect(page.locator('.track-table tbody tr').filter({ hasText: 'Сирень в апреле' })).toHaveCount(0);
   expect(attempts).toBe(2);
+});
+
+test('shared file delete reports successful exclusion without retry or disk-removal claim', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/c?shared_delete=1`);
+  const dialog = await openTrackDeleteDialog(page, 'Сирень в апреле');
+  await dialog.getByRole('radio', { name: /Сейчас/ }).click();
+  await dialog.getByRole('button', { name: 'Удалить' }).click();
+  await expect(dialog).toBeHidden();
+  const toast = page.locator('.toast--success').last();
+  await expect(toast).toContainText('общий файл сохранён');
+  await expect(toast).toContainText('используется другим треком');
+  await expect(toast).not.toContainText('Удалён с диска');
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('.track-table tbody tr').filter({ hasText: 'Сирень в апреле' })).toHaveCount(0);
+  await expect(page.locator('.page-header__subtitle')).toContainText('119 треков');
+});
+
+test('station delete sends preview station_id/revision and refreshes on real 409', async ({
+  page,
+  request,
+}) => {
+  await addExtraStation(request, { slug: 'revision-radio', name: 'Ревизионное радио' });
+  const deleteBodies: Array<Record<string, unknown>> = [];
+  let previewRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().endsWith('/revision-radio/delete-preview')) previewRequests += 1;
+    if (req.method() === 'DELETE' && req.url().endsWith('/revision-radio')) {
+      const body = req.postDataJSON() as Record<string, unknown> | null;
+      if (body) deleteBodies.push(body);
+    }
+  });
+  const dialog = await openStationDeleteDialog(page, 'Ревизионное радио');
+  await expect.poll(() => previewRequests).toBeGreaterThanOrEqual(1);
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  await confirm.fill('Ревизионное радио');
+
+  // Другой администратор меняет станцию между preview и DELETE.
+  const changed = await page.request.put(`${BASE}/api/admin/stations/revision-radio/config`, {
+    data: { revision: 1, description: 'Изменено после preview' },
+  });
+  expect(changed.ok()).toBe(true);
+
+  await dialog.getByRole('button', { name: 'Удалить навсегда' }).click();
+  const error = dialog.locator('.delete-preview__delete-error');
+  await expect(error).toContainText('Данные станции изменились');
+  await expect(error).toContainText('Обновите подтверждение');
+  await expect(confirm).toHaveValue('');
+  await expect.poll(() => previewRequests).toBeGreaterThanOrEqual(2);
+  await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expect(page.locator('.station-row').filter({ hasText: 'Ревизионное радио' })).toHaveCount(1);
+  expect(deleteBodies).toHaveLength(1);
+  expect(deleteBodies[0]).toMatchObject({
+    confirm_name: 'Ревизионное радио',
+    station_id: expect.any(String),
+    revision: 1,
+  });
+
+  await confirm.fill('Ревизионное радио');
+  await dialog.getByRole('button', { name: 'Удалить навсегда' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  expect(deleteBodies).toHaveLength(2);
+  expect(deleteBodies[1]).toMatchObject({
+    confirm_name: 'Ревизионное радио',
+    station_id: deleteBodies[0].station_id,
+    revision: 2,
+  });
+});
+
+test('sync failure mode now refreshes library honestly and stop completes purge', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/c?delete_sync_fail=1`);
+  const dialog = await openTrackDeleteDialog(page, 'Ночной трамвай');
+  await dialog.getByRole('radio', { name: /Сейчас/ }).click();
+  await dialog.getByRole('button', { name: 'Удалить' }).click();
+
+  const result = dialog.locator('.delete-result');
+  await expect(result).toContainText('Ожидает удаления');
+  await expect(result).toContainText(
+    'Трек исключён из медиатеки, ожидает удаления после подтверждения движка',
+  );
+  await expect(result).toContainText('Движок ещё не подтвердил обновлённую очередь');
+  await expect(result).not.toContainText('Удалён с диска');
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  // Библиотека и счётчики обновились, трек исключён из активных и очереди.
+  await expect(page.locator('.page-header__subtitle')).toContainText('119 треков');
+  await expect(
+    page.locator('.track-table tbody tr').filter({ hasText: 'Ночной трамвай' }),
+  ).toHaveCount(0);
+  const active = (await (await page.request.get(`${BASE}${STATION}/tracks?limit=1`)).json()) as {
+    total: number;
+  };
+  expect(active.total).toBe(119);
+  const pendingLibrary = (await (
+    await page.request.get(`${BASE}${STATION}/playlists/library`)
+  ).json()) as { playlist: { pending_delete_count: number } };
+  expect(pendingLibrary.playlist.pending_delete_count).toBe(1);
+  const queue = (await (await page.request.get(`${BASE}${STATION}/queue`)).json()) as {
+    items: Array<{ track: { id: string } }>;
+  };
+  expect(queue.items.every((item) => item.track.id !== 't1')).toBe(true);
+
+  // Повтор после восстановления sync остаётся честным pending, не «удалён с диска».
+  await request.get(`${BASE}/api/mock/c?delete_sync_fail=0`);
+  const retry = dialog.getByRole('button', { name: 'Повторить' });
+  await expect(retry).toBeEnabled();
+  await expect(retry).not.toHaveAttribute('aria-busy', 'true');
+  await retry.click();
+  await expect(result).toContainText('Ожидает удаления');
+  await expect(result).not.toContainText('Удалён с диска');
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+
+  // Продуктовая остановка завершает отложенный purge по контракту B.
+  const stopped = await page.request.post(`${BASE}/api/admin/station/stop`);
+  expect(stopped.ok()).toBe(true);
+  const purgedLibrary = (await (
+    await page.request.get(`${BASE}${STATION}/playlists/library`)
+  ).json()) as { playlist: { pending_delete_count: number; track_count: number } };
+  expect(purgedLibrary.playlist.pending_delete_count).toBe(0);
+  expect(purgedLibrary.playlist.track_count).toBe(119);
+  await dialog.locator('.modal__footer').getByRole('button', { name: 'Закрыть' }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto('/admin/stations/vanilla-dream/playlists/library');
+  await expect(page.locator('.playlist-head__info')).toContainText('119 треков');
+  await expect(page.locator('.playlist-head__info')).not.toContainText('ждут удаления');
+});
+
+test('bulk sync failure refresh shows per-track pending state and retry finishes purge', async ({
+  page,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/c?delete_sync_fail=1`);
+  await page.goto('/admin/stations/vanilla-dream/library');
+  await expect(page.locator('.track-table tbody tr').first()).toBeVisible();
+  await page.getByLabel('Выбрать трек Ночной трамвай').check();
+  await page.getByLabel('Выбрать трек Сирень в апреле').check();
+  await page.locator('.bulk-bar').getByRole('button', { name: 'Удалить' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить выбранные треки?' });
+  await dialog.getByRole('radio', { name: /Сейчас/ }).click();
+  await dialog.getByRole('button', { name: 'Удалить (2)' }).click();
+
+  const result = dialog.locator('.delete-result');
+  await expect(result).toContainText('Файлы ожидают удаления');
+  await expect(result).toContainText('Ожидает удаления2');
+  const perTrack = result.locator('.delete-track-results__item');
+  await expect(perTrack).toHaveCount(2);
+  await expect(perTrack.filter({ hasText: 'Ночной трамвай' })).toContainText('Ожидает удаления');
+  await expect(perTrack.filter({ hasText: 'Сирень в апреле' })).toContainText('Ожидает удаления');
+  await expect(perTrack.filter({ hasText: 'Ночной трамвай' })).toContainText(
+    'Движок ещё не подтвердил новую очередь',
+  );
+  const error = result.locator('.delete-error');
+  await expect(error).toContainText('Очередь движка ещё не подтверждена');
+  await expect(error).toContainText('Треки исключены из медиатеки и ожидают удаления после подтверждения движка');
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expect(page.locator('.page-header__subtitle')).toContainText('118 треков');
+  const pendingLibrary = (await (
+    await page.request.get(`${BASE}${STATION}/playlists/library`)
+  ).json()) as { playlist: { pending_delete_count: number } };
+  expect(pendingLibrary.playlist.pending_delete_count).toBe(2);
+
+  await request.get(`${BASE}/api/mock/c?delete_sync_fail=0`);
+  const retry = dialog.getByRole('button', { name: 'Повторить' });
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(result).toContainText('Часть файлов ожидает удаления');
+  await expect(result).toContainText('Удалено с диска1');
+  await expect(result).toContainText('Ожидает удаления1');
+  await expect(result).not.toContainText('Треки удалены с диска');
+  const purgedLibrary = (await (
+    await page.request.get(`${BASE}${STATION}/playlists/library`)
+  ).json()) as { playlist: { pending_delete_count: number; track_count: number } };
+  expect(purgedLibrary.playlist.pending_delete_count).toBe(1);
+  expect(purgedLibrary.playlist.track_count).toBe(118);
 });
 
 test('all stations count hides stale values, handles errors and invalidates after changes', async ({

@@ -42,7 +42,11 @@ import { formatBytes, formatCount, formatDuration, tracksLabel } from '../lib/fo
 import { isAcceptedAudioFile } from '../lib/upload';
 import { useUploads } from '../lib/uploads';
 import { notifyDataChanged, useDataChanged } from '../lib/refresh';
-import { summarizeBulkDelete } from '../lib/delete-feedback';
+import {
+  bulkDeleteItemStateLabel,
+  summarizeBulkDelete,
+  summarizeBulkDeleteFailure,
+} from '../lib/delete-feedback';
 import type { BulkDeleteSummary } from '../lib/delete-feedback';
 import { UploadDialog } from './UploadDialog';
 import { DecisionsDialog } from './DecisionsDialog';
@@ -118,6 +122,7 @@ export function LibraryPage() {
   const [bulkMode, setBulkMode] = useState<'after' | 'now'>('after');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkResult, setBulkResult] = useState<BulkDeleteSummary | null>(null);
+  const [bulkTitles, setBulkTitles] = useState<Record<string, string>>({});
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkErrorHint, setBulkErrorHint] = useState<string | null>(null);
   const bulkBusyRef = useRef(false);
@@ -169,6 +174,7 @@ export function LibraryPage() {
     bulkBusyRef.current = false;
     setBulkBusy(false);
     setBulkResult(null);
+    setBulkTitles({});
     setBulkError(null);
     setBulkErrorHint(null);
   }, [bulkDeleteOpen]);
@@ -286,6 +292,13 @@ export function LibraryPage() {
   const confirmBulkDelete = async () => {
     if (selectedIds.length === 0 || bulkBusyRef.current || bulkBusy) return;
     const ids = Array.from(new Set(selectedIds));
+    const titleMap: Record<string, string> = {};
+    for (const item of pageItems) {
+      if (selected.has(item.id)) titleMap[item.id] = item.title;
+    }
+    if (Object.keys(titleMap).length > 0) {
+      setBulkTitles((current) => ({ ...current, ...titleMap }));
+    }
     const seq = ++bulkSeq.current;
     bulkBusyRef.current = true;
     setBulkBusy(true);
@@ -304,6 +317,32 @@ export function LibraryPage() {
     } catch (caught) {
       if (!mounted.current || seq !== bulkSeq.current) return;
       const message = errorMessage(caught);
+      const pendingFailure =
+        caught instanceof ApiError
+          ? summarizeBulkDeleteFailure({
+              detail: caught.detail,
+              status: caught.status,
+              code: caught.code,
+              message: caught.message,
+              mode: bulkMode,
+              requestedIds: ids,
+            })
+          : null;
+      if (pendingFailure) {
+        setBulkResult(pendingFailure);
+        setBulkError(message);
+        setBulkErrorHint(
+          'Треки исключены из медиатеки и ожидают удаления после подтверждения движка. Повторите попытку или остановите эфир — очистка завершится автоматически.',
+        );
+        clearPreviewIfDeleted(
+          pendingFailure.items
+            .filter((item) => item.state === 'pending' || item.state === 'shared_preserved')
+            .map((item) => item.id),
+        );
+        notifyDataChanged();
+        toast.notify(pendingFailure.toastKind, pendingFailure.toastMessage);
+        return;
+      }
       setBulkError(message);
       if (caught instanceof ApiError) {
         const code = caught.code.toLowerCase();
@@ -314,11 +353,19 @@ export function LibraryPage() {
         } else if (caught.status === 403) {
           setBulkErrorHint('Действие отклонено сервером; файлы не удалены.');
         } else if (caught.status === 409) {
-          setBulkErrorHint('Состояние изменилось. Обновите список и повторите попытку.');
+          setBulkErrorHint('Состояние изменилось. Список и данные обновлены; проверьте фактическое состояние и повторите попытку.');
         } else if (caught.status >= 500) {
           setBulkErrorHint(
             'Массовое удаление не завершено. Проверьте диагностику и повторите попытку; часть файлов могла остаться на диске.',
           );
+        }
+        if (
+          caught.status === 409 ||
+          caught.status === 502 ||
+          caught.status === 503 ||
+          code.includes('sync')
+        ) {
+          notifyDataChanged();
         }
       }
       toast.notify('error', message);
@@ -814,9 +861,29 @@ export function LibraryPage() {
         size="sm"
         footer={
           bulkResult ? (
-            <Button variant="primary" onClick={() => setBulkDeleteOpen(false)}>
-              Закрыть
-            </Button>
+            bulkResult.retryable ? (
+              <>
+                <Button
+                  variant="ghost"
+                  onClick={() => setBulkDeleteOpen(false)}
+                  disabled={bulkBusy}
+                >
+                  Закрыть
+                </Button>
+                <Button
+                  variant="danger"
+                  onClick={() => void confirmBulkDelete()}
+                  loading={bulkBusy}
+                  disabled={bulkBusy || selectedIds.length === 0}
+                >
+                  Повторить
+                </Button>
+              </>
+            ) : (
+              <Button variant="primary" onClick={() => setBulkDeleteOpen(false)}>
+                Закрыть
+              </Button>
+            )
           ) : (
             <>
               <Button variant="ghost" onClick={() => setBulkDeleteOpen(false)} disabled={bulkBusy}>
@@ -849,9 +916,11 @@ export function LibraryPage() {
                     ? 'Часть файлов ожидает удаления'
                     : bulkResult.pending > 0
                       ? 'Файлы ожидают удаления'
-                      : bulkResult.purged > 0
-                        ? 'Треки обработаны'
-                        : 'Треки не удалены'}
+                      : bulkResult.sharedPreserved > 0
+                        ? 'Треки исключены из медиатеки'
+                        : bulkResult.purged > 0
+                          ? 'Треки обработаны'
+                          : 'Треки не удалены'}
               </strong>
               <dl className="delete-summary">
                 <div>
@@ -886,10 +955,34 @@ export function LibraryPage() {
               {bulkResult.pendingReason && (
                 <p className="delete-result__reason">Причина: {bulkResult.pendingReason}</p>
               )}
+              {bulkResult.items.length > 0 && (
+                <ul className="delete-track-results">
+                  {bulkResult.items.map((item) => (
+                    <li key={item.id} className={`delete-track-results__item is-${item.state}`}>
+                      <span className="delete-track-results__title">
+                        {bulkTitles[item.id] ?? item.id}
+                      </span>
+                      <span className="delete-track-results__state">
+                        {bulkDeleteItemStateLabel(item.state)}
+                      </span>
+                      {item.reason && (
+                        <span className="delete-track-results__reason">{item.reason}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {bulkResult.skipped && (
                 <p className="delete-result__detail">
                   Эфир переключён на следующий доступный трек.
                 </p>
+              )}
+              {bulkError && (
+                <div className="delete-error" role="alert">
+                  <strong>Очередь движка ещё не подтверждена</strong>
+                  <p className="delete-error__message">{bulkError}</p>
+                  {bulkErrorHint && <p className="delete-error__hint">{bulkErrorHint}</p>}
+                </div>
               )}
             </div>
           </div>

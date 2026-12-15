@@ -111,6 +111,8 @@ export function DeleteStationDialog({
     if (!canConfirm || busyRef.current || busy) return;
     const targetSlug = slug;
     const targetName = confirmName;
+    const targetStationId = preview?.stationId ?? null;
+    const targetRevision = preview?.revision ?? null;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -118,7 +120,10 @@ export function DeleteStationDialog({
     const attempt = ++deleteSeq.current;
     let completed = false;
     try {
-      await api.stations.remove(targetSlug, targetName);
+      await api.stations.remove(targetSlug, targetName, {
+        stationId: targetStationId,
+        revision: targetRevision,
+      });
       if (!mounted.current || attempt !== deleteSeq.current || activeSlug.current !== targetSlug) {
         return;
       }

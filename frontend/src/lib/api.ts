@@ -2680,9 +2680,19 @@ export function normalizeStationDeletePreview(
         : null;
   const backupRaw = pickField(data, 'backup_available', 'backups_available', 'can_backup');
   const downloadRaw = pickField(data, 'download_available', 'exports_available', 'can_download');
+  const stationId =
+    asStringOrNull(firstPresentField(data, 'station_id', 'stationId')) ??
+    asStringOrNull(firstPresentField(source, 'station_id', 'stationId')) ??
+    asStringOrNull(firstPresentField(source, 'id'));
+  const revision = asNumber(
+    firstPresentField(data, 'revision', 'preview_revision', 'previewRevision') ??
+      firstPresentField(source, 'revision'),
+  );
   return {
     name: asString(pickField(source, 'name'), fallbackName),
     slug: asString(pickField(source, 'slug'), fallbackSlug),
+    stationId,
+    revision,
     activeAir,
     tracks: asNumber(activeTracksValue),
     bytes: totalBytes,
@@ -3645,10 +3655,19 @@ export function stationDeleteOutcome(raw: unknown): StationDeleteOutcome {
   };
 }
 
-async function stationDelete(slug: string, confirmName: string): Promise<void> {
+async function stationDelete(
+  slug: string,
+  confirmName: string,
+  options: { stationId?: string | null; revision?: number | null } = {},
+): Promise<void> {
+  const body: Record<string, unknown> = { confirm_name: confirmName };
+  if (options.stationId) body.station_id = options.stationId;
+  if (typeof options.revision === 'number' && Number.isFinite(options.revision)) {
+    body.revision = options.revision;
+  }
   const raw = await request<unknown>(stationAdminPath('', slug), {
     method: 'DELETE',
-    body: { confirm_name: confirmName },
+    body,
   });
   const outcome = stationDeleteOutcome(raw);
   if (!outcome.complete) {
@@ -4351,12 +4370,16 @@ async function trackDelete(id: string, mode: DeleteMode = 'after'): Promise<Dele
       ? fileRemovedRaw
       : deleted && !pending;
   const pendingReasonRaw = firstPresentField(data, 'pending_reason', 'pendingReason');
+  const sharedFileRaw = firstPresentField(data, 'shared_file', 'sharedFile');
+  const sharedFile =
+    typeof sharedFileRaw === 'boolean' ? sharedFileRaw : asBoolean(sharedFileRaw, false);
   return {
     deleted,
     playlistsCount: asNumber(data.playlists_count ?? data.playlistsCount),
     pending,
     pendingReason: asStringOrNull(pendingReasonRaw),
     fileRemoved,
+    sharedFile,
     mode: data.mode === 'now' ? 'now' : data.mode === 'after' ? 'after' : null,
     current: asBoolean(data.current),
     skipped: asBoolean(data.skipped),
@@ -4383,6 +4406,32 @@ async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Prom
   const data = requireObject(raw, 'результат массового удаления');
   const fileRemovedRaw = firstPresentField(data, 'file_removed', 'fileRemoved');
   const pendingReasonRaw = firstPresentField(data, 'pending_reason', 'pendingReason');
+  const pendingReasonsRaw = firstPresentField(data, 'pending_reasons', 'pendingReasons');
+  const sharedFilesRaw = firstPresentField(data, 'shared_files', 'sharedFiles');
+  const pendingReasons: Record<string, string> = {};
+  if (isObject(pendingReasonsRaw)) {
+    for (const [id, value] of Object.entries(pendingReasonsRaw)) {
+      if (typeof value === 'string' && value.trim()) pendingReasons[id] = value;
+    }
+  }
+  const fileRemovedByTrack: Record<string, boolean> = {};
+  if (isObject(fileRemovedRaw)) {
+    for (const [id, value] of Object.entries(fileRemovedRaw)) {
+      if (typeof value === 'boolean') fileRemovedByTrack[id] = value;
+      else if (typeof value === 'number' || typeof value === 'string') {
+        fileRemovedByTrack[id] = asBoolean(value, false);
+      }
+    }
+  }
+  const sharedFiles: Record<string, boolean> = {};
+  if (isObject(sharedFilesRaw)) {
+    for (const [id, value] of Object.entries(sharedFilesRaw)) {
+      if (typeof value === 'boolean') sharedFiles[id] = value;
+      else if (typeof value === 'number' || typeof value === 'string') {
+        sharedFiles[id] = asBoolean(value, false);
+      }
+    }
+  }
   return {
     marked: stringList(data.marked, 'marked'),
     deleted: stringList(data.deleted, 'deleted'),
@@ -4391,7 +4440,10 @@ async function tracksBulkDelete(ids: string[], mode: DeleteMode = 'after'): Prom
     notFound: stringList(data.not_found ?? data.notFound, 'not_found'),
     current: stringList(data.current, 'current'),
     pendingReason: asStringOrNull(pendingReasonRaw),
+    pendingReasons,
     fileRemoved: typeof fileRemovedRaw === 'boolean' ? fileRemovedRaw : null,
+    fileRemovedByTrack,
+    sharedFiles,
     mode: data.mode === 'now' ? 'now' : 'after',
     skipped: asBoolean(data.skipped),
   };
