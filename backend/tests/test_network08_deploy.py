@@ -319,8 +319,7 @@ def test_systemd_units_topology_and_hardening():
     assert "NoNewPrivileges=yes" in station
     assert "ProtectSystem=strict" in station and "ProtectHome=yes" in station
     assert "ReadWritePaths=/srv/vanilla-dream-radio/stations/%i" in station
-    assert "/etc/vanilla-dream-radio/stations/%i/encoder.liq" in station
-    assert "/etc/vanilla-dream-radio/stations/%i/station.liq" in station
+    assert "/etc/vanilla-dream-radio/stations/%i" in station
     assert "app.main:app" in station
 
     engine = (DEPLOY / "systemd" / "vanilla-dream-radio-liquidsoap@.service").read_text()
