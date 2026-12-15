@@ -368,6 +368,7 @@ function resetMock() {
   stateMedia.replaceFailAttempt = 0;
   stateMedia.replaceAttempts = 0;
   stateMedia.noTargetOnce = false;
+  stateMedia.disk = defaultDiskState();
   state.station = {
     id: 'st_vanilladream',
     slug: 'vanilla-dream',
@@ -487,6 +488,20 @@ function resetRandomness() {
   stateRandomness.requests.length = 0;
 }
 
+function defaultDiskState() {
+  return {
+    totalBytes: 97000000000,
+    usedBytes: 56000000000,
+    freeBytes: 41000000000,
+    reservedBytes: 0,
+    systemReserveBytes: 3 * 1024 ** 3,
+    reservePersisted: false,
+    availableOverride: null,
+    fail: false,
+    upload507: false,
+  };
+}
+
 const stateMedia = {
   batches: new Map(),
   exports: new Map(),
@@ -497,6 +512,7 @@ const stateMedia = {
   replaceFailAttempt: 0,
   replaceAttempts: 0,
   noTargetOnce: false,
+  disk: defaultDiskState(),
 };
 
 function nowIso(offsetMs = 0) {
@@ -1475,13 +1491,79 @@ function platformAnuPayload() {
   };
 }
 
+function currentDiskAvailable(freeBytes, systemReserveBytes, reservedBytes, override) {
+  if (override !== null && override !== undefined) return override;
+  return Math.max(0, freeBytes - systemReserveBytes - reservedBytes);
+}
+
 function platformDiskPayload() {
   const backupsBytes = state.backups
     .filter((backup) => backup.status === 'ready')
     .reduce((sum, backup) => sum + (backup.size_bytes || 0), 0);
-  const total = 97000000000;
-  const free = Math.max(0, 41000000000 - backupsBytes);
-  return { total_bytes: total, free_bytes: free, used_bytes: total - free, backups_bytes: backupsBytes };
+  const disk = stateMedia.disk;
+  const total = disk.totalBytes;
+  const free = Math.max(0, disk.freeBytes - backupsBytes);
+  const available = currentDiskAvailable(
+    free,
+    disk.systemReserveBytes,
+    disk.reservedBytes,
+    disk.availableOverride,
+  );
+  return {
+    total_bytes: total,
+    free_bytes: free,
+    used_bytes: Math.max(0, total - free),
+    backups_bytes: backupsBytes,
+    reserved_bytes: disk.reservedBytes,
+    system_reserve_bytes: disk.systemReserveBytes,
+    available_bytes: available,
+  };
+}
+
+function stationDiskPayload() {
+  const disk = stateMedia.disk;
+  const available = currentDiskAvailable(
+    disk.freeBytes,
+    disk.systemReserveBytes,
+    disk.reservedBytes,
+    disk.availableOverride,
+  );
+  return {
+    ok: true,
+    available: true,
+    total_bytes: disk.totalBytes,
+    used_bytes: disk.usedBytes,
+    free_bytes: disk.freeBytes,
+    reserved_bytes: disk.reservedBytes,
+    system_reserve_bytes: disk.systemReserveBytes,
+    available_bytes: available,
+  };
+}
+
+function platformDiskSettingsPayload() {
+  const disk = stateMedia.disk;
+  return {
+    ok: true,
+    reserve_bytes: disk.systemReserveBytes,
+    system_reserve_bytes: disk.systemReserveBytes,
+    default_reserve_bytes: 3 * 1024 ** 3,
+    persisted: Boolean(disk.reservePersisted),
+    disk: platformDiskPayload(),
+  };
+}
+
+function formatMockBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} Б`;
+  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const fixed = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2);
+  return `${fixed.replace('.', ',')} ${units[unit]}`;
 }
 
 function platformResourcesPayload() {
@@ -1781,6 +1863,35 @@ const server = http.createServer(async (req, res) => {
       };
     }
     return json(res, 200, randomnessPayload());
+  }
+  if (route === '/api/mock/disk') {
+    if (url.searchParams.get('reset') === '1') stateMedia.disk = defaultDiskState();
+    const numberParam = (name, key) => {
+      if (!url.searchParams.has(name)) return;
+      const value = Number(url.searchParams.get(name));
+      if (Number.isFinite(value) && value >= 0) stateMedia.disk[key] = Math.trunc(value);
+    };
+    numberParam('total', 'totalBytes');
+    numberParam('used', 'usedBytes');
+    numberParam('free', 'freeBytes');
+    numberParam('reserved', 'reservedBytes');
+    numberParam('system_reserve', 'systemReserveBytes');
+    if (url.searchParams.has('reserve')) {
+      numberParam('reserve', 'systemReserveBytes');
+      stateMedia.disk.reservePersisted = true;
+    }
+    if (url.searchParams.has('available')) {
+      const available = Number(url.searchParams.get('available'));
+      stateMedia.disk.availableOverride = Number.isFinite(available) && available >= 0 ? Math.trunc(available) : null;
+    }
+    if (url.searchParams.has('fail')) stateMedia.disk.fail = url.searchParams.get('fail') === '1';
+    if (url.searchParams.has('upload_507')) stateMedia.disk.upload507 = url.searchParams.get('upload_507') === '1';
+    return json(res, 200, {
+      disk: stateMedia.disk,
+      status: stateMedia.disk.fail ? null : stationDiskPayload(),
+      platform: platformDiskPayload(),
+      settings: platformDiskSettingsPayload(),
+    });
   }
   if (route === '/api/mock/replace-stale') {
     stateMedia.replaceStaleOnce = url.searchParams.get('on') === '1';
@@ -2298,6 +2409,29 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (route === '/api/platform/resources') return json(res, 200, platformResourcesPayload());
+    if (route === '/api/platform/disk' && req.method === 'GET') {
+      return json(res, 200, platformDiskSettingsPayload());
+    }
+    if ((route === '/api/platform/disk/reserve' || route === '/api/platform/settings/disk') && req.method === 'PUT') {
+      const body = await readBody(req);
+      const raw = body.reserve_bytes !== undefined
+        ? body.reserve_bytes
+        : body.system_reserve_bytes !== undefined
+          ? body.system_reserve_bytes
+          : body.disk_reserve_bytes;
+      if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+        return json(res, 422, {
+          detail: {
+            code: 'invalid_reserve_bytes',
+            message: 'Системный резерв должен быть неотрицательным целым числом байт.',
+            fields: { reserve_bytes: 'Укажите целое число байт не меньше нуля.' },
+          },
+        });
+      }
+      stateMedia.disk.systemReserveBytes = raw;
+      stateMedia.disk.reservePersisted = true;
+      return json(res, 200, platformDiskSettingsPayload());
+    }
     if (route === '/api/platform/services') return json(res, 200, platformServicesPayload());
     if (route === '/api/platform/backups/estimate' && req.method === 'GET') {
       const estimate = estimateForBackup(
@@ -2794,6 +2928,12 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ...state.settings, default_playlist_id: station.default_playlist_id ?? state.settings.default_playlist_id, station_name: station.name, station_description: station.description || '', station_genre: station.genre || '', bitrate: effectiveSettings(station).bitrate, timezone: effectiveSettings(station).timezone, default_transition: effectiveSettings(station).transition });
       }
       if (restPath === '/storage') return json(res, 200, { tracks: 0, bytes: 0, cover_bytes: 0, db_bytes: 4096, free_bytes: 41000000000, total_bytes: 97000000000, limit_gb: 0 });
+      if (restPath === '/storage/disk') {
+        if (stateMedia.disk.fail) {
+          return json(res, 503, { detail: { code: 'disk_status_unavailable', message: 'Не удалось получить данные о месте на диске.' } });
+        }
+        return json(res, 200, stationDiskPayload());
+      }
       if (restPath === '/services') return json(res, 200, { services: servicesPayload().services.filter((service) => service.id !== 'icecast') });
       if (restPath === '/tracks' && req.method === 'GET') return json(res, 200, { items: [], total: 0, library: { count: 0, bytes: 0 } });
       if (restPath === '/components' || restPath === '/schedule') return json(res, 200, { rules: [], timezone: effectiveSettings(station).timezone, enabled: true });
@@ -2847,6 +2987,41 @@ const server = http.createServer(async (req, res) => {
       const lower = filename.toLowerCase();
       const base = filename.replace(/\.[^.]+$/, '');
       const size = Math.max(1024, buffer.length);
+      if (stateMedia.disk.upload507) {
+        const disk = stateMedia.disk;
+        const available = currentDiskAvailable(
+          disk.freeBytes,
+          disk.systemReserveBytes,
+          disk.reservedBytes,
+          disk.availableOverride,
+        );
+        const message = `Недостаточно свободного места на диске для загрузки файла. Доступно для загрузки: ${formatMockBytes(available)}.`;
+        batch.items.push({
+          id: nextId('u'),
+          filename,
+          size,
+          state: 'error',
+          reason: null,
+          metadata: null,
+          matches: [],
+          decision: null,
+          error: message,
+        });
+        return json(res, 507, {
+          detail: {
+            code: 'not_enough_space',
+            message,
+            available_bytes: available,
+            requested_bytes: size,
+            free_bytes: disk.freeBytes,
+            total_bytes: disk.totalBytes,
+            reserved_bytes: disk.reservedBytes,
+            total_reserved_bytes: disk.reservedBytes,
+            floor_bytes: disk.systemReserveBytes,
+            min_free_bytes: disk.systemReserveBytes,
+          },
+        });
+      }
       if (lower.includes('bad')) {
         const item = {
           id: nextId('u'),
@@ -3937,6 +4112,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ...state.settings, settings: state.settings, engine_restarted: false });
     }
     if (route === '/api/admin/storage') return json(res, 200, storagePayload());
+    if (route === '/api/admin/storage/disk') {
+      if (stateMedia.disk.fail) {
+        return json(res, 503, { detail: { code: 'disk_status_unavailable', message: 'Не удалось получить данные о месте на диске.' } });
+      }
+      return json(res, 200, stationDiskPayload());
+    }
     if (route === '/api/admin/services') return json(res, 200, servicesPayload());
     if (route === '/api/admin/links') return json(res, 200, linksPayload());
     if (state.demoOrigins && (route === '/api/admin/settings/origins' || route === '/api/admin/settings/origins/check')) {

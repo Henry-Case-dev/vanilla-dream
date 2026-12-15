@@ -25,11 +25,27 @@ Shared disk ledger endpoints:
     Body: {"station_id": "st_...", "bytes": 12345}
     Response: {"ok": true, "reserved_bytes": 12345, "available_bytes": ...}
 
-Both endpoints authenticate with the same per-station token; body
+Aggregate status (no station names/paths, only platform-wide numbers):
+
+    GET|POST /internal/platform/disk/status
+    Header: X-VD-Platform-Token: <per-station derived token>
+    Header/query/body station_id: st_...
+    Response: {"ok": true, "available": true, "total_bytes": ..., "used_bytes": ...,
+               "free_bytes": ..., "reserved_bytes": ..., "system_reserve_bytes": ...,
+               "available_bytes": ...}
+
+Stale station claim reset after a station backend restart:
+
+    POST /internal/platform/disk/reset
+    Body: {"station_id": "st_..."}
+    Deletes only that sleeping station's own ``kind='station'`` rows.
+
+All endpoints authenticate with the same per-station token; body/query
 ``station_id`` must match the verified station. ``bytes=0`` checks current
 availability without changing the claim. Insufficient space returns HTTP 507
-with detail code ``insufficient_space``. Aliases:
-``/api/internal/platform/disk/{reserve,release}``.
+with detail code ``insufficient_space``. A failed status probe returns 503
+``disk_status_failed`` (never fake zeros). Aliases:
+``/api/internal/platform/disk/{reserve,release,status,reset}``.
 """
 
 from __future__ import annotations
@@ -323,3 +339,133 @@ async def disk_release_internal_alias(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     return await _serve_disk_release(request, conn)
+
+
+
+# ---------------------------------------------------------------------------
+# Aggregate disk status and own-station claim reset
+# ---------------------------------------------------------------------------
+
+
+def _require_station_identity(request: Request, conn: sqlite3.Connection, claimed=None):
+    station_id = _resolve_claimed_station(request, claimed)
+    if not station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_row = _authenticate_station(request, conn, station_id)
+    if station_row["id"] != station_id:
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    return station_row["id"]
+
+
+def _disk_status_payload(ledger, settings) -> dict:
+    try:
+        result = ledger.status(settings)
+    except (OSError, sqlite3.Error):
+        raise ApiError(
+            503,
+            "disk_status_failed",
+            "Не удалось получить данные о месте на диске.",
+        ) from None
+    payload = {"ok": True, "available": True}
+    for key in (
+        "total_bytes",
+        "used_bytes",
+        "free_bytes",
+        "reserved_bytes",
+        "system_reserve_bytes",
+        "available_bytes",
+    ):
+        payload[key] = int(result.get(key) or 0)
+    return payload
+
+
+async def _serve_disk_status(request: Request, conn: sqlite3.Connection, body: dict | None = None):
+    body = body or {}
+    _require_station_identity(request, conn, body.get("station_id"))
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+async def _serve_disk_reset(request: Request, conn: sqlite3.Connection):
+    body = await _read_json_optional(request)
+    raw_station_id = body.get("station_id")
+    if not isinstance(raw_station_id, str) or not raw_station_id.strip():
+        raise ApiError(403, "forbidden", "Неверный сервисный токен.")
+    station_id = _require_station_identity(request, conn, raw_station_id.strip())
+    ledger = request.app.state.disk_ledger
+    try:
+        result = ledger.release_station_claims(
+            station_id, settings=request.app.state.settings
+        )
+    except sqlite3.Error:
+        raise ApiError(
+            503,
+            "disk_reset_failed",
+            "Не удалось освободить резерв места на диске.",
+        ) from None
+    return JSONResponse(result)
+
+
+@router.get("/internal/platform/disk/status")
+def disk_status_internal_get(
+    request: Request,
+    station_id: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_identity(request, conn, station_id)
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+@router.get("/api/internal/platform/disk/status")
+def disk_status_internal_get_alias(
+    request: Request,
+    station_id: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _require_station_identity(request, conn, station_id)
+    return JSONResponse(
+        _disk_status_payload(
+            request.app.state.disk_ledger, request.app.state.settings
+        )
+    )
+
+
+@router.post("/internal/platform/disk/status")
+async def disk_status_internal_post(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = await _read_json_optional(request)
+    return await _serve_disk_status(request, conn, body)
+
+
+@router.post("/api/internal/platform/disk/status")
+async def disk_status_internal_post_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    body = await _read_json_optional(request)
+    return await _serve_disk_status(request, conn, body)
+
+
+@router.post("/internal/platform/disk/reset")
+async def disk_reset_internal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reset(request, conn)
+
+
+@router.post("/api/internal/platform/disk/reset")
+async def disk_reset_internal_alias(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    return await _serve_disk_reset(request, conn)

@@ -6,6 +6,7 @@ import {
   stationAdminPath,
 } from './api';
 import type { UploadResponse } from './types';
+import { formatBytes } from './format';
 
 export interface UploadHandle {
   promise: Promise<UploadResponse>;
@@ -51,7 +52,7 @@ export function uploadTrack(file: File, options: UploadOptions = {}): UploadHand
         }
         return;
       }
-      reject(buildError(xhr));
+      reject(buildUploadError(xhr.status, xhr.responseText, xhr.status === 401));
     };
 
     xhr.onerror = () => {
@@ -80,41 +81,72 @@ function parseBody(text: string): unknown {
   }
 }
 
-function buildError(xhr: XMLHttpRequest): ApiError {
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Build a typed error from an upload response. Space denials keep the
+ * structured detail (available/requested/floor bytes) and always mention the
+ * concrete available upload volume to the user.
+ */
+export function buildUploadError(
+  status: number,
+  responseText: string,
+  unauthorized = false,
+): ApiError {
   let message = '';
-  let code = `http_${xhr.status}`;
-  if (xhr.status === 401) handleUnauthorized();
-  const body = parseBody(xhr.responseText);
+  let code = `http_${status}`;
+  let detail: Record<string, unknown> | null = null;
+  if (unauthorized) handleUnauthorized();
+  const body = parseBody(responseText);
   if (body && typeof body === 'object' && 'detail' in body) {
-    const detail = (body as { detail: unknown }).detail;
-    if (detail && typeof detail === 'object') {
-      const record = detail as { code?: unknown; message?: unknown };
+    const rawDetail = (body as { detail: unknown }).detail;
+    if (rawDetail && typeof rawDetail === 'object') {
+      const record = rawDetail as Record<string, unknown>;
+      detail = record;
       if (typeof record.message === 'string' && record.message.trim()) message = record.message;
       if (typeof record.code === 'string') code = record.code;
-    } else if (typeof detail === 'string' && detail.trim()) {
-      message = detail;
+    } else if (typeof rawDetail === 'string' && rawDetail.trim()) {
+      message = rawDetail;
+    }
+  }
+
+  const available =
+    asFiniteNumber(detail?.available_bytes) ?? asFiniteNumber(detail?.availableBytes);
+  const isSpaceCode =
+    code === 'not_enough_space' ||
+    code === 'insufficient_space' ||
+    code === 'insufficient_disk' ||
+    code === 'export_not_enough_space';
+  if (available !== null && available >= 0 && (status === 507 || isSpaceCode)) {
+    if (!message.includes('Доступно для загрузки')) {
+      const base = message.trim()
+        ? `${message.trim().replace(/\.+$/, '')}.`
+        : 'Недостаточно свободного места на диске.';
+      message = `${base} Доступно для загрузки: ${formatBytes(available)}.`;
     }
   }
 
   if (!message) {
-    if (xhr.status === 413) {
+    if (status === 413) {
       message = 'Файл больше допустимого размера';
-    } else if (xhr.status === 415) {
+    } else if (status === 415) {
       message = 'Формат файла не поддерживается';
-    } else if (xhr.status === 401) {
+    } else if (status === 401) {
       message = 'Сессия истекла — войдите заново';
-    } else if (xhr.status === 422) {
+    } else if (status === 422) {
       message = 'Файл повреждён или не читается';
-    } else if (xhr.status === 507) {
+    } else if (status === 507) {
       message = 'Недостаточно свободного места на сервере';
-    } else if (xhr.status >= 500) {
+    } else if (status >= 500) {
       message = 'Сервер не смог принять файл';
     } else {
       message = 'Не удалось загрузить файл';
     }
   }
 
-  return new ApiError(xhr.status, message, code);
+  return new ApiError(status, message, code, { detail });
 }
 
 export const UPLOAD_ACCEPT = '.mp3,.flac,.ogg,.m4a,audio/mpeg,audio/flac,audio/ogg,audio/mp4';

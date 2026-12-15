@@ -2732,6 +2732,45 @@ def storage(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     }
 
 
+@router.get("/storage/disk")
+def storage_disk(request: Request):
+    """Aggregate free-space status for the upload dialog (no foreign paths)."""
+
+    settings = _settings(request)
+    if media._platform_disk_endpoints(settings) is not None:
+        status = media.platform_disk_status(settings)
+        if not isinstance(status, dict):
+            raise ApiError(
+                503,
+                "disk_status_unavailable",
+                "Не удалось получить данные о месте на диске.",
+            )
+        return {
+            "ok": True,
+            "available": True,
+            **{
+                key: int(status.get(key) or 0)
+                for key in (
+                    "total_bytes",
+                    "used_bytes",
+                    "free_bytes",
+                    "reserved_bytes",
+                    "system_reserve_bytes",
+                    "available_bytes",
+                )
+            },
+        }
+    try:
+        state = media.disk_state(settings)
+    except OSError:
+        raise ApiError(
+            503,
+            "disk_status_unavailable",
+            "Не удалось получить данные о месте на диске.",
+        ) from None
+    return state
+
+
 @router.get("/services")
 def services(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     return {"services": request.app.state.station.services(conn)}

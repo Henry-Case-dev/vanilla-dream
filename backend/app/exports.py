@@ -240,10 +240,23 @@ def _cover_bytes(settings: Settings, row) -> bytes | None:
         return None
 
 
-def _rewrite_tags(settings: Settings, row, source: Path, destination: Path) -> None:
+def _rewrite_tags(
+    settings: Settings,
+    row,
+    source: Path,
+    destination: Path,
+    *,
+    space: media.SpaceReservation | None = None,
+) -> None:
     """Copy ``source`` to ``destination`` and rewrite only its metadata tags."""
 
-    shutil.copyfile(source, destination)
+    with open(source, "rb") as src, open(destination, "wb") as dst:
+        shutil.copyfileobj(
+            src,
+            media.AccountedWriter(dst, space) if space is not None else dst,
+            media.CHUNK_SIZE,
+        )
+        dst.flush()
     ext = str(row["ext"] or "")
     title = str(row["title"] or "Без названия")
     artist = str(row["artist"] or "")
@@ -402,7 +415,7 @@ def single_download(
     # response itself streams from the private temp copy.
     source_lease = media.hold_version(conn, settings, source, "download-tags", now)
     try:
-        _rewrite_tags(settings, row, source, temp_path)
+        _rewrite_tags(settings, row, source, temp_path, space=space)
     except OSError as exc:
         temp_path.unlink(missing_ok=True)
         if is_no_space_error(exc):

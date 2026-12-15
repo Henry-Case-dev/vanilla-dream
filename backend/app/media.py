@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import weakref
 from datetime import datetime, timedelta
@@ -404,18 +405,27 @@ def prepare_custom_cover(
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(track_id))[:64] or "track"
     custom_dir = settings.cover_dir / "custom"
     custom_dir.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(prefix=".cover-", suffix=".jpg", dir=str(custom_dir))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(rendered)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
+    with reserve_space(
+        custom_dir,
+        floor_bytes=max(0, int(settings.min_free_bytes or 0)),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для сохранения обложки.",
+        settings=settings,
+    ) as space:
+        space.ensure(len(rendered))
+        fd, temp_name = tempfile.mkstemp(prefix=".cover-", suffix=".jpg", dir=str(custom_dir))
         try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
+                space.note_written(len(rendered))
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
     return Path(temp_name), f"custom/{safe_id}-{digest}.jpg"
 
 
@@ -505,21 +515,35 @@ def save_playlist_cover(
     if image.mode not in ("RGB", "L"):
         image = image.convert("RGB")
     image = image.resize((PLAYLIST_COVER_SIDE, PLAYLIST_COVER_SIDE), Image.LANCZOS)
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=88, optimize=True)
+    rendered = buffer.getvalue()
     digest = hashlib.sha256(data).hexdigest()[:8]
     destination = settings.playlist_cover_dir / f"{playlist_id}-{digest}.jpg"
-    fd, temp_name = tempfile.mkstemp(
-        prefix=".cover-", suffix=".jpg", dir=str(settings.playlist_cover_dir)
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            image.save(handle, format="JPEG", quality=88, optimize=True)
-        os.replace(temp_name, destination)
-    except BaseException:
+    with reserve_space(
+        settings.playlist_cover_dir,
+        floor_bytes=max(0, int(settings.min_free_bytes or 0)),
+        code="not_enough_space",
+        message="Недостаточно свободного места на диске для сохранения обложки.",
+        settings=settings,
+    ) as space:
+        space.ensure(len(rendered))
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".cover-", suffix=".jpg", dir=str(settings.playlist_cover_dir)
+        )
         try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
+                space.note_written(len(rendered))
+            os.replace(temp_name, destination)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
     return destination.name
 
 
@@ -572,15 +596,7 @@ _LIVE_SPACE_RESERVATIONS: "weakref.WeakValueDictionary[str, SpaceReservation]" =
 PLATFORM_DISK_TIMEOUT = 5.0
 
 
-def _platform_disk_endpoints(settings: Settings | None) -> tuple[str, str] | None:
-    """Resolve the platform shared disk ledger reserve/release endpoints.
-
-    Standalone (non-platform) installs and direct media calls without settings
-    keep the local in-process ledger only. Platform mode with a configured
-    platform base/disk URL uses the gateway ledger as the cross-process source
-    of truth and fails closed when it is unreachable or rejects the claim.
-    """
-
+def _platform_disk_base(settings: Settings | None) -> str | None:
     if settings is None or not bool(getattr(settings, "platform_mode", False)):
         return None
     base = str(getattr(settings, "platform_disk_url", "") or "").strip().rstrip("/")
@@ -590,11 +606,33 @@ def _platform_disk_endpoints(settings: Settings | None) -> tuple[str, str] | Non
             base = f"{platform_base}/internal/platform/disk"
     if not base:
         return None
-    if base.endswith("/reserve"):
-        return base, base[: -len("/reserve")] + "/release"
-    if base.endswith("/release"):
-        return base[: -len("/release")] + "/reserve", base
+    for suffix in ("/reserve", "/release", "/status", "/reset"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return base.rstrip("/") or None
+
+
+def _platform_disk_endpoints(settings: Settings | None) -> tuple[str, str] | None:
+    """Resolve the platform shared disk ledger reserve/release endpoints.
+
+    Standalone (non-platform) installs and direct media calls without settings
+    keep the local in-process ledger only. Platform mode with a configured
+    platform base/disk URL uses the gateway ledger as the cross-process source
+    of truth and fails closed when it is unreachable or rejects the claim.
+    """
+
+    base = _platform_disk_base(settings)
+    if base is None:
+        return None
     return f"{base}/reserve", f"{base}/release"
+
+
+def _platform_disk_url(settings: Settings | None, action: str) -> str | None:
+    base = _platform_disk_base(settings)
+    if base is None:
+        return None
+    return f"{base}/{action}"
 
 
 def _platform_urlopen(request, timeout):
@@ -616,46 +654,137 @@ def _platform_response_status(response) -> int | None:
     return None
 
 
+def _format_space_bytes(value: int | None) -> str:
+    if value is None:
+        return ""
+    size = max(0, int(value))
+    if size < 1024:
+        return f"{size} Б"
+    units = ("КБ", "МБ", "ГБ", "ТБ")
+    amount = size / 1024
+    unit = 0
+    while amount >= 1024 and unit < len(units) - 1:
+        amount /= 1024
+        unit += 1
+    if amount >= 100:
+        text = f"{amount:.0f}"
+    elif amount >= 10:
+        text = f"{amount:.1f}"
+    else:
+        text = f"{amount:.2f}"
+    return f"{text.replace('.', ',')} {units[unit]}"
+
+
+def _space_message_with_available(message: str, available) -> str:
+    if not isinstance(available, (int, float)) or isinstance(available, bool):
+        return message
+    if "Доступно для загрузки" in message:
+        return message
+    base = message.rstrip()
+    if base and not base.endswith("."):
+        base += "."
+    return f"{base} Доступно для загрузки: {_format_space_bytes(int(available))}."
+
+
+def _platform_detail_extra(detail: dict | None, amount: int | None = None) -> dict:
+    source = detail if isinstance(detail, dict) else {}
+    extra: dict = {}
+    for key in (
+        "available_bytes",
+        "free_bytes",
+        "total_bytes",
+        "reserved_bytes",
+        "total_reserved_bytes",
+        "floor_bytes",
+        "min_free_bytes",
+        "required_bytes",
+    ):
+        value = source.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            extra[key] = int(value)
+    if amount is not None and "requested_bytes" not in extra:
+        extra["requested_bytes"] = int(amount)
+    elif "requested_bytes" in source and isinstance(source["requested_bytes"], int):
+        extra["requested_bytes"] = int(source["requested_bytes"])
+    if "floor_bytes" in extra and "min_free_bytes" not in extra:
+        extra["min_free_bytes"] = extra["floor_bytes"]
+    if "min_free_bytes" in extra and "floor_bytes" not in extra:
+        extra["floor_bytes"] = extra["min_free_bytes"]
+    if "total_reserved_bytes" in extra and "reserved_bytes" not in extra:
+        extra["reserved_bytes"] = extra["total_reserved_bytes"]
+    if "reserved_bytes" in extra and "total_reserved_bytes" not in extra:
+        extra["total_reserved_bytes"] = extra["reserved_bytes"]
+    return extra
+
+
+def _parse_platform_json(body: bytes):
+    if not body:
+        return None
+    try:
+        return json.loads(body)
+    except (TypeError, ValueError, UnicodeDecodeError):
+        return None
+
+
 def _platform_disk_call(
     settings: Settings | None,
     action: str,
-    amount: int,
+    amount: int = 0,
     *,
     code: str,
     message: str,
-) -> bool:
+) -> dict | None:
     endpoints = _platform_disk_endpoints(settings)
     if endpoints is None:
-        return False
+        return None
     unavailable_message = (
         "Не удалось подтвердить свободное место на платформе. Повторите попытку."
     )
     token = str(getattr(settings, "platform_internal_token", "") or "")
     station_id = str(getattr(settings, "station_id", "") or "")
     if not token or not station_id:
+        if action == "status":
+            raise ApiError(503, code, message)
         raise ApiError(507, "platform_disk_unavailable", unavailable_message)
-    reserve_url, release_url = endpoints
-    url = reserve_url if action == "reserve" else release_url
-    payload = {"station_id": station_id, "bytes": max(0, int(amount))}
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "X-VD-Platform-Token": token,
-            "X-VD-Station-Id": station_id,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    url = _platform_disk_url(settings, action)
+    if url is None:
+        return None
     release_failed_message = "Не удалось освободить резерв места на платформе."
     denial_statuses = (400, 402, 409, 413, 507)
+    headers = {
+        "X-VD-Platform-Token": token,
+        "X-VD-Station-Id": station_id,
+        "Accept": "application/json",
+    }
+    data = None
+    method = "POST"
+    if action in ("reserve", "release"):
+        payload = {"station_id": station_id, "bytes": max(0, int(amount))}
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif action == "reset":
+        payload = {"station_id": station_id, "bytes": 0}
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif action == "status":
+        method = "GET"
+        url = f"{url}?station_id={urllib.parse.quote(station_id)}"
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
 
-    def failure(status_code: int | None) -> ApiError:
+    def failure(status_code: int | None, detail: dict | None = None) -> ApiError:
         if action == "reserve" and status_code in denial_statuses:
-            return ApiError(507, code, message)
+            extra = _platform_detail_extra(detail, int(amount))
+            available = extra.get("available_bytes")
+            text = _space_message_with_available(message, available)
+            return ApiError(507, code, text, extra=extra)
+        if action == "status":
+            return ApiError(503, code, message)
         if action == "release":
             return ApiError(507, "platform_disk_unavailable", release_failed_message)
+        if action == "reset":
+            return ApiError(
+                503, "platform_disk_unavailable", unavailable_message
+            )
         return ApiError(507, "platform_disk_unavailable", unavailable_message)
 
     try:
@@ -670,30 +799,96 @@ def _platform_disk_call(
                     body = response.read()
     except urllib.error.HTTPError as exc:
         status_code = int(getattr(exc, "code", 0) or 0)
+        detail: dict | None = None
+        try:
+            raw = exc.read(65536)
+            parsed_err = _parse_platform_json(raw)
+            if isinstance(parsed_err, dict):
+                nested = parsed_err.get("detail")
+                detail = nested if isinstance(nested, dict) else parsed_err
+        except Exception:  # noqa: BLE001 - best effort error detail parsing
+            detail = None
         LOGGER.warning(
             "platform disk %s failed: HTTP %s", action, status_code or "unknown"
         )
-        raise failure(status_code) from exc
+        raise failure(status_code, detail) from exc
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001 - fail closed on platform outage
         LOGGER.warning("platform disk %s failed: %s", action, type(exc).__name__)
         raise failure(None) from exc
+    parsed = _parse_platform_json(body)
     if status is not None and status not in (200, 201, 202, 204):
+        detail = None
+        if isinstance(parsed, dict):
+            nested = parsed.get("detail")
+            detail = nested if isinstance(nested, dict) else parsed
         LOGGER.warning("platform disk %s returned HTTP %s", action, status)
-        raise failure(status)
-    if body:
+        raise failure(status, detail)
+    if isinstance(parsed, dict) and (
+        parsed.get("ok") is False
+        or parsed.get("available") is False
+        or parsed.get("sufficient") is False
+    ):
+        nested = parsed.get("detail")
+        detail = nested if isinstance(nested, dict) else parsed
+        raise failure(507 if action == "reserve" else None, detail)
+    if action == "status":
+        if not isinstance(parsed, dict):
+            raise failure(None)
+        required = (
+            "total_bytes",
+            "used_bytes",
+            "free_bytes",
+            "reserved_bytes",
+            "system_reserve_bytes",
+            "available_bytes",
+        )
+        result: dict = {"ok": True, "available": True}
         try:
-            parsed = json.loads(body)
-        except (TypeError, ValueError, UnicodeDecodeError):
-            parsed = None
-        if isinstance(parsed, dict) and (
-            parsed.get("ok") is False
-            or parsed.get("available") is False
-            or parsed.get("sufficient") is False
-        ):
-            raise failure(507 if action == "reserve" else None)
-    return True
+            for key in required:
+                result[key] = int(parsed[key])
+        except (KeyError, TypeError, ValueError):
+            raise failure(None) from None
+        return result
+    if isinstance(parsed, dict):
+        return parsed
+    return {"ok": True}
+
+
+def platform_disk_status(settings: Settings) -> dict | None:
+    """Fetch aggregate shared disk status from the platform gateway."""
+
+    if _platform_disk_endpoints(settings) is None:
+        return None
+    result = _platform_disk_call(
+        settings,
+        "status",
+        0,
+        code="disk_status_unavailable",
+        message="Не удалось получить данные о месте на диске.",
+    )
+    if not isinstance(result, dict):
+        raise ApiError(
+            503,
+            "disk_status_unavailable",
+            "Не удалось получить данные о месте на диске.",
+        )
+    return result
+
+
+def reset_platform_disk_claims(settings: Settings) -> dict | None:
+    """Release stale station-kind reservations after a backend restart."""
+
+    if _platform_disk_endpoints(settings) is None:
+        return None
+    return _platform_disk_call(
+        settings,
+        "reset",
+        0,
+        code="platform_disk_unavailable",
+        message="Не удалось освободить резерв места на платформе.",
+    )
 
 
 def reserved_bytes(directory: Path | str) -> int:
@@ -779,7 +974,9 @@ class SpaceReservation:
         operational floor (and every other live claim) while claiming nothing.
         A claim that stops being backed - another operation consumed the
         reserve after this one was granted - raises here instead of silently
-        overcommitting.
+        overcommitting. In platform mode the gateway ledger is authoritative:
+        its current persisted floor is applied instead of the station's stale
+        env floor and the local free-space probe is not applied a second time.
         """
 
         needed = max(0, int(needed))
@@ -790,53 +987,69 @@ class SpaceReservation:
             platform_delta = 0
             if self._platform_enabled:
                 delta = target - self._platform_reserved
-                if delta > 0:
-                    _platform_disk_call(
+                try:
+                    response = _platform_disk_call(
                         self.settings,
                         "reserve",
-                        delta,
+                        delta if delta > 0 else 0,
                         code=self.code,
                         message=self.message,
                     )
+                except ApiError as exc:
+                    floor_value = exc.extra.get("floor_bytes") if exc.extra else None
+                    if isinstance(floor_value, int) and not isinstance(floor_value, bool):
+                        self.floor_bytes = max(0, int(floor_value))
+                    raise
+                if isinstance(response, dict):
+                    response_floor = response.get("floor_bytes")
+                    if isinstance(response_floor, int) and not isinstance(response_floor, bool):
+                        self.floor_bytes = max(0, int(response_floor))
+                if delta > 0:
                     self._platform_reserved = target
                     platform_delta = delta
-                else:
-                    # A zero-byte claim validates the shared floor and platform
-                    # reachability even for ``ensure(0)``/``check_space(..., 0)``.
-                    _platform_disk_call(
-                        self.settings,
-                        "reserve",
-                        0,
-                        code=self.code,
-                        message=self.message,
-                    )
-            try:
-                with SPACE_RESERVATION_LOCK:
-                    others = sum(
-                        size
-                        for reservation_id, (owner, size) in _SPACE_RESERVATIONS.items()
-                        if owner == self._key and reservation_id != self.id
-                    )
-                    free = disk_free_bytes(self.directory)
-                    if free - self.floor_bytes - others < target:
-                        raise ApiError(507, self.code, self.message)
-                    self._claim = target
-                    _SPACE_RESERVATIONS[self.id] = (self._key, target)
-            except BaseException:
-                if platform_delta > 0:
-                    try:
-                        _platform_disk_call(
-                            self.settings,
-                            "release",
-                            platform_delta,
-                            code=self.code,
-                            message=self.message,
-                        )
-                    except ApiError:
-                        LOGGER.warning("platform disk rollback release failed")
-                    else:
-                        self._platform_reserved -= platform_delta
-                raise
+                try:
+                    with SPACE_RESERVATION_LOCK:
+                        self._claim = target
+                        _SPACE_RESERVATIONS[self.id] = (self._key, target)
+                except BaseException:
+                    if platform_delta > 0:
+                        try:
+                            _platform_disk_call(
+                                self.settings,
+                                "release",
+                                platform_delta,
+                                code=self.code,
+                                message=self.message,
+                            )
+                        except ApiError:
+                            LOGGER.warning("platform disk rollback release failed")
+                        else:
+                            self._platform_reserved -= platform_delta
+                    raise
+                return
+            with SPACE_RESERVATION_LOCK:
+                others = sum(
+                    size
+                    for reservation_id, (owner, size) in _SPACE_RESERVATIONS.items()
+                    if owner == self._key and reservation_id != self.id
+                )
+                free = disk_free_bytes(self.directory)
+                available = free - self.floor_bytes - others
+                if available < target:
+                    available = max(0, available)
+                    extra = {
+                        "available_bytes": available,
+                        "requested_bytes": target,
+                        "free_bytes": free,
+                        "reserved_bytes": others,
+                        "total_reserved_bytes": others,
+                        "floor_bytes": self.floor_bytes,
+                        "min_free_bytes": self.floor_bytes,
+                    }
+                    text = _space_message_with_available(self.message, available)
+                    raise ApiError(507, self.code, text, extra=extra)
+                self._claim = target
+                _SPACE_RESERVATIONS[self.id] = (self._key, target)
 
     def note_written(self, written: int) -> None:
         """Hand the claim back for bytes that are now really on disk."""
@@ -854,27 +1067,40 @@ class SpaceReservation:
                     _SPACE_RESERVATIONS[self.id] = (self._key, claim)
             if self._platform_enabled and self._platform_reserved > claim:
                 delta = self._platform_reserved - claim
-                _platform_disk_call(
-                    self.settings,
-                    "release",
-                    delta,
-                    code=self.code,
-                    message=self.message,
-                )
-                self._platform_reserved -= delta
+                try:
+                    response = _platform_disk_call(
+                        self.settings,
+                        "release",
+                        delta,
+                        code=self.code,
+                        message=self.message,
+                    )
+                except ApiError:
+                    LOGGER.warning("platform disk release after write failed")
+                else:
+                    self._platform_reserved -= delta
+                    if isinstance(response, dict):
+                        response_floor = response.get("floor_bytes")
+                        if isinstance(response_floor, int) and not isinstance(
+                            response_floor, bool
+                        ):
+                            self.floor_bytes = max(0, int(response_floor))
 
     def release(self) -> None:
         with self._lock:
             if self._released:
                 return
             if self._platform_enabled and self._platform_reserved > 0:
-                _platform_disk_call(
-                    self.settings,
-                    "release",
-                    self._platform_reserved,
-                    code=self.code,
-                    message=self.message,
-                )
+                try:
+                    _platform_disk_call(
+                        self.settings,
+                        "release",
+                        self._platform_reserved,
+                        code=self.code,
+                        message=self.message,
+                    )
+                except ApiError:
+                    LOGGER.warning("platform disk release failed")
                 self._platform_reserved = 0
             self._released = True
             self._claim = 0
@@ -893,6 +1119,27 @@ class SpaceReservation:
             self.release()
         except Exception:  # noqa: BLE001 - destructors must not raise
             pass
+
+
+class AccountedWriter:
+    """File-like wrapper that hands the reservation claim back per write."""
+
+    def __init__(self, handle, space: "SpaceReservation | None" = None) -> None:
+        self.handle = handle
+        self.space = space
+
+    def write(self, data) -> int:
+        written = self.handle.write(data)
+        count = len(data) if written is None else int(written)
+        if self.space is not None and count:
+            self.space.note_written(count)
+        return written if written is not None else count
+
+    def flush(self) -> None:
+        self.handle.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.handle, name)
 
 
 def reserve_space(
@@ -929,15 +1176,24 @@ def check_space(
 
 
 def disk_state(settings: Settings) -> dict:
-    usage = shutil.disk_usage(settings.music_dir)
+    usage_fn = getattr(settings, "disk_usage", None) or shutil.disk_usage
+    usage = usage_fn(settings.music_dir)
     reserved = reserved_bytes(settings.music_dir)
-    floor = int(settings.min_free_bytes or 0)
+    floor = max(0, int(settings.min_free_bytes or 0))
+    free = int(usage.free)
+    total = int(usage.total)
+    used = max(0, total - free)
     return {
-        "free_bytes": usage.free,
-        "total_bytes": usage.total,
-        "used_bytes": usage.used,
+        "ok": True,
+        "available": True,
+        "free_bytes": free,
+        "total_bytes": total,
+        "used_bytes": used,
         "reserved_bytes": reserved,
-        "available_bytes": max(0, usage.free - floor - reserved),
+        "system_reserve_bytes": floor,
+        "floor_bytes": floor,
+        "min_free_bytes": floor,
+        "available_bytes": max(0, free - floor - reserved),
     }
 
 

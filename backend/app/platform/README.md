@@ -382,22 +382,54 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `shutil.disk_usage` free bytes on the relevant path minus the OS/Adminbot
   floor (`VD_PLATFORM_DISK_RESERVE_BYTES`, fallback
   `min_free_bytes`/`VD_MIN_FREE_BYTES`) minus the sum reserved by all owners
-  (all stations plus gateway operations). A successful reserve increases the
-  station/owner claim and returns `{ok:true, station_id, owner_id,
-  reserved_bytes, total_reserved_bytes, available_bytes, free_bytes,
-  total_bytes, floor_bytes}`. Insufficient space returns 507
-  `detail.code = "insufficient_space"` with no claim change; filesystem probe
-  failure returns 507 `disk_reserve_failed`. Release decrements the station
-  claim and clamps at zero (never negative), is idempotent/repeatable and
-  still returns `ok:true` if the disk probe is unavailable. Station claims
-  survive a gateway restart in SQLite; orphaned gateway claims for
-  `backup`/`restore`/`create` are cleaned at gateway startup. Runtimes reserve
-  before upload/copy/export and release on completion or error. The gateway
-  also uses the same ledger for station creation (`create` claim before
-  layout, released in `finally`), backup creation/worker (`backup` claim held
-  through the worker and released in `finally`), and restore (separate
-  `restore-temp` on `backups_dir` and `restore-target` on `data_dir` claims for
-  the uncompressed archive size, released in `finally`).
+  (all stations plus gateway operations). The floor is a persisted platform
+  setting `disk_reserve_bytes` (integer bytes, `0` allowed) editable only by
+  the owner via `GET /api/platform/disk` and
+  `PUT /api/platform/disk/reserve` (alias `PUT /api/platform/settings/disk`,
+  CSRF enforced, audited as `platform.disk.reserve.update`); every ledger
+  operation reads it immediately for all stations and falls back to
+  `VD_PLATFORM_DISK_RESERVE_BYTES`/`VD_MIN_FREE_BYTES` when no setting is
+  stored. A successful reserve increases the station/owner claim and returns
+  `{ok:true, station_id, owner_id, reserved_bytes, total_reserved_bytes,
+  available_bytes, free_bytes, total_bytes, floor_bytes}`. Insufficient space
+  returns 507 `detail.code = "insufficient_space"` with no claim change;
+  filesystem probe failure returns 507 `disk_reserve_failed`. Release
+  decrements the station claim and clamps at zero (never negative), is
+  idempotent/repeatable and still returns `ok:true` if the disk probe is
+  unavailable. Station claims survive a gateway restart in SQLite; orphaned
+  gateway claims for `backup`/`restore`/`create` are cleaned at gateway
+  startup. Runtimes reserve before upload/copy/export and release on
+  completion or error. The gateway also uses the same ledger for station
+  creation (`create` claim before layout, released in `finally`), backup
+  creation/worker (`backup` claim held through the worker and released as the
+  archive grows/in `finally`), and restore (separate `restore-temp` on
+  `backups_dir` and `restore-target` on `data_dir` claims for the
+  uncompressed archive size, released in `finally`).
+
+  Aggregate status for station admin disk indicators (per-station token,
+  required `station_id`/`X-VD-Station-Id` match; no station names or paths):
+
+  ```
+  GET|POST /internal/platform/disk/status
+  Headers: X-VD-Platform-Token: <per-station derived token>
+           X-VD-Station-Id: st_...
+  Response: {"ok": true, "available": true, "total_bytes": ..., "used_bytes": ...,
+             "free_bytes": ..., "reserved_bytes": ..., "system_reserve_bytes": ...,
+             "available_bytes": ...}
+  ```
+
+  Aliases: `/api/internal/platform/disk/status`. A failed disk probe returns
+  503 `disk_status_failed` instead of fake zeros. `POST
+  /internal/platform/disk/reset` (alias `/api/internal/platform/disk/reset`)
+  with the same station identity deletes only that station's `kind='station'`
+  reservations; station backends call it on startup in platform mode to drop
+  claims orphaned by a crash/restart without touching gateway claims or other
+  stations. The station admin endpoint `GET /api/admin/storage/disk` (also
+  proxied per station) exposes the same aggregates to ordinary station admins;
+  incoming multipart bodies are reserved through the same ledger by the
+  station ASGI guard, and written bytes are handed back with `note_written`
+  across ingest, staging, replacements, single downloads, ZIP exports and
+  backup archives.
 - Station runtime is provisioned with the derived per-station
   `VD_PLATFORM_INTERNAL_TOKEN` (`HMAC-SHA256(platform.secret[:32],
   station_id)`), never the shared gateway master; station backends bind only
