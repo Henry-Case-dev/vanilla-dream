@@ -25,9 +25,12 @@ import type { StatusPresentation } from './status';
 import { playlistRecoveryNotice } from './playlist-air';
 import type {
   PlaybackMode,
+  PlaybackOperation,
+  PlaybackOperationPhase,
   StationRuntimeStatus,
   StationState,
   StationStatus,
+  StationActionResult,
   SyncMutationResult,
 } from './types';
 
@@ -70,6 +73,9 @@ export interface BroadcastControlInput {
   runtime: StationRuntimeStatus | null;
   pendingKind: PendingKind | null;
   pendingStartedFromStopped?: boolean;
+  pendingUnknown?: boolean;
+  operationPhase?: PlaybackOperationPhase | null;
+  syncPending?: boolean;
   forbidden: boolean;
   missing: boolean;
   connectionLost: boolean;
@@ -123,6 +129,9 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
     runtime,
     pendingKind,
     pendingStartedFromStopped = false,
+    pendingUnknown = false,
+    operationPhase = null,
+    syncPending = false,
     forbidden,
     missing,
     connectionLost,
@@ -196,6 +205,24 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
       secondaryStopLabel: '',
       showRefresh: true,
       hint: 'Связь с сервером потеряна. Подтверждённое состояние эфира сейчас неизвестно.',
+      hintKind: 'unknown',
+      showSourceLinks: false,
+    };
+  }
+
+  if (pendingUnknown) {
+    return {
+      kind: 'unknown',
+      mainAction: 'none',
+      mainLabel: 'Состояние уточняется',
+      mainIcon: 'refresh',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: true,
+      hint: 'Команда отправлена, но результат ещё не подтверждён сервером. Обновите состояние.',
       hintKind: 'unknown',
       showSourceLinks: false,
     };
@@ -305,7 +332,59 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
       showSecondaryStop: true,
       secondaryStopLabel: 'Остановить запуск',
       showRefresh: false,
-      hint: 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.',
+      hint:
+        operationPhase === 'recovering'
+          ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
+          : 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.',
+      hintKind: 'starting',
+      showSourceLinks: false,
+    };
+  }
+
+  if (desired === 'playing' && operationPhase === 'unknown') {
+    return {
+      kind: 'unknown',
+      mainAction: 'none',
+      mainLabel: 'Состояние уточняется',
+      mainIcon: 'refresh',
+      mainTone: 'neutral',
+      mainDisabled: true,
+      mainLoading: false,
+      showSecondaryStop: false,
+      secondaryStopLabel: '',
+      showRefresh: true,
+      hint: 'Результат команды ещё не подтверждён сервером. Обновите состояние.',
+      hintKind: 'unknown',
+      showSourceLinks: false,
+    };
+  }
+
+  const operationTransient =
+    operationPhase === 'accepted' ||
+    operationPhase === 'executing' ||
+    operationPhase === 'preparing_queue' ||
+    operationPhase === 'recovering' ||
+    syncPending;
+  if (
+    desired === 'playing' &&
+    operationTransient &&
+    !(statusRaw === 'on_air' && reason === 'playing')
+  ) {
+    return {
+      kind: 'starting',
+      mainAction: 'none',
+      mainLabel: operationPhase === 'recovering' ? 'Восстанавливается…' : 'Запускается…',
+      mainIcon: 'loader',
+      mainTone: 'start',
+      mainDisabled: true,
+      mainLoading: true,
+      showSecondaryStop: true,
+      secondaryStopLabel: 'Остановить запуск',
+      showRefresh: false,
+      hint:
+        operationPhase === 'recovering'
+          ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
+          : 'Готовим очередь и ждём подтверждения эфира от сервера.',
       hintKind: 'starting',
       showSourceLinks: false,
     };
@@ -449,7 +528,12 @@ export interface LifecyclePending {
   startedFromStopped?: boolean;
   expectedRevision?: number | null;
   baselineRevision?: number | null;
+  baselineServerTime?: string | null;
   startedAt: number;
+  operationId?: string | null;
+  operationPhase?: PlaybackOperationPhase | null;
+  serverOperation?: PlaybackOperation | null;
+  unknown?: boolean;
 }
 
 export type LifecycleErrorScope = 'broadcast' | 'pending-cancel' | 'source' | 'command';
@@ -471,6 +555,113 @@ export interface LifecycleError {
   actionLabel: string;
   staleState?: boolean;
   diagnosticIds: string[];
+  operationId?: string | null;
+}
+
+const TRANSIENT_OPERATION_PHASES: ReadonlySet<PlaybackOperationPhase> = new Set([
+  'accepted',
+  'executing',
+  'preparing_queue',
+  'recovering',
+]);
+
+function newOperationId(): string {
+  const random =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : Array.from({ length: 24 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  return `op_${random.slice(0, 24)}`;
+}
+
+function operationScope(kind: PendingKind): LifecycleErrorScope {
+  if (kind === 'playlist' || kind === 'start' || kind === 'retry' || kind === 'stop') {
+    return 'broadcast';
+  }
+  return 'command';
+}
+
+function operationToastKey(scope: LifecycleErrorScope): string {
+  return `lifecycle:${scope}`;
+}
+
+const OPERATION_ERROR_FALLBACKS: Record<string, string> = {
+  engine_start_failed: 'Не удалось запустить движок. Проверьте службу и журнал.',
+  engine_stop_failed: 'Не удалось остановить движок. Проверьте службу и журнал.',
+  engine_restart_failed: 'Не удалось перезапустить движок. Проверьте службу и журнал.',
+  engine_sync_failed: 'Движок не принял подготовленную очередь.',
+  engine_unavailable: 'Движок недоступен.',
+  playback_stalled: 'Эфир остановился: движок не подтверждает воспроизведение.',
+  library_empty: 'В медиатеке нет доступных треков.',
+  playlist_empty: 'В выбранном плейлисте нет доступных треков.',
+  engine_starting: 'Движок запускается, очередь ещё не подтверждена.',
+};
+
+function mapOperationFailure(
+  operation: PlaybackOperation,
+  scope: LifecycleErrorScope,
+): LifecycleError {
+  const code = operation.error?.code ?? 'engine_error';
+  const message =
+    operation.error?.message ||
+    OPERATION_ERROR_FALLBACKS[code] ||
+    'Не удалось выполнить операцию эфира.';
+  const diagnosticIds = [
+    operation.error?.errorId ?? null,
+    operation.error?.correlationId ?? null,
+  ].filter((value): value is string => Boolean(value));
+  const kind: LifecycleError['kind'] =
+    code === 'forbidden' || code === 'station_forbidden'
+      ? 'forbidden'
+      : code === 'not_found' || code === 'station_not_found'
+        ? 'not_found'
+        : code.startsWith('engine') || code === 'playback_stalled'
+          ? 'recovery'
+          : 'server';
+  return {
+    message,
+    scope,
+    kind,
+    retryable: operation.error?.retryable ?? true,
+    actionLabel: 'Повторить',
+    diagnosticIds,
+    operationId: operation.operationId,
+  };
+}
+
+function pickMatchingOperation(
+  pending: LifecyclePending,
+  state: StationState | null,
+  runtime: StationRuntimeStatus | null,
+): PlaybackOperation | null {
+  const operationId = pending.operationId;
+  if (!operationId) return pending.serverOperation ?? null;
+  const candidates = [
+    state?.activeOperation ?? null,
+    state?.lastOperation ?? null,
+    runtime?.activeOperation ?? null,
+    runtime?.lastOperation ?? null,
+    pending.serverOperation ?? null,
+  ].filter(
+    (entry): entry is PlaybackOperation =>
+      Boolean(entry) && entry!.operationId === operationId,
+  );
+  if (candidates.length === 0) return null;
+  const terminal = candidates.find(
+    (entry) => entry.phase === 'confirmed' || entry.phase === 'failed',
+  );
+  if (terminal) return terminal;
+  return candidates.sort((a, b) =>
+    (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+  )[0] ?? null;
+}
+
+function isOperationKnown(value: unknown): value is PlaybackOperation {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as PlaybackOperation).operationId === 'string' &&
+    typeof (value as PlaybackOperation).phase === 'string'
+  );
 }
 
 type CommandKind =
@@ -916,6 +1107,17 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
   }, [forbidden, missing, abortControllers, updatePending, updateCommand, stopLocal]);
 
   const pendingKind = pending?.stationSlug === stationSlug ? pending.kind : null;
+  const operationPhase: PlaybackOperationPhase | null =
+    (pending?.stationSlug === stationSlug
+      ? pending?.operationPhase ?? pending?.serverOperation?.phase ?? null
+      : null) ??
+    state?.activeOperation?.phase ??
+    runtime?.activeOperation?.phase ??
+    null;
+  const syncPending =
+    state?.sync?.pending === true ||
+    runtime?.sync?.pending === true ||
+    (operationPhase != null && TRANSIENT_OPERATION_PHASES.has(operationPhase));
 
   const control = useMemo(
     () =>
@@ -925,6 +1127,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         runtime,
         pendingKind,
         pendingStartedFromStopped: pending?.startedFromStopped,
+        pendingUnknown: Boolean(pending?.unknown),
+        operationPhase,
+        syncPending,
         forbidden,
         missing,
         connectionLost,
@@ -936,6 +1141,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       runtime,
       pendingKind,
       pending?.startedFromStopped,
+      pending?.unknown,
+      operationPhase,
+      syncPending,
       forbidden,
       missing,
       connectionLost,
@@ -989,6 +1197,25 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     if (missing) return null;
     if (control.kind === 'maintenance') return 'maintenance';
     if (control.kind === 'unknown') return null;
+    if (control.kind === 'starting' && pending?.unknown) return null;
+    if (control.kind === 'starting') {
+      const rawReason = state?.reason ?? live.now?.station.reason ?? null;
+      if (rawReason === 'mount_missing') return 'mount_missing';
+      if (operationPhase === 'recovering') return 'recovering';
+      if (rawReason === 'engine_starting') return 'engine_starting';
+      const rawStatus = state?.status ?? live.now?.station.status ?? null;
+      if (rawStatus === 'reconnecting') return rawReason ?? 'mount_missing';
+      if (rawStatus === 'no_music' && rawReason && EMPTY_SOURCE_REASONS.has(rawReason)) {
+        return rawReason;
+      }
+      const transientPhase =
+        operationPhase === 'accepted' ||
+        operationPhase === 'executing' ||
+        operationPhase === 'preparing_queue' ||
+        state?.activeOperation != null ||
+        state?.sync?.pending === true;
+      if (transientPhase) return 'engine_starting';
+    }
     if (control.kind === 'stopped' || control.kind === 'empty_source') {
       const desired = state?.desired ?? live.now?.station.desired;
       const status = state?.status ?? live.now?.station.status;
@@ -1012,7 +1239,16 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       }
     }
     return state?.reason ?? live.now?.station.reason ?? null;
-  }, [forbidden, missing, control.kind, state, live.now, runtime]);
+  }, [
+    forbidden,
+    missing,
+    control.kind,
+    state,
+    live.now,
+    runtime,
+    operationPhase,
+    pending?.unknown,
+  ]);
 
   const statusView = useMemo(
     () => describeStationStatus(displayStatus, displayReason),
@@ -1086,6 +1322,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     const slug = stationSlugRef.current;
     setRefreshing(true);
     updateError(null);
+    if (pendingRef.current?.unknown) {
+      updatePending(null);
+    }
     try {
       live.reload();
       live.reloadControl();
@@ -1094,7 +1333,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     } finally {
       setRefreshing(false);
     }
-  }, [live, loadRuntime, updateError]);
+  }, [live, loadRuntime, updateError, updatePending]);
 
   const clearError = useCallback(() => updateError(null), [updateError]);
 
@@ -1110,6 +1349,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         stalePending?: boolean;
         reconcile?: boolean;
         staleMessage?: string;
+        operationId?: string | null;
       } = {},
     ): LifecycleError | null => {
       if (!isCurrentTarget(targetSlug, targetId, generation)) return null;
@@ -1120,6 +1360,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       });
       if (mapped.staleState && options.staleMessage) {
         mapped = { ...mapped, message: options.staleMessage };
+      }
+      if (options.operationId) {
+        mapped = { ...mapped, operationId: options.operationId };
       }
       setNotice(null);
       if (mapped.kind === 'forbidden') setTerminal('forbidden');
@@ -1136,62 +1379,151 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       if (shouldReconcile) reconcile(targetSlug, targetId);
       updateError(mapped);
       if (scope !== 'pending-cancel' && mapped.kind !== 'forbidden') {
-        toast.notify('error', mapped.message);
+        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
       }
       return mapped;
     },
     [isCurrentTarget, recordConflictRevision, reconcile, toast, updateError],
   );
 
-  // Подтверждение операции по серверному состоянию, а не по HTTP 200/202.
+  // Подтверждение операции по operation_id + серверной фазе. Глобальная
+  // state_revision и промежуточный status=error сами по себе не доказывают
+  // результат конкретной операции.
   useEffect(() => {
     if (!pending || pending.stationSlug !== stationSlug) return;
     if (!isCurrentTarget(pending.stationSlug, pending.stationId, generationRef.current)) {
       updatePending(null);
       return;
     }
+    const operation = pickMatchingOperation(pending, state, runtime);
+    const scope = operationScope(pending.kind);
     const desired = state?.desired;
     const status = state?.status;
     const effectivePlaylistId = state?.effectiveSource?.playlistId ?? null;
     const pendingSourceId = state?.pendingSource?.playlistId ?? null;
-    const revisionChanged =
-      pending.baselineRevision == null ||
-      state?.revision == null ||
-      state.revision !== pending.baselineRevision;
 
-    const settle = (nextError?: LifecycleError) => {
+    const clearTimer = () => {
       if (confirmationTimerRef.current !== null) {
         window.clearTimeout(confirmationTimerRef.current);
         confirmationTimerRef.current = null;
       }
+    };
+
+    const settleSuccess = (verifiedOperation?: PlaybackOperation | null) => {
+      clearTimer();
       updatePending(null);
-      if (nextError) {
-        updateError(nextError);
-        if (nextError.scope === 'broadcast') toast.notify('error', nextError.message);
+      const opId = verifiedOperation?.operationId ?? pending.operationId ?? null;
+      const currentError = errorRef.current;
+      if (currentError && currentError.scope === scope) {
+        updateError(null);
       }
+      void opId;
+      toast.dismissKey(operationToastKey(scope));
       reconcile(pending.stationSlug, pending.stationId);
     };
 
-    if (pending.kind === 'stop') {
-      if (desired === 'stopped' && status === 'off') {
-        settle();
+    const settleFailed = (failedOperation: PlaybackOperation) => {
+      clearTimer();
+      updatePending(null);
+      const mapped = mapOperationFailure(failedOperation, scope);
+      updateError(mapped);
+      toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+      reconcile(pending.stationSlug, pending.stationId);
+    };
+
+    const snapshotOp =
+      state?.activeOperation ??
+      state?.lastOperation ??
+      runtime?.activeOperation ??
+      runtime?.lastOperation ??
+      null;
+    if (
+      snapshotOp &&
+      pending.operationId &&
+      snapshotOp.operationId !== pending.operationId
+    ) {
+      const baseline = pending.baselineServerTime ?? null;
+      const snapshotStamp = snapshotOp.updatedAt ?? snapshotOp.completedAt ?? null;
+      const newer =
+        !baseline ||
+        !snapshotStamp ||
+        snapshotStamp > baseline;
+      const supersedes =
+        newer &&
+        ((desired === 'stopped' && status === 'off' && snapshotOp.kind === 'stop') ||
+          snapshotOp.supersededBy === pending.operationId ||
+          (snapshotOp.kind === 'stop' && pending.kind !== 'stop'));
+      if (supersedes) {
+        // Другая вкладка/команда уже установила актуальное состояние;
+        // старую операцию не подтверждаем как успех и не показываем ошибку.
+        clearTimer();
+        updatePending(null);
+        reconcile(pending.stationSlug, pending.stationId);
+        return;
       }
+    }
+
+    if (operation) {
+      if (operation.supersededBy && operation.phase !== 'confirmed' && operation.phase !== 'failed') {
+        // Новая команда (другая вкладка/пользователь) заменила эту операцию;
+        // не завершаем её выдуманным успехом/ошибкой и показываем актуальное.
+        clearTimer();
+        updatePending(null);
+        reconcile(pending.stationSlug, pending.stationId);
+        return;
+      }
+      if (operation.phase === 'confirmed') {
+        settleSuccess(operation);
+        return;
+      }
+      if (operation.phase === 'failed') {
+        settleFailed(operation);
+        return;
+      }
+      if (operation.phase === 'unknown') {
+        if (!pending.unknown || pending.operationPhase !== 'unknown') {
+          updatePending({
+            ...pending,
+            operationPhase: 'unknown',
+            unknown: true,
+            serverOperation: operation,
+          });
+        }
+        return;
+      }
+      if (TRANSIENT_OPERATION_PHASES.has(operation.phase)) {
+        if (pending.unknown) {
+          // После таймаута исход остаётся неизвестным, пока сервер не
+          // подтвердит или окончательно не отклонит операцию.
+          return;
+        }
+        if (pending.operationPhase !== operation.phase || pending.serverOperation !== operation) {
+          updatePending({
+            ...pending,
+            operationPhase: operation.phase,
+            unknown: false,
+            serverOperation: operation,
+          });
+        }
+        return;
+      }
+    }
+
+    if (pending.unknown) {
+      // Исход всё ещё неизвестен; не подменяем его статусом error/on_air и
+      // ждём серверный снимок/ручное обновление.
       return;
     }
 
+    // Legacy/fallback без operation-полей: опираемся на подтверждённый
+    // серверный статус, но не на одно изменение revision.
+    if (pending.kind === 'stop') {
+      if (desired === 'stopped' && status === 'off') settleSuccess(null);
+      return;
+    }
     if (pending.kind === 'start' || pending.kind === 'retry') {
       if (desired === 'playing' && status === 'on_air') {
-        settle();
-        return;
-      }
-      if (desired === 'playing' && status === 'error' && revisionChanged) {
-        settle({
-          ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
-            retryable: true,
-          }),
-          message:
-            'Не удалось подтвердить запуск эфира: сервер сообщает об ошибке. Проверьте статус и повторите запуск.',
-        });
+        settleSuccess(null);
         return;
       }
       if (
@@ -1200,125 +1532,148 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         state?.reason &&
         EMPTY_SOURCE_REASONS.has(state.reason)
       ) {
-        settle({
-          ...mapLifecycleError(new Error('Источник пуст'), 'broadcast', {
-            retryable: false,
-          }),
-          message: 'Эфир включён, но источник не даёт доступной музыки. Проверьте источник.',
-          retryable: false,
-          actionLabel: 'Обновить состояние',
-        });
+        settleSuccess(null);
+        return;
+      }
+      const transientError =
+        state?.sync?.pending === true ||
+        runtime?.recoveryPending === true ||
+        state?.reason === 'engine_starting' ||
+        Boolean(state?.activeOperation);
+      if (
+        desired === 'playing' &&
+        status === 'error' &&
+        !transientError &&
+        (state?.reason === 'engine_unavailable' || state?.reason === 'engine_sync_failed')
+      ) {
+        const message =
+          runtime?.lastError ||
+          'Сервер сообщил об ошибке запуска эфира. Проверьте статус и повторите запуск.';
+        const mapped: LifecycleError = {
+          message,
+          scope,
+          kind: 'recovery',
+          retryable: true,
+          actionLabel: 'Повторить',
+          diagnosticIds: [runtime?.lastErrorId, runtime?.lastErrorCorrelationId].filter(
+            (value): value is string => Boolean(value),
+          ),
+          operationId: pending.operationId ?? null,
+        };
+        clearTimer();
+        updatePending(null);
+        updateError(mapped);
+        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        reconcile(pending.stationSlug, pending.stationId);
       }
       return;
     }
-
     if (pending.kind === 'playlist') {
       const targetId = pending.playlistId;
       if (!targetId) {
-        settle();
+        settleSuccess(null);
         return;
       }
       if (pending.playlistMode === 'next') {
         if (pendingSourceId === targetId) {
-          settle();
+          settleSuccess(null);
           return;
         }
+        if (desired === 'playing' && effectivePlaylistId === targetId && status === 'on_air') {
+          settleSuccess(null);
+          return;
+        }
+      } else {
         if (
           desired === 'playing' &&
           effectivePlaylistId === targetId &&
-          status === 'on_air'
+          (status === 'on_air' ||
+            (status === 'no_music' && state?.reason && EMPTY_SOURCE_REASONS.has(state.reason)))
         ) {
-          settle();
+          settleSuccess(null);
           return;
         }
-        if (desired === 'playing' && status === 'error' && revisionChanged) {
-          settle({
-            ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
-              retryable: true,
-            }),
-            message:
-              'Не удалось переключить источник: сервер сообщает об ошибке эфира. Проверьте статус.',
-          });
-        }
-        return;
-      }
-      // mode === 'now' (запуск из остановки или немедленное переключение)
-      if (
-        desired === 'playing' &&
-        effectivePlaylistId === targetId &&
-        (status === 'on_air' ||
-          (status === 'no_music' && state?.reason && EMPTY_SOURCE_REASONS.has(state.reason)))
-      ) {
-        settle();
-        return;
-      }
-      if (
-        desired === 'playing' &&
-        status === 'error' &&
-        effectivePlaylistId === targetId &&
-        revisionChanged
-      ) {
-        settle({
-          ...mapLifecycleError(new Error('Эфир не запустился'), 'broadcast', {
-            retryable: true,
-          }),
-          message:
-            'Плейлист не удалось подтвердить в эфире: сервер сообщает об ошибке. Повторите запуск.',
-        });
-        return;
-      }
-      if (pending.restart && pending.expectedRevision != null) {
         if (
+          pending.restart &&
+          pending.expectedRevision != null &&
           desired === 'playing' &&
           effectivePlaylistId === targetId &&
           state?.appliedRevision != null &&
           state.appliedRevision >= pending.expectedRevision
         ) {
-          settle();
+          settleSuccess(null);
+          return;
         }
       }
+      const transientError =
+        state?.sync?.pending === true ||
+        runtime?.recoveryPending === true ||
+        state?.reason === 'engine_starting' ||
+        Boolean(state?.activeOperation);
+      if (
+        desired === 'playing' &&
+        status === 'error' &&
+        !transientError &&
+        effectivePlaylistId === targetId &&
+        (state?.reason === 'engine_unavailable' || state?.reason === 'engine_sync_failed')
+      ) {
+        const message =
+          runtime?.lastError ||
+          'Плейлист не удалось подтвердить в эфире: сервер сообщает об ошибке. Повторите запуск.';
+        const mapped: LifecycleError = {
+          message,
+          scope,
+          kind: 'recovery',
+          retryable: true,
+          actionLabel: 'Повторить',
+          diagnosticIds: [runtime?.lastErrorId, runtime?.lastErrorCorrelationId].filter(
+            (value): value is string => Boolean(value),
+          ),
+          operationId: pending.operationId ?? null,
+        };
+        clearTimer();
+        updatePending(null);
+        updateError(mapped);
+        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        reconcile(pending.stationSlug, pending.stationId);
+      }
     }
-  }, [pending, stationSlug, state, isCurrentTarget, updatePending, updateError, toast, reconcile]);
+  }, [pending, stationSlug, state, runtime, isCurrentTarget, updatePending, updateError, toast, reconcile]);
 
   // Пока операция подтверждается, обновляем серверное состояние; таймаут
-  // завершает ожидание и выполняет reconciliation, не оставляя вечный spinner.
+  // переводит исход в unknown (не ошибка и не успех), не скрывая реальные
+  // ошибки и не оставляя вечный spinner.
+  const pendingOperationId = pending?.operationId ?? null;
   useEffect(() => {
-    if (!pending || pending.stationSlug !== stationSlug) return;
+    if (!pending || pending.stationSlug !== stationSlug || !pendingOperationId) return;
     const slug = pending.stationSlug;
+    const opId = pendingOperationId;
     const poll = window.setInterval(() => {
       if (stationSlugRef.current !== slug) return;
+      if (pendingRef.current?.operationId !== opId) return;
       live.reloadControl();
       live.reload();
+      void loadRuntime(true, slug);
     }, 600);
     if (confirmationTimerRef.current !== null) {
       window.clearTimeout(confirmationTimerRef.current);
+      confirmationTimerRef.current = null;
     }
     confirmationTimerRef.current = window.setTimeout(() => {
       confirmationTimerRef.current = null;
-      if (pendingRef.current !== pending) return;
-      if (!isCurrentTarget(pending.stationSlug, pending.stationId, generationRef.current)) {
+      const current = pendingRef.current;
+      if (!current || current.operationId !== opId) return;
+      if (!isCurrentTarget(current.stationSlug, current.stationId, generationRef.current)) {
         updatePending(null);
         return;
       }
-      const messages: Record<PendingKind, string> = {
-        start: 'Эфир пока не подтверждён сервером. Состояние обновлено, проверьте статус и повторите при необходимости.',
-        retry: 'Повторный запуск пока не подтверждён сервером. Состояние обновлено, проверьте статус.',
-        stop: 'Остановка эфира пока не подтверждена сервером. Состояние обновлено, проверьте статус.',
-        playlist: 'Переключение плейлиста пока не подтверждено сервером. Состояние обновлено, проверьте статус.',
-      };
-      updatePending(null);
-      reconcile(pending.stationSlug, pending.stationId);
-      const message = messages[pending.kind];
-      updateError({
-        message,
-        scope: 'broadcast',
-        kind: 'network',
-        retryable: true,
-        actionLabel: 'Обновить состояние',
-        diagnosticIds: [],
+      if (current.unknown) return;
+      updatePending({
+        ...current,
+        operationPhase: 'unknown',
+        unknown: true,
       });
-      toast.notify('error', message);
-      void slug;
+      reconcile(current.stationSlug, current.stationId);
     }, CONFIRMATION_TIMEOUT_MS);
     return () => {
       window.clearInterval(poll);
@@ -1328,21 +1683,135 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending]);
+  }, [pendingOperationId, stationSlug]);
+
+  const markOperationUnknown = useCallback(
+    (
+      pendingOp: LifecyclePending,
+      scope: LifecycleErrorScope,
+      targetSlug: string,
+      targetId: string | null,
+      generation: number,
+    ) => {
+      if (!isCurrentTarget(targetSlug, targetId, generation)) return;
+      if (pendingRef.current?.operationId !== pendingOp.operationId) return;
+      updatePending({
+        ...pendingOp,
+        operationPhase: 'unknown',
+        unknown: true,
+      });
+      reconcile(targetSlug, targetId);
+      void scope;
+    },
+    [isCurrentTarget, updatePending, reconcile],
+  );
+
+  const handleOperationResult = useCallback(
+    (
+      pendingOp: LifecyclePending,
+      result: StationActionResult | SyncMutationResult | null,
+      scope: LifecycleErrorScope,
+      targetSlug: string,
+      targetId: string | null,
+      generation: number,
+    ): boolean => {
+      if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+      if (pendingRef.current?.operationId !== pendingOp.operationId) return false;
+      if (!result) return true;
+      recordRevision(result.stateRevision);
+      const op =
+        result.operation && isOperationKnown(result.operation)
+          ? result.operation
+          : result.operationId && result.operationId === pendingOp.operationId
+            ? null
+            : null;
+      const phase = result.phase ?? op?.phase ?? null;
+      if (phase === 'failed') {
+        const failedOp: PlaybackOperation = op ?? {
+          operationId: result.operationId ?? pendingOp.operationId ?? newOperationId(),
+          kind: pendingOp.kind,
+          phase: 'failed',
+          desired: pendingOp.kind === 'stop' ? 'stopped' : 'playing',
+          playlistId: pendingOp.playlistId ?? null,
+          playlistMode: pendingOp.playlistMode ?? null,
+          restart: Boolean(pendingOp.restart),
+          startedFromStopped: Boolean(pendingOp.startedFromStopped),
+          acceptedRevision: null,
+          requiredAppliedRevision: null,
+          resultRevision: result.stateRevision,
+          outcome: null,
+          createdAt: null,
+          updatedAt: null,
+          completedAt: null,
+          error: {
+            code: result.error ?? 'engine_error',
+            message:
+              result.error && OPERATION_ERROR_FALLBACKS[result.error]
+                ? OPERATION_ERROR_FALLBACKS[result.error]
+                : 'Не удалось выполнить операцию эфира.',
+            retryable: true,
+            errorId: null,
+            correlationId: null,
+          },
+          supersededBy: null,
+        };
+        updatePending(null);
+        const mapped = mapOperationFailure(failedOp, scope);
+        updateError(mapped);
+        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        reconcile(targetSlug, targetId);
+        return false;
+      }
+      if (phase === 'unknown') {
+        updatePending({
+          ...pendingOp,
+          operationId: result.operationId ?? pendingOp.operationId,
+          operationPhase: 'unknown',
+          unknown: true,
+          serverOperation: op ?? pendingOp.serverOperation ?? null,
+        });
+        reconcile(targetSlug, targetId);
+        return false;
+      }
+      updatePending({
+        ...pendingOp,
+        operationId: result.operationId ?? pendingOp.operationId,
+        operationPhase: phase,
+        unknown: false,
+        serverOperation: op ?? pendingOp.serverOperation ?? null,
+      });
+      return true;
+    },
+    [
+      isCurrentTarget,
+      recordRevision,
+      updatePending,
+      updateError,
+      toast,
+      reconcile,
+    ],
+  );
 
   const beginPending = useCallback(
     async (
       pendingOp: LifecyclePending,
-      action: (signal: AbortSignal) => Promise<unknown>,
+      action: (signal: AbortSignal) => Promise<StationActionResult | SyncMutationResult | void>,
       options: { scope?: LifecycleErrorScope } = {},
     ): Promise<boolean> => {
       const targetSlug = pendingOp.stationSlug;
       const targetId = pendingOp.stationId;
       const generation = generationRef.current;
-      updateError(null);
+      const scope = options.scope ?? operationScope(pendingOp.kind);
+      const currentError = errorRef.current;
+      if (currentError && currentError.scope === scope) {
+        updateError(null);
+        toast.dismissKey(operationToastKey(scope));
+      }
       updatePending(pendingOp);
       const controller = newController();
+      let timedOut = false;
       const timeout = window.setTimeout(() => {
+        timedOut = true;
         try {
           controller.abort();
         } catch {
@@ -1350,25 +1819,53 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         }
       }, MUTATION_TIMEOUT_MS);
       try {
-        await action(controller.signal);
-        if (!isCurrentTarget(targetSlug, targetId, generation)) {
-          return false;
-        }
-        // HTTP-ответ лишь принятие команды; итог подтверждается серверным
-        // состоянием в эффекте подтверждения.
-        triggerReload(targetSlug, targetId);
-        return true;
-      } catch (caught) {
+        const result = await action(controller.signal);
         if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
-        if (pendingRef.current !== pendingOp) return false;
-        updatePending(null);
-        handleMutationFailure(
-          caught,
-          options.scope ?? 'broadcast',
+        const accepted = handleOperationResult(
+          pendingOp,
+          (result as StationActionResult | SyncMutationResult | void) ?? null,
+          scope,
           targetSlug,
           targetId,
           generation,
-          { retryable: true },
+        );
+        if (accepted) {
+          // HTTP-ответ лишь принятие команды; итог подтверждается серверным
+          // снимком/фазой операции в эффекте подтверждения.
+          triggerReload(targetSlug, targetId);
+        }
+        return accepted;
+      } catch (caught) {
+        if (!isCurrentTarget(targetSlug, targetId, generation)) return false;
+        if (pendingRef.current?.operationId !== pendingOp.operationId) return false;
+        const startPending =
+          caught instanceof ApiError && caught.status === 409 && caught.code === 'engine_starting';
+        if (startPending) {
+          updatePending({
+            ...pendingOp,
+            operationPhase: 'preparing_queue',
+            unknown: false,
+          });
+          reconcile(targetSlug, targetId);
+          return true;
+        }
+        const unknownFailure =
+          timedOut ||
+          isTimeoutAbort(caught) ||
+          caught instanceof TypeError ||
+          (caught instanceof ApiError && (caught.status === 0 || caught.code === 'network'));
+        if (unknownFailure) {
+          markOperationUnknown(pendingOp, scope, targetSlug, targetId, generation);
+          return false;
+        }
+        updatePending(null);
+        handleMutationFailure(
+          caught,
+          scope,
+          targetSlug,
+          targetId,
+          generation,
+          { retryable: true, operationId: pendingOp.operationId ?? null },
         );
         return false;
       } finally {
@@ -1384,6 +1881,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       updatePending,
       triggerReload,
       handleMutationFailure,
+      handleOperationResult,
+      markOperationUnknown,
+      reconcile,
     ],
   );
 
@@ -1393,14 +1893,24 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     if (pendingRef.current) return;
     const targetSlug = stationSlug;
     const targetId = stationIdRef.current;
+    const operationId = newOperationId();
     const op: LifecyclePending = {
       kind: 'start',
       stationSlug: targetSlug,
       stationId: targetId,
       baselineRevision: mutationRevision(),
+      baselineServerTime: stateRef.current?.serverTime ?? null,
       startedAt: Date.now(),
+      operationId,
     };
-    await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
+    await beginPending(op, (signal) =>
+      api.admin.station.start({
+        slug: targetSlug,
+        signal,
+        operationId,
+        idempotencyKey: operationId,
+      }),
+    );
   }, [stationSlug, forbidden, missing, beginPending, mutationRevision]);
 
   const retryBroadcast = useCallback(async () => {
@@ -1409,21 +1919,31 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     if (pendingRef.current) return;
     const targetSlug = stationSlug;
     const targetId = stationIdRef.current;
+    const operationId = newOperationId();
     const op: LifecyclePending = {
       kind: 'retry',
       stationSlug: targetSlug,
       stationId: targetId,
       baselineRevision: mutationRevision(),
+      baselineServerTime: stateRef.current?.serverTime ?? null,
       startedAt: Date.now(),
+      operationId,
     };
-    await beginPending(op, (signal) => api.admin.station.start({ slug: targetSlug, signal }));
+    await beginPending(op, (signal) =>
+      api.admin.station.start({
+        slug: targetSlug,
+        signal,
+        operationId,
+        idempotencyKey: operationId,
+      }),
+    );
   }, [stationSlug, forbidden, missing, beginPending, mutationRevision]);
 
   const stopBroadcast = useCallback(async () => {
     if (!stationSlug) return;
     if (forbidden || missing) return;
     const current = pendingRef.current;
-    if (current && current.kind === 'stop') return;
+    if (current && current.kind === 'stop' && !current.unknown) return;
     if (current) {
       // Отмена запуска: прерываем ожидание старой команды и явно
       // останавливаем намерение вещать на сервере.
@@ -1432,14 +1952,24 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     }
     const targetSlug = stationSlug;
     const targetId = stationIdRef.current;
+    const operationId = newOperationId();
     const op: LifecyclePending = {
       kind: 'stop',
       stationSlug: targetSlug,
       stationId: targetId,
       baselineRevision: mutationRevision(),
+      baselineServerTime: stateRef.current?.serverTime ?? null,
       startedAt: Date.now(),
+      operationId,
     };
-    await beginPending(op, (signal) => api.admin.station.stop({ slug: targetSlug, signal }));
+    await beginPending(op, (signal) =>
+      api.admin.station.stop({
+        slug: targetSlug,
+        signal,
+        operationId,
+        idempotencyKey: operationId,
+      }),
+    );
   }, [stationSlug, forbidden, missing, abortControllers, updatePending, beginPending, mutationRevision]);
 
   const startPlaylistInner = useCallback(
@@ -1457,6 +1987,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         control.kind === 'empty_source';
       const generation = generationRef.current;
       const baselineRevision = mutationRevision();
+      const operationId = newOperationId();
       const op: LifecyclePending = {
         kind: 'playlist',
         stationSlug: targetSlug,
@@ -1466,12 +1997,20 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         restart,
         startedFromStopped: wasStopped && mode === 'now',
         baselineRevision,
+        baselineServerTime: stateRef.current?.serverTime ?? null,
         startedAt: Date.now(),
+        operationId,
       };
-      updateError(null);
+      const currentError = errorRef.current;
+      if (currentError && currentError.scope === 'broadcast') {
+        updateError(null);
+        toast.dismissKey(operationToastKey('broadcast'));
+      }
       updatePending(op);
       const controller = newController();
+      let timedOut = false;
       const timeout = window.setTimeout(() => {
+        timedOut = true;
         try {
           controller.abort();
         } catch {
@@ -1483,30 +2022,119 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           slug: targetSlug,
           signal: controller.signal,
           revision: baselineRevision,
+          operationId,
+          idempotencyKey: operationId,
         });
         if (!isCurrentTarget(targetSlug, targetId, generation)) return;
-        if (pendingRef.current !== op) return;
+        if (pendingRef.current?.operationId !== operationId) return;
         recordRevision(result.stateRevision ?? result.appliedRevision);
-        if (isFailedSync(result)) {
+        const serverOp = isOperationKnown(result.operation)
+          ? result.operation
+          : isOperationKnown(result.activeOperation)
+            ? result.activeOperation
+            : isOperationKnown(result.lastOperation)
+              ? result.lastOperation
+              : null;
+        const phase = result.phase ?? serverOp?.phase ?? null;
+        updatePending({
+          ...op,
+          operationId: result.operationId ?? operationId,
+          operationPhase: phase,
+          serverOperation: serverOp,
+        });
+        const recoveryNotice = playlistRecoveryNotice(result.recovery);
+        if (recoveryNotice) {
+          if (recoveryNotice.kind === 'error') {
+            const mapped: LifecycleError = {
+              message: recoveryNotice.message,
+              scope: 'broadcast',
+              kind: 'recovery',
+              retryable: true,
+              actionLabel: 'Повторить',
+              diagnosticIds: [],
+              operationId: result.operationId ?? operationId,
+            };
+            updatePending(null);
+            updateError(mapped);
+            toast.notify('error', recoveryNotice.message, {
+              key: operationToastKey('broadcast'),
+            });
+          } else {
+            toast.notify(recoveryNotice.kind, recoveryNotice.message, {
+              key: operationToastKey('broadcast'),
+            });
+            updatePending(null);
+          }
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        if (phase === 'failed') {
+          const failedOp: PlaybackOperation = serverOp ?? {
+            operationId: result.operationId ?? operationId,
+            kind: restart ? 'playlist_restart' : 'playlist_play',
+            phase: 'failed',
+            desired: 'playing',
+            playlistId,
+            playlistMode: mode,
+            restart,
+            startedFromStopped: wasStopped && mode === 'now',
+            acceptedRevision: baselineRevision,
+            requiredAppliedRevision: null,
+            resultRevision: result.stateRevision,
+            outcome: null,
+            createdAt: null,
+            updatedAt: null,
+            completedAt: null,
+            error: {
+              code: result.error ?? 'engine_sync_failed',
+              message:
+                result.error && OPERATION_ERROR_FALLBACKS[result.error]
+                  ? OPERATION_ERROR_FALLBACKS[result.error]
+                  : 'Не удалось применить плейлист в эфире.',
+              retryable: true,
+              errorId: null,
+              correlationId: null,
+            },
+            supersededBy: null,
+          };
+          updatePending(null);
+          const mapped = mapOperationFailure(failedOp, 'broadcast');
+          updateError(mapped);
+          toast.notify('error', mapped.message, {
+            key: operationToastKey('broadcast'),
+          });
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        if (phase === 'unknown') {
+          updatePending({
+            ...op,
+            operationId: result.operationId ?? operationId,
+            operationPhase: 'unknown',
+            unknown: true,
+            serverOperation: serverOp,
+          });
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        if (phase && TRANSIENT_OPERATION_PHASES.has(phase)) {
+          triggerReload(targetSlug, targetId);
+          return;
+        }
+        if (isFailedSync(result) && !isPendingSync(result) && !result.sync?.pending) {
           const message = `Плейлист выбран, но движок не подтвердил применение${result.error ? `: ${result.error}` : ''}`;
           const mapped: LifecycleError = {
             message,
             scope: 'broadcast',
             kind: 'server',
             retryable: true,
-            actionLabel: 'Обновить состояние',
+            actionLabel: 'Повторить',
             diagnosticIds: [],
+            operationId: result.operationId ?? operationId,
           };
           updatePending(null);
           updateError(mapped);
-          toast.notify('error', message);
-          reconcile(targetSlug, targetId);
-          return;
-        }
-        const recoveryNotice = playlistRecoveryNotice(result.recovery);
-        if (recoveryNotice) {
-          toast.notify(recoveryNotice.kind, recoveryNotice.message);
-          updatePending(null);
+          toast.notify('error', message, { key: operationToastKey('broadcast') });
           reconcile(targetSlug, targetId);
           return;
         }
@@ -1517,19 +2145,50 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           return;
         }
         // Сохраняем ожидаемую ревизию применения для restart-режима и
-        // дожидаемся подтверждения серверным состоянием.
+        // дожидаемся подтверждения серверным состоянием/фазой операции.
         const expectedRevision = result.appliedRevision ?? result.stateRevision ?? null;
         if (expectedRevision != null) {
-          const nextOp = { ...op, expectedRevision };
-          updatePending(nextOp);
+          updatePending({
+            ...op,
+            operationId: result.operationId ?? operationId,
+            operationPhase: phase,
+            serverOperation: serverOp,
+            expectedRevision,
+          });
         }
         triggerReload(targetSlug, targetId);
       } catch (caught) {
         if (!isCurrentTarget(targetSlug, targetId, generation)) return;
-        if (pendingRef.current !== op) return;
+        if (pendingRef.current?.operationId !== operationId) return;
+        const startingConflict =
+          caught instanceof ApiError && caught.status === 409 && caught.code === 'engine_starting';
+        if (startingConflict) {
+          updatePending({
+            ...op,
+            operationPhase: 'preparing_queue',
+            unknown: false,
+          });
+          reconcile(targetSlug, targetId);
+          return;
+        }
+        const unknownFailure =
+          timedOut ||
+          isTimeoutAbort(caught) ||
+          caught instanceof TypeError ||
+          (caught instanceof ApiError && (caught.status === 0 || caught.code === 'network'));
+        if (unknownFailure) {
+          updatePending({
+            ...op,
+            operationPhase: 'unknown',
+            unknown: true,
+          });
+          reconcile(targetSlug, targetId);
+          return;
+        }
         updatePending(null);
         handleMutationFailure(caught, 'broadcast', targetSlug, targetId, generation, {
           retryable: true,
+          operationId,
         });
       } finally {
         window.clearTimeout(timeout);
@@ -1647,7 +2306,12 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       const targetSlug = stationSlug;
       const targetId = stationIdRef.current;
       const generation = generationRef.current;
-      if (options.clearError !== false) updateError(null);
+      if (options.clearError !== false) {
+        const currentError = errorRef.current;
+        if (currentError && currentError.scope === options.scope) {
+          updateError(null);
+        }
+      }
       setNotice(null);
       updateCommand({ kind });
       const controller = newController();
@@ -1675,9 +2339,12 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
             retryable: true,
             actionLabel: 'Обновить состояние',
             diagnosticIds: [],
+            operationId: result.operationId ?? null,
           };
           updateError(mapped);
-          toast.notify('error', message);
+          toast.notify('error', message, {
+            key: operationToastKey(options.scope),
+          });
           reconcile(targetSlug, targetId);
           return false;
         }
@@ -1687,7 +2354,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
             options.successMessage ??
             'Изменение сохранено, применяется движком…';
           if (options.notice) setNotice(message);
-          toast.notify('info', message);
+          toast.notify('info', message, { key: operationToastKey(options.scope) });
           reconcile(targetSlug, targetId);
           ok = true;
           return true;

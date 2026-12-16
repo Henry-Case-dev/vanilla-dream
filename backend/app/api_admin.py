@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from . import api_exports, db, dns_status, exports, media, playlists, queue_engine, randomness, scheduler, uploads
+from . import api_exports, db, dns_status, exports, media, playback_operations, playlists, queue_engine, randomness, scheduler, uploads
 from .auth import get_conn, require_csrf, require_session
 from .config import (
     SUPPORTED_BITRATES,
@@ -280,6 +280,7 @@ def _state_payload(
         **state,
         "station": status,
         "applied_revision": _applied_revision(request),
+        "server_time": to_iso(now),
     }
 
 
@@ -318,11 +319,59 @@ def _check_state_revision(
         )
 
 
-def _sync_outcome(conn, synced: bool) -> tuple[str, str | None]:
+def _operation_key(
+    request: Request, body: dict | None = None
+) -> tuple[str | None, str | None]:
+    """Extract client correlation: JSON operation_id or Idempotency-Key header."""
+
+    data = body if isinstance(body, dict) else {}
+    raw_body_id = data.get("operation_id")
+    raw_header_id = request.headers.get("x-operation-id")
+    raw_header_key = request.headers.get("idempotency-key")
+    body_key = data.get("idempotency_key")
+    operation_id = None
+    for candidate in (raw_body_id, raw_header_id):
+        if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+            continue
+        operation_id = playback_operations.normalize_operation_id(candidate)
+        if operation_id is None:
+            raise ApiError(
+                422,
+                "invalid_operation_id",
+                "Некорректный идентификатор операции.",
+            )
+        break
+    idempotency_key = None
+    for candidate in (raw_header_key, body_key):
+        if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+            continue
+        idempotency_key = playback_operations.normalize_idempotency_key(candidate)
+        if idempotency_key is None:
+            raise ApiError(
+                422,
+                "invalid_idempotency_key",
+                "Некорректный ключ идемпотентности.",
+            )
+        break
+    return operation_id, idempotency_key
+
+
+def _sync_outcome(
+    conn, synced: bool, *, operation_id: str | None = None
+) -> tuple[str, str | None]:
     """Distinguish an applied sync, an honest error, and a pending sync."""
 
     if synced:
         return "applied", None
+    if operation_id:
+        row = playback_operations.serialize(
+            playback_operations.get_operation(conn, operation_id)
+        )
+        if row and row["phase"] == "failed":
+            return "error", "engine_sync_failed"
+        # A lifecycle operation in grace/socket/ACK wait is preparation, not a
+        # terminal error even if the first sync attempt returned unavailable.
+        return "pending", None
     if db.get_setting(conn, "_engine_sync_error"):
         return "error", "engine_sync_failed"
     return "pending", None
@@ -1782,6 +1831,16 @@ def play_playlist(
     settings = _settings(request)
     now = _now(request)
     data = body if isinstance(body, dict) else {}
+    operation_id_in, idempotency_key = _operation_key(request, data)
+    existing_operation = playback_operations.find_operation(
+        conn, operation_id=operation_id_in, idempotency_key=idempotency_key
+    )
+    if existing_operation is not None:
+        # Idempotent replay after a lost response: no new selection/sync/start
+        # side effect, and no stale state_revision rejection of the same key.
+        return _playlist_replay_response(
+            request, conn, settings, playlist_id, existing_operation, now
+        )
     _check_state_revision(
         request,
         conn,
@@ -1791,14 +1850,22 @@ def play_playlist(
     mode = str(data.get("mode") or "now")
     restart = bool(data.get("restart"))
     station = request.app.state.station
+    operation_id = operation_id_in or playback_operations.new_operation_id()
     result = queue_engine.select_playlist(
-        conn, settings, playlist_id, mode, restart, now
+        conn,
+        settings,
+        playlist_id,
+        mode,
+        restart,
+        now,
+        operation_id=operation_id,
     )
     started = False
     synced = False
     sync_application = "pending"
     sync_error: str | None = None
     start_sync: dict | None = None
+    operation_id_used: str | None = None
     # Additive outcome of an explicit recovery attempt (AIR-01). Older clients
     # keep using the fields below; the playlist panel can tell a real recovery
     # from an idle "already active" answer.
@@ -1808,13 +1875,24 @@ def play_playlist(
     start_needed = mode == "now" and (
         station.desired(conn) != "playing" or not unit_active
     )
+    was_stopped = station.desired(conn) != "playing"
     if start_needed:
         recovery = {
             "attempted": True,
             "action": "started",
             "reason": before.get("reason"),
         }
-        start_status = station.start(conn, now)
+        start_status = station.start(
+            conn,
+            now,
+            operation_id=operation_id,
+            idempotency_key=idempotency_key,
+            operation_kind="playlist_restart" if restart else "playlist_play",
+            playlist_id=playlist_id,
+            playlist_mode=mode,
+            started_from_stopped=was_stopped,
+        )
+        operation_id_used = operation_id
         started = True
         start_sync = dict(start_status.get("engine_sync") or {})
         # ``engine_synced`` means a full ACK of the prepared window, not merely
@@ -1825,28 +1903,81 @@ def play_playlist(
             # Bounded socket wait + one sync retry for the remote lifecycle
             # path; never report a confirmed application without a full ACK.
             synced = _sync(request, conn)
-            sync_application, sync_error = _sync_outcome(conn, synced)
+            sync_application, sync_error = _sync_outcome(
+                conn, synced, operation_id=operation_id_used
+            )
             start_sync = {
                 "acknowledged": synced,
                 "application": sync_application,
             }
     elif result["status"] != "already_active":
+        op_kind = "playlist_restart" if restart else "playlist_play"
+        op_row, _created = playback_operations.create_operation(
+            conn,
+            now,
+            op_kind,
+            desired="playing",
+            playlist_id=playlist_id,
+            playlist_mode=mode,
+            restart=restart,
+            started_from_stopped=was_stopped and mode == "now",
+            operation_id=operation_id,
+            idempotency_key=idempotency_key,
+            accepted_revision=queue_engine.state_revision(conn),
+            station_id=getattr(settings, "station_id", "") or None,
+            supersede=True,
+        )
+        operation_id_used = str(op_row["operation_id"])
+        playback_operations.update_operation(
+            conn, operation_id_used, now, phase="executing"
+        )
+        conn.commit()
         if station.desired(conn) == "playing":
             if not result["pending"]:
                 queue_engine.ensure_queue(conn, settings, now)
                 conn.commit()
+            playback_operations.update_operation(
+                conn,
+                operation_id_used,
+                now,
+                phase="preparing_queue",
+                required_applied_revision=queue_engine.state_revision(conn),
+            )
+            conn.commit()
             synced = _sync(request, conn)
-            sync_application, sync_error = _sync_outcome(conn, synced)
-            if not synced:
-                if station.engine_socket_pending(conn, now):
-                    # A starting unit has already accepted/kept the applied
-                    # intent. Do not cancel or rebuild it; the scheduler will
-                    # confirm it once the socket appears.
-                    raise _engine_sync_error(
-                        request,
+            op_after_sync = playback_operations.serialize(
+                playback_operations.get_operation(conn, operation_id_used)
+            )
+            if synced:
+                sync_application = "applied"
+                sync_error = None
+                if op_after_sync and op_after_sync["phase"] != "confirmed":
+                    playback_operations.update_operation(
                         conn,
-                        "Движок не подтвердил новую очередь. Переключение не выполнено.",
+                        operation_id_used,
+                        now,
+                        phase="preparing_queue",
+                        result_revision=queue_engine.state_revision(conn),
                     )
+                    conn.commit()
+            elif station.engine_socket_pending(conn, now):
+                sync_application = "pending"
+                playback_operations.update_operation(
+                    conn,
+                    operation_id_used,
+                    now,
+                    phase="preparing_queue",
+                )
+                conn.commit()
+                raise _operation_sync_error(
+                    request,
+                    conn,
+                    operation_id_used,
+                    "Движок не подтвердил новую очередь. Переключение не выполнено.",
+                    starting=True,
+                )
+            else:
+                message = "Движок не подтвердил новую очередь. Переключение не выполнено."
                 if result["pending"]:
                     queue_engine.cancel_pending_source(conn)
                     queue_engine.ensure_queue(conn, settings, now)
@@ -1854,21 +1985,53 @@ def play_playlist(
                     # Restore the old queue file even though the engine refused
                     # the command; the next scheduler retry will confirm it.
                     _sync(request, conn)
-                raise _engine_sync_error(
+                playback_operations.fail_operation(
+                    conn,
+                    operation_id_used,
+                    now,
+                    code="engine_sync_failed",
+                    message=message,
+                    retryable=True,
+                    outcome="failed",
+                )
+                conn.commit()
+                raise _operation_sync_error(
                     request,
                     conn,
-                    "Движок не подтвердил новую очередь. Переключение не выполнено.",
+                    operation_id_used,
+                    message,
+                    starting=False,
                 )
+        else:
+            playback_operations.update_operation(
+                conn,
+                operation_id_used,
+                now,
+                phase="confirmed",
+                outcome="saved",
+                result_revision=queue_engine.state_revision(conn),
+            )
+            sync_application = "saved"
+            conn.commit()
     else:
         # AIR-01: re-selecting the current source used to answer
         # ``already_active`` even when the station was provably not serving
         # audio (stalled engine, stale sync failure, missing mount). Use the
         # existing bounded recovery instead of a silent no-op.
-        recovery = station.recover_playback(conn, now, before)
+        recovery = station.recover_playback(
+            conn,
+            now,
+            before,
+            operation_id=operation_id,
+            idempotency_key=idempotency_key,
+        )
         action = recovery.get("action")
+        operation_id_used = recovery.get("operation_id") or None
         if action in ("reconciled", "restarted"):
             synced = bool(recovery.get("engine_synced"))
-            sync_application, sync_error = _sync_outcome(conn, synced)
+            sync_application, sync_error = _sync_outcome(
+                conn, synced, operation_id=operation_id_used
+            )
         elif action == "failed":
             extra = {}
             error_id = db.get_setting(conn, "_engine_last_error_id")
@@ -1880,12 +2043,27 @@ def play_playlist(
             attempts = db.get_int_setting(conn, "_engine_recovery_attempts", 0)
             if attempts:
                 extra["attempts"] = attempts
+            if operation_id_used:
+                extra.update(
+                    {
+                        "operation_id": operation_id_used,
+                        "phase": "failed",
+                    }
+                )
             raise ApiError(
                 502,
                 "engine_restart_failed",
                 "Не удалось перезапустить движок. Проверьте службу и журнал.",
                 extra=extra,
             )
+        elif action in ("pending", "blocked"):
+            sync_application = str(
+                recovery.get("blocked") == "exhausted"
+                and "error"
+                or "pending"
+            )
+            if recovery.get("blocked") == "exhausted":
+                sync_error = "engine_sync_failed"
         else:
             sync_application = "already_active"
     if result.get("skip") and not started and station.desired(conn) == "playing":
@@ -1896,6 +2074,13 @@ def play_playlist(
         # start operation; a later poll reports its own live state.
         status["engine_sync"] = dict(start_sync)
         status["engine_synced"] = bool(start_sync.get("acknowledged"))
+        phase = status.get("phase")
+        if phase == "failed":
+            status["engine_sync"] = {
+                "acknowledged": False,
+                "application": "error",
+            }
+            status["engine_synced"] = False
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
     response_status = result["status"]
@@ -1908,6 +2093,8 @@ def play_playlist(
         response_status = "switching"
     elif recovery.get("action") == "reconciled":
         response_status = "applied" if synced and status.get("has_current") else "switching"
+    elif recovery.get("action") in ("pending", "blocked"):
+        response_status = "switching"
     elif response_status == "applied" and not status.get("has_current"):
         response_status = "switching"
     # Повторный выбор уже действующего источника не должен запускать даже
@@ -1918,6 +2105,11 @@ def play_playlist(
         "failed",
     ):
         _prefetch_shuffle_source(request, conn, playlist_id)
+    op = playback_operations.serialize(
+        playback_operations.get_operation(conn, operation_id_used)
+    ) if operation_id_used else None
+    if op and op["phase"] == "failed" and status.get("phase") != "failed":
+        pass
     response = {
         "status": response_status,
         "started": started,
@@ -1934,7 +2126,130 @@ def play_playlist(
     }
     if sync_application == "error":
         response["error"] = sync_error or "engine_sync_failed"
+    response.update(
+        _playlist_operation_fields(
+            conn, now, operation_id_used, status
+        )
+    )
+    response["server_time"] = to_iso(now)
     return response
+
+
+def _playlist_operation_fields(
+    conn,
+    now: datetime,
+    operation_id: str | None,
+    status: dict | None = None,
+) -> dict:
+    view = playback_operations.operation_view(conn)
+    op = (
+        playback_operations.serialize(
+            playback_operations.get_operation(conn, operation_id)
+        )
+        if operation_id
+        else None
+    )
+    if op is None:
+        op = view.get("active_operation") or view.get("last_operation")
+    sync = playback_operations.sync_snapshot(
+        conn, now, phase=(op or {}).get("phase") or view.get("phase")
+    )
+    if isinstance(status, dict) and isinstance(status.get("sync"), dict):
+        sync = status["sync"]
+    return {
+        "operation_id": (op or {}).get("operation_id") or view.get("operation_id"),
+        "phase": (op or {}).get("phase") or view.get("phase"),
+        "operation": op,
+        "active_operation": view.get("active_operation"),
+        "last_operation": view.get("last_operation"),
+        "sync": sync,
+    }
+
+
+def _playlist_replay_response(
+    request: Request,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    playlist_id: str,
+    operation_row,
+    now: datetime,
+) -> dict:
+    """Rebuild the accepted/completed response for an idempotent replay."""
+
+    station = request.app.state.station
+    op = playback_operations.serialize(operation_row)
+    assert op is not None
+    status = station.status(conn, now)
+    request.app.state.station_status = status
+    effective = status.get("effective_source") or {}
+    pending = status.get("pending_source") or {}
+    target_matches = (
+        effective.get("playlist_id") == playlist_id
+        or (
+            op.get("playlist_mode") == "next"
+            and pending.get("playlist_id") == playlist_id
+        )
+    )
+    if op["phase"] == "confirmed":
+        application = "applied"
+        response_status = (
+            "applied" if status.get("has_current") and target_matches else "switching"
+        ) if op["playlist_mode"] != "next" else "applied"
+    elif op["phase"] == "failed":
+        application = "error"
+        response_status = "switching"
+    else:
+        application = "pending"
+        response_status = "switching"
+    response = {
+        "status": response_status,
+        "started": bool(op.get("started_from_stopped")),
+        "engine_synced": application == "applied",
+        "engine_application": application,
+        "application": application,
+        "recovery": {"attempted": False, "action": "none", "reason": status.get("reason")},
+        "station": status,
+        "playlist": playlist_payload(
+            conn, playlists.require_playlist(conn, playlist_id), settings, _now(request)
+        ),
+        "state_revision": queue_engine.state_revision(conn),
+        "applied_revision": _applied_revision(request),
+    }
+    if application == "error" and op.get("error"):
+        response["error"] = op["error"].get("code") or "engine_sync_failed"
+    response.update(
+        _playlist_operation_fields(conn, now, op["operation_id"], status)
+    )
+    response["server_time"] = to_iso(now)
+    return response
+
+
+def _operation_sync_error(
+    request: Request,
+    conn,
+    operation_id: str | None,
+    message: str,
+    *,
+    starting: bool,
+) -> ApiError:
+    station = request.app.state.station
+    op = playback_operations.serialize(
+        playback_operations.get_operation(conn, operation_id)
+    ) if operation_id else None
+    extra: dict = {}
+    if operation_id:
+        extra["operation_id"] = operation_id
+        extra["phase"] = (op or {}).get("phase")
+    if starting or station.engine_socket_pending(conn, request.app.state.clock.now()):
+        extra.setdefault("phase", "preparing_queue")
+        return ApiError(
+            409,
+            "engine_starting",
+            "Источник применён, движок запускается. Очередь подтвердится "
+            "автоматически, повторять действие не нужно.",
+            extra=extra,
+        )
+    return ApiError(502, "engine_sync_failed", message, extra=extra)
 
 
 @router.post("/playlists/{playlist_id}/restart")
@@ -2561,6 +2876,9 @@ def station_state(request: Request, conn: sqlite3.Connection = Depends(get_conn)
     )
     state["applied_revision"] = _applied_revision(request)
     state["server_time"] = to_iso(now)
+    state.setdefault("sync", playback_operations.sync_snapshot(
+        conn, now, phase=state.get("phase")
+    ))
     return state
 
 
@@ -2625,35 +2943,57 @@ def station_mode(
 
 @router.get("/station/status")
 def station_status(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
-    status = request.app.state.station.status(conn, _now(request))
+    now = _now(request)
+    status = request.app.state.station.status(conn, now)
     request.app.state.station_status = status
-    status["queue"] = queue_engine.queue_snapshot(conn, _settings(request), _now(request))
+    status["queue"] = queue_engine.queue_snapshot(conn, _settings(request), now)
     status["applied_revision"] = _applied_revision(request)
+    status["server_time"] = to_iso(now)
+    status.setdefault("sync", playback_operations.sync_snapshot(
+        conn, now, phase=status.get("phase")
+    ))
     return status
 
 
 @router.post("/station/start")
 def station_start(
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
-    status = request.app.state.station.start(conn, _now(request))
+    operation_id, idempotency_key = _operation_key(request, body)
+    status = request.app.state.station.start(
+        conn,
+        _now(request),
+        operation_id=operation_id,
+        idempotency_key=idempotency_key,
+        operation_kind="start",
+    )
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
     _prefetch_shuffle_source(request, conn)
+    status["server_time"] = to_iso(_now(request))
     return status
 
 
 @router.post("/station/stop")
 def station_stop(
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
-    status = request.app.state.station.stop(conn, _now(request))
+    operation_id, idempotency_key = _operation_key(request, body)
+    status = request.app.state.station.stop(
+        conn,
+        _now(request),
+        operation_id=operation_id,
+        idempotency_key=idempotency_key,
+    )
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
+    status["server_time"] = to_iso(_now(request))
     return status
 
 
@@ -2778,6 +3118,7 @@ def cancel_pending_source_endpoint(
 @router.post("/station/restart")
 def station_restart(
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
@@ -2787,38 +3128,113 @@ def station_restart(
             "platform_owner_only",
             "Перезапуск движка станции доступен только владельцу платформы через системный API.",
         )
-    status = request.app.state.station.restart(conn, _now(request))
+    operation_id, idempotency_key = _operation_key(request, body)
+    status = request.app.state.station.restart(
+        conn,
+        _now(request),
+        operation_id=operation_id,
+        idempotency_key=idempotency_key,
+    )
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
     _prefetch_shuffle_source(request, conn)
+    status["server_time"] = to_iso(_now(request))
     return status
 
 
 @router.post("/station/skip")
 def station_skip(
     request: Request,
+    body: dict = Body(default={}),
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
     settings = _settings(request)
     now = _now(request)
-    moved_target = queue_engine.advance_repeat_target(conn, now)
-    if moved_target:
-        diagnostic = queue_engine.source_diagnostic(conn, now)
-        source = diagnostic.get("source")
-        if source is not None:
-            queue_engine.rebuild_active_future(conn, settings, now, source.key)
+    operation_id_in, idempotency_key = _operation_key(request, body)
+    existing = playback_operations.find_operation(
+        conn, operation_id=operation_id_in, idempotency_key=idempotency_key
+    )
+    operation_id = operation_id_in or playback_operations.new_operation_id()
+    if existing is not None:
+        operation_id = str(existing["operation_id"])
+        op = playback_operations.serialize(existing)
+        payload = queue_engine.queue_snapshot(conn, settings, now)
+        payload.update(_playlist_operation_fields(conn, now, operation_id, None))
+        if op and op["phase"] == "failed" and op.get("error"):
+            payload["error"] = op["error"].get("code")
+        return payload
+    op_row, _created = playback_operations.create_operation(
+        conn,
+        now,
+        "skip",
+        desired=request.app.state.station.desired(conn),
+        operation_id=operation_id,
+        idempotency_key=idempotency_key,
+        accepted_revision=queue_engine.state_revision(conn),
+        station_id=getattr(settings, "station_id", "") or None,
+        supersede=False,
+    )
+    operation_id = str(op_row["operation_id"])
+    playback_operations.update_operation(conn, operation_id, now, phase="executing")
+    conn.commit()
+    try:
+        moved_target = queue_engine.advance_repeat_target(conn, now)
+        if moved_target:
+            diagnostic = queue_engine.source_diagnostic(conn, now)
+            source = diagnostic.get("source")
+            if source is not None:
+                queue_engine.rebuild_active_future(conn, settings, now, source.key)
+                conn.commit()
+                if request.app.state.station.desired(conn) == "playing" and not _sync(request, conn):
+                    playback_operations.fail_operation(
+                        conn,
+                        operation_id,
+                        now,
+                        code="engine_sync_failed",
+                        message="Движок не подтвердил новую цель повтора. Пропуск не выполнен.",
+                        retryable=True,
+                    )
+                    conn.commit()
+                    raise _operation_sync_error(
+                        request,
+                        conn,
+                        operation_id,
+                        "Движок не подтвердил новую цель повтора. Пропуск не выполнен.",
+                        starting=request.app.state.station.engine_socket_pending(conn, now),
+                    )
+        request.app.state.station.skip(conn)
+    except ApiError as exc:
+        op = playback_operations.serialize(
+            playback_operations.get_operation(conn, operation_id)
+        )
+        if not op or op["phase"] != "failed":
+            playback_operations.fail_operation(
+                conn,
+                operation_id,
+                now,
+                code=exc.code,
+                message=exc.message,
+                retryable=True,
+                error_id=(exc.extra or {}).get("error_id"),
+                correlation_id=(exc.extra or {}).get("correlation_id"),
+            )
             conn.commit()
-            if request.app.state.station.desired(conn) == "playing" and not _sync(request, conn):
-                raise _engine_sync_error(
-                    request,
-                    conn,
-                    "Движок не подтвердил новую цель повтора. Пропуск не выполнен.",
-                )
-    request.app.state.station.skip(conn)
+        raise
+    playback_operations.update_operation(
+        conn,
+        operation_id,
+        now,
+        phase="confirmed",
+        outcome="skip_accepted",
+        result_revision=queue_engine.state_revision(conn),
+        bump_revision=False,
+    )
+    conn.commit()
     request.app.state.scheduler.wake()
     payload = queue_engine.queue_snapshot(conn, settings, now)
     payload["repeat_target_moved"] = moved_target
+    payload.update(_playlist_operation_fields(conn, now, operation_id, None))
     return payload
 
 

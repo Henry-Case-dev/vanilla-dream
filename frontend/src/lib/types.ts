@@ -28,6 +28,13 @@ export interface PendingSource {
   playlistId: string;
   mode: PlaybackMode;
   requestedAt: string | null;
+  operationId?: string | null;
+}
+
+export interface StationActionResult extends SyncMutationResult {
+  status: StationStatus | null;
+  state: StationState | null;
+  hasCurrent: boolean | null;
 }
 
 export interface OverrideInfo {
@@ -40,6 +47,52 @@ export interface OverrideInfo {
   active: boolean;
   createdAt: string | null;
   note: string | null;
+}
+
+export type PlaybackOperationPhase =
+  | 'accepted'
+  | 'executing'
+  | 'preparing_queue'
+  | 'recovering'
+  | 'confirmed'
+  | 'failed'
+  | 'unknown';
+
+export interface PlaybackOperationError {
+  code: string;
+  message: string;
+  retryable: boolean;
+  errorId: string | null;
+  correlationId: string | null;
+}
+
+export interface PlaybackOperation {
+  operationId: string;
+  kind: string;
+  phase: PlaybackOperationPhase;
+  desired: DesiredState | null;
+  playlistId: string | null;
+  playlistMode: string | null;
+  restart: boolean;
+  startedFromStopped: boolean;
+  acceptedRevision: number | null;
+  requiredAppliedRevision: number | null;
+  resultRevision: number | null;
+  outcome: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  completedAt: string | null;
+  error: PlaybackOperationError | null;
+  supersededBy: string | null;
+}
+
+export interface StationSyncInfo {
+  pending: boolean;
+  reason: string | null;
+  since: string | null;
+  attempts: number | null;
+  nextRetry: string | null;
+  synced: boolean | null;
 }
 
 export interface StationState {
@@ -64,6 +117,11 @@ export interface StationState {
   maintenanceState?: string | null;
   maintenanceSince?: string | null;
   maintenanceReason?: string | null;
+  operationId?: string | null;
+  phase?: PlaybackOperationPhase | null;
+  activeOperation?: PlaybackOperation | null;
+  lastOperation?: PlaybackOperation | null;
+  sync?: StationSyncInfo | null;
 }
 
 export type DeleteMode = 'after' | 'now';
@@ -539,6 +597,14 @@ export interface StationRuntimeStatus {
   lastErrorId: string | null;
   lastErrorCorrelationId: string | null;
   queue: QueueSnapshot | null;
+  stateRevision?: number | null;
+  appliedRevision?: number | null;
+  serverTime?: string | null;
+  operationId?: string | null;
+  phase?: PlaybackOperationPhase | null;
+  activeOperation?: PlaybackOperation | null;
+  lastOperation?: PlaybackOperation | null;
+  sync?: StationSyncInfo | null;
 }
 
 export interface Settings {
@@ -638,6 +704,13 @@ export interface PlaylistPlayResult {
   station: StationState | null;
   stateRevision: number | null;
   appliedRevision: number | null;
+  operationId?: string | null;
+  phase?: PlaybackOperationPhase | null;
+  operation?: PlaybackOperation | null;
+  activeOperation?: PlaybackOperation | null;
+  lastOperation?: PlaybackOperation | null;
+  sync?: StationSyncInfo | null;
+  serverTime?: string | null;
 }
 
 export interface PlaylistUpdateResult {
@@ -664,6 +737,13 @@ export interface SyncMutationResult {
   stateRevision: number | null;
   appliedRevision: number | null;
   error: string | null;
+  operationId?: string | null;
+  phase?: PlaybackOperationPhase | null;
+  operation?: PlaybackOperation | null;
+  activeOperation?: PlaybackOperation | null;
+  lastOperation?: PlaybackOperation | null;
+  sync?: StationSyncInfo | null;
+  serverTime?: string | null;
 }
 
 export interface RotationSaveResult extends SyncMutationResult {
@@ -1101,6 +1181,7 @@ export interface StationSummary {
   color: string | null;
   visible: boolean;
   status: StationStatus | null;
+  reason?: string | null;
   desired: DesiredState | null;
   listeners: number | null;
   trackCount: number | null;

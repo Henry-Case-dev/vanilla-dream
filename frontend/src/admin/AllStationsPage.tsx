@@ -319,8 +319,11 @@ export function AllStationsPage() {
         <div className="station-list">
           {filtered.map((station) => {
             const statusView = describeStationStatus(
-              station.status ?? (station.desired === 'stopped' ? 'off' : station.desired === 'playing' ? 'on_air' : 'unknown'),
-              null,
+              station.status ?? 'unknown',
+              station.reason ??
+                (station.desired === 'stopped' && station.status === 'off'
+                  ? 'stopped_by_owner'
+                  : null),
             );
             const menuItems = [
               {

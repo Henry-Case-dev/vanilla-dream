@@ -1,0 +1,553 @@
+"""VD-RADIO-POLISH-16 STATE: correlated playback operations and honest phases.
+
+These tests exercise the real admin endpoints, station controller and scheduler
+with the deterministic fake engine/systemctl. They cover cold starts with a
+delayed socket/ACK, stop/start cycles, genuine lifecycle failure, startup
+recovery, idempotent replay after a lost response and concurrent commands.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from app import db, playback_operations, queue_engine
+from tests.helpers import (
+    live_revision,
+    make_playlist,
+    play_next,
+    upload_and_get,
+    write_mp3,
+)
+
+
+def _upload(env, name: str) -> dict:
+    return upload_and_get(
+        env.client,
+        write_mp3(env.settings.music_dir.parent / f"{name}.mp3", title=name),
+    )
+
+
+def _playlist(env, name: str, track_ids: list[str]) -> dict:
+    return make_playlist(env.client, name, track_ids)
+
+
+def _state(env) -> dict:
+    response = env.client.get("/api/admin/station/state")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _status(env) -> dict:
+    response = env.client.get("/api/admin/station/status")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _play(env, playlist_id: str, *, mode: str = "now", operation_id: str | None = None):
+    body = {"mode": mode, "state_revision": live_revision(env.client)}
+    if operation_id:
+        body["operation_id"] = operation_id
+    return env.client.post(f"/api/admin/playlists/{playlist_id}/play", json=body)
+
+
+def _socket_engine(env, monkeypatch, *, ok=None):
+    """Fake engine that requires the command socket (cold start behaviour)."""
+
+    attempts: list[bool] = []
+
+    def sync_report(expected_ids=None):
+        present = env.settings.engine_socket.exists()
+        attempts.append(present)
+        if not present or (ok is not None and not ok()):
+            return {"ok": False, "resolved": 0, "failed": 0, "reply": ""}
+        expected = [str(item) for item in (expected_ids or [])]
+        return {
+            "ok": True,
+            "resolved": len(expected),
+            "failed": 0,
+            "reply": "\n".join(["OK", *(f"ok {item}" for item in expected), "END"]),
+        }
+
+    monkeypatch.setattr(env.engine, "sync_report", sync_report)
+    return attempts
+
+
+def _create_socket(env) -> None:
+    env.settings.engine_socket.parent.mkdir(parents=True, exist_ok=True)
+    env.settings.engine_socket.write_text("", encoding="utf-8")
+
+
+def _mount(env, present: bool = True) -> None:
+    env.icecast.payload = {
+        "available": True,
+        "mount_present": present,
+        "listeners": 1 if present else 0,
+        "bitrate": 128,
+        "title": None,
+        "error": None,
+    }
+
+
+def _start_calls(env) -> int:
+    return len(
+        [
+            call
+            for call in env.runner.calls
+            if len(call) >= 2
+            and call[-2] == "start"
+            and call[-1] == env.settings.engine_unit
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# Migration and startup recovery
+# ---------------------------------------------------------------------------
+
+
+def test_operation_table_migration_preserves_existing_db_and_is_idempotent(settings):
+    db.init_db(settings)
+    conn = db.open_db(settings)
+    try:
+        conn.execute("DROP TABLE playback_operations")
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('keep_me', 'yes') "
+            "ON CONFLICT(key) DO UPDATE SET value = 'yes'"
+        )
+        conn.execute("PRAGMA user_version = 7")
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.init_db(settings)
+    conn = db.open_db(settings)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(playback_operations)")
+        }
+        preserved = db.get_setting(conn, "keep_me")
+    finally:
+        conn.close()
+    assert version == db.SCHEMA_VERSION == 8
+    assert {"operation_id", "kind", "phase", "accepted_revision", "required_applied_revision",
+            "result_revision", "error_code", "error_message", "superseded_by",
+            "idempotency_key"} <= columns
+    assert preserved == "yes"
+
+    # A database with the table already present stays intact on re-init.
+    db.init_db(settings)
+    conn = db.open_db(settings)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert db.get_setting(conn, "keep_me") == "yes"
+    finally:
+        conn.close()
+
+
+def test_unfinished_operations_become_recovering_after_backend_restart(env, admin):
+    conn = db.open_db(env.settings)
+    try:
+        now = env.clock.now()
+        before_revision = queue_engine.state_revision(conn)
+        row, created = playback_operations.create_operation(
+            conn, now, "start", desired="playing", operation_id="op_restart_pending"
+        )
+        assert created and row["phase"] == "accepted"
+        playback_operations.update_operation(
+            conn, "op_restart_pending", now, phase="preparing_queue"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.init_db(env.settings)
+    conn = db.open_db(env.settings)
+    try:
+        row = playback_operations.serialize(
+            playback_operations.get_operation(conn, "op_restart_pending")
+        )
+        assert row is not None
+        assert row["phase"] == "recovering"
+        assert row["operation_id"] == "op_restart_pending"
+        assert queue_engine.state_revision(conn) > before_revision
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Cold start / delayed ACK / stop-start / idempotency
+# ---------------------------------------------------------------------------
+
+
+def test_repeated_cold_starts_are_preparing_queue_then_confirmed_without_errors(
+    env, admin, monkeypatch
+):
+    track = _upload(env, "cold-one")
+    playlist = _playlist(env, "Cold loop", [track["id"]])
+    env.settings.engine_socket.unlink(missing_ok=True)
+    _mount(env, True)
+    seen_ids: list[str] = []
+
+    for attempt in range(3):
+        env.settings.engine_socket.unlink(missing_ok=True)
+        _socket_engine(env, monkeypatch)
+        operation_id = f"op_cold_{attempt}"
+        response = _play(env, playlist["id"], operation_id=operation_id)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["started"] is True
+        assert body["operation_id"] == operation_id
+        assert body["phase"] in ("preparing_queue", "recovering")
+        assert body["application"] == "pending"
+        assert "error" not in body
+        seen_ids.append(body["operation_id"])
+
+        snap = _state(env)
+        assert snap["active_operation"]["operation_id"] == operation_id
+        assert snap["active_operation"]["phase"] in ("preparing_queue", "recovering")
+        assert snap["phase"] in ("preparing_queue", "recovering")
+        assert snap["sync"]["pending"] is True
+        assert snap["status"] in ("starting", "no_music")
+        assert snap["reason"] == "engine_starting"
+        status = _status(env)
+        assert status["state"] != "error"
+        assert status["last_error"] in (None, "")
+
+        # Socket and full ACK arrive; the engine then reports the real track.
+        _create_socket(env)
+        env.app.state.scheduler.tick()
+        play_next(env)
+        env.app.state.scheduler.tick()
+        confirmed = _state(env)
+        assert confirmed["status"] == "on_air"
+        assert confirmed["active_operation"] is None
+        assert confirmed["last_operation"]["operation_id"] == operation_id
+        assert confirmed["last_operation"]["phase"] == "confirmed"
+        assert confirmed["last_operation"]["outcome"] == "on_air"
+        assert confirmed["sync"]["pending"] is False
+        assert _status(env)["last_error"] in (None, "")
+
+        # Stop is confirmed only by desired=stopped/off and gets its own op.
+        stop = env.client.post(
+            "/api/admin/station/stop",
+            json={"operation_id": f"op_stop_{attempt}"},
+        )
+        assert stop.status_code == 200, stop.text
+        stop_body = stop.json()
+        assert stop_body["desired"] == "stopped"
+        assert stop_body["state"] == "off"
+        assert stop_body["operation_id"] == f"op_stop_{attempt}"
+        assert stop_body["last_operation"]["kind"] == "stop"
+        assert stop_body["last_operation"]["phase"] == "confirmed"
+        assert stop_body["last_operation"]["outcome"] == "stopped"
+
+    assert len(set(seen_ids)) == 3
+
+
+def test_delayed_ack_is_preparing_not_failed_and_recovers_automatically(
+    env, admin, monkeypatch
+):
+    track = _upload(env, "delayed-ack")
+    playlist = _playlist(env, "Delayed ack", [track["id"]])
+    env.settings.engine_socket.unlink(missing_ok=True)
+    _mount(env, True)
+    ok = {"value": False}
+    _socket_engine(env, monkeypatch, ok=lambda: ok["value"])
+
+    response = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_delayed"}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["phase"] == "preparing_queue"
+    assert body["engine_sync"]["application"] == "pending"
+
+    # Inside start grace a refused ACK is still preparing_queue, not failed.
+    env.clock.advance(2)
+    status = _status(env)
+    assert status["state"] in ("starting", "no_music")
+    assert status["active_operation"]["phase"] in ("preparing_queue", "recovering")
+    assert _state(env)["reason"] == "engine_starting"
+
+    # After grace the scheduler enters bounded recovery without a fake success.
+    env.clock.advance(9)
+    env.app.state.scheduler.tick()
+    recovering = _state(env)
+    assert recovering["active_operation"] is not None
+    assert recovering["active_operation"]["phase"] == "recovering"
+    assert recovering["status"] != "on_air"
+    public = env.client.get("/api/public/now-playing")
+    assert public.status_code == 200, public.text
+    public_station = public.json()["station"]
+    assert public_station["status"] == "starting"
+    assert public_station["reason"] == "engine_starting"
+    assert "active_operation" not in public_station
+    assert "operation_id" not in public_station
+
+    # Socket appears and the engine finally ACKs; the real track start confirms.
+    _create_socket(env)
+    ok["value"] = True
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    final = _state(env)
+    assert final["status"] == "on_air"
+    assert final["active_operation"] is None
+    assert final["last_operation"]["operation_id"] == "op_delayed"
+    assert final["last_operation"]["phase"] == "confirmed"
+    assert _status(env)["last_error"] in (None, "")
+
+
+def test_stale_ack_is_ignored_without_final_error_and_next_ack_confirms(
+    env, admin, monkeypatch
+):
+    track = _upload(env, "stale-ack")
+    playlist = _playlist(env, "Stale ACK", [track["id"]])
+    _create_socket(env)
+    _mount(env, True)
+    calls = {"count": 0}
+
+    def stale_then_full(expected_ids=None):
+        calls["count"] += 1
+        expected = [str(item) for item in (expected_ids or [])]
+        reply = "\n".join(["OK", *(f"ok {item}" for item in expected), "END"])
+        if calls["count"] == 1:
+            # A newer revision lands while the ACK is in flight: queue_engine
+            # must ignore this stale confirmation, not confirm or fail it.
+            conn = db.open_db(env.settings)
+            try:
+                queue_engine.bump_state_revision(conn)
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "resolved": len(expected),
+            "failed": 0,
+            "reply": reply,
+        }
+
+    monkeypatch.setattr(env.engine, "sync_report", stale_then_full)
+    response = _play(env, playlist["id"], operation_id="op_stale_ack")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["operation_id"] == "op_stale_ack"
+    assert body["phase"] in ("preparing_queue", "recovering")
+    assert body["application"] == "pending"
+    assert "error" not in body
+
+    state = _state(env)
+    assert state["active_operation"]["operation_id"] == "op_stale_ack"
+    assert state["active_operation"]["phase"] in ("preparing_queue", "recovering")
+    assert state["status"] != "error"
+    assert _status(env)["last_error"] in (None, "")
+
+    # The next non-stale ACK and the real track start confirm the operation.
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    confirmed = _state(env)
+    assert confirmed["status"] == "on_air"
+    assert confirmed["last_operation"]["operation_id"] == "op_stale_ack"
+    assert confirmed["last_operation"]["phase"] == "confirmed"
+
+
+def test_genuine_lifecycle_failure_is_failed_with_safe_id_and_no_on_air(env, admin):
+    _upload(env, "real-failure")
+    env.runner.fail_actions.add("start")
+    response = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_fail_real"}
+    )
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "engine_start_failed"
+    assert detail["error_id"].startswith("err_")
+    assert detail["correlation_id"].startswith("req_")
+
+    state = _state(env)
+    assert state["desired"] == "stopped"
+    assert state["status"] == "off"
+    op = state["last_operation"]
+    assert op["operation_id"] == "op_fail_real"
+    assert op["phase"] == "failed"
+    assert op["error"]["code"] == "engine_start_failed"
+    assert "boom" not in op["error"]["message"]
+    assert op["error"]["error_id"] == detail["error_id"]
+    assert state["active_operation"] is None
+
+    # A new operation can retry after the failure; it gets a fresh id and
+    # confirms from the real on-air fact, clearing the old operation error.
+    env.runner.fail_actions.discard("start")
+    _create_socket(env)
+    _mount(env, True)
+    retry = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_fail_retry"}
+    )
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["operation_id"] == "op_fail_retry"
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    final = _state(env)
+    assert final["status"] == "on_air"
+    assert final["last_operation"]["operation_id"] == "op_fail_retry"
+    assert final["last_operation"]["phase"] == "confirmed"
+    assert _status(env)["last_error"] in (None, "")
+
+
+def test_lost_response_idempotent_retry_does_not_duplicate_start_or_sync(env, admin):
+    track = _upload(env, "lost-response")
+    playlist = _playlist(env, "Lost response", [track["id"]])
+    env.settings.engine_socket.unlink(missing_ok=True)
+    starts = _start_calls(env)
+    syncs = env.engine.sync_calls
+
+    first = _play(env, playlist["id"], operation_id="op_lost_1")
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["operation_id"] == "op_lost_1"
+    assert first_body["phase"] in ("preparing_queue", "recovering")
+    starts_after = _start_calls(env)
+    syncs_after = env.engine.sync_calls
+    assert starts_after == starts + 1
+
+    # The client lost the HTTP response and retries with the same operation id
+    # and even its old state_revision: no second side effect, no stale 409.
+    replay = env.client.post(
+        f"/api/admin/playlists/{playlist['id']}/play",
+        json={
+            "mode": "now",
+            "operation_id": "op_lost_1",
+            "state_revision": first_body["state_revision"] - 1,
+        },
+    )
+    assert replay.status_code == 200, replay.text
+    replay_body = replay.json()
+    assert replay_body["operation_id"] == "op_lost_1"
+    assert replay_body["station"]["desired"] == "playing"
+    assert _start_calls(env) == starts_after
+    assert env.engine.sync_calls == syncs_after
+
+    # Idempotency-Key header behaves the same for station start after stop.
+    env.client.post("/api/admin/station/stop", json={"operation_id": "op_stop_lost"})
+    starts = _start_calls(env)
+    headers = {"Idempotency-Key": "idem-lost-1"}
+    one = env.client.post("/api/admin/station/start", headers=headers)
+    assert one.status_code == 200, one.text
+    one_body = one.json()
+    assert one_body["operation_id"].startswith("op_")
+    calls = _start_calls(env)
+    assert calls == starts + 1
+    two = env.client.post("/api/admin/station/start", headers=headers)
+    assert two.status_code == 200, two.text
+    assert two.json()["operation_id"] == one_body["operation_id"]
+    assert _start_calls(env) == calls
+
+
+def test_concurrent_start_stop_next_and_stale_conflict_have_no_extra_side_effects(
+    env, admin, monkeypatch
+):
+    tracks = [_upload(env, f"concurrent-{index}") for index in range(2)]
+    playlist = _playlist(env, "Concurrent A", [tracks[0]["id"]])
+    other = _playlist(env, "Concurrent B", [tracks[1]["id"]])
+    _create_socket(env)
+    _mount(env, True)
+
+    start = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_conc_start"}
+    )
+    assert start.status_code == 200, start.text
+    stop = env.client.post(
+        "/api/admin/station/stop", json={"operation_id": "op_conc_stop"}
+    )
+    assert stop.status_code == 200, stop.text
+    assert stop.json()["state"] == "off"
+
+    conn = db.open_db(env.settings)
+    try:
+        old = playback_operations.serialize(
+            playback_operations.get_operation(conn, "op_conc_start")
+        )
+        assert old is not None
+        assert old["superseded_by"] == "op_conc_stop"
+    finally:
+        conn.close()
+
+    # Start after stop is a new operation and does not inherit the superseded one.
+    again = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_conc_start_2"}
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["operation_id"] == "op_conc_start_2"
+    assert again.json()["operation_id"] != "op_conc_start"
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    assert _state(env)["status"] == "on_air"
+
+    # Pending next switch carries its operation id and confirms after ACK.
+    next_response = _play(env, other["id"], mode="next", operation_id="op_conc_next")
+    assert next_response.status_code == 200, next_response.text
+    next_body = next_response.json()
+    assert next_body["operation_id"] == "op_conc_next"
+    state = _state(env)
+    assert state["pending_source"]["playlist_id"] == other["id"]
+    assert state["pending_source"]["operation_id"] == "op_conc_next"
+
+    # Stale state_revision 409 is rejected before any operation/side effect.
+    conn = db.open_db(env.settings)
+    try:
+        ops_before = conn.execute(
+            "SELECT COUNT(*) FROM playback_operations"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    stale = env.client.post(
+        f"/api/admin/playlists/{playlist['id']}/play",
+        json={
+            "mode": "now",
+            "operation_id": "op_conc_stale",
+            "state_revision": 0,
+        },
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "stale_state"
+    conn = db.open_db(env.settings)
+    try:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM playback_operations").fetchone()[0]
+            == ops_before
+        )
+        assert playback_operations.get_operation(conn, "op_conc_stale") is None
+    finally:
+        conn.close()
+
+
+def test_confirmed_operation_clears_only_its_own_engine_error(env, admin):
+    track = _upload(env, "error-owner")
+    playlist = _playlist(env, "Error owner", [track["id"]])
+    conn = db.open_db(env.settings)
+    try:
+        now = env.clock.now()
+        target, _ = playback_operations.create_operation(
+            conn, now, "start", desired="playing", operation_id="op_target_done"
+        )
+        other, _ = playback_operations.create_operation(
+            conn, now, "start", desired="playing", operation_id="op_other_active"
+        )
+        assert other["operation_id"] and target["operation_id"]
+        db.set_setting(conn, "engine_last_error", "unrelated failure")
+        db.set_setting(conn, "_engine_last_error_id", "err_unrelated")
+        db.set_setting(conn, "_engine_last_error_operation_id", "op_other_active")
+        db.set_setting(conn, "_engine_sync_error", "2026-12-16T00:00:00Z")
+        db.set_setting(conn, "_engine_sync_error_operation_id", "op_target_done")
+        playback_operations.clear_errors_for_operation(conn, "op_target_done")
+        assert db.get_setting(conn, "engine_last_error") == "unrelated failure"
+        assert db.get_setting(conn, "_engine_last_error_id") == "err_unrelated"
+        assert not db.get_setting(conn, "_engine_sync_error")
+        conn.commit()
+    finally:
+        conn.close()
+    _ = playlist

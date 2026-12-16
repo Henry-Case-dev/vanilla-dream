@@ -122,8 +122,11 @@ import type {
   StationServiceUnitStatuses,
   StationState,
   StationStatus,
+  StationActionResult,
   StorageInfo,
   SyncMutationResult,
+  PlaybackOperation,
+  StationSyncInfo,
   Track,
   TrackComparison,
   TrackCoverKind,
@@ -142,7 +145,9 @@ import {
   normalizeBackupDeleteResult,
   normalizeBackupRestoreResult,
   normalizePlatformEffectiveApply,
+  normalizePlaybackOperation,
   normalizeRuntimeApply,
+  normalizeStationSyncInfo,
   normalizeSyncMutation,
 } from './apply-result';
 import {
@@ -664,6 +669,46 @@ function normalizePendingSource(raw: unknown): PendingSource | null {
     playlistId,
     mode: normalizePlaybackMode(raw.mode),
     requestedAt: asStringOrNull(raw.requested_at ?? raw.requestedAt),
+    operationId: asStringOrNull(raw.operation_id ?? raw.operationId),
+  };
+}
+
+function stationOperationFields(
+  data: JsonObject,
+): {
+  operationId: string | null;
+  phase: StationState['phase'];
+  activeOperation: PlaybackOperation | null;
+  lastOperation: PlaybackOperation | null;
+  sync: StationSyncInfo | null;
+} {
+  const activeOperation = normalizePlaybackOperation(
+    data.active_operation ?? data.activeOperation,
+  );
+  const lastOperation = normalizePlaybackOperation(
+    data.last_operation ?? data.lastOperation,
+  );
+  const phaseRaw = asStringOrNull(data.phase);
+  const phase =
+    phaseRaw === 'accepted' ||
+    phaseRaw === 'executing' ||
+    phaseRaw === 'preparing_queue' ||
+    phaseRaw === 'recovering' ||
+    phaseRaw === 'confirmed' ||
+    phaseRaw === 'failed' ||
+    phaseRaw === 'unknown'
+      ? phaseRaw
+      : activeOperation?.phase ?? lastOperation?.phase ?? null;
+  return {
+    operationId:
+      asStringOrNull(data.operation_id ?? data.operationId) ??
+      activeOperation?.operationId ??
+      lastOperation?.operationId ??
+      null,
+    phase,
+    activeOperation,
+    lastOperation,
+    sync: normalizeStationSyncInfo(data.sync),
   };
 }
 
@@ -720,6 +765,10 @@ export function normalizeStationState(raw: unknown): StationState {
     maintenanceState: asStringOrNull(state.maintenance_state ?? state.maintenanceState),
     maintenanceSince: asStringOrNull(state.maintenance_since ?? state.maintenanceSince),
     maintenanceReason: asStringOrNull(state.maintenance_reason ?? state.maintenanceReason),
+    ...stationOperationFields({
+      ...data,
+      ...(state !== data ? state : {}),
+    }),
   };
 }
 
@@ -780,6 +829,10 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
     lastErrorId,
     lastErrorCorrelationId,
     queue: isObject(data.queue) ? normalizeQueueSnapshot(data.queue) : null,
+    stateRevision: asNumber(data.state_revision ?? data.stateRevision ?? data.revision),
+    appliedRevision: asNumber(data.applied_revision ?? data.appliedRevision),
+    serverTime: asStringOrNull(data.server_time ?? data.serverTime),
+    ...stationOperationFields(data),
   };
 }
 
@@ -2377,6 +2430,7 @@ export function normalizeStationSummary(raw: unknown): StationSummary | null {
     color: asStringOrNull(pickField(nested, 'color', 'station_color', 'logo_color')),
     visible: 'visible' in nested ? asBoolean(nested.visible, true) : true,
     status: status === 'unknown' ? null : status,
+    reason: asStringOrNull(pickField(nested, 'reason', 'status_reason')),
     desired,
     listeners,
     trackCount: asNumber(pickField(nested, 'track_count', 'tracks_count', 'tracks')),
@@ -4873,6 +4927,9 @@ export interface StationRequestOptions {
   signal?: AbortSignal;
   /** Ожидаемая state_revision для оптимистичных мутаций. */
   revision?: number | null;
+  /** Клиентский идентификатор операции для идемпотентного повтора. */
+  operationId?: string | null;
+  idempotencyKey?: string | null;
 }
 
 async function playlistPlay(
@@ -4882,14 +4939,18 @@ async function playlistPlay(
   options: StationRequestOptions = {},
 ): Promise<PlaylistPlayOutcome> {
   const slug = options.slug ?? undefined;
+  const headers: Record<string, string> = {};
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
   const raw = await request<unknown>(
     stationAdminPath(`/playlists/${encodeURIComponent(id)}/play`, slug),
     {
       method: 'POST',
+      headers,
       body: {
         mode,
         restart,
         state_revision: options.revision ?? null,
+        ...(options.operationId ? { operation_id: options.operationId } : {}),
       },
       signal: options.signal,
     },
@@ -4914,6 +4975,13 @@ async function playlistPlay(
     stateRevision: asNumber(data.state_revision),
     appliedRevision: asNumber(data.applied_revision),
     recovery: normalizePlaylistRecovery(data.recovery),
+    operationId: sync.operationId,
+    phase: sync.phase,
+    operation: sync.operation,
+    activeOperation: sync.activeOperation,
+    lastOperation: sync.lastOperation,
+    sync: sync.sync,
+    serverTime: sync.serverTime,
   };
 }
 
@@ -4921,11 +4989,17 @@ async function playlistRestart(
   id: string,
   options: StationRequestOptions = {},
 ): Promise<PlaylistPlayResult> {
+  const headers: Record<string, string> = {};
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
   const raw = await request<unknown>(
     stationAdminPath(`/playlists/${encodeURIComponent(id)}/restart`, options.slug ?? undefined),
     {
       method: 'POST',
-      body: { state_revision: options.revision ?? null },
+      headers,
+      body: {
+        state_revision: options.revision ?? null,
+        ...(options.operationId ? { operation_id: options.operationId } : {}),
+      },
       signal: options.signal,
     },
   );
@@ -4943,6 +5017,13 @@ async function playlistRestart(
     station: data.station ? normalizeStationState(data.station) : null,
     stateRevision: asNumber(data.state_revision),
     appliedRevision: asNumber(data.applied_revision),
+    operationId: sync.operationId,
+    phase: sync.phase,
+    operation: sync.operation,
+    activeOperation: sync.activeOperation,
+    lastOperation: sync.lastOperation,
+    sync: sync.sync,
+    serverTime: sync.serverTime,
   };
 }
 
@@ -5167,11 +5248,39 @@ async function queueRemainder(offset = 0, limit = 50): Promise<PassRemainder> {
 async function stationAction(
   action: 'start' | 'stop' | 'restart' | 'skip',
   options: StationRequestOptions = {},
-): Promise<void> {
-  await request<unknown>(stationAdminPath(`/station/${action}`, options.slug ?? undefined), {
-    method: 'POST',
-    signal: options.signal,
-  });
+): Promise<StationActionResult> {
+  const headers: Record<string, string> = {};
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+  const raw = await request<unknown>(
+    stationAdminPath(`/station/${action}`, options.slug ?? undefined),
+    {
+      method: 'POST',
+      headers,
+      body: options.operationId ? { operation_id: options.operationId } : {},
+      signal: options.signal,
+    },
+  );
+  const data = isObject(raw) ? raw : {};
+  const sync = normalizeSyncMutation(data);
+  const statusRaw = normalizeStatus(
+    typeof data.state === 'string'
+      ? data.state
+      : typeof data.status === 'string'
+        ? data.status
+        : undefined,
+  );
+  const state =
+    'mode' in data || 'desired' in data
+      ? normalizeStationState(data)
+      : null;
+  return {
+    ...sync,
+    status: statusRaw === 'unknown' ? null : statusRaw,
+    state,
+    hasCurrent: 'has_current' in data ? asBoolean(data.has_current) : null,
+    stateRevision: sync.stateRevision ?? asNumber(data.state_revision),
+    appliedRevision: sync.appliedRevision ?? asNumber(data.applied_revision),
+  };
 }
 
 async function stationStateGet(options: StationRequestOptions = {}): Promise<StationState> {

@@ -108,7 +108,18 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   the station intent back to its previous state. The admin UI exposes broadcast control as
   a prominent contextual start/stop action in «Обзор» and playlist/source
   actions backed by one server-confirmed lifecycle store, including pending
-  switch cancellation; ordinary station admins have no owner service block in
+  switch cancellation. Playback commands are correlated by a durable
+  `playback_operations` row (`operation_id`, `kind`, `phase`, revisions,
+  terminal error): cold-start socket/queue preparation stays `preparing_queue`,
+  recovery stays `recovering`, `confirmed` requires the real server fact
+  (`on_air` with a current track or stopped/off, never a guessed revision),
+  proven lifecycle/engine failures are `failed` with sanitized diagnostic ids,
+  and a lost response or timeout becomes `unknown` with reconciliation instead
+  of a false error or success. Replays with the same `operation_id` or
+  `Idempotency-Key` reuse the operation without duplicating side effects;
+  unfinished operations reconcile after a backend restart, and confirming an
+  operation clears only its own error/toast. Ordinary station admins have no
+  owner service block in
   the DOM and make no owner-only requests, while the owner gets the compact
   «Движок/Службы» panel and Services card with scope dialogs and durable
   operation status. The public player shows a calm «Эфир временно недоступен»

@@ -98,21 +98,28 @@ export function OverviewOnboarding({
     }
   };
 
-  const confirmedOnAir =
-    lifecycle.control.kind === 'on_air' && lifecycle.displayStatus === 'on_air';
-  const starting =
-    lifecycle.control.kind === 'starting' ||
-    lifecycle.pending?.kind === 'start' ||
-    lifecycle.pending?.kind === 'retry';
   const broadcastError =
     lifecycle.error &&
     (lifecycle.error.scope === 'broadcast' || lifecycle.error.scope === 'command')
       ? lifecycle.error
       : null;
+  const confirmedOnAir =
+    lifecycle.control.kind === 'on_air' &&
+    lifecycle.displayStatus === 'on_air' &&
+    !broadcastError;
+  const starting =
+    !broadcastError &&
+    !lifecycle.pending?.unknown &&
+    (lifecycle.control.kind === 'starting' ||
+      lifecycle.pending?.kind === 'start' ||
+      lifecycle.pending?.kind === 'retry' ||
+      (lifecycle.pending?.kind === 'playlist' &&
+        lifecycle.pending.startedFromStopped));
   const sourceUnavailable =
     lifecycle.control.kind === 'empty_source' || lifecycle.runtime?.sourceHasTracks === false;
   const maintenance = lifecycle.control.kind === 'maintenance';
-  const unknownState = lifecycle.control.kind === 'unknown';
+  const unknownState =
+    lifecycle.control.kind === 'unknown' || Boolean(lifecycle.pending?.unknown);
 
   if (confirmedOnAir) {
     return (
@@ -242,12 +249,16 @@ export function OverviewOnboarding({
           {starting
             ? 'Эфир запускается…'
             : broadcastError
-              ? 'Не удалось запустить эфир'
+              ? lifecycle.pending?.unknown
+                ? 'Состояние эфира уточняется'
+                : 'Не удалось запустить эфир'
               : sourceUnavailable
                 ? 'Нужна музыка для источника'
                 : maintenance
                   ? 'Обслуживание станции'
-                  : 'Запустите эфир'}
+                  : unknownState
+                    ? 'Состояние эфира уточняется'
+                    : 'Запустите эфир'}
         </p>
         {starting ? (
           <p className="first-broadcast__desc" role="status">
@@ -267,7 +278,9 @@ export function OverviewOnboarding({
           </p>
         ) : unknownState ? (
           <p className="first-broadcast__desc">
-            Состояние эфира уточняется. Кнопка запуска появится после ответа сервера.
+            {lifecycle.pending?.unknown
+              ? 'Команда отправлена, но результат пока не подтверждён. Обновите состояние.'
+              : 'Состояние эфира уточняется. Кнопка запуска появится после ответа сервера.'}
           </p>
         ) : (
           <p className="first-broadcast__desc">

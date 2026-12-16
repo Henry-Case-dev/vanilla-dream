@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import db, media, randomness, scheduler
+from . import db, media, playback_operations, randomness, scheduler
 from .config import SYSTEM_PLAYLIST_ID, SYSTEM_PLAYLIST_NAME, Settings
 from .models import (
     playlist_available_ids,
@@ -225,6 +225,7 @@ def set_pending_source(
     mode: str,
     now: datetime,
     head_position_id: str | None = None,
+    operation_id: str | None = None,
 ) -> int:
     payload = {
         "playlist_id": playlist_id,
@@ -233,6 +234,8 @@ def set_pending_source(
     }
     if head_position_id:
         payload["head_position_id"] = head_position_id
+    if operation_id:
+        payload["operation_id"] = operation_id
     db.set_json_setting(conn, "pending_source", payload)
     return bump_state_revision(conn)
 
@@ -506,6 +509,7 @@ def prepare_pending_source(
     now: datetime,
     *,
     should_reset: bool,
+    operation_id: str | None = None,
 ) -> str:
     """Put the first track of the requested source at the head of the queue."""
 
@@ -555,6 +559,7 @@ def prepare_pending_source(
         "playlist",
         now,
         head_position_id=head_id,
+        operation_id=operation_id,
     )
     conn.commit()
     return head_id
@@ -783,6 +788,8 @@ def select_playlist(
     mode: str,
     restart: bool,
     now: datetime,
+    *,
+    operation_id: str | None = None,
 ) -> dict:
     """Prepare a permanent playlist selection; the caller starts/syncs/skips."""
 
@@ -840,6 +847,7 @@ def select_playlist(
             playlist_id,
             now,
             should_reset=should_reset,
+            operation_id=operation_id,
         )
         return {
             "status": "switching",
@@ -939,6 +947,16 @@ def station_state(
         "notice": notice if not public else None,
         "diagnostic_reason": diagnostic_reason,
     }
+    if not public:
+        view = playback_operations.operation_view(conn)
+        payload.update(view)
+        sync = (status or {}).get("sync")
+        if isinstance(sync, dict):
+            payload["sync"] = sync
+        else:
+            payload["sync"] = playback_operations.sync_snapshot(
+                conn, now, phase=view.get("phase")
+            )
     return payload
 
 
@@ -2869,7 +2887,16 @@ def _rearm_pending_head(
         at_head=True,
     )
     _place_first_automatic_before_manual(conn)
-    set_pending_source(conn, playlist_id, str(pending.get("mode") or "playlist"), now, head_id)
+    set_pending_source(
+        conn,
+        playlist_id,
+        str(pending.get("mode") or "playlist"),
+        now,
+        head_id,
+        operation_id=(
+            str(pending.get("operation_id") or "") or None
+        ),
+    )
     conn.commit()
     return True
 
@@ -3526,6 +3553,11 @@ def _record_sync_failure(
     detail: dict | None,
 ) -> None:
     db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
+    active_id = playback_operations.active_operation_id(conn)
+    if active_id:
+        db.set_setting(conn, "_engine_sync_error_operation_id", active_id)
+    else:
+        db.delete_setting(conn, "_engine_sync_error_operation_id")
     db.delete_setting(conn, ENGINE_APPLIED_KEY)
     if db.get_setting(conn, "_sync_warned") != "1":
         db.set_setting(conn, "_sync_warned", "1")
@@ -3560,8 +3592,8 @@ def _apply_full_confirmation(
             "signature": [list(entry) for entry in signature],
         },
     )
-    db.delete_setting(conn, "_engine_sync_error")
-    db.set_setting(conn, "engine_last_error", "")
+    active_id = playback_operations.active_operation_id(conn)
+    playback_operations.clear_errors_for_operation(conn, active_id)
     db.set_setting(conn, "_engine_start_synced", "1")
     if sync_state is not None:
         sync_state["signature"] = signature
@@ -3689,6 +3721,9 @@ def sync_engine(
             )
             if not lines and playable_source:
                 db.set_setting(conn, "_engine_sync_error", to_iso(now) or "")
+                active_id = playback_operations.active_operation_id(conn)
+                if active_id:
+                    db.set_setting(conn, "_engine_sync_error_operation_id", active_id)
                 db.log_event(
                     conn,
                     "error",

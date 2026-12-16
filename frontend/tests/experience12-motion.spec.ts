@@ -187,10 +187,10 @@ test('motion evidence: drag follows pointer, cancel and commit frames, sheet tra
   await reduced.goto(`${BASE}/`);
   await expect(reduced.locator('.public-hero__title')).toHaveText('Ночной трамвай');
   await reduced.getByRole('button', { name: 'Открыть подробности' }).click();
+  await expect(reduced.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
   const reducedSheetTop = await reduced
     .locator('.player-sheet')
     .evaluate((element) => Math.round(element.getBoundingClientRect().top));
-  await expect(reduced.locator('.player')).toHaveAttribute('data-sheet-snap', 'half');
   expect(Math.abs(reducedSheetTop - 768 * 0.55)).toBeLessThan(4);
   await reduced.keyboard.press('Escape');
   const reducedStage = await reduced.locator('.player-deck__stage').boundingBox();
