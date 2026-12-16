@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 const BASE = 'http://127.0.0.1:4199';
 const COOKIE = { cookie: 'mock_session=1' };
@@ -21,6 +21,69 @@ async function reset(page: Page): Promise<void> {
 
 async function box(page: Page, selector: string) {
   return page.locator(selector).first().boundingBox();
+}
+
+async function contrastMetrics(locator: Locator) {
+  return locator.evaluate((element) => {
+    type Color = { r: number; g: number; b: number; a: number };
+    const parse = (value: string): Color => {
+      const match = value.match(/rgba?\(([^)]+)\)/);
+      if (!match) return { r: 0, g: 0, b: 0, a: 1 };
+      const parts = match[1]
+        .split(/[,\s/]+/)
+        .filter(Boolean)
+        .map(Number);
+      const alpha = parts.length > 3 ? parts[3] : 1;
+      return {
+        r: parts[0] ?? 0,
+        g: parts[1] ?? 0,
+        b: parts[2] ?? 0,
+        a: Number.isFinite(alpha) ? alpha : 1,
+      };
+    };
+    const composite = (top: Color, bottom: Color): Color => ({
+      r: top.r * top.a + bottom.r * (1 - top.a),
+      g: top.g * top.a + bottom.g * (1 - top.a),
+      b: top.b * top.a + bottom.b * (1 - top.a),
+      a: 1,
+    });
+    const backgroundFor = (node: Element): Color => {
+      const layers: Color[] = [];
+      for (let current: Element | null = node; current; current = current.parentElement) {
+        const layer = parse(getComputedStyle(current).backgroundColor);
+        if (layer.a > 0) layers.push(layer);
+        if (layer.a >= 1) break;
+      }
+      let result: Color = { r: 255, g: 255, b: 255, a: 1 };
+      for (let index = layers.length - 1; index >= 0; index -= 1) {
+        result = composite(layers[index], result);
+      }
+      return result;
+    };
+    const luminance = ({ r, g, b }: Color) => {
+      const channels = [r, g, b].map((channel) => {
+        const normalized = channel / 255;
+        return normalized <= 0.03928
+          ? normalized / 12.92
+          : ((normalized + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+    const ratio = (first: number, second: number) =>
+      (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+    const style = getComputedStyle(element);
+    const foreground = parse(style.color);
+    const background = backgroundFor(element);
+    const effectiveForeground = composite(foreground, background);
+    return {
+      color: style.color,
+      backgroundColor: style.backgroundColor,
+      fontSize: Number.parseFloat(style.fontSize),
+      fontWeight: Number(style.fontWeight),
+      background,
+      contrast: ratio(luminance(effectiveForeground), luminance(background)),
+    };
+  });
 }
 
 test.beforeEach(async ({ context }) => {
@@ -531,4 +594,95 @@ test('first launch link meets 24px desktop and 44px coarse touch target in Libra
     44,
     'empty-link-b',
   );
+});
+
+test('primary link hint meets WCAG AA on desktop and mobile while keeping hierarchy and geometry', async ({
+  page,
+}) => {
+  const errors = collectErrors(page);
+  await reset(page);
+
+  for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/admin/stations/vanilla-dream');
+    await expect(page.locator('.np-hero__title')).toBeVisible();
+
+    const primaryRow = page.locator('.links-panel .link-row--primary').first();
+    const primaryHint = primaryRow.locator('.link-row__hint');
+    const primaryLabel = primaryRow.locator('.link-row__label');
+    await expect(primaryHint).toBeVisible();
+    await expect(primaryLabel).toBeVisible();
+
+    const hint = await contrastMetrics(primaryHint);
+    const label = await contrastMetrics(primaryLabel);
+    expect(
+      hint.contrast,
+      `${viewport.width} primary hint contrast ${hint.color} on ${JSON.stringify(hint.background)}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(label.contrast, `${viewport.width} primary label contrast`).toBeGreaterThan(hint.contrast);
+    expect(label.fontSize, `${viewport.width} label size`).toBeGreaterThan(hint.fontSize);
+    expect(label.fontWeight, `${viewport.width} label weight`).toBeGreaterThanOrEqual(
+      hint.fontWeight,
+    );
+
+    const rowBox = await primaryRow.boundingBox();
+    const hintBox = await primaryHint.boundingBox();
+    expect(rowBox, `${viewport.width} primary row`).not.toBeNull();
+    expect(hintBox, `${viewport.width} primary hint box`).not.toBeNull();
+    expect((hintBox?.width ?? 0) * (hintBox?.height ?? 0)).toBeGreaterThan(0);
+    expect(hintBox?.x ?? 0).toBeGreaterThanOrEqual((rowBox?.x ?? 0) - 1);
+    expect((hintBox?.x ?? 0) + (hintBox?.width ?? 0)).toBeLessThanOrEqual(
+      (rowBox?.x ?? 0) + (rowBox?.width ?? 0) + 1,
+    );
+    expect((rowBox?.x ?? 0) + (rowBox?.width ?? 0)).toBeLessThanOrEqual(viewport.width + 1);
+
+    const nonPrimaryHint = page
+      .locator('.links-panel .link-row:not(.link-row--primary) .link-row__hint')
+      .first();
+    await expect(nonPrimaryHint).toBeVisible();
+    const normalHint = await contrastMetrics(nonPrimaryHint);
+    expect(
+      normalHint.contrast,
+      `${viewport.width} non-primary hint contrast ${normalHint.color} on ${JSON.stringify(normalHint.background)}`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const overflow = await page.evaluate(() => ({
+      document: document.documentElement.scrollWidth - window.innerWidth,
+      elements: Array.from(document.querySelectorAll('body *')).filter((element) => {
+        const rect = element.getBoundingClientRect();
+        if (rect.width === 0 || getComputedStyle(element).position === 'fixed') return false;
+        return rect.right > window.innerWidth + 1 || rect.left < -1;
+      }).length,
+    }));
+    expect(overflow.document, `${viewport.width} overflow`).toBeLessThanOrEqual(1);
+    expect(overflow.elements, `${viewport.width} overflow elements`).toBe(0);
+
+    if (viewport.width >= 1366) {
+      const cover = await box(page, '.np-hero__cover');
+      expect(cover?.width ?? 0).toBeGreaterThanOrEqual(288);
+      expect(cover?.height ?? 0).toBeGreaterThanOrEqual(288);
+      expect(Math.abs((cover?.width ?? 0) - (cover?.height ?? 0))).toBeLessThan(1);
+    }
+  }
+
+  // Public DetailsSheet uses the same primary row surface; it renders no hint
+  // today, and its label/URL still meet WCAG AA on the rendered row.
+  await reset(page);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  await expect(page.locator('.public-hero__title')).toBeVisible();
+  await page.getByRole('button', { name: 'Открыть подробности' }).click();
+  await page.waitForTimeout(380);
+  await page.getByRole('tab', { name: 'Ссылки' }).click();
+  const publicPrimary = page.locator('.player-sheet .link-row--primary').first();
+  await expect(publicPrimary).toBeVisible();
+  await expect(publicPrimary.locator('.link-row__hint')).toHaveCount(0);
+  const publicLabel = await contrastMetrics(publicPrimary.locator('.link-row__label'));
+  const publicUrl = await contrastMetrics(publicPrimary.locator('.link-row__url'));
+  expect(publicLabel.contrast, 'public DetailsSheet label contrast').toBeGreaterThanOrEqual(4.5);
+  expect(publicUrl.contrast, 'public DetailsSheet URL contrast').toBeGreaterThanOrEqual(4.5);
+  expect(errors).toEqual([]);
 });

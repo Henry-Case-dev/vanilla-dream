@@ -154,8 +154,9 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   section structure. The Overview cover stays 288×288 on desktop with a square
   logo/color fallback and no layout jump; track metadata, progress, source and
   status are ordered, the three metrics share one compact surface, and queue
-  and links sit side by side at roughly 60/40 with readable time and
-  accessible actions. Settings cards align, expose one canonical address
+  and links sit side by side at roughly 60/40 with readable time,
+  accessible actions and WCAG AA (≥4.5:1) hint contrast on the primary link
+  surface. Settings cards align, expose one canonical address
   preview, show inherited values contextually and keep a quiet clean state with
   active Save/Cancel plus dirty status only when changed; ordinary admins get
   no redundant single-tab strip. Library bulk actions do not shift the table,

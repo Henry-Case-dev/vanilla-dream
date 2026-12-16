@@ -2465,6 +2465,11 @@ input[type='checkbox'] {
   font-size: 12px;
 }
 
+/* Hint on the tinted primary surface needs a lighter token for WCAG AA 4.5:1. */
+.link-row--primary .link-row__hint {
+  color: var(--text-secondary);
+}
+
 .link-row__url {
   font-size: 12px;
   line-height: 1.45;
