@@ -1103,6 +1103,43 @@ class StationController:
                 db.set_setting(conn, key, value)
         conn.commit()
 
+    def _attach_application(
+        self,
+        conn,
+        status: dict,
+        application: str,
+        *,
+        acknowledged: bool,
+    ) -> dict:
+        sync_result = {
+            "acknowledged": bool(acknowledged),
+            "application": application,
+        }
+        status["engine_sync"] = dict(sync_result)
+        status["engine_synced"] = bool(sync_result["acknowledged"])
+        status["application"] = application
+        try:
+            status["applied_revision"] = int(
+                db.get_setting(conn, "applied_revision", "0") or 0
+            )
+        except (TypeError, ValueError):
+            status["applied_revision"] = 0
+        return status
+
+    def _replay_application(self, conn, status: dict, operation) -> dict:
+        phase = str(operation["phase"]) if operation is not None else ""
+        if self.engine is None:
+            application, acknowledged = "unavailable", False
+        elif phase == "failed":
+            application, acknowledged = "error", False
+        elif phase == "confirmed":
+            application, acknowledged = "applied", True
+        else:
+            application, acknowledged = "pending", False
+        return self._attach_application(
+            conn, status, application, acknowledged=acknowledged
+        )
+
     @_serialized_lifecycle
     def start(
         self,
@@ -1117,12 +1154,15 @@ class StationController:
         started_from_stopped: bool | None = None,
     ) -> dict:
         now = now or self.clock.now()
-        if playback_operations.find_operation(
+        existing = playback_operations.find_operation(
             conn, operation_id=operation_id, idempotency_key=idempotency_key
-        ) is not None:
+        )
+        if existing is not None:
             # Idempotent replay (lost response/retry): never repeat the
-            # lifecycle side effect; let the snapshot resolve the phase.
-            return self.status(conn, now)
+            # lifecycle side effect; let the snapshot resolve the phase and
+            # still return the complete application/sync contract.
+            status = self.status(conn, now)
+            return self._replay_application(conn, status, existing)
         was_stopped = self.desired(conn) != "playing"
         op_row, _created = playback_operations.create_operation(
             conn,
@@ -1146,33 +1186,85 @@ class StationController:
         playback_operations.update_operation(conn, op_id, now, phase="executing")
         conn.commit()
         previous_intent = self._snapshot_start_intent(conn)
+        bitrate_restart = (
+            self.desired(conn) == "playing"
+            and db.get_setting(conn, "_platform_bitrate_restart_required") == "1"
+        )
         try:
             db.delete_setting(conn, "_stopping")
             was_playing = self.desired(conn) == "playing" and self.unit_info(now)[0]
             self._set_desired(conn, "playing")
             self._clear_recovery_state(conn)
             conn.commit()
-            if not was_playing:
-                self._forget_current(conn, now)
+            if bitrate_restart:
+                # An already-playing station with a pending bitrate change needs
+                # an engine restart (not a start that leaves the old encoder
+                # config). Keep the flag until the restart actually succeeds so
+                # a failure can be retried and never claims the change applied.
                 self._reset_prepared(conn)
-            db.delete_setting(conn, "_platform_bitrate_restart_required")
-            queue_engine.ensure_queue(conn, self.settings, now)
-            playback_operations.update_operation(
-                conn,
-                op_id,
-                now,
-                phase="preparing_queue",
-                required_applied_revision=queue_engine.state_revision(conn),
-            )
-            if db.library_totals(conn)["count"] == 0:
+                self._forget_current(conn, now)
+                self._mark_engine_start(conn, now)
+                queue_engine.ensure_queue(conn, self.settings, now)
+                playback_operations.update_operation(
+                    conn,
+                    op_id,
+                    now,
+                    phase="preparing_queue",
+                    required_applied_revision=queue_engine.state_revision(conn),
+                )
+                result = self._apply_engine_lifecycle("restart_engine")
+                self.invalidate_unit_cache(self.settings.engine_unit)
+                if not result.ok:
+                    count = self._record_lifecycle_failure(
+                        conn, now, result, operation_id=op_id
+                    )
+                    self._log_lifecycle_failure(
+                        conn,
+                        now,
+                        result,
+                        "Не удалось перезапустить движок",
+                        extra={"attempts": count},
+                    )
+                    conn.commit()
+                    raise ApiError(
+                        502,
+                        "engine_restart_failed",
+                        "Не удалось перезапустить движок. Проверьте службу и журнал.",
+                        extra=self._lifecycle_extra(result, attempts=count),
+                    )
+                db.set_setting(conn, "engine_last_start", to_iso(now) or "")
+                db.delete_setting(conn, "_platform_bitrate_restart_required")
+                playback_operations.clear_errors_for_operation(conn, op_id)
                 db.log_event(
                     conn,
-                    "warning",
+                    "info",
                     "station",
-                    "Эфир включён без музыки: техническая тишина",
+                    "Движок перезапущен после смены настроек",
                     None,
                 )
-            self._start_unit(conn, now, raise_on_error=True, operation_id=op_id)
+                conn.commit()
+            else:
+                if not was_playing:
+                    self._forget_current(conn, now)
+                    self._reset_prepared(conn)
+                db.delete_setting(conn, "_platform_bitrate_restart_required")
+                queue_engine.ensure_queue(conn, self.settings, now)
+                playback_operations.update_operation(
+                    conn,
+                    op_id,
+                    now,
+                    phase="preparing_queue",
+                    required_applied_revision=queue_engine.state_revision(conn),
+                )
+                if db.library_totals(conn)["count"] == 0:
+                    db.log_event(
+                        conn,
+                        "warning",
+                        "station",
+                        "Эфир включён без музыки: техническая тишина",
+                        None,
+                    )
+                self._start_unit(conn, now, raise_on_error=True, operation_id=op_id)
         except BaseException as exc:
             if isinstance(exc, ApiError):
                 extra = exc.extra or {}
@@ -1222,15 +1314,12 @@ class StationController:
             # Cold-start socket/grace/ack wait is preparation, never a final
             # error in the mutation response.
             application = "pending"
-        sync_result = {
-            "acknowledged": acknowledged,
-            "application": application,
-        }
-        # The caller asked for a real start; expose the actual ACK outcome so it
-        # never has to infer a confirmed application from a bare 200.
-        status["engine_sync"] = dict(sync_result)
-        status["engine_synced"] = bool(sync_result["acknowledged"])
-        return status
+        # The caller asked for a real start; expose the actual ACK outcome at
+        # both top level and engine_sync so it never has to infer a confirmed
+        # application from a bare 200.
+        return self._attach_application(
+            conn, status, application, acknowledged=acknowledged
+        )
 
     @_serialized_lifecycle
     def stop(
@@ -1242,10 +1331,12 @@ class StationController:
         idempotency_key: str | None = None,
     ) -> dict:
         now = now or self.clock.now()
-        if playback_operations.find_operation(
+        existing = playback_operations.find_operation(
             conn, operation_id=operation_id, idempotency_key=idempotency_key
-        ) is not None:
-            return self.status(conn, now)
+        )
+        if existing is not None:
+            status = self.status(conn, now)
+            return self._replay_application(conn, status, existing)
         op_row, _created = playback_operations.create_operation(
             conn,
             now,
@@ -1295,7 +1386,26 @@ class StationController:
         self._mark_stopped_local(
             conn, now, message="Эфир остановлен владельцем", operation_id=op_id
         )
-        return self.status(conn, now)
+        status = self.status(conn, now)
+        op_after = playback_operations.serialize(
+            playback_operations.get_operation(conn, op_id)
+        )
+        phase = op_after["phase"] if op_after else None
+        stopped_confirmed = bool(
+            (status.get("desired") == "stopped" and status.get("state") == "off")
+            or phase == "confirmed"
+        )
+        if stopped_confirmed:
+            application, acknowledged = "applied", True
+        elif phase == "failed":
+            application, acknowledged = "error", False
+        elif self.engine is None:
+            application, acknowledged = "unavailable", False
+        else:
+            application, acknowledged = "pending", False
+        return self._attach_application(
+            conn, status, application, acknowledged=acknowledged
+        )
 
     def _mark_stopped_local(
         self,

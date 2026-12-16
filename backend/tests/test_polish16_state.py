@@ -181,6 +181,100 @@ def test_unfinished_operations_become_recovering_after_backend_restart(env, admi
 # ---------------------------------------------------------------------------
 
 
+def test_station_start_stop_responses_expose_application_sync_and_revisions(
+    env, admin
+):
+    _upload(env, "contract-start")
+    _create_socket(env)
+    _mount(env, True)
+
+    starts_before = _start_calls(env)
+    started = env.client.post(
+        "/api/admin/station/start",
+        json={"operation_id": "op_contract_start"},
+    )
+    assert started.status_code == 200, started.text
+    body = started.json()
+    assert body["operation_id"] == "op_contract_start"
+    assert body["phase"] in ("preparing_queue", "recovering", "confirmed")
+    assert body["application"] in ("applied", "pending")
+    assert body["engine_sync"]["application"] == body["application"]
+    assert body["engine_synced"] == body["engine_sync"]["acknowledged"]
+    assert isinstance(body["state_revision"], int)
+    assert isinstance(body["applied_revision"], int)
+    assert body["server_time"]
+    assert "active_operation" in body
+    assert body["last_operation"]["operation_id"] == "op_contract_start"
+    assert _start_calls(env) == starts_before + 1
+
+    # Idempotent replay returns the same complete contract without a new start.
+    replay = env.client.post(
+        "/api/admin/station/start",
+        json={"operation_id": "op_contract_start"},
+    )
+    assert replay.status_code == 200, replay.text
+    replay_body = replay.json()
+    assert replay_body["operation_id"] == "op_contract_start"
+    assert replay_body["application"] in ("applied", "pending")
+    assert replay_body["engine_sync"]["application"] == replay_body["application"]
+    assert replay_body["engine_synced"] == replay_body["engine_sync"]["acknowledged"]
+    assert isinstance(replay_body["state_revision"], int)
+    assert isinstance(replay_body["applied_revision"], int)
+    assert replay_body["server_time"]
+    assert replay_body["last_operation"]["operation_id"] == "op_contract_start"
+    assert _start_calls(env) == starts_before + 1
+
+    stopped = env.client.post(
+        "/api/admin/station/stop",
+        json={"operation_id": "op_contract_stop"},
+    )
+    assert stopped.status_code == 200, stopped.text
+    stop_body = stopped.json()
+    assert stop_body["operation_id"] == "op_contract_stop"
+    assert stop_body["phase"] == "confirmed"
+    assert stop_body["state"] == "off"
+    assert stop_body["desired"] == "stopped"
+    assert stop_body["application"] == "applied"
+    assert stop_body["engine_sync"] == {
+        "acknowledged": True,
+        "application": "applied",
+    }
+    assert stop_body["engine_synced"] is True
+    assert isinstance(stop_body["state_revision"], int)
+    assert isinstance(stop_body["applied_revision"], int)
+    assert stop_body["server_time"]
+    assert stop_body["active_operation"] is None
+    assert stop_body["last_operation"]["operation_id"] == "op_contract_stop"
+    assert stop_body["last_operation"]["phase"] == "confirmed"
+
+    # Stop replay stays confirmed/applied without repeating the engine stop.
+    stop_calls = len([call for call in env.runner.calls if call[-2] == "stop"])
+    stop_replay = env.client.post(
+        "/api/admin/station/stop",
+        json={"operation_id": "op_contract_stop"},
+    )
+    assert stop_replay.status_code == 200, stop_replay.text
+    stop_replay_body = stop_replay.json()
+    assert stop_replay_body["operation_id"] == "op_contract_stop"
+    assert stop_replay_body["phase"] == "confirmed"
+    assert stop_replay_body["state"] == "off"
+    assert stop_replay_body["application"] == "applied"
+    assert stop_replay_body["engine_sync"] == {
+        "acknowledged": True,
+        "application": "applied",
+    }
+    assert stop_replay_body["engine_synced"] is True
+    assert isinstance(stop_replay_body["state_revision"], int)
+    assert isinstance(stop_replay_body["applied_revision"], int)
+    assert stop_replay_body["server_time"]
+    assert stop_replay_body["active_operation"] is None
+    assert stop_replay_body["last_operation"]["operation_id"] == "op_contract_stop"
+    assert (
+        len([call for call in env.runner.calls if call[-2] == "stop"])
+        == stop_calls
+    )
+
+
 def test_repeated_cold_starts_are_preparing_queue_then_confirmed_without_errors(
     env, admin, monkeypatch
 ):

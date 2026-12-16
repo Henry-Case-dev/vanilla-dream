@@ -73,6 +73,7 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         health_headers=[],
         health_calls=0,
         effective_status=200,
+        effective_transient_failures=0,
         effective_restart_required=False,
         effective_status_by_station={},
         effective_restart_required_by_station={},
@@ -119,6 +120,12 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         state.effective_paths.append(request.url.path)
         state.effective_headers.append(dict(request.headers))
         state.events.append(("effective", request.url.path))
+        if state.effective_transient_failures > 0:
+            state.effective_transient_failures -= 1
+            return JSONResponse(
+                {"detail": {"code": "unavailable", "message": "busy"}},
+                status_code=503,
+            )
         station_id = body.get("station_id") if isinstance(body, dict) else None
         status = state.effective_status_by_station.get(station_id, state.effective_status)
         if status != 200:

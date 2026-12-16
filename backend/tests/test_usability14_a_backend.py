@@ -485,6 +485,13 @@ def test_gateway_legacy_station_lifecycle_proxies_real_station_operations(
         body = started.json()
         assert body["operation_id"] == "op_real_start"
         assert body["phase"] in ("preparing_queue", "recovering", "confirmed")
+        assert body["application"] in ("applied", "pending")
+        assert body["engine_sync"]["application"] == body["application"]
+        assert body["engine_synced"] == body["engine_sync"]["acknowledged"]
+        assert isinstance(body["state_revision"], int)
+        assert isinstance(body["applied_revision"], int)
+        assert body["server_time"]
+        assert "active_operation" in body
         assert body["last_operation"]["operation_id"] == "op_real_start"
         assert ("start_engine", sid) in env.runner.calls
         assert not any(
@@ -527,7 +534,19 @@ def test_gateway_legacy_station_lifecycle_proxies_real_station_operations(
         assert stop_body["phase"] == "confirmed"
         assert stop_body["state"] == "off"
         assert stop_body["desired"] == "stopped"
+        assert stop_body["application"] == "applied"
+        assert stop_body["engine_sync"] == {
+            "acknowledged": True,
+            "application": "applied",
+        }
+        assert stop_body["engine_synced"] is True
+        assert isinstance(stop_body["state_revision"], int)
+        assert isinstance(stop_body["applied_revision"], int)
+        assert stop_body["server_time"]
+        assert stop_body["active_operation"] is None
         assert stop_body["last_operation"]["operation_id"] == "op_real_stop"
+        assert stop_body["last_operation"]["phase"] == "confirmed"
+        assert stop_body["last_operation"]["outcome"] == "stopped"
         assert ("stop_engine", sid) in env.runner.calls
         assert not any(
             call[0] in ("start", "stop") for call in env.runner.calls
@@ -547,6 +566,470 @@ def test_gateway_legacy_station_lifecycle_proxies_real_station_operations(
             assert rows[-1]["phase"] == "confirmed"
         finally:
             conn.close()
+    randomness.reset_state()
+
+
+def test_operation_aware_start_restarts_only_playing_target_for_bitrate(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path) as env:
+        first = create_station(
+            env,
+            name="Bitrate Target",
+            slug="bitrate-target",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        second = create_station(
+            env,
+            name="Bitrate Other",
+            slug="bitrate-other",
+            icon="Star",
+            color="#93D18D",
+        )["station"]
+        sid, slug = first["id"], first["slug"]
+        sid2 = second["id"]
+        create_admin(
+            env, "bitrate-admin", "bitrate-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(env, "bitrate-admin", "bitrate-pass-1")
+        second_before = _station_rows(env)[sid2]
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "bitrate-runtime", sid=sid, slug=slug
+        )
+        runtime.settings.engine_socket.write_text("", encoding="utf-8")
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "bitrate-track.mp3",
+                    title="Bitrate Track",
+                ),
+            )
+            make_playlist(station_client, "Bitrate Playlist", [track["id"]])
+
+            env.runner.calls.clear()
+            started = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={**admin_headers, "Idempotency-Key": "bitrate-start-key"},
+                json={"operation_id": "op_bitrate_start"},
+            )
+            assert started.status_code == 200, started.text
+            assert started.json()["operation_id"] == "op_bitrate_start"
+            assert env.runner.calls == [("start_engine", sid)]
+            assert _station_rows(env)[sid]["desired_state"] == "playing"
+            assert _station_rows(env)[sid]["observed_state"] == "running"
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+
+            # Changing the bitrate while the station is playing pushes the new
+            # effective settings; the station backend records that the engine
+            # still needs a restart.
+            config = env.client.get(
+                f"/api/admin/stations/{slug}/config", headers=admin_headers
+            )
+            assert config.status_code == 200, config.text
+            updated = env.client.put(
+                f"/api/admin/stations/{slug}/config",
+                headers=admin_headers,
+                json={"revision": config.json()["revision"], "bitrate": 256},
+            )
+            assert updated.status_code == 200, updated.text
+            apply_body = updated.json()["runtime_apply"]
+            assert apply_body["applied"] is True
+            assert apply_body["restart_required"] is True
+            assert (
+                _station_setting(runtime, "_platform_bitrate_restart_required")
+                == "1"
+            )
+            assert env.runner.calls == [("start_engine", sid)]
+
+            # Operation-aware start of the already-playing station must apply
+            # the pending bitrate restart to only this station and keep the
+            # correlated operation response.
+            env.runner.calls.clear()
+            restarted = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={**admin_headers, "Idempotency-Key": "bitrate-restart-key"},
+                json={"operation_id": "op_bitrate_restart"},
+            )
+            assert restarted.status_code == 200, restarted.text
+            restart_body = restarted.json()
+            assert restart_body["operation_id"] == "op_bitrate_restart"
+            assert restart_body["phase"] in (
+                "preparing_queue",
+                "recovering",
+                "confirmed",
+            )
+            assert "active_operation" in restart_body
+            assert (
+                restart_body["last_operation"]["operation_id"]
+                == "op_bitrate_restart"
+            )
+            assert restart_body["last_operation"]["phase"] == restart_body["phase"]
+            assert restart_body["desired"] == "playing"
+            assert isinstance(restart_body["state_revision"], int)
+            assert env.runner.calls == [("restart_engine", sid)]
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+            platform_row = _station_rows(env)[sid]
+            assert platform_row["desired_state"] == "playing"
+            assert platform_row["observed_state"] == "running"
+            assert platform_row["last_lifecycle_error"] is None
+            assert _station_rows(env)[sid2] == second_before
+            conn = station_db.open_db(runtime.settings)
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM playback_operations ORDER BY rowid"
+                ).fetchall()
+                assert [row["operation_id"] for row in rows] == [
+                    "op_bitrate_start",
+                    "op_bitrate_restart",
+                ]
+                assert rows[-1]["kind"] == "start"
+                assert rows[-1]["phase"] in (
+                    "preparing_queue",
+                    "recovering",
+                    "confirmed",
+                )
+            finally:
+                conn.close()
+
+            # An already-playing station without a pending bitrate change does
+            # a normal start without an extra engine restart (primary alias).
+            env.runner.calls.clear()
+            plain = env.client.post(
+                f"/api/admin/stations/{slug}/start",
+                headers=admin_headers,
+                json={"operation_id": "op_bitrate_playing_plain"},
+            )
+            assert plain.status_code == 200, plain.text
+            plain_body = plain.json()
+            assert plain_body["operation_id"] == "op_bitrate_playing_plain"
+            assert plain_body["phase"] != "failed"
+            assert env.runner.calls == [("start_engine", sid)]
+
+            stopped = env.client.post(
+                f"/api/admin/stations/{slug}/station/stop",
+                headers={**admin_headers, "Idempotency-Key": "bitrate-stop-key"},
+                json={"operation_id": "op_bitrate_stop"},
+            )
+            assert stopped.status_code == 200, stopped.text
+            assert stopped.json()["operation_id"] == "op_bitrate_stop"
+            assert stopped.json()["phase"] == "confirmed"
+            assert _station_rows(env)[sid]["desired_state"] == "stopped"
+            assert env.runner.calls[-1] == ("stop_engine", sid)
+
+            # A stopped station with a lingering pending flag still performs an
+            # ordinary start (never a restart) and clears the flag.
+            conn = station_db.open_db(runtime.settings)
+            try:
+                station_db.set_setting(
+                    conn, "_platform_bitrate_restart_required", "1"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            env.runner.calls.clear()
+            stopped_start = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={
+                    **admin_headers,
+                    "Idempotency-Key": "bitrate-stopped-start-key",
+                },
+                json={"operation_id": "op_bitrate_stopped_start"},
+            )
+            assert stopped_start.status_code == 200, stopped_start.text
+            stopped_body = stopped_start.json()
+            assert stopped_body["operation_id"] == "op_bitrate_stopped_start"
+            assert stopped_body["phase"] != "failed"
+            assert stopped_body["desired"] == "playing"
+            assert env.runner.calls == [("start_engine", sid)]
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+            assert _station_rows(env)[sid]["desired_state"] == "playing"
+            assert _station_rows(env)[sid]["observed_state"] == "running"
+            assert _station_rows(env)[sid2] == second_before
+    randomness.reset_state()
+
+
+def test_operation_aware_bitrate_restart_failure_keeps_flag_for_retry(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Bitrate Retry",
+            slug="bitrate-retry",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(
+            env, "bitrate-retry-admin", "bitrate-retry-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(
+            env, "bitrate-retry-admin", "bitrate-retry-pass-1"
+        )
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "bitrate-retry-runtime", sid=sid, slug=slug
+        )
+        runtime.settings.engine_socket.write_text("", encoding="utf-8")
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "bitrate-retry.mp3",
+                    title="Bitrate Retry Track",
+                ),
+            )
+            make_playlist(station_client, "Bitrate Retry Playlist", [track["id"]])
+
+            env.runner.calls.clear()
+            started = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={
+                    **admin_headers,
+                    "Idempotency-Key": "bitrate-retry-start-key",
+                },
+                json={"operation_id": "op_retry_bitrate_start"},
+            )
+            assert started.status_code == 200, started.text
+            assert _station_rows(env)[sid]["desired_state"] == "playing"
+            conn = station_db.open_db(runtime.settings)
+            try:
+                station_db.set_setting(
+                    conn, "_platform_bitrate_restart_required", "1"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            env.runner.calls.clear()
+            env.runner.fail_actions.add("restart_engine")
+            try:
+                failed = env.client.post(
+                    f"/api/admin/stations/{slug}/station/start",
+                    headers={
+                        **admin_headers,
+                        "Idempotency-Key": "bitrate-restart-fail-key",
+                    },
+                    json={"operation_id": "op_bitrate_restart_failed"},
+                )
+            finally:
+                env.runner.fail_actions.discard("restart_engine")
+            assert failed.status_code == 502, failed.text
+            assert failed.json()["detail"]["code"] == "engine_restart_failed"
+            assert env.runner.calls == [("restart_engine", sid)]
+            assert (
+                _station_setting(runtime, "_platform_bitrate_restart_required")
+                == "1"
+            )
+            assert _station_setting(runtime, "desired_state") == "playing"
+            assert (
+                _station_setting(runtime, "engine_last_error")
+                == "Не удалось перезапустить движок. Проверьте службу и журнал."
+            )
+            failed_row = _station_rows(env)[sid]
+            assert failed_row["desired_state"] == "playing"
+            conn = station_db.open_db(runtime.settings)
+            try:
+                row = conn.execute(
+                    "SELECT * FROM playback_operations WHERE operation_id = ?",
+                    ("op_bitrate_restart_failed",),
+                ).fetchone()
+                assert row["phase"] == "failed"
+                assert row["error_code"] == "engine_restart_failed"
+                assert row["error_message"]
+            finally:
+                conn.close()
+
+            # The preserved pending flag drives the retry restart; a success
+            # clears it and confirms the platform desired/observed state.
+            env.runner.calls.clear()
+            retried = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={
+                    **admin_headers,
+                    "Idempotency-Key": "bitrate-restart-retry-key",
+                },
+                json={"operation_id": "op_bitrate_restart_retry"},
+            )
+            assert retried.status_code == 200, retried.text
+            retry_body = retried.json()
+            assert retry_body["operation_id"] == "op_bitrate_restart_retry"
+            assert retry_body["phase"] in (
+                "preparing_queue",
+                "recovering",
+                "confirmed",
+            )
+            assert env.runner.calls == [("restart_engine", sid)]
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+            platform_row = _station_rows(env)[sid]
+            assert platform_row["desired_state"] == "playing"
+            assert platform_row["observed_state"] == "running"
+            assert platform_row["last_lifecycle_error"] is None
+            conn = station_db.open_db(runtime.settings)
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM playback_operations ORDER BY rowid"
+                ).fetchall()
+                assert [row["operation_id"] for row in rows] == [
+                    "op_retry_bitrate_start",
+                    "op_bitrate_restart_failed",
+                    "op_bitrate_restart_retry",
+                ]
+                assert rows[1]["phase"] == "failed"
+                assert rows[2]["phase"] in (
+                    "preparing_queue",
+                    "recovering",
+                    "confirmed",
+                )
+            finally:
+                conn.close()
+    randomness.reset_state()
+
+
+def test_operation_aware_start_transient_preapply_failure_retries_real_settings(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Flaky Preapply",
+            slug="flaky-preapply",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(
+            env, "flaky-admin", "flaky-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(env, "flaky-admin", "flaky-pass-1")
+        conn = platform_db.open_db(env.settings)
+        try:
+            with platform_db.transaction(conn):
+                conn.execute(
+                    "UPDATE stations SET bitrate_override = 256 WHERE id = ?",
+                    (sid,),
+                )
+        finally:
+            conn.close()
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "flaky-runtime", sid=sid, slug=slug
+        )
+        runtime.settings.engine_socket.write_text("", encoding="utf-8")
+
+        class _FlakyEffectiveTransport(httpx.AsyncBaseTransport):
+            def __init__(self, app, failures: int) -> None:
+                self.inner = httpx.ASGITransport(app=app)
+                self.remaining = failures
+                self.effective_requests = 0
+
+            async def handle_async_request(self, request):
+                if request.url.path.endswith("/effective-settings"):
+                    self.effective_requests += 1
+                    if self.remaining > 0:
+                        self.remaining -= 1
+                        return httpx.Response(
+                            503,
+                            json={
+                                "detail": {
+                                    "code": "unavailable",
+                                    "message": "busy",
+                                }
+                            },
+                            request=request,
+                        )
+                return await self.inner.handle_async_request(request)
+
+        transport = _FlakyEffectiveTransport(runtime.app, failures=2)
+        env.app.state.station_transport = transport
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "flaky-track.mp3",
+                    title="Flaky Track",
+                ),
+            )
+            make_playlist(station_client, "Flaky Playlist", [track["id"]])
+            env.runner.calls.clear()
+            started = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={**admin_headers, "Idempotency-Key": "flaky-start-key"},
+                json={"operation_id": "op_flaky_start"},
+            )
+            assert started.status_code == 200, started.text
+            body = started.json()
+            assert body["operation_id"] == "op_flaky_start"
+            assert body["phase"] != "failed"
+            assert body["desired"] == "playing"
+            assert "active_operation" in body
+            assert body["last_operation"]["operation_id"] == "op_flaky_start"
+            assert isinstance(body["state_revision"], int)
+            assert env.runner.calls == [("start_engine", sid)]
+            # Pre-apply failed, then the post-start bounded retry failed once
+            # and applied the real station settings on the next attempt.
+            assert transport.effective_requests == 3
+            assert transport.remaining == 0
+            assert _station_setting(runtime, "bitrate") == "256"
+            encoder = runtime.settings.encoder_file.read_text(encoding="utf-8")
+            assert "encoder_bitrate = 256" in encoder
+            # The encoder started before settings were applied, so the setting
+            # remains honestly marked for the next restart rather than hidden.
+            assert (
+                _station_setting(runtime, "_platform_bitrate_restart_required")
+                == "1"
+            )
+            conn = station_db.open_db(runtime.settings)
+            try:
+                row = conn.execute(
+                    "SELECT * FROM playback_operations WHERE operation_id = ?",
+                    ("op_flaky_start",),
+                ).fetchone()
+                assert row["kind"] == "start"
+                assert row["phase"] != "failed"
+            finally:
+                conn.close()
+            # The next operation-aware start applies that pending restart to
+            # this station only and clears the flag after success.
+            env.runner.calls.clear()
+            followup = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={**admin_headers, "Idempotency-Key": "flaky-retry-key"},
+                json={"operation_id": "op_flaky_followup"},
+            )
+            assert followup.status_code == 200, followup.text
+            followup_body = followup.json()
+            assert followup_body["operation_id"] == "op_flaky_followup"
+            assert followup_body["phase"] in (
+                "preparing_queue",
+                "recovering",
+                "confirmed",
+            )
+            assert env.runner.calls == [("restart_engine", sid)]
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+            assert _station_rows(env)[sid]["desired_state"] == "playing"
+            assert _station_rows(env)[sid]["observed_state"] == "running"
     randomness.reset_state()
 
 

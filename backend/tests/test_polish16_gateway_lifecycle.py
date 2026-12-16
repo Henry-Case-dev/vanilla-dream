@@ -361,6 +361,106 @@ def test_operation_aware_primary_aliases_proxy_while_plain_calls_keep_worker(tmp
         assert len(env.station.lifecycle_calls) == calls_before
 
 
+def test_operation_aware_start_retries_failed_preapply_after_success(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Retry Preapply",
+            slug="retry-preapply",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(
+            env, "retry-preapply-admin", "retry-preapply-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(env, "retry-preapply-admin", "retry-preapply-pass-1")
+        env.runner.calls.clear()
+        env.station.lifecycle_calls.clear()
+        env.station.effective_calls.clear()
+        env.station.events.clear()
+
+        # The pre-apply push fails and the first post-start retry fails too;
+        # the bounded retry loop must recover after the station started.
+        env.station.effective_transient_failures = 2
+        started = env.client.post(
+            f"/api/admin/stations/{slug}/start",
+            headers={**admin_headers, "Idempotency-Key": "retry-preapply-key"},
+            json={"operation_id": "op_retry_preapply"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        assert body["operation_id"] == "op_retry_preapply"
+        assert body["phase"] == "confirmed"
+        assert body["state"] == "on_air"
+        assert body["desired"] == "playing"
+        assert body["active_operation"] is None
+        assert body["last_operation"]["operation_id"] == "op_retry_preapply"
+        assert body["last_operation"]["phase"] == "confirmed"
+        assert body["application"] == "applied"
+        assert body["engine_synced"] is True
+        assert isinstance(body["state_revision"], int)
+        assert body["server_time"]
+        assert env.runner.calls == []
+        assert [call["path"] for call in env.station.lifecycle_calls] == [
+            "/api/admin/station/start"
+        ]
+        # Three pushes total: failed pre-apply, one failed retry, one success.
+        assert len(env.station.effective_calls) == 3
+        assert env.station.effective_calls[-1]["station_id"] == sid
+        assert [event[0] for event in env.station.events] == [
+            "effective",
+            "lifecycle",
+            "effective",
+            "effective",
+        ]
+
+
+def test_operation_aware_failed_start_does_not_retry_effective_settings(tmp_path):
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Failed Preapply",
+            slug="failed-preapply",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(
+            env, "failed-preapply-admin", "failed-preapply-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(
+            env, "failed-preapply-admin", "failed-preapply-pass-1"
+        )
+        env.runner.calls.clear()
+        env.station.lifecycle_calls.clear()
+        env.station.effective_calls.clear()
+        env.station.events.clear()
+        env.station.effective_transient_failures = 3
+        env.station.lifecycle_errors = {"start": (502, "engine_start_failed")}
+        try:
+            failed = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={**admin_headers, "Idempotency-Key": "failed-preapply-key"},
+                json={"operation_id": "op_failed_preapply"},
+            )
+        finally:
+            env.station.lifecycle_errors = {}
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["detail"]["code"] == "engine_start_failed"
+        assert [call["path"] for call in env.station.lifecycle_calls] == [
+            "/api/admin/station/start"
+        ]
+        # Only the pre-apply was attempted; a failed start is not followed by
+        # a post-start settings retry and never turns into a false success.
+        assert len(env.station.effective_calls) == 1
+        assert [event[0] for event in env.station.events] == [
+            "effective",
+            "lifecycle",
+        ]
+        assert env.runner.calls == []
+
+
 class _RaisingTransport(httpx.AsyncBaseTransport):
     def __init__(self) -> None:
         self.requests: list[str] = []

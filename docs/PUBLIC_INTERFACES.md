@@ -291,7 +291,14 @@ of different stations are never shared.
   `desired_state`/`observed_state`/`last_lifecycle_error` synchronize through
   that path. The gateway enforces session/CSRF/ACL/freshness, maintenance 409
   `maintenance_active` for `start` before push/proxy, and pushes effective
-  settings before `start` outside the per-station lock. Product `stop` also
+  settings before `start` outside the per-station lock. When that pre-apply
+  push fails, a successful `start` performs a bounded post-start retry of the
+  saved effective settings (`attempts=8`, `0.4 s` delay) before the operation
+  response is returned; a failed `start` does not. For an already-playing
+  station with pending bitrate `restart_required`, the correlated `start`
+  operation performs one engine restart of only that station and clears the
+  pending flag only after a successful restart (a stopped station still does
+  a normal start). Product `stop` also
   converges station backend desired state/current playback/queue and deferred
   purge; when the station backend is unreachable, `stop` falls back to the
   worker stop + internal finalizer (`/api/internal/station/stopped`,

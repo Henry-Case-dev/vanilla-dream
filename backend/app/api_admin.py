@@ -3004,6 +3004,10 @@ def station_start(
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
     _prefetch_shuffle_source(request, conn)
+    if "application" not in status:
+        status["application"] = (status.get("engine_sync") or {}).get("application")
+    if "applied_revision" not in status:
+        status["applied_revision"] = _applied_revision(request)
     status["server_time"] = to_iso(_now(request))
     return status
 
@@ -3024,6 +3028,10 @@ def station_stop(
     )
     request.app.state.station_status = status
     request.app.state.scheduler.wake()
+    if "application" not in status:
+        status["application"] = (status.get("engine_sync") or {}).get("application")
+    if "applied_revision" not in status:
+        status["applied_revision"] = _applied_revision(request)
     status["server_time"] = to_iso(_now(request))
     return status
 

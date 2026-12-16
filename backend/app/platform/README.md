@@ -313,7 +313,13 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `active_operation`, `last_operation`, `application`, `engine_synced`,
   `state_revision`). The gateway still enforces session/CSRF/ACL/freshness,
   rejects maintenance `start` with 409 `maintenance_active` before push/proxy,
-  and pushes effective settings before `start` outside the lifecycle lock.
+  and pushes effective settings before `start` outside the lifecycle lock. A
+  failed pre-apply push is followed after a successful `start` by a bounded
+  post-start settings retry (`attempts=8`, `0.4 s` delay) before the response
+  is returned; failed starts never trigger it. An already-playing station with
+  pending bitrate `restart_required` runs one correlated `restart_engine` for
+  only that station inside `start`, clearing the pending flag only after
+  success, while a stopped station still does an ordinary start.
   The station backend records `playback_operations` and calls the gateway
   internal engine lifecycle endpoint → root provisioning worker, which
   synchronizes platform DB `desired_state`/`observed_state`/

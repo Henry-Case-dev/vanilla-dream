@@ -490,7 +490,15 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   session/CSRF/ACL/freshness, rejects maintenance `start` with 409
   `maintenance_active` before any push/proxy, pushes effective settings before
   `start` outside the lifecycle lock, and leaves the station backend's error
-  response untouched. The station backend owns `playback_operations` and calls
+  response untouched. If that pre-apply push fails, a successful `start` runs
+  a bounded post-start retry of the saved effective settings (`attempts=8`,
+  `0.4 s` delay) before answering; a failed `start` never triggers that retry.
+  An already-playing station with a pending bitrate restart
+  (`restart_required` from the effective-settings push) performs one
+  correlated engine restart of only that station (`restart_engine` through the
+  internal lifecycle endpoint) inside `start`, clearing the pending flag only
+  after success; a stopped station still performs an ordinary start. The
+  station backend owns `playback_operations` and calls
   the internal engine lifecycle endpoint → fixed worker, which synchronizes
   platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (success
   start → `playing/running`, success stop → `stopped/stopped`, failure →

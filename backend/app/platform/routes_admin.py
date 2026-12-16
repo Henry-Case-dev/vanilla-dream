@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import sqlite3
 import threading
 from datetime import datetime
@@ -51,6 +52,7 @@ from .security import (
 from .urls import request_base, safe_relative_rest
 
 router = APIRouter(tags=["admin"])
+LOGGER = logging.getLogger("vdradio.platform.admin")
 
 BLOCKED_ADMIN_PREFIXES = (
     "settings/origins",
@@ -980,10 +982,12 @@ async def _operational_station_lifecycle(
     if fresh is None:
         raise ApiError(404, "station_not_found", "Станция не найдена.")
     _require_fresh_station_access(conn, session["account_id"], row["id"])
+    pre_apply = None
+    effective_payload = None
     if action == "start":
         _reject_maintenance_start(fresh)
         effective_payload = runtime_effective_payload(conn, settings, fresh, qrng)
-        await proxy.push_effective_settings(
+        pre_apply = await proxy.push_effective_settings(
             request.app, fresh, effective_payload
         )
         # Re-read right before proxying: the push may have taken a moment and
@@ -1014,12 +1018,33 @@ async def _operational_station_lifecycle(
             check_allowed=check_allowed,
             on_unavailable=fallback_stop,
         )
-    return await proxy.proxy_station_request(
+    pre_apply_applied = bool(pre_apply and pre_apply.get("applied"))
+    response = await proxy.proxy_station_request(
         request,
         fresh,
         upstream_path,
         check_allowed=check_allowed,
+        # Buffer the small start JSON response when the pre-apply failed so
+        # the bounded post-start settings retry runs before we answer and the
+        # station backend's operation response is returned unchanged.
+        allow_json_rewrite=None if pre_apply_applied else (lambda payload: payload),
     )
+    if not pre_apply_applied and 200 <= response.status_code < 300:
+        latest = get_station_by_id(conn, row["id"]) or fresh
+        post_apply = await proxy.push_effective_settings_with_retry(
+            request.app,
+            latest,
+            effective_payload or {},
+            attempts=8,
+            delay=0.4,
+        )
+        LOGGER.info(
+            "post-start effective settings retry station_id=%s applied=%s status_code=%s",
+            station_id,
+            bool(post_apply.get("applied")),
+            post_apply.get("status_code"),
+        )
+    return response
 
 
 @router.post("/api/admin/stations/{slug}/start")

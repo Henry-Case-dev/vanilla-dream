@@ -105,8 +105,14 @@ the operation correlation fields (`operation_id`, `phase`,
 `active_operation`, `last_operation`, `sync`) and drives the engine through
 the internal lifecycle endpoint → worker, synchronizing platform desired/
 observed state. The gateway still checks session/CSRF/ACL, rejects maintenance
-`start` before side effects and pushes effective settings before `start`.
-Product `stop` converges station desired state/current playback/queue and
+`start` before side effects and pushes effective settings before `start`; if
+that pre-apply fails, a successful `start` retries the saved effective
+settings after the station started (`attempts=8`, `0.4 s` delay) before
+answering, and a failed start never triggers the retry. An already-playing
+station with pending bitrate `restart_required` runs one correlated
+`restart_engine` for only that station inside the start operation and keeps
+the pending flag until that restart succeeds; a stopped station performs an
+ordinary start. Product `stop` converges station desired state/current playback/queue and
 deferred purge; if the station backend is unreachable, `stop` falls back to
 the worker stop and station-local finalizer
 `/api/internal/platform/station-stop` (reporting `station_state_sync`/
