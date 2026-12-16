@@ -60,7 +60,7 @@ export function BroadcastAction() {
           disabled={control.mainDisabled}
           className={`broadcast-btn broadcast-btn--${control.mainTone}`}
           onClick={runMain}
-          title={control.hint ?? control.mainLabel}
+          title={control.mainLabel}
           data-testid="broadcast-main-action"
         >
           {control.mainLabel}
@@ -112,6 +112,11 @@ export function BroadcastAction() {
       {showError && (
         <div className="broadcast-action__error" role="alert">
           <span>{error.message}</span>
+          {error.diagnosticIds.length > 0 && (
+            <span className="broadcast-action__error-id">
+              ID: {Array.from(new Set(error.diagnosticIds)).join(' / ')}
+            </span>
+          )}
           {error.kind === 'forbidden' ? (
             <Link className="btn btn--ghost btn--sm" to="/admin/all-stations">
               Доступные станции

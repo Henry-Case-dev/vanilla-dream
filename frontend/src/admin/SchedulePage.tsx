@@ -310,7 +310,7 @@ export function SchedulePage() {
       const fresh = await api.admin.schedule.get().catch(() => null);
       if (fresh?.stateRevision != null) scheduleRevisionRef.current = fresh.stateRevision;
       await Promise.all([schedule.reload(true), conflictsApi.reload(true)]);
-      toast.notify('error', `${message} Состояние расписания обновлено — повторите действие.`);
+      toast.notify('error', 'Состояние устарело. Обновлено — повторите действие.');
     } else {
       toast.notify('error', message);
     }
@@ -427,10 +427,7 @@ export function SchedulePage() {
       if (isStaleStateError(caught)) {
         void schedule.reload(true);
         void settings.reload(true);
-        toast.notify(
-          'error',
-          `${errorMessage(caught)} Состояние расписания обновлено — повторите действие.`,
-        );
+        toast.notify('error', 'Состояние устарело. Обновлено — повторите действие.');
       } else {
         toast.notify('error', errorMessage(caught));
       }

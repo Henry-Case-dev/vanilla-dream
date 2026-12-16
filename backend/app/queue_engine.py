@@ -3651,8 +3651,13 @@ def _call_engine_sync(engine, expected_ids: list[str]) -> dict:
             except TypeError:
                 return dict(engine.sync_report() or {})
         except Exception as exc:  # noqa: BLE001 - a broken client is a failed sync
-            LOGGER.warning("engine sync report failed: %s", exc)
-            return {"ok": False, "reply": "", "error": str(exc)}
+            LOGGER.warning(
+                "engine sync report failed: %s",
+                type(exc).__name__,
+            )
+            # Never propagate exception strings (paths/secrets) into sync
+            # state, events or the admin API.
+            return {"ok": False, "reply": "", "error": "engine_unavailable"}
     # A legacy engine object only returns a generic boolean. That cannot prove
     # which positions were accepted, so it is only enough for an empty window.
     ok = bool(engine and engine.sync())

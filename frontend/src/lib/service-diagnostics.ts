@@ -1,4 +1,5 @@
 import type { ServiceInfo, StationStatus } from './types';
+import { safeErrorText } from './error-text';
 
 const SERVICE_STATE_LABELS: Record<ServiceInfo['state'], string> = {
   active: 'Работает',
@@ -78,11 +79,11 @@ export function describeService(
   }
 
   const idsText = compactDiagnosticIds(lastErrorId, lastErrorCorrelationId);
-  const trimmedError = typeof lastError === 'string' ? lastError.trim() : '';
+  const trimmedError = safeErrorText(lastError) ?? '';
   return {
     state,
     stateLabel,
-    lastError,
+    lastError: trimmedError || null,
     errorText: trimmedError ? `Ошибка: ${trimmedError}` : null,
     idsText,
     failed: state === 'failed',

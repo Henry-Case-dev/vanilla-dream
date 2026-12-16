@@ -9,6 +9,7 @@ import { api, errorMessage } from '../lib/api';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
 import { useUnsavedChanges } from '../lib/unsaved';
+import { safeErrorText } from '../lib/error-text';
 import type { ApplyResultsSummary, PlatformAnuStatus } from '../lib/types';
 
 const KEY_MASK = '••••••••••••••••••••••••';
@@ -167,15 +168,6 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setApplySummary(issue);
         if (!issue) {
           toast.notify('success', 'Общий ключ ANU сохранён');
-        } else if (issue.status === 'restart_required') {
-          toast.notify('info', 'Общий ключ ANU сохранён; для части станций требуется перезапуск движка');
-        } else if (issue.status === 'partial') {
-          toast.notify(
-            'error',
-            `Общий ключ ANU сохранён, но применён не на всех станциях (${issue.appliedCount} из ${issue.total})`,
-          );
-        } else {
-          toast.notify('error', 'Общий ключ ANU сохранён, но ни одна станция не получила изменения');
         }
         await status.reload(true);
         window.setTimeout(() => {
@@ -249,15 +241,6 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setApplySummary(issue);
         if (!issue) {
           toast.notify('success', 'Общий ключ ANU отключён');
-        } else if (issue.status === 'restart_required') {
-          toast.notify('info', 'Общий ключ ANU отключён; для части станций требуется перезапуск движка');
-        } else if (issue.status === 'partial') {
-          toast.notify(
-            'error',
-            `Общий ключ ANU отключён, но применён не на всех станциях (${issue.appliedCount} из ${issue.total})`,
-          );
-        } else {
-          toast.notify('error', 'Общий ключ ANU отключён, но ни одна станция не получила изменения');
         }
         await status.reload(true);
       } catch (caught) {
@@ -285,22 +268,11 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
       const issue = summary && summary.status !== 'applied' ? summary : null;
       if (issue) {
         setApplySummary(issue);
-        if (issue.status === 'restart_required') {
-          toast.notify('info', 'Настройки применены; для части станций требуется перезапуск движка');
-        } else if (issue.status === 'partial') {
-          toast.notify(
-            'error',
-            `Повторное применение не удалось на части станций (${issue.appliedCount} из ${issue.total})`,
-          );
-        } else {
-          toast.notify('error', 'Повторное применение не удалось ни на одной станции');
-        }
       } else if (!result.ok) {
-        const message = result.errorId
-          ? `Не удалось применить настройки (ID: ${result.errorId})`
-          : result.error ?? 'Не удалось применить настройки';
-        setRetryError(message);
-        toast.notify('error', message);
+        const message = safeErrorText(result.error) ?? 'Не удалось применить настройки';
+        setRetryError(
+          result.errorId ? `${message} (ID: ${result.errorId})` : message,
+        );
       } else {
         setApplySummary(null);
         toast.notify('success', 'Настройки применены на всех станциях');
@@ -310,7 +282,6 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
       if (!mounted.current) return;
       const message = errorMessage(caught);
       setRetryError(message);
-      toast.notify('error', message);
     } finally {
       busyRef.current = false;
       if (mounted.current) setRetrying(false);
@@ -366,7 +337,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
 
           {data.lastError && !actionError && (
             <p className="quantum-note quantum-note--error" role="status">
-              {data.lastError}
+              {failureMessage(data.lastError)}
             </p>
           )}
 

@@ -175,7 +175,7 @@ function mapPlatformError(caught: unknown, context: string): PlatformActionError
     if (caught.status === 0 || caught.code === 'network') {
       return {
         message:
-          'Нет связи с gateway. Команда не подтверждена; обновите состояние служб после восстановления связи.',
+          'Сервер не отвечает. Команда не подтверждена; обновите состояние служб после восстановления связи.',
         diagnosticIds: errorIds(caught),
         status: caught.status,
         code: caught.code,
@@ -190,14 +190,14 @@ function mapPlatformError(caught: unknown, context: string): PlatformActionError
   }
   if (caught instanceof DOMException && caught.name === 'AbortError') {
     return {
-      message: 'Запрос отменён или не завершился вовремя. Состояние служб требует проверки.',
+      message: 'Запрос не завершился вовремя. Проверьте состояние служб.',
       diagnosticIds: [],
     };
   }
   if (caught instanceof TypeError) {
     return {
       message:
-        'Нет связи с gateway. Команда не подтверждена; обновите состояние служб после восстановления связи.',
+        'Сервер не отвечает. Команда не подтверждена; обновите состояние служб после восстановления связи.',
       diagnosticIds: [],
     };
   }
@@ -442,12 +442,12 @@ export function PlatformOpsProvider({ children }: { children: ReactNode }) {
           if (caught instanceof ApiError && caught.status === 404) {
             finishFailure(
               operationRef.current,
-              'Операция перезапуска не найдена на gateway. Проверьте состояние служб.',
+              'Операция перезапуска не найдена. Проверьте состояние служб.',
             );
             return;
           }
           setOperationPhase('reconnecting');
-          setOperationMessage('Проверяем службы после возврата gateway…');
+          setOperationMessage('Проверяем службы…');
           const next = await wait(SERVICE_VERIFY_POLL_MS, generation);
           if (!next) return;
         }
@@ -510,7 +510,7 @@ export function PlatformOpsProvider({ children }: { children: ReactNode }) {
           updateOperation(updated);
           const kind = operationStatusKind(updated.status);
           if (kind === 'success') {
-            setOperationMessage('Операция завершена. Проверяем службы…');
+            setOperationMessage(null);
             await verifyServicesAfterRestart(generation, startedAt);
             return;
           }
@@ -528,16 +528,14 @@ export function PlatformOpsProvider({ children }: { children: ReactNode }) {
           if (caught instanceof ApiError && caught.status === 404) {
             finishFailure(
               operationRef.current ?? current,
-              'Операция перезапуска не найдена на gateway. Проверьте состояние служб.',
+              'Операция перезапуска не найдена. Проверьте состояние служб.',
             );
             return;
           }
           // Gateway может быть временно недоступен во время рестарта —
           // продолжаем опрос и показываем переподключение, не объявляя успех.
           setOperationPhase('reconnecting');
-          setOperationMessage(
-            'Переподключение к gateway… Ждём возвращения сервиса и подтверждения операции.',
-          );
+          setOperationMessage('Переподключение…');
         }
       }
     },

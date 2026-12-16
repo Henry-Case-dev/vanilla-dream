@@ -47,8 +47,9 @@ import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
-import { ApplyOutcomeNotice, applyErrorText } from '../components/ApplyOutcomeNotice';
+import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { CopyButton } from '../components/CopyButton';
+import { safeErrorText } from '../lib/error-text';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -394,18 +395,14 @@ export function SettingsPage() {
       notifyDataChanged();
       reloadLive();
       if (runtimeApply && (!runtimeApply.applied || runtimeApply.error)) {
+        // Persistent cause is shown once in the card's ApplyOutcomeNotice;
+        // an extra error toast would duplicate it.
         setter({
           state: 'warning',
-          error: 'Сохранено в платформе, но не применено на станции',
+          error: 'Сохранено, но не применено на станции',
           runtimeApply,
           bitrateChanged,
         });
-        if (!options.deferRuntimeNotice) {
-          toast.notify(
-            'error',
-            'Настройки сохранены в платформе, но станция их не получила. Повторите применение.',
-          );
-        }
         return true;
       }
       if (runtimeApply?.applied && runtimeApply.restartRequired === true) {
@@ -649,7 +646,11 @@ export function SettingsPage() {
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         await loadConfig(true);
-        throw new Error('Настройки станции изменились. Данные обновлены — повторите сохранение ключа.');
+        throw new ApiError(
+          409,
+          'revision_conflict',
+          'Настройки станции изменились. Данные обновлены — повторите сохранение ключа.',
+        );
       }
       throw caught;
     }
@@ -735,14 +736,10 @@ export function SettingsPage() {
         setter((previous) => ({
           ...previous,
           state: 'warning',
-          error: 'Сохранено в платформе, но не применено на станции',
+          error: 'Сохранено, но не применено на станции',
           runtimeApply: runtime,
           bitrateChanged: previous.bitrateChanged,
         }));
-        const detail = `${applyErrorText(runtime.error)}${
-          runtime.errorId ? ` (ID: ${runtime.errorId})` : ''
-        }`;
-        toast.notify('error', `Не удалось применить настройки: ${detail}`);
       }
     } catch (caught) {
       if (!mounted.current) return;
@@ -759,11 +756,10 @@ export function SettingsPage() {
       setter((previous) => ({
         ...previous,
         state: 'warning',
-        error: 'Сохранено в платформе, но не применено на станции',
+        error: 'Сохранено, но не применено на станции',
         runtimeApply: runtime,
         bitrateChanged: previous.bitrateChanged,
       }));
-      toast.notify('error', `Не удалось применить настройки: ${errorMessage(caught)}`);
     } finally {
       if (mounted.current) setApplyBusy(null);
     }
@@ -775,13 +771,6 @@ export function SettingsPage() {
       if (!mounted.current || !runtime) return null;
       if (runtime.applied && runtime.restartRequired !== true && !runtime.error) {
         toast.notify('success', 'Настройки применены на станции');
-      } else {
-        toast.notify(
-          'error',
-          `Не удалось применить настройки: ${applyErrorText(runtime.error)}${
-            runtime.errorId ? ` (ID: ${runtime.errorId})` : ''
-          }`,
-        );
       }
       return runtime;
     } catch (caught) {
@@ -795,7 +784,6 @@ export function SettingsPage() {
         path: null,
         raw: {},
       };
-      toast.notify('error', `Не удалось применить настройки: ${errorMessage(caught)}`);
       return runtime;
     }
   };
@@ -859,7 +847,8 @@ export function SettingsPage() {
   const stationMaintenance = Boolean(now?.station.maintenance);
   const raw = config.raw ?? {};
   const engineLastError =
-    rawText(raw.engine_last_error) ?? (oldSettings.data?.engineLastError || null);
+    safeErrorText(rawText(raw.engine_last_error)) ??
+    safeErrorText(oldSettings.data?.engineLastError);
   const engineLastErrorId =
     rawText(raw.engine_last_error_id) ??
     rawText(raw.last_error_id) ??
@@ -989,7 +978,7 @@ export function SettingsPage() {
                   setAboutDraft({ ...aboutDraft, streamName: event.target.value })
                 }
                 placeholder={`По умолчанию: ${aboutDraft.name || config.name}`}
-                hint="Используется в метаданных ICY вместо названия станции, если задано"
+                hint="Название для метаданных потока"
                 disabled={aboutState.state === 'saving'}
               />
             </details>
@@ -1252,7 +1241,7 @@ export function SettingsPage() {
                   ? 'Неизвестный часовой пояс'
                   : null
               }
-              hint="История в публичном плеере всегда показывается во времени браузера слушателя"
+              hint="История показывается в часовом поясе слушателя"
             />
             <div className="settings-actions">
               <Button
@@ -1386,7 +1375,7 @@ export function SettingsPage() {
               <h2 className="panel-title">
                 <Server size={16} aria-hidden="true" /> Службы станции
               </h2>
-              <p className="panel-subtitle">Backend и движок только этой станции</p>
+              <p className="panel-subtitle">Службы станции</p>
             </div>
             <IconButton
               icon={RefreshCw}

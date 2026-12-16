@@ -69,11 +69,11 @@ export function ResetPasswordPage() {
     if (busyRef.current) return;
     setError(null);
     if (password.length < 8) {
-      setError('Пароль должен содержать минимум 8 символов');
+      setError('Минимум 8 символов');
       return;
     }
     if (password !== confirm) {
-      setError('Пароль и подтверждение не совпадают');
+      setError('Пароли не совпадают');
       return;
     }
     busyRef.current = true;

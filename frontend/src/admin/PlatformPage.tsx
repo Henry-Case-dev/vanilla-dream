@@ -48,6 +48,7 @@ import { SettingsLayout } from './SettingsLayout';
 import { useUnsavedChanges } from '../lib/unsaved';
 import { usePlatformOps } from '../lib/platform-ops';
 import { RadioRestartDialog, RadioRestartStatus } from '../components/RadioRestartDialog';
+import { safeErrorText } from '../lib/error-text';
 
 const BITRATES = [96, 112, 128, 160, 192, 224, 256, 320];
 const TRANSITIONS = ['after_track', 'immediate'];
@@ -231,16 +232,8 @@ function DefaultsCard({
       setSaved(!issue);
       if (!issue) {
         toast.notify('success', 'Настройки по умолчанию сохранены');
-      } else if (issue.status === 'restart_required') {
-        toast.notify('info', 'Настройки сохранены; для применения битрейта требуется перезапуск движка');
-      } else if (issue.status === 'partial') {
-        toast.notify(
-          'error',
-          `Настройки сохранены, но применены не на всех станциях (${issue.appliedCount} из ${issue.total})`,
-        );
-      } else {
-        toast.notify('error', 'Настройки сохранены, но ни одна станция не получила изменения');
       }
+      // Non-applied outcomes are rendered once in ApplyOutcomeNotice below.
       await defaults.reload(true);
       onSaved();
     } catch (caught) {
@@ -270,22 +263,11 @@ function DefaultsCard({
           issue.restartRequired.length > 0 || issue.restartStations.length > 0;
         if (bitrateIssue) setApplyBitrate(true);
         setSaved(false);
-        if (issue.status === 'restart_required') {
-          toast.notify('info', 'Настройки применены; для части станций требуется перезапуск движка');
-        } else if (issue.status === 'partial') {
-          toast.notify(
-            'error',
-            `Повторное применение не удалось на части станций (${issue.appliedCount} из ${issue.total})`,
-          );
-        } else {
-          toast.notify('error', 'Повторное применение не удалось ни на одной станции');
-        }
       } else if (!result.ok) {
-        const message = result.errorId
-          ? `Не удалось применить настройки (ID: ${result.errorId})`
-          : result.error ?? 'Не удалось применить настройки';
-        setRetryError(message);
-        toast.notify('error', message);
+        const message = safeErrorText(result.error) ?? 'Не удалось применить настройки';
+        setRetryError(
+          result.errorId ? `${message} (ID: ${result.errorId})` : message,
+        );
       } else {
         setApplySummary(null);
         setApplyBitrate(false);
@@ -297,7 +279,6 @@ function DefaultsCard({
     } catch (caught) {
       const message = errorMessage(caught);
       setRetryError(message);
-      toast.notify('error', message);
     } finally {
       busyRef.current = false;
       setRetrying(false);
@@ -489,7 +470,7 @@ function ResourcesCard({
           <h2 className="panel-title">
             <BarChart3 size={16} aria-hidden="true" /> Ресурсы сервера
           </h2>
-          <p className="panel-subtitle">Фактическое использование VPS платформой</p>
+          <p className="panel-subtitle">Фактическое использование сервера</p>
         </div>
         <Button variant="ghost" size="sm" icon={RefreshCw} onClick={onRetry} loading={loading}>
           Обновить
@@ -583,6 +564,23 @@ const serviceTone: Record<string, string> = {
   unknown: 'dot--idle',
 };
 
+function platformServiceStateLabel(state: string): string {
+  switch (state) {
+    case 'active':
+      return 'работает';
+    case 'inactive':
+      return 'остановлен';
+    case 'failed':
+      return 'ошибка';
+    case 'starting':
+      return 'запускается';
+    case 'unknown':
+      return 'неизвестно';
+    default:
+      return 'неизвестно';
+  }
+}
+
 function ServicesCard() {
   const ops = usePlatformOps();
   const services = ops.services;
@@ -597,9 +595,7 @@ function ServicesCard() {
           <h2 className="panel-title">
             <Server size={16} aria-hidden="true" /> Общие службы
           </h2>
-          <p className="panel-subtitle">
-            Icecast, gateway, станционные службы и операции перезапуска платформы
-          </p>
+          <p className="panel-subtitle">Общие службы и перезапуск платформы</p>
         </div>
         <div className="panel-head__actions services-card__actions">
           <Button
@@ -618,9 +614,7 @@ function ServicesCard() {
             onClick={() => setRestartOpen(true)}
             disabled={ops.operationActive}
             title={
-              ops.operationActive
-                ? 'Перезапуск радиоплатформы уже выполняется'
-                : 'Перезапустить gateway и общие службы всех радиостанций'
+              ops.operationActive ? 'Перезапуск уже выполняется' : 'Перезапустить платформу'
             }
           >
             Перезапустить радиоплатформу
@@ -700,7 +694,8 @@ function ServicesCard() {
                       {maintenance ? 'Обслуживание' : bad ? 'Ошибка' : active ? 'Работает' : 'Остановлен'}
                     </span>
                     <span className="service-station-row__detail">
-                      backend: {backend}, движок: {engine}
+                      Сервер: {platformServiceStateLabel(backend)} · Движок:{' '}
+                      {platformServiceStateLabel(engine)}
                     </span>
                   </li>
                 );
@@ -784,7 +779,7 @@ function DiskReserveCard({
             <HardDrive size={16} aria-hidden="true" /> Системный резерв диска
           </h2>
           <p className="panel-subtitle">
-            Единый резерв для всех станций. Защищает VPS и Adminbot от заполнения диска.
+            Единый резерв для всех станций. Защищает сервер от заполнения диска.
           </p>
         </div>
         <Button
@@ -907,7 +902,7 @@ export function PlatformPage() {
   return (
     <SettingsLayout
       activeTab="platform"
-      subtitle="Глобальные настройки, инфраструктура и обслуживание"
+      subtitle="Настройки платформы, службы и обслуживание"
       actions={
         <Button variant="ghost" size="sm" icon={RefreshCw} onClick={refreshAll}>
           Обновить

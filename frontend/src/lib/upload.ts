@@ -7,6 +7,7 @@ import {
 } from './api';
 import type { UploadResponse } from './types';
 import { formatBytes } from './format';
+import { safeErrorText } from './error-text';
 
 export interface UploadHandle {
   promise: Promise<UploadResponse>;
@@ -105,10 +106,14 @@ export function buildUploadError(
     if (rawDetail && typeof rawDetail === 'object') {
       const record = rawDetail as Record<string, unknown>;
       detail = record;
-      if (typeof record.message === 'string' && record.message.trim()) message = record.message;
+      if (typeof record.message === 'string' && record.message.trim()) {
+        const safe = safeErrorText(record.message);
+        message = safe && safe !== 'Неизвестная ошибка' ? safe : 'Неизвестная ошибка';
+      }
       if (typeof record.code === 'string') code = record.code;
     } else if (typeof rawDetail === 'string' && rawDetail.trim()) {
-      message = rawDetail;
+      const safe = safeErrorText(rawDetail);
+      message = safe && safe !== 'Неизвестная ошибка' ? safe : 'Неизвестная ошибка';
     }
   }
 

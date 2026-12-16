@@ -51,22 +51,22 @@ export function RadioRestartStatus({ showLatest = true }: { showLatest?: boolean
   const phase = ops.operationPhase;
   const latest = ops.operation ?? ops.services?.platformOperation ?? null;
   const error: PlatformActionError | null =
-    ops.operationError ?? (phase === 'failed' ? { message: 'Операция завершилась с ошибкой.', diagnosticIds: [] } : null);
+    ops.operationError ?? (phase === 'failed' ? { message: 'Операция не выполнена.', diagnosticIds: [] } : null);
 
   const phaseMessage = (() => {
     switch (phase) {
       case 'queued':
-        return 'Перезапуск радиоплатформы поставлен в очередь…';
+        return 'Перезапуск поставлен в очередь…';
       case 'running':
-        return 'Перезапуск радиоплатформы выполняется…';
+        return 'Перезапуск выполняется…';
       case 'reconnecting':
-        return 'Переподключение к gateway… Ждём возвращения сервиса и подтверждения операции.';
+        return 'Переподключение…';
       case 'verifying':
-        return 'Операция завершена. Проверяем службы после возврата gateway…';
+        return 'Проверяем службы…';
       case 'completed':
-        return 'Перезапуск радиоплатформы завершён. Службы отвечают.';
+        return 'Перезапуск завершён. Службы отвечают.';
       case 'failed':
-        return error?.message ?? 'Не удалось подтвердить завершение перезапуска радиоплатформы.';
+        return error?.message ?? 'Не удалось подтвердить перезапуск.';
       default:
         return null;
     }
@@ -98,7 +98,7 @@ export function RadioRestartStatus({ showLatest = true }: { showLatest?: boolean
       <p className="radio-restart-status__line">
         {phase === 'failed' && <AlertTriangle size={14} aria-hidden="true" />}
         {phase !== 'failed' && <RotateCw size={14} aria-hidden="true" />}
-        <span>{phaseMessage ?? ops.operationMessage ?? 'Операция радиоплатформы…'}</span>
+        <span>{phaseMessage ?? ops.operationMessage ?? 'Операция выполняется…'}</span>
       </p>
       {ops.operationMessage && phaseMessage && phase !== 'failed' && ops.operationMessage !== phaseMessage && (
         <p className="radio-restart-status__detail">{ops.operationMessage}</p>
@@ -165,7 +165,7 @@ export function RadioRestartDialog({ open, onClose }: { open: boolean; onClose: 
     if (!outcome.ok) {
       setSubmitError(
         outcome.error ?? {
-          message: 'Не удалось запустить перезапуск радиоплатформы.',
+          message: 'Не удалось запустить перезапуск.',
           diagnosticIds: [],
         },
       );
@@ -177,7 +177,7 @@ export function RadioRestartDialog({ open, onClose }: { open: boolean; onClose: 
       open={open}
       onClose={closeDialog}
       title="Перезапустить радиоплатформу?"
-      description="Техническая операция владельца для всех радиостанций Vanilla Dream Radio."
+      description="Затрагивает все радиостанции."
       footer={
         <div className="dialog-footer-actions">
           <Button variant="ghost" onClick={closeDialog}>
@@ -197,17 +197,13 @@ export function RadioRestartDialog({ open, onClose }: { open: boolean; onClose: 
     >
       <div className="radio-restart-dialog" data-testid="radio-restart-dialog">
         <p>
-          <strong>Область:</strong> Все радиостанции. Будут перезапущены gateway, provision
-          worker, общие службы вещания и станционные процессы Vanilla Dream Radio.
-        </p>
-        <p>
-          Adminbot, Caddy, DNS/BIND и другие службы VPS не затрагиваются. Во время перезапуска
-          возможен перерыв вещания всех радиостанций на несколько секунд.
+          Перезапустятся все радиостанции и общие службы. Возможен короткий перерыв вещания.
+          Остановленный эфир не запустится сам. Другие службы сервера не затрагиваются.
         </p>
         <div className="radio-restart-dialog__stations">
           <strong>Затронутые станции ({stations.length}):</strong>
           {stations.length === 0 ? (
-            <p>Станций нет. Будут перезапущены только общие службы радио.</p>
+            <p>Станций нет. Перезапустятся только общие службы радио.</p>
           ) : (
             <ul>
               {stations.map((name) => (
@@ -216,10 +212,7 @@ export function RadioRestartDialog({ open, onClose }: { open: boolean; onClose: 
             </ul>
           )}
         </div>
-        <p className="radio-restart-dialog__note">
-          Статус и службы проверяются после возвращения gateway. Намеренно остановленный эфир
-          станций останется остановленным.
-        </p>
+        <p className="radio-restart-dialog__note">Службы проверяются автоматически.</p>
         {submitError && (
           <div className="radio-restart-dialog__error" role="alert">
             <span>

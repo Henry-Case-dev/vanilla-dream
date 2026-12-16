@@ -6,6 +6,7 @@ import { Button, Spinner, TextField } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { primeAccountOnboarding } from '../lib/onboarding';
+import { safeErrorText } from '../lib/error-text';
 import type { InviteDetails } from '../lib/types';
 
 interface SessionFailure {
@@ -15,11 +16,11 @@ interface SessionFailure {
 
 function invalidReason(code: string, status: number): string {
   const normalized = code.toLowerCase();
-  if (normalized.includes('expired') || normalized === 'expired') {
+  if (normalized.includes('expired')) {
     return 'Срок действия приглашения истёк. Запросите новое приглашение у владельца.';
   }
   if (normalized.includes('revoked')) {
-    return 'Приглашение было отозвано. Запросите новое приглашение у владельца.';
+    return 'Приглашение отозвано. Запросите новое приглашение у владельца.';
   }
   if (normalized.includes('used') || normalized.includes('accepted')) {
     return 'Приглашение уже использовано. Войдите в аккаунт или запросите новое приглашение.';
@@ -112,16 +113,14 @@ export function InviteAcceptPage() {
     if (transportFailed || !verified) {
       setSessionError({
         kind: 'network',
-        message:
-          'Аккаунт создан, но не удалось подтвердить сессию из-за сбоя связи. Проверьте подключение и повторите проверку.',
+        message: 'Аккаунт создан. Не удалось проверить сессию — проверьте подключение.',
       });
       return false;
     }
     if (!verified.authenticated || !verified.user) {
       setSessionError({
         kind: 'unauthenticated',
-        message:
-          'Аккаунт создан, но сессия не установлена или истекла. Войдите с созданным логином, чтобы открыть панель.',
+        message: 'Аккаунт создан, но сессия не открылась. Войдите с новым логином.',
       });
       return false;
     }
@@ -160,11 +159,11 @@ export function InviteAcceptPage() {
       return;
     }
     if (password.length < 8) {
-      setError('Пароль должен содержать минимум 8 символов');
+      setError('Минимум 8 символов');
       return;
     }
     if (password !== confirm) {
-      setError('Пароль и подтверждение не совпадают');
+      setError('Пароли не совпадают');
       return;
     }
     busyRef.current = true;
@@ -183,7 +182,7 @@ export function InviteAcceptPage() {
           return;
         }
         if (code === 'invalid_username') {
-          setUsernameError(caught.message || 'Недопустимый логин');
+          setUsernameError(safeErrorText(caught.message) ?? 'Недопустимый логин');
           return;
         }
         if (
@@ -288,12 +287,20 @@ export function InviteAcceptPage() {
       <p className="login__subtitle">Создайте личный аккаунт администратора.</p>
 
       <div className="invite-rights">
-        <p className="panel-note">
-          {details.stations.length > 0
-            ? `Доступ к станциям: ${details.stations.map((station) => station.name).join(', ')}`
-            : 'Доступ к существующим станциям не назначен'}
-        </p>
-        {details.canCreate && <p className="panel-note">Можно создавать собственные радиостанции</p>}
+        {details.stations.length > 0 ? (
+          <>
+            <p className="panel-note">
+              Доступные станции: {details.stations.map((station) => station.name).join(', ')}
+            </p>
+            {details.canCreate && (
+              <p className="panel-note">Можно создавать свои радиостанции</p>
+            )}
+          </>
+        ) : details.canCreate ? (
+          <p className="panel-note">Создайте аккаунт, чтобы запустить собственное радио.</p>
+        ) : (
+          <p className="panel-note">Станции назначит владелец.</p>
+        )}
         {details.expiresAt && (
           <p className="panel-note">
             Приглашение действует до {new Date(details.expiresAt).toLocaleString('ru-RU')}

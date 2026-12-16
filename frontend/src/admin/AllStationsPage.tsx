@@ -390,7 +390,7 @@ export function AllStationsPage() {
                             return (
                               <span
                                 className="station-row__metric station-row__metric--unavailable"
-                                title="Число треков недоступно. Обновите страницу или вернитесь на вкладку позже"
+                                title="Число треков недоступно"
                                 aria-label="Число треков недоступно"
                               >
                                 <Music4 size={13} aria-hidden="true" />
