@@ -153,8 +153,15 @@ test('real failure is failed with safe id and retry, onboarding never shows succ
     });
   });
   await main.click();
-  await expect(page.locator('.toast--error')).toContainText('Не удалось запустить движок');
-  await expect(page.locator('.broadcast-action__error')).toContainText('err_start_real');
+  // Одна ошибка — один постоянный inline-блок у действия, без дубля в hero,
+  // onboarding и toast.
+  const actionError = page.locator('.broadcast-action__error');
+  await expect(actionError).toContainText('Не удалось запустить движок');
+  await expect(actionError).toContainText('err_start_real / req_start_real');
+  await expect(page.locator('.np-hero__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(onboarding).not.toContainText('Не удалось запустить движок');
+  await expect(onboarding).not.toContainText('err_start_real');
   await expect(kind).toHaveAttribute('data-broadcast-kind', 'stopped');
   await expect(onboarding).not.toContainText('Ваше радио в эфире');
   await page.unroute('**/api/admin/stations/vanilla-dream/station/start');
@@ -331,7 +338,12 @@ test('auto recovery keeps recovering without final error and confirms clearing o
   });
   const main = page.locator('[data-testid="broadcast-main-action"]');
   await main.click();
-  await expect(page.locator('.toast--error')).toContainText('Не удалось запустить движок');
+  const recoveryActionError = page.locator('.broadcast-action__error');
+  await expect(recoveryActionError).toContainText('Не удалось запустить движок');
+  await expect(recoveryActionError).toContainText('err_recover_1');
+  await expect(page.locator('.np-hero__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(onboarding).not.toContainText('Не удалось запустить движок');
   await expect(onboarding).not.toContainText('Ваше радио в эфире');
   await page.unroute('**/api/admin/stations/vanilla-dream/station/start');
 
@@ -393,17 +405,24 @@ test('confirmed broadcast cleanup removes only its own error/toast, never an unr
     }),
   );
   await page.locator('.source-control').getByRole('button', { name: 'Автоматически' }).click();
-  await expect(page.locator('.source-control__error')).toContainText('err_source_keep');
-  await expect(page.locator('.toast--error')).toContainText('Движок не подтвердил изменение очереди');
+  // Source-ошибка живёт в одном постоянном inline-блоке SourceControl, без
+  // дубля в BroadcastAction, hero и toast.
+  const sourceError = page.locator('.source-control__error');
+  await expect(sourceError).toContainText('Движок не подтвердил изменение очереди');
+  await expect(sourceError).toContainText('err_source_keep');
+  await expect(sourceError).toContainText('req_source_keep');
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.np-hero__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   await page.unroute('**/api/admin/stations/vanilla-dream/station/mode');
 
   // A confirmed stop/start cycle cleans its own broadcast state but keeps the
-  // unrelated source error and its toast.
+  // unrelated active source error.
   const main = page.locator('[data-testid="broadcast-main-action"]');
   await main.click(); // stop
   await expect(main).toHaveText('Запустить эфир', { timeout: 8000 });
-  await expect(page.locator('.source-control__error')).toContainText('err_source_keep');
-  await expect(page.locator('.toast--error')).toContainText('Движок не подтвердил изменение очереди');
+  await expect(sourceError).toContainText('Движок не подтвердил изменение очереди');
+  await expect(sourceError).toContainText('err_source_keep');
 
   await main.click(); // start
   await expect(page.locator('[data-broadcast-kind]')).toHaveAttribute(
@@ -411,9 +430,11 @@ test('confirmed broadcast cleanup removes only its own error/toast, never an unr
     'on_air',
     { timeout: 8000 },
   );
-  await expect(page.locator('.source-control__error')).toContainText('err_source_keep');
-  await expect(page.locator('.source-control__error')).toContainText('req_source_keep');
-  await expect(page.locator('.toast--error')).toContainText('Движок не подтвердил изменение очереди');
+  await expect(sourceError).toContainText('Движок не подтвердил изменение очереди');
+  await expect(sourceError).toContainText('err_source_keep');
+  await expect(sourceError).toContainText('req_source_keep');
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

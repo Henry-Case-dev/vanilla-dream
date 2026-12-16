@@ -668,10 +668,7 @@ export function PlaylistDetailPage() {
   }
 
   const broadcastError =
-    lifecycle.error &&
-    (lifecycle.error.scope === 'broadcast' || lifecycle.error.scope === 'command')
-      ? lifecycle.error
-      : null;
+    lifecycle.error && lifecycle.error.scope === 'broadcast' ? lifecycle.error : null;
   const autoModeNote =
     state?.mode === 'auto' && effectiveSource && (isLive || fault || starting) && !dataUnknown;
   const pendingNote =
@@ -926,6 +923,11 @@ export function PlaylistDetailPage() {
           {broadcastError && (
             <div className="playlist-action-error" role="alert">
               <span>{broadcastError.message}</span>
+              {broadcastError.diagnosticIds.length > 0 && (
+                <span className="playlist-action-error__id">
+                  ID: {Array.from(new Set(broadcastError.diagnosticIds)).join(' / ')}
+                </span>
+              )}
               {broadcastError.kind === 'forbidden' ? (
                 <Link className="btn btn--ghost btn--sm" to="/admin/all-stations">
                   Доступные станции

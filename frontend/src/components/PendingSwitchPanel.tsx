@@ -50,6 +50,12 @@ export function PendingSwitchPanel({ compact = false }: { compact?: boolean }) {
         {error && (
           <p className="pending-switch__error" role="alert">
             {error.message}
+            {error.diagnosticIds.length > 0 && (
+              <span className="source-control__error-id">
+                {' '}
+                ID: {Array.from(new Set(error.diagnosticIds)).join(' / ')}
+              </span>
+            )}
           </p>
         )}
       </div>

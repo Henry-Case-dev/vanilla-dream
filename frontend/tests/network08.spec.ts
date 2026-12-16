@@ -1488,7 +1488,7 @@ test('engine failure shows admin diagnostics with error ids and never fake live 
   );
 });
 
-test('engine control failure toast keeps error_id and correlation_id', async ({ page, request }) => {
+test('engine control failure keeps error_id and correlation_id in the single inline error', async ({ page, request }) => {
   await request.get(`${BASE}/api/mock/station?desired=stopped`);
   await page.route('**/api/admin/stations/vanilla-dream/station/start', (route) =>
     route.fulfill({
@@ -1508,10 +1508,11 @@ test('engine control failure toast keeps error_id and correlation_id', async ({ 
   const start = page.locator('[data-testid="broadcast-main-action"]');
   await expect(start).toBeEnabled();
   await start.click();
-  const toast = page.locator('.toast--error').last();
-  await expect(toast).toContainText('Не удалось запустить движок');
-  await expect(toast).toContainText('err_start_1');
-  await expect(toast).toContainText('req_start_2');
+  const inline = page.locator('.broadcast-action__error');
+  await expect(inline).toContainText('Не удалось запустить движок');
+  await expect(inline).toContainText('err_start_1 / req_start_2');
+  await expect(page.locator('.np-hero__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
 });
 
 test('backups are off by default, manual copy shows estimates and completes lifecycle', async ({

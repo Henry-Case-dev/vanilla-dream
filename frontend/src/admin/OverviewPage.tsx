@@ -316,6 +316,26 @@ export function OverviewPage() {
         settings.data?.engineLastErrorCorrelationId || null,
       )
     : null;
+  // На Обзоре основной постоянный inline-источник ошибки — блок действия:
+  // BroadcastAction для broadcast, SourceControl для source. Hero и шапка в
+  // этом случае показывают только краткий статус/причину без второго блока и
+  // повторного ID. Если lifecycle.error нет (серверный статус error сам по
+  // себе), диагностику с ID показывает компактный hero-блок.
+  const actionErrorShown =
+    Boolean(lifecycle.error && lifecycle.error.scope === 'broadcast') &&
+    !lifecycle.forbidden &&
+    !lifecycle.missing &&
+    controlKind !== 'forbidden' &&
+    controlKind !== 'missing';
+  const sourceErrorShown = lifecycle.error?.scope === 'source';
+  const primaryInlineErrorShown = actionErrorShown || sourceErrorShown;
+  const primaryErrorHasIds = Boolean(
+    lifecycle.error && lifecycle.error.diagnosticIds.length > 0,
+  );
+  const heroErrorVisible =
+    statusError && !primaryInlineErrorShown && Boolean(errorLastError || errorIds);
+  const headerFallbackIds =
+    primaryInlineErrorShown && !primaryErrorHasIds && errorIds ? errorIds : null;
   const recoveryNote = lifecycle.recoveryNote;
   const state = lifecycle.state;
   const program = settingsStore.get(state?.programPlaylistId ?? null);
@@ -693,7 +713,7 @@ export function OverviewPage() {
             ) : statusView.tone === 'error' ? (
               <span className="muted">
                 {statusView.detail}
-                {errorIds ? ` · ID ошибки: ${errorIds}` : ''}
+                {headerFallbackIds ? ` · ID ошибки: ${headerFallbackIds}` : ''}
               </span>
             ) : null}
           </span>
@@ -781,7 +801,7 @@ export function OverviewPage() {
                 </div>
               )}
 
-              {statusError && (errorLastError || errorIds) && (
+              {heroErrorVisible && (
                 <div className="np-hero__error" role="status">
                   {errorLastError && (
                     <span className="np-hero__error-text">Ошибка: {errorLastError}</span>

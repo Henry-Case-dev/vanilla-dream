@@ -99,10 +99,7 @@ export function OverviewOnboarding({
   };
 
   const broadcastError =
-    lifecycle.error &&
-    (lifecycle.error.scope === 'broadcast' || lifecycle.error.scope === 'command')
-      ? lifecycle.error
-      : null;
+    lifecycle.error && lifecycle.error.scope === 'broadcast' ? lifecycle.error : null;
   const confirmedOnAir =
     lifecycle.control.kind === 'on_air' &&
     lifecycle.displayStatus === 'on_air' &&
@@ -118,6 +115,7 @@ export function OverviewOnboarding({
   const sourceUnavailable =
     lifecycle.control.kind === 'empty_source' || lifecycle.runtime?.sourceHasTracks === false;
   const maintenance = lifecycle.control.kind === 'maintenance';
+  const fault = lifecycle.control.kind === 'fault';
   const unknownState =
     lifecycle.control.kind === 'unknown' || Boolean(lifecycle.pending?.unknown);
 
@@ -244,13 +242,15 @@ export function OverviewOnboarding({
               ? lifecycle.pending?.unknown
                 ? 'Состояние эфира уточняется'
                 : 'Не удалось запустить эфир'
-              : sourceUnavailable
-                ? 'Нужна музыка для источника'
-                : maintenance
-                  ? 'Обслуживание станции'
-                  : unknownState
-                    ? 'Состояние эфира уточняется'
-                    : 'Запустите эфир'}
+              : fault
+                ? 'Запустите эфир заново'
+                : sourceUnavailable
+                  ? 'Нужна музыка для источника'
+                  : maintenance
+                    ? 'Обслуживание станции'
+                    : unknownState
+                      ? 'Состояние эфира уточняется'
+                      : 'Запустите эфир'}
         </p>
         {starting ? (
           <p className="first-broadcast__desc" role="status">
@@ -259,6 +259,10 @@ export function OverviewOnboarding({
         ) : broadcastError ? (
           <p className="first-broadcast__desc">
             Повторите запуск кнопкой вверху.
+          </p>
+        ) : fault ? (
+          <p className="first-broadcast__desc">
+            Нажмите «Повторить запуск» вверху.
           </p>
         ) : sourceUnavailable ? (
           <p className="first-broadcast__desc">

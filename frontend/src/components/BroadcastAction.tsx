@@ -41,9 +41,9 @@ export function BroadcastAction() {
   };
 
   const error = lifecycle.error;
-  const showError =
-    error &&
-    (error.scope === 'broadcast' || error.scope === 'command' || error.scope === 'source');
+  // Один постоянный inline-источник: broadcast-ошибки у основного действия,
+  // source — в SourceControl, короткие command-ошибки — toast без дубля.
+  const showError = error && error.scope === 'broadcast';
   const pendingStop = lifecycle.pending?.kind === 'stop';
 
   return (

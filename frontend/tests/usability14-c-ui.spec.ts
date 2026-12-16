@@ -847,9 +847,10 @@ test('C-4 source mode, temporary override and schedule send revisions, reconcile
     await route.continue();
   });
   await page.locator('.segmented').getByRole('button', { name: 'Плейлист' }).click();
-  await expect(
-    page.locator('.toast--error').filter({ hasText: 'Состояние источника обновлено — повторите выбор' }),
-  ).toBeVisible();
+  const staleSource = page.locator('.source-control__error');
+  await expect(staleSource).toContainText('Состояние источника обновлено — повторите выбор');
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   expect((await stationState(request)).mode).toBe('auto');
   await page.unroute('**/api/admin/stations/vanilla-dream/station/mode');
   await expect(page.locator('.segmented').getByRole('button', { name: 'Плейлист' })).toBeEnabled();
@@ -932,12 +933,15 @@ test('C-4 application=error is displayed as failure, not as pending engine appli
   await page.goto('/admin/stations/vanilla-dream');
   await expect(page.locator('.source-control')).toBeVisible();
   await page.locator('.segmented').getByRole('button', { name: 'Автоматически' }).click();
-  await expect(
-    page.locator('.toast--error').filter({ hasText: 'Источник сохранён, но движок не подтвердил применение' }),
-  ).toBeVisible();
-  await expect(page.locator('.source-control__notice')).toContainText(
+  await expect(page.locator('.source-control__error')).toContainText(
     'Источник сохранён, но движок не подтвердил применение',
   );
+  await expect(
+    page.locator('.source-control__notice').filter({
+      hasText: 'Источник сохранён, но движок не подтвердил применение',
+    }),
+  ).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   await expect(page.locator('.toast--info').filter({ hasText: 'применяется движком' })).toHaveCount(0);
 
   await setMockC(request, { schedule_sync: 'failed' });
@@ -1661,9 +1665,10 @@ test('F2 lifecycle accepts lower server revision after rollback and reconciles s
     await route.continue();
   });
   await page.locator('.segmented').getByRole('button', { name: 'Плейлист' }).click();
-  await expect(
-    page.locator('.toast--error').filter({ hasText: 'Состояние источника обновлено — повторите выбор' }),
-  ).toBeVisible();
+  await expect(page.locator('.source-control__error')).toContainText(
+    'Состояние источника обновлено — повторите выбор',
+  );
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   expect((await stationState(request)).mode).toBe('auto');
   await page.unroute(modeRoute);
   await expect(page.locator('.segmented').getByRole('button', { name: 'Плейлист' })).toBeEnabled();
