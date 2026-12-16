@@ -1,0 +1,976 @@
+{
+  "base": "http://127.0.0.1:4201",
+  "candidate": "828107f8e1e4b56a083251a255d85a4e236559ea",
+  "started_at": "2026-12-16T01:13:04.637Z",
+  "viewports": {
+    "1920x1080": {
+      "viewport": {
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 682.3316650390625,
+          "y": 275.93524169921875,
+          "width": 555.336669921875,
+          "height": 541.437744140625,
+          "right": 1237.6683349609375,
+          "bottom": 817.3729858398438
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 573.9000244140625,
+          "y": 290.21319580078125,
+          "width": 772.2000732421875,
+          "height": 515.5579833984375,
+          "right": 1346.10009765625,
+          "bottom": 805.7711791992188
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1920,
+            "clientWidth": 1920,
+            "scrollWidth": 1920,
+            "bad": []
+          },
+          "screenshot": "onb-1920x1080-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-1920x1080-01-invite-page.png",
+        "onb-1920x1080-02-step1-create-dialog.png",
+        "onb-1920x1080-03-step1-skipped.png",
+        "onb-1920x1080-04-step2-upload-dialog.png",
+        "onb-1920x1080-05-step2-empty-library.png",
+        "onb-1920x1080-06-upload-added.png",
+        "onb-1920x1080-07-step3-cta-library.png",
+        "onb-1920x1080-08-step3-overview-ready.png",
+        "onb-1920x1080-09-start-error.png",
+        "onb-1920x1080-10-starting.png",
+        "onb-1920x1080-11-final-on-air.png",
+        "onb-1920x1080-12-done-reload.png"
+      ],
+      "status": "pass"
+    },
+    "1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768,
+        "dpr": 1
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 405.79998779296875,
+          "y": 121.72991943359375,
+          "width": 554.4000244140625,
+          "height": 540.5245361328125,
+          "right": 960.2000122070312,
+          "bottom": 662.2544555664062
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 296.8999938964844,
+          "y": 128.47430419921875,
+          "width": 772.199951171875,
+          "height": 527.0357666015625,
+          "right": 1069.0999450683594,
+          "bottom": 655.5100708007812
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 1366,
+            "clientWidth": 1366,
+            "scrollWidth": 1366,
+            "bad": []
+          },
+          "screenshot": "onb-1366x768-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-1366x768-01-invite-page.png",
+        "onb-1366x768-02-step1-create-dialog.png",
+        "onb-1366x768-03-step1-skipped.png",
+        "onb-1366x768-04-step2-upload-dialog.png",
+        "onb-1366x768-05-step2-empty-library.png",
+        "onb-1366x768-06-upload-added.png",
+        "onb-1366x768-07-step3-cta-library.png",
+        "onb-1366x768-08-step3-overview-ready.png",
+        "onb-1366x768-09-start-error.png",
+        "onb-1366x768-10-starting.png",
+        "onb-1366x768-11-final-on-air.png",
+        "onb-1366x768-12-done-reload.png"
+      ],
+      "status": "pass"
+    },
+    "390x844": {
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 1
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 13.830001831054688,
+          "y": 155.08938598632812,
+          "width": 362.3399658203125,
+          "height": 549.8212890625,
+          "right": 376.1699676513672,
+          "bottom": 704.9106750488281
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 13.523712158203125,
+          "y": 134.9705810546875,
+          "width": 362.95257568359375,
+          "height": 587.365234375,
+          "right": 376.4762878417969,
+          "bottom": 722.3358154296875
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "scrollWidth": 390,
+            "bad": []
+          },
+          "screenshot": "onb-390x844-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-390x844-01-invite-page.png",
+        "onb-390x844-02-step1-create-dialog.png",
+        "onb-390x844-03-step1-skipped.png",
+        "onb-390x844-04-step2-upload-dialog.png",
+        "onb-390x844-05-step2-empty-library.png",
+        "onb-390x844-06-upload-added.png",
+        "onb-390x844-07-step3-cta-library.png",
+        "onb-390x844-08-step3-overview-ready.png",
+        "onb-390x844-09-start-error.png",
+        "onb-390x844-10-starting.png",
+        "onb-390x844-11-final-on-air.png",
+        "onb-390x844-12-done-reload.png"
+      ],
+      "status": "pass"
+    },
+    "320x568": {
+      "viewport": {
+        "width": 320,
+        "height": 568,
+        "dpr": 1
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 13.23211669921875,
+          "y": 20.924530029296875,
+          "width": 293.5357666015625,
+          "height": 539.4710693359375,
+          "right": 306.76788330078125,
+          "bottom": 560.3955993652344
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 13.231735229492188,
+          "y": 20.921783447265625,
+          "width": 293.5364990234375,
+          "height": 539.4725341796875,
+          "right": 306.7682342529297,
+          "bottom": 560.3943176269531
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 320,
+            "clientWidth": 320,
+            "scrollWidth": 320,
+            "bad": []
+          },
+          "screenshot": "onb-320x568-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-320x568-01-invite-page.png",
+        "onb-320x568-02-step1-create-dialog.png",
+        "onb-320x568-03-step1-skipped.png",
+        "onb-320x568-04-step2-upload-dialog.png",
+        "onb-320x568-05-step2-empty-library.png",
+        "onb-320x568-06-upload-added.png",
+        "onb-320x568-07-step3-cta-library.png",
+        "onb-320x568-08-step3-overview-ready.png",
+        "onb-320x568-09-start-error.png",
+        "onb-320x568-10-starting.png",
+        "onb-320x568-11-final-on-air.png",
+        "onb-320x568-12-done-reload.png"
+      ],
+      "status": "pass"
+    },
+    "844x390-landscape": {
+      "viewport": {
+        "width": 844,
+        "height": 390,
+        "dpr": 1
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 144.33120727539062,
+          "y": 32.084259033203125,
+          "width": 555.337646484375,
+          "height": 339.1526184082031,
+          "right": 699.6688537597656,
+          "bottom": 371.23687744140625
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 35.245574951171875,
+          "y": 32.08064270019531,
+          "width": 773.5087890625,
+          "height": 339.15386962890625,
+          "right": 808.7543640136719,
+          "bottom": 371.23451232910156
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 844,
+            "clientWidth": 844,
+            "scrollWidth": 844,
+            "bad": []
+          },
+          "screenshot": "onb-844x390-landscape-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-844x390-landscape-01-invite-page.png",
+        "onb-844x390-landscape-02-step1-create-dialog.png",
+        "onb-844x390-landscape-03-step1-skipped.png",
+        "onb-844x390-landscape-04-step2-upload-dialog.png",
+        "onb-844x390-landscape-05-step2-empty-library.png",
+        "onb-844x390-landscape-06-upload-added.png",
+        "onb-844x390-landscape-07-step3-cta-library.png",
+        "onb-844x390-landscape-08-step3-overview-ready.png",
+        "onb-844x390-landscape-09-start-error.png",
+        "onb-844x390-landscape-10-starting.png",
+        "onb-844x390-landscape-11-final-on-air.png",
+        "onb-844x390-landscape-12-done-reload.png"
+      ],
+      "status": "pass"
+    },
+    "zoom200-683x384-dpr2": {
+      "viewport": {
+        "width": 683,
+        "height": 384,
+        "dpr": 2
+      },
+      "states": {
+        "invite-page": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-01-invite-page.png"
+        },
+        "step1-dialog-box": {
+          "x": 63.831024169921875,
+          "y": 32.05863952636719,
+          "width": 555.337890625,
+          "height": 333.2027587890625,
+          "right": 619.1689147949219,
+          "bottom": 365.2613983154297
+        },
+        "step1-create-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-02-step1-create-dialog.png"
+        },
+        "step1-skipped-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-03-step1-skipped.png"
+        },
+        "upload-dialog-box": {
+          "x": 26.644561767578125,
+          "y": 32.06278991699219,
+          "width": 629.7109375,
+          "height": 333.20135498046875,
+          "right": 656.3554992675781,
+          "bottom": 365.26414489746094
+        },
+        "step2-upload-dialog": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png"
+        },
+        "step2-empty-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-05-step2-empty-library.png"
+        },
+        "upload-added": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-06-upload-added.png"
+        },
+        "step3-cta-library": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-07-step3-cta-library.png"
+        },
+        "step3-overview-ready": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-08-step3-overview-ready.png"
+        },
+        "start-error": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-09-start-error.png"
+        },
+        "start-loading": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-10-starting.png"
+        },
+        "final-on-air": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-11-final-on-air.png"
+        },
+        "done-reload": {
+          "overflow": {
+            "docOverflow": 0,
+            "innerWidth": 683,
+            "clientWidth": 683,
+            "scrollWidth": 683,
+            "bad": []
+          },
+          "screenshot": "onb-zoom200-683x384-dpr2-12-done-reload.png"
+        }
+      },
+      "errors": [],
+      "screenshots": [
+        "onb-zoom200-683x384-dpr2-01-invite-page.png",
+        "onb-zoom200-683x384-dpr2-02-step1-create-dialog.png",
+        "onb-zoom200-683x384-dpr2-03-step1-skipped.png",
+        "onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png",
+        "onb-zoom200-683x384-dpr2-05-step2-empty-library.png",
+        "onb-zoom200-683x384-dpr2-06-upload-added.png",
+        "onb-zoom200-683x384-dpr2-07-step3-cta-library.png",
+        "onb-zoom200-683x384-dpr2-08-step3-overview-ready.png",
+        "onb-zoom200-683x384-dpr2-09-start-error.png",
+        "onb-zoom200-683x384-dpr2-10-starting.png",
+        "onb-zoom200-683x384-dpr2-11-final-on-air.png",
+        "onb-zoom200-683x384-dpr2-12-done-reload.png"
+      ],
+      "status": "pass"
+    }
+  },
+  "errors": [],
+  "finished_at": "2026-12-16T01:13:38.650Z",
+  "status": "pass"
+}

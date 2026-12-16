@@ -1,0 +1,2251 @@
+{
+  "candidate": {
+    "sha": "828107f8e1e4b56a083251a255d85a4e236559ea",
+    "code_commits": [
+      "d29d70e54c7b4de74aafd1180f7fde5517f200a5",
+      "249baa198b61b4213204be7596d4f39c1efcff5d",
+      "be259b61c2b44eb334da564650b5e22cffe0d76c",
+      "828107f8e1e4b56a083251a255d85a4e236559ea"
+    ],
+    "base_sha": "4f43acc77dc2a76578ef9ad908e3f7139512bc48",
+    "version": "2.1.3",
+    "worktree": "/scratch/vdr-o15-render",
+    "tracked_worktree_changes": false,
+    "verdict": "PASS",
+    "resolved_findings_from_previous_candidate": [
+      "O15-RENDER-01 (voluntary resume/guided path fixed in be259b6)",
+      "O15-RENDER-02 (primary link hint contrast fixed in 828107f)"
+    ],
+    "open_material_defects": []
+  },
+  "environment": {
+    "type": "local mock stand, not production/VPS",
+    "mock_server": "frontend/tests/mock-server.mjs at http://127.0.0.1:4201 (PORT=4201)",
+    "browser": "Chromium /usr/bin/chromium via Playwright 1.64.0",
+    "browser_use": "Browser Use local session (real CDP coordinate clicks + Input.insertText), 1440x813",
+    "node": "v22.24.0",
+    "captured_at": "2026-12-16T01:17:00Z"
+  },
+  "commands": {
+    "typecheck": {
+      "command": "npm run typecheck",
+      "exit": 0,
+      "log": "typecheck.log"
+    },
+    "unit": {
+      "command": "npm run test:unit",
+      "exit": 0,
+      "files": 23,
+      "passed": 260,
+      "failed": 0,
+      "log": "unit.log"
+    },
+    "build": {
+      "command": "npm run build",
+      "exit": 0,
+      "log": "build.log",
+      "note": "Vite chunk >500kB warning only"
+    },
+    "playwright": {
+      "command": "npx playwright test --reporter=list",
+      "exit": 0,
+      "passed": 256,
+      "failed": 0,
+      "skipped": 0,
+      "duration": "10.6m",
+      "log": "playwright-full.log",
+      "spec_counts": {
+        "onboarding15.spec.ts": 20,
+        "visual15-ui.spec.ts": 7
+      },
+      "includes": [
+        "onboarding15",
+        "visual15-ui",
+        "usability14-a/b/c-ui",
+        "admin13-nav",
+        "origins",
+        "public04",
+        "public-player-source",
+        "experience12-premium-player",
+        "all remaining existing specs"
+      ]
+    }
+  },
+  "test_audit": {
+    "skip_only_fixme_in_scope": 0,
+    "fake_oracle_assessment": "onboarding15 tests exercise real invite/create/upload/start UI flows against mock API and check server-side counts, upload-attempts body_complete, station-create-log/idempotency keys and scoped localStorage; visual15-ui tests measure real rendered rects/computed styles/contrast composite/overflow/roles; 828107f contrast test checks computed primary hint/label/url and public DetailsSheet."
+  },
+  "flow_independent": {
+    "status": "pass",
+    "scenarios_total": 11,
+    "scenarios_passed": 11,
+    "scenarios_failed": 0,
+    "log": "flow-verify.log",
+    "results_file": "flow-results.json",
+    "mp3_fixture": {
+      "path": "fixtures/verify-tone.mp3",
+      "sha256": "7d0cd03315a43d86e48195ea862d869db7d6c9c5c09d1d16dd7a097865f82653"
+    },
+    "scenarios": {
+      "close_x_voluntary_resume_guided_path": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "xCloseHonest": true,
+            "onePrimaryCreate": true,
+            "resumeReactivatesAccount": true,
+            "resumeSecondXReturnsSkip": true,
+            "resumedCreateUrl": "/admin/stations/mayak-radio/library",
+            "uploadDialogOnce": true,
+            "queryStripped": true,
+            "reloadNoDialog": true,
+            "backForwardNoDialog": true,
+            "step2XAndTabSync": true,
+            "libraryResumePersists": true,
+            "realMp3Uploaded": true,
+            "uploadErrors507": true,
+            "duplicatePending": true,
+            "badFile": true,
+            "sourceSystemLibrary": true,
+            "manualModePreserved": true,
+            "noAutoStart": true,
+            "pendingShown": true,
+            "finalOnAir": {
+              "desired": "playing",
+              "status": "on_air"
+            },
+            "publicPlayerNoMutation": true,
+            "clipboardSuccess": "http://127.0.0.1:4201/mayak-radio/radio.mp3",
+            "manualFallback": true,
+            "doneCompletedPersist": true
+          }
+        ]
+      },
+      "close_x_steps_2_and_3": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "step2XSkipPersist": true,
+            "step2ResumePersist": true,
+            "step3XSkipPersist": true,
+            "manualStartStillWorks": true
+          }
+        ]
+      },
+      "completed_resume_and_next_station_no_repeat_course": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "completedLibraryResume": true,
+            "nextStationNoCourse": true,
+            "completedAllStationsResume": true,
+            "resumedCreateLibraryUpload": true
+          }
+        ]
+      },
+      "owner_new_station_settings_delete_existing_admin": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "existingOwnerNoBlock": true,
+            "ownerNewStationLibraryUploadNoBlock": true,
+            "settingsDeleteClearsScoped": true,
+            "onboardingWorksAfterDelete": true,
+            "primedAdminAssignedNoBlock": true
+          }
+        ]
+      },
+      "invite_matrix_assigned_no_right": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "assignedCanCreate": true,
+            "assignedOtherTabKept": true,
+            "adminSecondStationNoCourse": true
+          },
+          {
+            "assignedNoCreate": true
+          },
+          {
+            "noStationsNoCreateHonest": true
+          }
+        ]
+      },
+      "create_failure_network_idempotent_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "networkAbort": true,
+            "provision502": true,
+            "errorId": "err_o15_new",
+            "draftRetained": true,
+            "sameKey": "c49c311f-b7e7-42ba-ba01-2a2c0a6d7a2d",
+            "stationCount": 1,
+            "attempts": 3
+          }
+        ]
+      },
+      "library_states_filter_loading_error_unknown": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "empty": true,
+            "filterMiss": true,
+            "loading": true,
+            "error": true,
+            "unknownCount": true
+          }
+        ]
+      },
+      "upload_cancel_no_false_optimism_and_partial_batch": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "cancelNoOptimism": true,
+            "backendImportAfterCancel": true,
+            "refreshShowsActual": true,
+            "partialBatchAdded1Error1": true
+          }
+        ]
+      },
+      "start_error_pending_close_and_revoked_acl": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "sourceUnavailableNoModeOverwrite": true,
+            "startErrorHonest": true,
+            "retryWorks": true,
+            "pendingCloseKeepsAcceptedStart": true
+          },
+          {
+            "revokedAclClearsOnboarding": true
+          }
+        ]
+      },
+      "admin_permission_boundary_ui": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "adminNoTabStrip": true,
+            "adminNoDangerous": true,
+            "adminNoEngine": true,
+            "platformForbidden": 403
+          }
+        ]
+      },
+      "invite_token_and_session_errors": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "usedToken": true,
+            "revokedToken": true,
+            "usernameConflict": true,
+            "networkRetry": true,
+            "unauthenticatedLoginNoLoop": true
+          }
+        ]
+      }
+    }
+  },
+  "onboarding_visual_independent": {
+    "status": "pass",
+    "log": "onboarding-visual.log",
+    "results_file": "onboarding-visual-results.json",
+    "viewports": {
+      "1920x1080": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "1366x768": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "390x844": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "320x568": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "844x390-landscape": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "zoom200-683x384-dpr2": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      }
+    },
+    "states": [
+      "invite-page",
+      "step1-create-dialog",
+      "step1-skipped-reload",
+      "step2-upload-dialog",
+      "step2-empty-library",
+      "upload-added",
+      "step3-cta-library",
+      "step3-overview-ready",
+      "start-error",
+      "start-loading",
+      "final-on-air",
+      "done-reload"
+    ],
+    "overflow_all_zero": true
+  },
+  "visual_independent": {
+    "status": "pass",
+    "results_file": "visual-results.json",
+    "log": "visual-verify.log",
+    "baseline_ref": {
+      "tree": "main 55d82d2",
+      "captured_at": "2026-12-15T22:28:51.985Z",
+      "path": "/workspace/vanilla-dream/tests/evidence/onboarding-15/baseline-metrics.json"
+    },
+    "baseline_shots_copied": [
+      "before-overview-1366x768.png",
+      "before-overview-1920x1080.png",
+      "before-playerbar-admin-1366.png",
+      "before-playerbar-owner-1366.png",
+      "before-settings-station-1366x768.png",
+      "before-settings-station-1920x1080.png"
+    ],
+    "before_after": {
+      "cover_1920": {
+        "before": {
+          "width": 288,
+          "height": 288,
+          "x": 343,
+          "y": 199.89
+        },
+        "after": {
+          "width": 288,
+          "height": 288
+        }
+      },
+      "cover_1366": {
+        "before": {
+          "width": 288,
+          "height": 288,
+          "x": 279,
+          "y": 199.89
+        },
+        "after": {
+          "width": 288,
+          "height": 288
+        }
+      },
+      "cover_mobile_390": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 83,
+          "y": 441.44
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "cover_mobile_320": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 48,
+          "y": 466.69
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "cover_landscape": {
+        "before": {
+          "width": 200,
+          "height": 200,
+          "x": 37,
+          "y": 260.89
+        },
+        "after": {
+          "width": 200,
+          "height": 200
+        }
+      },
+      "cover_zoom200": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 229.5,
+          "y": 298.89
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "settings_card_top_delta_1920": {
+        "before": 14,
+        "after": 0
+      },
+      "queue_links_top_delta_1366": {
+        "before": 14,
+        "after": 0
+      },
+      "queue_ratio_1366": 0.591,
+      "library_bulk_shift": 0,
+      "primary_link_hint_contrast": {
+        "before": 3.63,
+        "after": 5.65,
+        "afterMobile390": 5.65
+      },
+      "mobile_overflow": {
+        "390_overview": 0,
+        "320_overview": 0,
+        "390_settings": 0,
+        "320_settings": 0,
+        "zoom200_overview": 0,
+        "390_schedule_disabled_rules": 0
+      }
+    },
+    "contrast": {
+      "desktop_1366": {
+        "samples": {
+          "mainAction": {
+            "selector": "[data-testid=\"broadcast-main-action\"]",
+            "color": "rgb(255, 255, 255)",
+            "background": "rgb(196, 61, 73)",
+            "ratio": 5.11,
+            "fontSize": "13.5px",
+            "fontWeight": "620"
+          },
+          "metricLabel": {
+            "selector": ".metric__label",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 4.53,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "metricValue": {
+            "selector": ".metric__value",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 14.98,
+            "fontSize": "20px",
+            "fontWeight": "600"
+          },
+          "pageTitle": {
+            "selector": ".page-header__title",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(16, 16, 22)",
+            "ratio": 16.67,
+            "fontSize": "26px",
+            "fontWeight": "620"
+          },
+          "navInactive": {
+            "selector": ".nav__item:not(.is-active)",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(23, 23, 31)",
+            "ratio": 7.37,
+            "fontSize": "13.5px",
+            "fontWeight": "500"
+          },
+          "primaryHint": {
+            "selector": ".links-panel .link-row--primary .link-row__hint",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "nonPrimaryHint": {
+            "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 4.53,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "primaryLabel": {
+            "selector": ".links-panel .link-row--primary .link-row__label",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 12.01,
+            "fontSize": "13.5px",
+            "fontWeight": "560"
+          },
+          "primaryUrl": {
+            "selector": ".links-panel .link-row--primary .link-row__url",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "sidebarRole": {
+            "selector": ".sidebar__account-role",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(23, 23, 31)",
+            "ratio": 4.73,
+            "fontSize": "10px",
+            "fontWeight": "400"
+          },
+          "queueTime": {
+            "selector": ".queue-row:not(.queue-row--current) .queue-row__time",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 7.05,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "queueSub": {
+            "selector": ".queue-row:not(.queue-row--current) .queue-row__sub",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 7.05,
+            "fontSize": "11.5px",
+            "fontWeight": "400"
+          },
+          "firstBroadcastDesc": null
+        },
+        "requiredKeys": [
+          "mainAction",
+          "metricLabel",
+          "metricValue",
+          "pageTitle",
+          "navInactive",
+          "primaryHint",
+          "nonPrimaryHint",
+          "primaryLabel",
+          "primaryUrl",
+          "sidebarRole",
+          "queueTime"
+        ],
+        "failures": [],
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "checks": {
+          "requiredAA": true,
+          "primaryHintAtLeast4_5": true
+        }
+      },
+      "mobile_390": {
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "checks": {
+          "primaryHintAtLeast4_5": true,
+          "nonPrimaryHintAtLeast4_5": true,
+          "primaryLabelAtLeast4_5": true,
+          "primaryUrlAtLeast4_5": true,
+          "noOverflow": true
+        }
+      }
+    },
+    "overview_checks": {
+      "overview_1920x1080": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      },
+      "overview_1366x768": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      },
+      "overview_390x844": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_320x568": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_844x390_landscape": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_zoom200_683x384_dpr2": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "desktop_1366": {
+        "queueLinksTopAligned": true,
+        "queueRatio60_40": true,
+        "threeMetricsSameTop": true,
+        "noMetricIconCards": true,
+        "queueActionsVisible": true,
+        "queueTimeReadable": true,
+        "linksPrimaryFirst": true,
+        "copyAndOpenDistinct": true,
+        "queueFocusableKeyboard": true,
+        "focusRingVisible": true,
+        "sourceModeSeparated": true
+      },
+      "fallback_1920": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      },
+      "fallback_1366": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      },
+      "states": {
+        "listenersUnknownNotZero": true,
+        "scheduleDisabledNoWarning": true,
+        "stoppedHonest": true
+      }
+    },
+    "settings_checks": {
+      "settings_1920x1080": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      },
+      "settings_1366x768": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      },
+      "settings_390x844": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      },
+      "settings_320x568": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      },
+      "admin_1366": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": true,
+        "noOverflow": true
+      },
+      "admin_390": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": null,
+        "noOverflow": true
+      }
+    },
+    "settings_clean_1366": {
+      "saveDisabled": true,
+      "cancelCount": 0,
+      "saveStateCount": 0,
+      "visibilityExplain": 1,
+      "slugCopyLabel": "Копировать адрес",
+      "bitrateOption": "По умолчанию — 128 кбит/с"
+    },
+    "settings_dirty": {
+      "saveEnabled": true,
+      "cancelVisible": true,
+      "warningText": "Старые ссылки перестанут работать\n\nПосле сохранения http://127.0.0.1:4201/vanilla-dream/ перестанет открывать станцию и не будет перенаправлять на неё. Новый адрес: http://127.0.0.1:4201/new-slug/.",
+      "bitrateRestartWarning": true,
+      "cleanAfterCancel": true
+    },
+    "library": {
+      "tracks": {
+        "tableBefore": {
+          "x": 258,
+          "y": 148.390625,
+          "width": 1082,
+          "height": 2346,
+          "top": 148.390625,
+          "left": 258,
+          "right": 1340,
+          "bottom": 2494.390625
+        },
+        "tableAfter": {
+          "x": 258,
+          "y": 148.390625,
+          "width": 1082,
+          "height": 2346,
+          "top": 148.390625,
+          "left": 258,
+          "right": 1340,
+          "bottom": 2494.390625
+        },
+        "shift": 0,
+        "bulk": {
+          "x": 258,
+          "y": 616,
+          "width": 1082,
+          "height": 52,
+          "top": 616,
+          "left": 258,
+          "right": 1340,
+          "bottom": 668
+        },
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "previewButtons": 50,
+        "previewChipText": "Ночной трамвай\nVanilla Dream",
+        "storageText": "Хранилище\n\nМедиатека этой станции\n\nТреков\n120\nМузыка\n922 МБ\nОбложки\n117 КБ\nБаза данных\n64,0 КБ",
+        "storageApi": {
+          "tracks": 120,
+          "bytes": 967140000,
+          "cover_bytes": 120000,
+          "db_bytes": 65536,
+          "free_bytes": 41000000000,
+          "total_bytes": 97000000000,
+          "limit_gb": 0
+        },
+        "diskApi": {
+          "ok": true,
+          "available": true,
+          "total_bytes": 97000000000,
+          "used_bytes": 56000000000,
+          "free_bytes": 41000000000,
+          "reserved_bytes": 0,
+          "system_reserve_bytes": 3221225472,
+          "available_bytes": 37778774528
+        },
+        "errors": [],
+        "checks": {
+          "bulkNoShift": true,
+          "bulkVisibleInViewport": true,
+          "previewButtonsExist": true,
+          "previewOpens": true,
+          "noOverflow": true
+        },
+        "screenshots": [
+          "visual-library-tracks-1366x768.png",
+          "visual-library-bulk-1366x768.png",
+          "visual-settings-storage-1366x768.png"
+        ]
+      },
+      "empty": {
+        "title": "Добавьте музыку",
+        "desc": "Добавьте музыку\n\nЗагрузите хотя бы один трек, чтобы запустить эфир\n\nЗагрузить музыку\nПеретащите аудиофайлы сюда\nMP3, FLAC, OGG, M4A\nПервый запуск",
+        "primaryButtons": 1,
+        "dropzone": 1,
+        "toolbar": 0,
+        "table": 0,
+        "search": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "empty390": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        }
+      },
+      "filterMiss": {
+        "title": 1,
+        "resetButton": 1,
+        "uploadCta": 0
+      },
+      "playlists": {
+        "cards": 4,
+        "systemLabels": 1,
+        "sidebarSystemLabels": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      }
+    },
+    "schedule": {
+      "enabledEmpty": {
+        "text": "Правила расписания\n\nПриоритет, дни и переходы\n\nДобавить\n\nНет правил\n\nДобавьте правило, чтобы задать программу по дням и часам. Пока действует источник по умолчанию.\n\nНовое правило",
+        "title": "Нет правил",
+        "weekPanel": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Новое правило"
+        ],
+        "headerNew": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "enabledRules": {
+        "weekPanel": 1,
+        "dayPanel": 1,
+        "rulesPanel": 1,
+        "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Новое правило"
+        ],
+        "headerNew": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "disabledRules": {
+        "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Сохранённые правила не применяются. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+        "rulesPanelText": "Правила расписания\n\nСохранённые правила не применяются, пока расписание выключено\n\nДобавить\nПравило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "rulesSubtitle": "Сохранённые правила не применяются, пока расписание выключено",
+        "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "warning": 0,
+        "weekPanel": 0,
+        "dayPanel": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Включить расписание"
+        ],
+        "headerNew": 0,
+        "addButton": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "disabledEmpty": {
+        "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Правил пока нет. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+        "rulesPanel": 0,
+        "weekPanel": 0,
+        "warning": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Включить расписание"
+        ],
+        "headerNew": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "mobileDisabledRules": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "primaryTexts": [
+          "Включить расписание"
+        ]
+      },
+      "checks": {
+        "fourStatesDistinct": true,
+        "disabledRulesVisible": true,
+        "singlePrimaryEachState": true,
+        "noOverflow": true
+      }
+    },
+    "playerbar": {
+      "owner": {
+        "ownerEngine": 1,
+        "ownerEngineTestId": 1,
+        "airText": "В ЭФИРЕ\nДВИЖОК\nРаботает",
+        "localControls": 2,
+        "barRect": {
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768
+        },
+        "errors": []
+      },
+      "admin": {
+        "ownerEngine": 0,
+        "ownerEngineTestId": 0,
+        "airText": "В ЭФИРЕ",
+        "airButtons": 0,
+        "localControls": 2,
+        "barRect": {
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768
+        },
+        "errors": []
+      },
+      "engineDialogText": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio» будут остановлены: backend станции остановится, движок и вещание этой станции прекратятся. Другие станции не затрагиваются.\n\nВосстановление остаётся доступно через gateway: кнопка «Запустить службы» или «Восстановить службы» этой зоны либо страница Настройки → Платформа → Службы. Сохранённое намерение вещать не меняется.\n\nОтмена\nОстановить службы"
+    },
+    "long_name": {
+      "longName": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+      "long1366": {
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "cover": {
+          "x": 279,
+          "y": 399.046875,
+          "width": 288,
+          "height": 288,
+          "top": 399.046875,
+          "left": 279,
+          "right": 567,
+          "bottom": 687.046875
+        },
+        "fallbackLogo": 1,
+        "title": "Эфир остановлен",
+        "stationSelectorText": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+        "stationSelectorTitle": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса"
+      },
+      "long390": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "cover": {
+          "x": 83,
+          "y": 638.765625,
+          "width": 224,
+          "height": 224,
+          "top": 638.765625,
+          "left": 83,
+          "right": 307,
+          "bottom": 862.765625
+        },
+        "fallbackLogo": 1
+      },
+      "sidebar": {
+        "navCount": 5,
+        "navTexts": [
+          "Обзор",
+          "Медиатека",
+          "Плейлисты",
+          "Расписание",
+          "Настройки"
+        ],
+        "playlistSystemLabels": 1
+      },
+      "checks": {
+        "noOverflow": true,
+        "fallback288": true,
+        "cyrillicEllipsisWithTitle": true
+      }
+    },
+    "mobile_touch_motion": {
+      "reducedMotionDuration": "1e-05s",
+      "touchActionBox": {
+        "x": 205,
+        "y": 1590.203125,
+        "width": 36,
+        "height": 36
+      },
+      "navLabels": [
+        {
+          "text": "Обзор",
+          "clipped": false
+        },
+        {
+          "text": "Медиатека",
+          "clipped": false
+        },
+        {
+          "text": "Плейлисты",
+          "clipped": false
+        },
+        {
+          "text": "Расписание",
+          "clipped": false
+        },
+        {
+          "text": "Настройки",
+          "clipped": false
+        }
+      ],
+      "overflow390": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "settingsTabsFit390": {
+        "scrollWidth": 364,
+        "clientWidth": 364,
+        "right": 378
+      },
+      "settingsTabsFit320": {
+        "scrollWidth": 294,
+        "clientWidth": 294,
+        "right": 308
+      },
+      "settingsOverflow320": {
+        "scrollWidth": 320,
+        "clientWidth": 320,
+        "innerWidth": 320,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": [],
+      "checks": {
+        "reducedMotion": true,
+        "touch": true,
+        "navLabels": true,
+        "noOverflow": true,
+        "tabsFit320": true
+      },
+      "firstLaunchTargetDesktop": {
+        "allStations": {
+          "x": 822.53125,
+          "y": 269.390625,
+          "width": 96.765625,
+          "height": 24
+        },
+        "library": {
+          "x": 750.609375,
+          "y": 450.390625,
+          "width": 96.765625,
+          "height": 24
+        }
+      },
+      "firstLaunchTargetCoarse": {
+        "allStations": {
+          "x": 214.53125,
+          "y": 333.4375,
+          "width": 104.765625,
+          "height": 44
+        }
+      }
+    },
+    "public_default": {
+      "topText": "vanilla dream\nRADIO\nVanilla Dream Radio\nКруглосуточный сиреневый эфир\nВ эфире",
+      "publicHintCount": 0,
+      "pubLabel": {
+        "selector": ".player-sheet .link-row--primary .link-row__label",
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 14.28,
+        "fontSize": "13.5px",
+        "fontWeight": "560"
+      },
+      "pubUrl": {
+        "selector": ".player-sheet .link-row--primary .link-row__url",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 6.72,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "pubHint": null,
+      "aboutText": "Vanilla Dream Radio\n\nEclectic\n\nКруглосуточный сиреневый эфир\n\nСостояние эфира\nВ эфире\nТекущий источник\nНочной сиреневый\nБитрейт\n128 кбит/с\nСлушатели\n3 слушателя\nМетаданные\n127.0.0.1:4201\n\nАдрес станции: /vanilla-dream/",
+      "aboutAttrs": {
+        "metadataOrigin": "http://127.0.0.1:4201",
+        "metadataRole": "",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "http://127.0.0.1:4201"
+      },
+      "checks": {
+        "topNoReserve": true,
+        "primaryHintAbsent": true,
+        "publicLabelAA": true,
+        "publicUrlAA": true
+      }
+    },
+    "usability14_smoke": {
+      "broadcastButtons": {
+        "stopColors": {
+          "bg": "rgb(196, 61, 73)",
+          "color": "rgb(255, 255, 255)",
+          "text": "Остановить эфир"
+        },
+        "startColors": {
+          "bg": "rgb(31, 127, 78)",
+          "color": "rgb(255, 255, 255)",
+          "text": "Запустить эфир"
+        },
+        "stopContrast": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(196, 61, 73)",
+          "ratio": 5.11,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        },
+        "startContrast": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(31, 127, 78)",
+          "ratio": 5,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        }
+      },
+      "ownerEngineDialogScopeVerified": true,
+      "ownerPlatformGlobalRestartDialog": true,
+      "adminOverviewEngine": 0,
+      "publicDetailsPrimaryAA": true,
+      "checks": {
+        "stopRed": true,
+        "startGreen": true,
+        "contrastAA": true,
+        "adminNoOwnerEngine": true,
+        "publicPrimaryAA": true
+      }
+    },
+    "screenshots": []
+  },
+  "extra_independent": {
+    "candidate": "828107f8e1e4b56a083251a255d85a4e236559ea",
+    "started_at": "2026-12-16T01:10:05.174Z",
+    "scenarios": {
+      "late_create_response_after_navigation": {
+        "status": "pass",
+        "checks": {
+          "beforeUrl": "http://127.0.0.1:4201/admin/all-stations",
+          "afterUrl": "http://127.0.0.1:4201/admin/all-stations",
+          "serverCreatedCount": 1
+        }
+      },
+      "actual_acl_403_for_admin_without_station": {
+        "status": "pass",
+        "checks": {
+          "title": "Доступ к станции отозван",
+          "forbiddenRequests": [
+            "/api/admin/stations/vanilla-dream/queue",
+            "/api/admin/stations/vanilla-dream/links",
+            "/api/admin/stations/vanilla-dream/history",
+            "/api/admin/stations/vanilla-dream/tracks",
+            "/api/admin/stations/vanilla-dream/settings"
+          ],
+          "firstBlock": 0,
+          "createBtn": 0,
+          "link": 1
+        }
+      },
+      "playlist_smoke_and_visual": {
+        "status": "pass",
+        "checks": {
+          "cards": 4,
+          "systemLabels": 1
+        }
+      }
+    },
+    "errors": [],
+    "finished_at": "2026-12-16T01:10:09.085Z",
+    "status": "pass"
+  },
+  "public_origins_smoke": {
+    "status": "pass",
+    "results_file": "public-origins-results.json",
+    "log": "public-origins-verify.log",
+    "checks": {
+      "topNoReserve": true,
+      "metadataPrimary": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "https://radio.example"
+      },
+      "groupAttrs": {
+        "role": "primary",
+        "current": "true",
+        "text": "Основной адрес\nradio.example\nПрямой MP3\nhttps://radio.example/vanilla-dream/radio.mp3\nСкопировать Прямой MP3\nM3U-плейлист\nhttps://radio.example/vanilla-dream/radio.m3u\nPLS-плейлист\nhttps://radio.example/vanilla-dream/radio.pls\nВеб-плеер\nhttps://radio.example/vanilla-dream/"
+      },
+      "reserveCurrent": null,
+      "hintCount": 0,
+      "labelContrast": {
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 14.28,
+        "fontSize": "13.5px"
+      },
+      "urlContrast": {
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 6.72,
+        "fontSize": "12px"
+      },
+      "aboutAttrs": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "https://radio.example"
+      },
+      "facts": [
+        {
+          "kind": "metadata",
+          "role": "primary",
+          "text": "Метаданные\nradio.example · основной"
+        }
+      ],
+      "aboutNoReserve": true,
+      "overflow": 0
+    }
+  },
+  "browser_use": {
+    "status": "pass",
+    "mode": "real coordinate clicks + text input in local Browser Use browser, 1440x813, mock 4201",
+    "log": "browser-use.log",
+    "screenshots": [
+      "shots/bu-828-01-step1-dialog.png",
+      "shots/bu-828-02-empty-skipped.png",
+      "shots/bu-828-03-resume-active.png",
+      "shots/bu-828-04-library-upload.png",
+      "shots/bu-828-05-upload-added.png",
+      "shots/bu-828-06-on-air-final.png"
+    ]
+  },
+  "unexpected_console_page_errors": {
+    "flow": "0 unexpected (pageerror/console arrays empty; intentional abort/507/403 resource errors filtered)",
+    "visual": "0 unexpected (intentional cover 404/SSE abort filtered)",
+    "onboarding_visual": "0 unexpected across 6 viewports",
+    "browser_use": "0 page errors observed"
+  },
+  "limitations": [
+    "Local mock-server + Chromium only; production/VPS real invited admin -> first sound, real provisioning/systemd/ACL, and both production domains after deploy were not exercised here.",
+    "200% zoom checked as equivalent CSS viewport 683x384 at DPR 2, not interactive Chrome zoom.",
+    "Browser Use clipboard read permission was denied (readText); Playwright independently verified canonical clipboard contents and manual fallback.",
+    "Onboarding skip/completed preference is localStorage per browser; cross-device sync is not implemented (documented product limitation).",
+    "In mock non-primary station start fixture station.mode is set to playlist on start; manual mode preservation was verified before explicit start across reload/onboarding; backend station_start does not reset mode.",
+    "Backend/engine/ACL/DNS unchanged from 2.1.2; backend suite and production live were not run in this render verification."
+  ],
+  "evidence_files": {
+    "shots_count": 145,
+    "before_count": 6,
+    "shots": [
+      "bu-828-01-step1-dialog.png",
+      "bu-828-02-empty-skipped.png",
+      "bu-828-03-resume-active.png",
+      "bu-828-04-library-upload.png",
+      "bu-828-05-upload-added.png",
+      "bu-828-06-on-air-final.png",
+      "extra-acl-forbidden-1366x768.png",
+      "extra-playlists-1366x768.png",
+      "flow-01-invite-step1-dialog.png",
+      "flow-02-empty-skipped.png",
+      "flow-03-resume-step1-active.png",
+      "flow-04-create-filled.png",
+      "flow-05-library-auto-upload.png",
+      "flow-06-library-empty-step2.png",
+      "flow-07-library-resume-step2.png",
+      "flow-08-upload-added.png",
+      "flow-09-upload-errors-duplicate.png",
+      "flow-10-overview-ready.png",
+      "flow-11-on-air-final.png",
+      "flow-12-copy-manual-fallback.png",
+      "flow-13-owner-onboarding-after-delete.png",
+      "flow-14-no-right-honest.png",
+      "flow-15-partial-batch.png",
+      "flow-16-start-error.png",
+      "flow-17-revoked-acl.png",
+      "onb-1366x768-01-invite-page.png",
+      "onb-1366x768-02-step1-create-dialog.png",
+      "onb-1366x768-03-step1-skipped.png",
+      "onb-1366x768-04-step2-upload-dialog.png",
+      "onb-1366x768-05-step2-empty-library.png",
+      "onb-1366x768-06-upload-added.png",
+      "onb-1366x768-07-step3-cta-library.png",
+      "onb-1366x768-08-step3-overview-ready.png",
+      "onb-1366x768-09-start-error.png",
+      "onb-1366x768-10-starting.png",
+      "onb-1366x768-11-final-on-air.png",
+      "onb-1366x768-12-done-reload.png",
+      "onb-1920x1080-01-invite-page.png",
+      "onb-1920x1080-02-step1-create-dialog.png",
+      "onb-1920x1080-03-step1-skipped.png",
+      "onb-1920x1080-04-step2-upload-dialog.png",
+      "onb-1920x1080-05-step2-empty-library.png",
+      "onb-1920x1080-06-upload-added.png",
+      "onb-1920x1080-07-step3-cta-library.png",
+      "onb-1920x1080-08-step3-overview-ready.png",
+      "onb-1920x1080-09-start-error.png",
+      "onb-1920x1080-10-starting.png",
+      "onb-1920x1080-11-final-on-air.png",
+      "onb-1920x1080-12-done-reload.png",
+      "onb-320x568-01-invite-page.png",
+      "onb-320x568-02-step1-create-dialog.png",
+      "onb-320x568-03-step1-skipped.png",
+      "onb-320x568-04-step2-upload-dialog.png",
+      "onb-320x568-05-step2-empty-library.png",
+      "onb-320x568-06-upload-added.png",
+      "onb-320x568-07-step3-cta-library.png",
+      "onb-320x568-08-step3-overview-ready.png",
+      "onb-320x568-09-start-error.png",
+      "onb-320x568-10-starting.png",
+      "onb-320x568-11-final-on-air.png",
+      "onb-320x568-12-done-reload.png",
+      "onb-390x844-01-invite-page.png",
+      "onb-390x844-02-step1-create-dialog.png",
+      "onb-390x844-03-step1-skipped.png",
+      "onb-390x844-04-step2-upload-dialog.png",
+      "onb-390x844-05-step2-empty-library.png",
+      "onb-390x844-06-upload-added.png",
+      "onb-390x844-07-step3-cta-library.png",
+      "onb-390x844-08-step3-overview-ready.png",
+      "onb-390x844-09-start-error.png",
+      "onb-390x844-10-starting.png",
+      "onb-390x844-11-final-on-air.png",
+      "onb-390x844-12-done-reload.png",
+      "onb-844x390-landscape-01-invite-page.png",
+      "onb-844x390-landscape-02-step1-create-dialog.png",
+      "onb-844x390-landscape-03-step1-skipped.png",
+      "onb-844x390-landscape-04-step2-upload-dialog.png",
+      "onb-844x390-landscape-05-step2-empty-library.png",
+      "onb-844x390-landscape-06-upload-added.png",
+      "onb-844x390-landscape-07-step3-cta-library.png",
+      "onb-844x390-landscape-08-step3-overview-ready.png",
+      "onb-844x390-landscape-09-start-error.png",
+      "onb-844x390-landscape-10-starting.png",
+      "onb-844x390-landscape-11-final-on-air.png",
+      "onb-844x390-landscape-12-done-reload.png",
+      "onb-zoom200-683x384-dpr2-01-invite-page.png",
+      "onb-zoom200-683x384-dpr2-02-step1-create-dialog.png",
+      "onb-zoom200-683x384-dpr2-03-step1-skipped.png",
+      "onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png",
+      "onb-zoom200-683x384-dpr2-05-step2-empty-library.png",
+      "onb-zoom200-683x384-dpr2-06-upload-added.png",
+      "onb-zoom200-683x384-dpr2-07-step3-cta-library.png",
+      "onb-zoom200-683x384-dpr2-08-step3-overview-ready.png",
+      "onb-zoom200-683x384-dpr2-09-start-error.png",
+      "onb-zoom200-683x384-dpr2-10-starting.png",
+      "onb-zoom200-683x384-dpr2-11-final-on-air.png",
+      "onb-zoom200-683x384-dpr2-12-done-reload.png",
+      "u14-overview-admin-1366x768.png",
+      "u14-overview-owner-on-air-1366x768.png",
+      "u14-overview-owner-stopped-1366x768.png",
+      "u14-owner-engine-stop-dialog-1366x768.png",
+      "u14-platform-global-restart-dialog-1366x768.png",
+      "u14-platform-services-1366x768.png",
+      "visual-library-bulk-1366x768.png",
+      "visual-library-empty-1366x768.png",
+      "visual-library-empty-390x844.png",
+      "visual-library-tracks-1366x768.png",
+      "visual-long-name-no-art-1366x768.png",
+      "visual-long-name-no-art-390x844.png",
+      "visual-onboarding-empty-coarse-390x844.png",
+      "visual-overview-1366x768-full.png",
+      "visual-overview-1366x768.png",
+      "visual-overview-1920x1080-full.png",
+      "visual-overview-1920x1080.png",
+      "visual-overview-320x568.png",
+      "visual-overview-390x844.png",
+      "visual-overview-844x390-landscape.png",
+      "visual-overview-cover-fallback-1920.png",
+      "visual-overview-listeners-unknown.png",
+      "visual-overview-schedule-disabled-metric.png",
+      "visual-overview-stopped.png",
+      "visual-overview-zoom200-683x384.png",
+      "visual-playerbar-admin-1366x768.png",
+      "visual-playerbar-owner-1366x768.png",
+      "visual-playlists-1366x768.png",
+      "visual-public-about-1366x768.png",
+      "visual-public-details-links-1366x768.png",
+      "visual-public-origins-about-1366x768.png",
+      "visual-public-origins-links-1366x768.png",
+      "visual-schedule-disabled-empty-1366x768.png",
+      "visual-schedule-disabled-rules-1366x768.png",
+      "visual-schedule-disabled-rules-390x844.png",
+      "visual-schedule-enabled-empty-1366x768.png",
+      "visual-schedule-enabled-rules-1366x768.png",
+      "visual-settings-1366x768-full.png",
+      "visual-settings-1366x768.png",
+      "visual-settings-1920x1080-full.png",
+      "visual-settings-1920x1080.png",
+      "visual-settings-320x568.png",
+      "visual-settings-390x844.png",
+      "visual-settings-admin-1366x768.png",
+      "visual-settings-admin-390x844.png",
+      "visual-settings-bitrate-warning-1366x768.png",
+      "visual-settings-dirty-actions-1366x768.png",
+      "visual-settings-storage-1366x768.png"
+    ],
+    "before": [
+      "before-overview-1366x768.png",
+      "before-overview-1920x1080.png",
+      "before-playerbar-admin-1366.png",
+      "before-playerbar-owner-1366.png",
+      "before-settings-station-1366x768.png",
+      "before-settings-station-1920x1080.png"
+    ],
+    "logs": [
+      "typecheck.log",
+      "unit.log",
+      "build.log",
+      "playwright-full.log",
+      "mock-server.log",
+      "flow-verify.log",
+      "onboarding-visual.log",
+      "visual-verify.log",
+      "extra-verify.log",
+      "public-origins-verify.log",
+      "browser-use.log",
+      "playwright-exit.txt"
+    ],
+    "results": [
+      "flow-results.json",
+      "onboarding-visual-results.json",
+      "visual-results.json",
+      "extra-results.json",
+      "public-origins-results.json"
+    ],
+    "fixtures": [
+      "fixtures/verify-tone.mp3"
+    ],
+    "scripts": [
+      "extra-verify.mjs",
+      "flow-verify.mjs",
+      "onboarding-visual.mjs",
+      "public-origins-smoke.mjs",
+      "visual-verify.mjs"
+    ],
+    "retained_paths": {
+      "/scratch/vdr-o15-render/tests/evidence/onboarding15-render": "all fresh verification evidence for candidate 828107f (logs, JSON, PNG screenshots, before copies, real MP3 fixture, reproducible scripts); no tracked files modified"
+    },
+    "manifest": {
+      "before/before-overview-1366x768.png": {
+        "bytes": 148522,
+        "sha256": "d342426b0c4af4cfd7f82250fa578ca99b01279fd2b42904dab58c3321f955a2"
+      },
+      "before/before-overview-1920x1080.png": {
+        "bytes": 224399,
+        "sha256": "8a9e25e3ddde067f0d993526fb1a9032e278a0ab3b716cc34b6b8d67e75cf0f7"
+      },
+      "before/before-playerbar-admin-1366.png": {
+        "bytes": 9580,
+        "sha256": "fcc38ed5068f1e4fdbfecc91c442b49ca41f30e99a1829a62eed78b085185ee7"
+      },
+      "before/before-playerbar-owner-1366.png": {
+        "bytes": 12454,
+        "sha256": "d13f12585f63bba8e60e16bb7820ef280021f0d604e67c159626725cb55534d1"
+      },
+      "before/before-settings-station-1366x768.png": {
+        "bytes": 125338,
+        "sha256": "a9b979292b8b940cfd1447150573f9d497c49a9eba34016a6c891f74c60658d2"
+      },
+      "before/before-settings-station-1920x1080.png": {
+        "bytes": 153760,
+        "sha256": "0865e60d4dc2647eacc51b0d2badbc373e8a066350badd07f0a971f44f68fbd9"
+      },
+      "browser-use.log": {
+        "bytes": 3311,
+        "sha256": "6e9eb43039f2aad4490ae7ab274feebd76fb74f5532dd2d9a9b6b03460b7efd4"
+      },
+      "build.log": {
+        "bytes": 1303,
+        "sha256": "45dbffa3ede901dfe132f5c4cd7a979650ad6e5ef830434919a6c420bd70622c"
+      },
+      "extra-results.json": {
+        "bytes": 1162,
+        "sha256": "e57faa93394ec2763ce5e1b390fdf64ff35bacbd1e332639f699112577ca9519"
+      },
+      "extra-verify.log": {
+        "bytes": 145,
+        "sha256": "ea94b78fbc496f3f2849c13d8c514e223cfc40653d0b5b998dec86a86b0de1b9"
+      },
+      "fixtures/verify-tone.mp3": {
+        "bytes": 10075,
+        "sha256": "7d0cd03315a43d86e48195ea862d869db7d6c9c5c09d1d16dd7a097865f82653"
+      },
+      "flow-results.json": {
+        "bytes": 5880,
+        "sha256": "eba749427635025b8fa5436f5e2ea62eca017490f8bda7788f1e2c8403b91d5e"
+      },
+      "flow-verify.log": {
+        "bytes": 648,
+        "sha256": "8ede7ded41c536ad33398cd14e4b9cc82daf4a6f03d5a543817ab86148661ece"
+      },
+      "mock-server.log": {
+        "bytes": 37,
+        "sha256": "4830a1c674e7b1f8b490e0b6ad85b1ba6c9d11c6920c214dadd5b78833aa2d06"
+      },
+      "onboarding-visual-results.json": {
+        "bytes": 29167,
+        "sha256": "bd6a7575611d74fddc1768bdf7e4f3a74c36237935e9fb3379cf3c4fde3130fc"
+      },
+      "onboarding-visual.log": {
+        "bytes": 321,
+        "sha256": "499007246f3e3215cb5183099a5d561fc3fe0b68fc3563a6ad0569cbe521e78e"
+      },
+      "playwright-exit.txt": {
+        "bytes": 2,
+        "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+      },
+      "playwright-full.log": {
+        "bytes": 47946,
+        "sha256": "baa9b7486c71d9d1639b1ddb920971636e0c52aa68914b9d6f8e383ef8343114"
+      },
+      "public-origins-results.json": {
+        "bytes": 2477,
+        "sha256": "1f8050b44c6de3dfe39029e6b61c8d887e9c164361280b52b3fda1414a827f39"
+      },
+      "public-origins-verify.log": {
+        "bytes": 92,
+        "sha256": "aa039db50b50db674a9a29a8c0d6e1a0de38fa65b292ac3c58f2b9da391d337d"
+      },
+      "scripts/extra-verify.mjs": {
+        "bytes": 7592,
+        "sha256": "95fb79a01befbfbea0fd1cd204753e251d661215858f0fd55a33f244ac044f4a"
+      },
+      "scripts/flow-verify.mjs": {
+        "bytes": 75007,
+        "sha256": "3f8887ed15de4a96b0da78afe5892d3d5ca69c720130b2a9a99c06b17da9843b"
+      },
+      "scripts/onboarding-visual.mjs": {
+        "bytes": 13526,
+        "sha256": "1f903ec14c5f06e133f02ae855440762cd9ecaad8e91858e740532c17e697678"
+      },
+      "scripts/public-origins-smoke.mjs": {
+        "bytes": 9291,
+        "sha256": "afd1235f16656eaf254d1c3161aa3d1eae213dd5298892e8e45a88cbbed43cbb"
+      },
+      "scripts/visual-verify.mjs": {
+        "bytes": 72319,
+        "sha256": "7ae7bc7ba45d32a683371edb2b62c756ba96d35a40d758a161651ed35d110f21"
+      },
+      "shots/bu-828-01-step1-dialog.png": {
+        "bytes": 83006,
+        "sha256": "1253e7e0e7ca3303b337e33dcb7e475b21bc495e1286187ffae038b47fd18cc2"
+      },
+      "shots/bu-828-02-empty-skipped.png": {
+        "bytes": 46579,
+        "sha256": "bedf7c05c4ad85dfde7f6851939d0677716c96e6cbe4c70321a8882d62737eee"
+      },
+      "shots/bu-828-03-resume-active.png": {
+        "bytes": 82497,
+        "sha256": "19d9dabbe7a26e659d231a7fe5ccc64b10d82b2fb14d19e6d6adc52b8f6deee8"
+      },
+      "shots/bu-828-04-library-upload.png": {
+        "bytes": 104191,
+        "sha256": "62c16bca58f4072be38d1fb5c289d48b2dc3a0b730fb2a4d945b99fa1f47f7a7"
+      },
+      "shots/bu-828-05-upload-added.png": {
+        "bytes": 130221,
+        "sha256": "e34cfd10d92004c440f3a5cb66665e3e9e930b2eefa0f10317af6107dfa53b86"
+      },
+      "shots/bu-828-06-on-air-final.png": {
+        "bytes": 138015,
+        "sha256": "04a29c891b2cde257bfd131e29c131d4d5697d1fa157a14680c8bfc32f9f86e4"
+      },
+      "shots/extra-acl-forbidden-1366x768.png": {
+        "bytes": 38467,
+        "sha256": "d9137c1023bf36e70467ea4f404a69035fe823cfdd7ea40781ec5de1f6fd30e2"
+      },
+      "shots/extra-playlists-1366x768.png": {
+        "bytes": 173967,
+        "sha256": "b2e0c3c6228719bc0a7bc74d43a77c40445c1d504b4e5b8056b8ef40d221c899"
+      },
+      "shots/flow-01-invite-step1-dialog.png": {
+        "bytes": 89082,
+        "sha256": "9aa62cc8b5229e43da07919d585574d464ca2c888412f3585a62d0d39fd19e4b"
+      },
+      "shots/flow-02-empty-skipped.png": {
+        "bytes": 46247,
+        "sha256": "b3fb837d33cfeba82ac01c37789a7da2a68220e2680ddabf459dbb0a43402de7"
+      },
+      "shots/flow-03-resume-step1-active.png": {
+        "bytes": 86074,
+        "sha256": "cd7802d4a531293d3ad0b8384cd76fae0995c021734a4c6533fb64ee1c267467"
+      },
+      "shots/flow-04-create-filled.png": {
+        "bytes": 78900,
+        "sha256": "25a02cb0de14d417172f00e1f49e6f278004fb34873fe9e102a96c18e9a37f4e"
+      },
+      "shots/flow-05-library-auto-upload.png": {
+        "bytes": 108784,
+        "sha256": "feea5d9de8d3c04224001838e981b734d9316437821338fd392d2440927c2ee6"
+      },
+      "shots/flow-06-library-empty-step2.png": {
+        "bytes": 65990,
+        "sha256": "5cd353dd54e1ea13ac112957496c49ff20a20745d02373b07a03444f042df5a1"
+      },
+      "shots/flow-07-library-resume-step2.png": {
+        "bytes": 65990,
+        "sha256": "4aa1cbd349b72923a8f1046e01312131ebc0b117b963f103e1cfbcdca8994668"
+      },
+      "shots/flow-08-upload-added.png": {
+        "bytes": 116484,
+        "sha256": "ef3b238ba4668e6c75f9ca31ee4a3dcaf798a632676be65eb108319e69112a6a"
+      },
+      "shots/flow-09-upload-errors-duplicate.png": {
+        "bytes": 143603,
+        "sha256": "639b8f5efca9e984d640254b77fb08da73576d9c200f25bb9b95f3e2395422a0"
+      },
+      "shots/flow-10-overview-ready.png": {
+        "bytes": 143185,
+        "sha256": "380eacee76caa5703fb741587368cefe922a2ad9ea1bb9e76ced16690a5abcdf"
+      },
+      "shots/flow-11-on-air-final.png": {
+        "bytes": 134365,
+        "sha256": "da481bdb03d5dff2bd85db768536b2e5f2b5df2bf349f572f163e61d0df609b9"
+      },
+      "shots/flow-12-copy-manual-fallback.png": {
+        "bytes": 134581,
+        "sha256": "3ffcb36ce0fdb8121ee7a7e57f7b1b1e5341db62115158a900bb0e40d86eb87e"
+      },
+      "shots/flow-13-owner-onboarding-after-delete.png": {
+        "bytes": 77200,
+        "sha256": "c420fd7eea7b52f3ed144c40c36af1321f115193da7e11c2e910b68bedc500bf"
+      },
+      "shots/flow-14-no-right-honest.png": {
+        "bytes": 43692,
+        "sha256": "0bdf888c57eab16a8d347c7a5573b4a21d56a9f5d39bf53c84df6f2fc4e8d72a"
+      },
+      "shots/flow-15-partial-batch.png": {
+        "bytes": 124497,
+        "sha256": "bc34be16d60b6bd822283df09e95f2b08398b390b3d279c27e7034965a052876"
+      },
+      "shots/flow-16-start-error.png": {
+        "bytes": 164047,
+        "sha256": "c19f6c7cbef4ef8fc70c030844394473553aeafb22693967181816f88c1c5111"
+      },
+      "shots/flow-17-revoked-acl.png": {
+        "bytes": 46800,
+        "sha256": "8b81eeadfd18af9847d2a84c3b654112d5fefd894ef51a43d65acdd51789bc7b"
+      },
+      "shots/onb-1366x768-01-invite-page.png": {
+        "bytes": 45075,
+        "sha256": "9de6ef59ee4b7733d689bf1aec8134745509d5d214df349227e93a25f8cc10cc"
+      },
+      "shots/onb-1366x768-02-step1-create-dialog.png": {
+        "bytes": 89201,
+        "sha256": "78d21f38a8289ccc2de481e11d61334992382b70e77fa6e766cd1a14912c9609"
+      },
+      "shots/onb-1366x768-03-step1-skipped.png": {
+        "bytes": 45530,
+        "sha256": "a974e23f6d83dd0c20abb9cb37e16c464c1e57b76f841784ff9560328867d39f"
+      },
+      "shots/onb-1366x768-04-step2-upload-dialog.png": {
+        "bytes": 123631,
+        "sha256": "845fb2b64a126422668159d5dff53a5409075ad2616e20b09fad535af1775610"
+      },
+      "shots/onb-1366x768-05-step2-empty-library.png": {
+        "bytes": 70663,
+        "sha256": "f80a624f98d4159061e847017c6e9a7b2c6f9e4e9a16fcc7e5773f6c2801ec3d"
+      },
+      "shots/onb-1366x768-06-upload-added.png": {
+        "bytes": 120158,
+        "sha256": "a07632f72bd29f529f8a129e5c0ebd79a40693abfefb3014ba8ce8f901aa2b6f"
+      },
+      "shots/onb-1366x768-07-step3-cta-library.png": {
+        "bytes": 82125,
+        "sha256": "d1e6e34856a0e2b91c45f84a60b52842394e16a86736b8570d4311f2c4674ed6"
+      },
+      "shots/onb-1366x768-08-step3-overview-ready.png": {
+        "bytes": 145380,
+        "sha256": "32dcb96b862071bfb6a5c06c3cc32ffb4c79bc3b3037e0b8f559810dea025573"
+      },
+      "shots/onb-1366x768-09-start-error.png": {
+        "bytes": 163062,
+        "sha256": "b165e28e8a14b3306d6ff77f2aa1939d0a639eff12c455dbdaa6e1e93ebf0a61"
+      },
+      "shots/onb-1366x768-10-starting.png": {
+        "bytes": 152949,
+        "sha256": "5bb8c93db875f685a61a757cc8cebe91dd641668b6049ddb9db70eb4cbf35560"
+      },
+      "shots/onb-1366x768-11-final-on-air.png": {
+        "bytes": 133324,
+        "sha256": "1eeb8702c2b00a86bc236df9ce4d0e211631696832b3fa5e6e3e9bf9507556e7"
+      },
+      "shots/onb-1366x768-12-done-reload.png": {
+        "bytes": 129956,
+        "sha256": "e15f473ad58f9714311aa806e5ecb986e4f4af72c9709fe8469c757f273f4d0f"
+      },
+      "shots/onb-1920x1080-01-invite-page.png": {
+        "bytes": 50015,
+        "sha256": "31106c14163af64d09b2603322a4ad116315082ef6dfa4c2889e43bce68996c2"
+      },
+      "shots/onb-1920x1080-02-step1-create-dialog.png": {
+        "bytes": 97984,
+        "sha256": "2811b3441728566a2353e7de9070dcf0b072ca0896f1d26fd199a03e56fd08c5"
+      },
+      "shots/onb-1920x1080-03-step1-skipped.png": {
+        "bytes": 49757,
+        "sha256": "daad4ec57d31b3e9c2139ac4031605f47c73a8aff701d3d8fbec13546b1b502f"
+      },
+      "shots/onb-1920x1080-04-step2-upload-dialog.png": {
+        "bytes": 134554,
+        "sha256": "6209ed0d5efd89fb6f8b2f575519c08ba7c87cfc34ceade534c9f3e15591f3b0"
+      },
+      "shots/onb-1920x1080-05-step2-empty-library.png": {
+        "bytes": 76121,
+        "sha256": "23173868d8cc1619ab15a883b8683cb1d34a04cfcf554fbe5d1d9cc7f856e915"
+      },
+      "shots/onb-1920x1080-06-upload-added.png": {
+        "bytes": 138727,
+        "sha256": "3534c1c8e25a1ffbc2201760131fe25fa3c5f8e262b9dc05d7edd9fba938a7d2"
+      },
+      "shots/onb-1920x1080-07-step3-cta-library.png": {
+        "bytes": 88027,
+        "sha256": "d08b210b10f8acbe1fa1a7910c16fb1f7bf973005d73056869ee361a924039b1"
+      },
+      "shots/onb-1920x1080-08-step3-overview-ready.png": {
+        "bytes": 199379,
+        "sha256": "c2eee8afb2b5c655cc931192169d88ae705bcbc76d24c214eaa2409471789dd4"
+      },
+      "shots/onb-1920x1080-09-start-error.png": {
+        "bytes": 205731,
+        "sha256": "dbc41cebdea78d001f5186fbda60b5195483afc36487c0fd33b4ff273e1df467"
+      },
+      "shots/onb-1920x1080-10-starting.png": {
+        "bytes": 202101,
+        "sha256": "900846b84b9fa7c90b9453f74784898012fc80e43ce9bfcafc30794a11b16c5f"
+      },
+      "shots/onb-1920x1080-11-final-on-air.png": {
+        "bytes": 185062,
+        "sha256": "f37f0afe45086ad4239080a8ff77da9e22b6d5ff1c34f1447d6a7ce4d261bcda"
+      },
+      "shots/onb-1920x1080-12-done-reload.png": {
+        "bytes": 185720,
+        "sha256": "cc421e2ad15626aed29a674dc055b7824b2c7020d8b32e3f6a51a967ffb87ffe"
+      },
+      "shots/onb-320x568-01-invite-page.png": {
+        "bytes": 27748,
+        "sha256": "7e81c8ea1a0ee0b65902e33feb7a0724408fcd50b41513448edc74562e7fc478"
+      },
+      "shots/onb-320x568-02-step1-create-dialog.png": {
+        "bytes": 54436,
+        "sha256": "4494be7fe498b7e99e7082e18818387f41c2ee5dc47732736951f54d1838c223"
+      },
+      "shots/onb-320x568-03-step1-skipped.png": {
+        "bytes": 28322,
+        "sha256": "a7c5d14686e6b952c606917c5d4336b0e448a85aebd57709df86223a08698146"
+      },
+      "shots/onb-320x568-04-step2-upload-dialog.png": {
+        "bytes": 67260,
+        "sha256": "5acbd328b00eaf123270644f78c6d8a78f47e5342f84e050976e1fbcb73f1749"
+      },
+      "shots/onb-320x568-05-step2-empty-library.png": {
+        "bytes": 34224,
+        "sha256": "15f6e9abfcc442d74b1be7c8598cde695034ec34511dc4c3d7c45513bf34cf72"
+      },
+      "shots/onb-320x568-06-upload-added.png": {
+        "bytes": 55200,
+        "sha256": "89962d5a136b9829268b8a4a1b1455f1e0fd787ce97d29bdfd98c17842c4a092"
+      },
+      "shots/onb-320x568-07-step3-cta-library.png": {
+        "bytes": 39284,
+        "sha256": "7689bfc9e942fd80f3da32a2d9c56ad9daa1f29a3049a9e00145aa71cc35e364"
+      },
+      "shots/onb-320x568-08-step3-overview-ready.png": {
+        "bytes": 40425,
+        "sha256": "f5bd82df2e7a7ef63a9f19ff3397cd3657c7ead119f6b1be9eed3cbeb57ab72c"
+      },
+      "shots/onb-320x568-09-start-error.png": {
+        "bytes": 50655,
+        "sha256": "867ee3aea1cf14cd0bd5ce6e4acde426460d2d3387e9e4367824ce63a66079fe"
+      },
+      "shots/onb-320x568-10-starting.png": {
+        "bytes": 45090,
+        "sha256": "fc8cb907d01019a5ce10cd1c460c3afe0977d137832a8c74897843f287699b13"
+      },
+      "shots/onb-320x568-11-final-on-air.png": {
+        "bytes": 38779,
+        "sha256": "a07577881a67dbcbbd491893954ace87dfeaf6ce64b94ae20ea2ae11cd920bce"
+      },
+      "shots/onb-320x568-12-done-reload.png": {
+        "bytes": 37198,
+        "sha256": "45f01f381ab657ba67b3632888355f60da0d97348f5d7061f9feb489f326ea85"
+      },
+      "shots/onb-390x844-01-invite-page.png": {
+        "bytes": 39793,
+        "sha256": "ff6ca4cd137edb677a3443ef9ffdcd9fc50732f1dfaad25e73dc91f74a0dc12e"
+      },
+      "shots/onb-390x844-02-step1-create-dialog.png": {
+        "bytes": 61616,
+        "sha256": "d6179b94f1de6a36edc3ea103aaae8d40077a713776c06ae638e0cd9e2a9c338"
+      },
+      "shots/onb-390x844-03-step1-skipped.png": {
+        "bytes": 31064,
+        "sha256": "08c1bd94efbc144b126ee1920802455f5bdab7a5f3626687c90c914992f650a0"
+      },
+      "shots/onb-390x844-04-step2-upload-dialog.png": {
+        "bytes": 98597,
+        "sha256": "e8de68d49571cba875b386d8e62097e699a7f2b4b5e1e4202ae846b49110ea6f"
+      },
+      "shots/onb-390x844-05-step2-empty-library.png": {
+        "bytes": 51797,
+        "sha256": "353c15b82ca9bc1ca52b5421308f9d8e40ef20673e0d043902e528926957d3ff"
+      },
+      "shots/onb-390x844-06-upload-added.png": {
+        "bytes": 90392,
+        "sha256": "fbcb6600c4f442473c12d571f915111bd5bcca39d88fcf04535c113226b8d418"
+      },
+      "shots/onb-390x844-07-step3-cta-library.png": {
+        "bytes": 59994,
+        "sha256": "f85fdd660765bfa99548902b614155a8342865794bdfee8e835c41957d55e109"
+      },
+      "shots/onb-390x844-08-step3-overview-ready.png": {
+        "bytes": 61682,
+        "sha256": "c774dff5bee9afeba383856d86a9a0503d1ee8c9671b5f9d9a4d1484c38d6e4e"
+      },
+      "shots/onb-390x844-09-start-error.png": {
+        "bytes": 71931,
+        "sha256": "fbabea466865a5783d004181916d2faebc8ddfa92fecc3da9f06d1ab88e7889a"
+      },
+      "shots/onb-390x844-10-starting.png": {
+        "bytes": 65236,
+        "sha256": "01f75b495f197008e968284340622f5d51144687f050606c7339cd28d95563c4"
+      },
+      "shots/onb-390x844-11-final-on-air.png": {
+        "bytes": 57714,
+        "sha256": "fdb06baab032d6c9fa14eea2e967e597fdc24139fefdcedb8293fb293ed21828"
+      },
+      "shots/onb-390x844-12-done-reload.png": {
+        "bytes": 58351,
+        "sha256": "4ed1e5ce904b8f4a674001c0fc30beea435b022a8109a056f666c6fa0a706650"
+      },
+      "shots/onb-844x390-landscape-01-invite-page.png": {
+        "bytes": 26432,
+        "sha256": "597d7f703c2d50c960b086fd8d687e87d2b556cb43da8082c0e564035ba35176"
+      },
+      "shots/onb-844x390-landscape-02-step1-create-dialog.png": {
+        "bytes": 52749,
+        "sha256": "df6dd42f5e6237676fc21fd2fb31a0855f64a6f492ca87713c30a989c098b850"
+      },
+      "shots/onb-844x390-landscape-03-step1-skipped.png": {
+        "bytes": 26987,
+        "sha256": "e514d6da2f249ef24d3e922d3ec091160d9468c7f353d464e81f3935a0aef94f"
+      },
+      "shots/onb-844x390-landscape-04-step2-upload-dialog.png": {
+        "bytes": 58717,
+        "sha256": "4dc7bfaa6d53ab89bd84e3706ff04567f840141c4c775c2356cbabf6c56afbdc"
+      },
+      "shots/onb-844x390-landscape-05-step2-empty-library.png": {
+        "bytes": 35184,
+        "sha256": "9c1c41227bfd23640fe106e0b81d0fa8bd0536422e88149c7e3e170883e3bb15"
+      },
+      "shots/onb-844x390-landscape-06-upload-added.png": {
+        "bytes": 47096,
+        "sha256": "c04846f20e496e1f22fe00cc3bd728288cee9a873a3fb159db01d1fffabf3e13"
+      },
+      "shots/onb-844x390-landscape-07-step3-cta-library.png": {
+        "bytes": 36450,
+        "sha256": "85d1250c4a4594f0525f6d303412b2cbfda2ad9b039e5fa22a06cd19dbdc9730"
+      },
+      "shots/onb-844x390-landscape-08-step3-overview-ready.png": {
+        "bytes": 41116,
+        "sha256": "2fcd42c292b6c5737beecbe3d72df650913f2c29db68aeaf898904d324d4f193"
+      },
+      "shots/onb-844x390-landscape-09-start-error.png": {
+        "bytes": 55157,
+        "sha256": "1c8571f365365b8a4ace4dc03c745aa20c05c5549e8ea819d84e875a68039926"
+      },
+      "shots/onb-844x390-landscape-10-starting.png": {
+        "bytes": 52221,
+        "sha256": "01d77862d928e5940d03de3bdb9bf0e6ea59ddb46848c6d25ffda956fd44fa1e"
+      },
+      "shots/onb-844x390-landscape-11-final-on-air.png": {
+        "bytes": 43907,
+        "sha256": "6f4216b43aea5464fdf64f7ceab84c24810bcc019329e4de7d8eb4b8c5dd7ea3"
+      },
+      "shots/onb-844x390-landscape-12-done-reload.png": {
+        "bytes": 44262,
+        "sha256": "d6fb3cd974479e1e83039dc2f8377e1253a8d9381ebbdce9a08ffe895af2648a"
+      },
+      "shots/onb-zoom200-683x384-dpr2-01-invite-page.png": {
+        "bytes": 60435,
+        "sha256": "e04b37992dccf1ec495287d071fea09936b84519cc31f844f27566a88e06b486"
+      },
+      "shots/onb-zoom200-683x384-dpr2-02-step1-create-dialog.png": {
+        "bytes": 130979,
+        "sha256": "838117408315ab3e1928385df489b3881de2a2fec88cd2bfbf45cdde717c2ff7"
+      },
+      "shots/onb-zoom200-683x384-dpr2-03-step1-skipped.png": {
+        "bytes": 62821,
+        "sha256": "0bf55a940a5f30ff9e7eedc1edf57e6d3d74001b82189108b37b69793d6d0b8d"
+      },
+      "shots/onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png": {
+        "bytes": 149006,
+        "sha256": "e9028f61fd968b6e8a6810cd99b5cbe0a1eb1c19bc4a168524423c10636e3eb3"
+      },
+      "shots/onb-zoom200-683x384-dpr2-05-step2-empty-library.png": {
+        "bytes": 84959,
+        "sha256": "14308143ee635b83eb65b3eed9edae16607bd96d319451fb1d2ac7b60f6cb266"
+      },
+      "shots/onb-zoom200-683x384-dpr2-06-upload-added.png": {
+        "bytes": 111913,
+        "sha256": "3dc59bf16f7937406206494dc6c5ca8a978ad8374eb8eb40eb6ca3a6c8db2a14"
+      },
+      "shots/onb-zoom200-683x384-dpr2-07-step3-cta-library.png": {
+        "bytes": 82857,
+        "sha256": "043c1e55cd7fee85b9bf361fc80dcc4a90d1c565e21f2ab0ce9fbc331397998e"
+      },
+      "shots/onb-zoom200-683x384-dpr2-08-step3-overview-ready.png": {
+        "bytes": 93603,
+        "sha256": "534e5f91f9c320af70b3fd21f6f8cb6eb0f5ee385019ffa8d9acc3583453007f"
+      },
+      "shots/onb-zoom200-683x384-dpr2-09-start-error.png": {
+        "bytes": 119134,
+        "sha256": "223f69ffe10ee99c504a69715a84ced67e7754fbbfeb2a446b6bb880d07afa3f"
+      },
+      "shots/onb-zoom200-683x384-dpr2-10-starting.png": {
+        "bytes": 112540,
+        "sha256": "0f171037c51f7957c84ce15730a536d89eebc36f4c23491e0295f48d27e99e7b"
+      },
+      "shots/onb-zoom200-683x384-dpr2-11-final-on-air.png": {
+        "bytes": 102738,
+        "sha256": "c40638580f9575c0e21834d70495f6ead96ba95f7c29a26a30dd02497d226e5e"
+      },
+      "shots/onb-zoom200-683x384-dpr2-12-done-reload.png": {
+        "bytes": 92183,
+        "sha256": "d29c9ba94d007efe10196444cf664729873e45a744c77f73fbee32f90fec960d"
+      },
+      "shots/u14-overview-admin-1366x768.png": {
+        "bytes": 138751,
+        "sha256": "edefcd1026ba6aea736161e773b82b5a5f2ec237dd2409b2130579b4bf25a871"
+      },
+      "shots/u14-overview-owner-on-air-1366x768.png": {
+        "bytes": 142076,
+        "sha256": "ffa50901ed56f8ad09e4545512b43c9e60b95a80fefde908113b987c0d77eafb"
+      },
+      "shots/u14-overview-owner-stopped-1366x768.png": {
+        "bytes": 156315,
+        "sha256": "00d54596cc9554b92c2e8711a19c6c7ba8df6e65f226df828ac166bb4c11b1a9"
+      },
+      "shots/u14-owner-engine-stop-dialog-1366x768.png": {
+        "bytes": 158931,
+        "sha256": "ba9f456101378125c34016d16b5fb5f1598bb2b86ee4ed8a8e1a54091d1b7c2d"
+      },
+      "shots/u14-platform-global-restart-dialog-1366x768.png": {
+        "bytes": 158475,
+        "sha256": "33d1c2562eee6a4ab5e8616e3d8c47c3e7659db50ff42cd5762be9b64b9fbe8d"
+      },
+      "shots/u14-platform-services-1366x768.png": {
+        "bytes": 101333,
+        "sha256": "2b1556717523a8f9cad9227ba7d5e5c91b8018aa0a7dfa0358ed83aad96d6b7e"
+      },
+      "shots/visual-library-bulk-1366x768.png": {
+        "bytes": 130364,
+        "sha256": "4e1f417c0ac30f5ddddf797d756ccd1e224dbfd5d7a537e06c4d38ed5aa625a4"
+      },
+      "shots/visual-library-empty-1366x768.png": {
+        "bytes": 67523,
+        "sha256": "ac6015a8f6e359bef8c784e997c7a75cc9c5b4d119edffee77ef641721c98b7a"
+      },
+      "shots/visual-library-empty-390x844.png": {
+        "bytes": 48380,
+        "sha256": "c112d5c0995a373c201faa84bd3699d846a69530626899b9d04412a30885ba2a"
+      },
+      "shots/visual-library-tracks-1366x768.png": {
+        "bytes": 130393,
+        "sha256": "066d4efc702f301c37676d77a6a92a39b3518728cf74be41b3a48c51872e0ebe"
+      },
+      "shots/visual-long-name-no-art-1366x768.png": {
+        "bytes": 152860,
+        "sha256": "65536cdd6ca01505084ed80d8b5ad26e796c6710532f736508d1da71fd10094e"
+      },
+      "shots/visual-long-name-no-art-390x844.png": {
+        "bytes": 65995,
+        "sha256": "9953a187319199405d6ff62704761a7769b141d02277c9f8383554e9099cb7c8"
+      },
+      "shots/visual-onboarding-empty-coarse-390x844.png": {
+        "bytes": 31068,
+        "sha256": "f0bbcbd3d12d5a1bc3553682e7aa4fddd3ecc6e3ef3dd709cfea1c44f4aadf89"
+      },
+      "shots/visual-overview-1366x768-full.png": {
+        "bytes": 142119,
+        "sha256": "f2af8e4ca4af3f00f85add9821fbf6b204851d407f8749116667f5cf97dbeda5"
+      },
+      "shots/visual-overview-1366x768.png": {
+        "bytes": 142119,
+        "sha256": "f2af8e4ca4af3f00f85add9821fbf6b204851d407f8749116667f5cf97dbeda5"
+      },
+      "shots/visual-overview-1920x1080-full.png": {
+        "bytes": 220990,
+        "sha256": "357b7aaed1eacb00fe31d6888cdecb7c22fbac789efd849fc9315c3f9fadf5bb"
+      },
+      "shots/visual-overview-1920x1080.png": {
+        "bytes": 220990,
+        "sha256": "357b7aaed1eacb00fe31d6888cdecb7c22fbac789efd849fc9315c3f9fadf5bb"
+      },
+      "shots/visual-overview-320x568.png": {
+        "bytes": 39575,
+        "sha256": "603d136787363c5e9e42aea7090e6d24740873228717110edcdc95c8cb98200c"
+      },
+      "shots/visual-overview-390x844.png": {
+        "bytes": 59991,
+        "sha256": "491e59a19973da37c29160c76565cec06e32cbb5e4674bfb90372aaacfd88643"
+      },
+      "shots/visual-overview-844x390-landscape.png": {
+        "bytes": 49350,
+        "sha256": "bc2972368cc45a7d3bc3447577abe5bfbc7e229545937ffc58ff23d017d61902"
+      },
+      "shots/visual-overview-cover-fallback-1920.png": {
+        "bytes": 228488,
+        "sha256": "b4690a1de5cab0f3f4b37cc6f3f80e9731176ba23e2cdf0903829e26fc23253c"
+      },
+      "shots/visual-overview-listeners-unknown.png": {
+        "bytes": 142259,
+        "sha256": "e41bfd2afaecc54e2caf56eb9141a2a8e4f9ec4d2158043a64a01f412fd3d293"
+      },
+      "shots/visual-overview-schedule-disabled-metric.png": {
+        "bytes": 145074,
+        "sha256": "c5cef6e6a258698e45f2b56360355d2b65869ca271a7d7e5e73d09d3a31be028"
+      },
+      "shots/visual-overview-stopped.png": {
+        "bytes": 155595,
+        "sha256": "276f478fe8bfe2bfaf3ce8a7f43b5c974b1408859e2c73f503cfb207f6a53f0e"
+      },
+      "shots/visual-overview-zoom200-683x384.png": {
+        "bytes": 105157,
+        "sha256": "4eaee8249e32cc7c48ff1d015261415248418ef929d447657673147e45cdf463"
+      },
+      "shots/visual-playerbar-admin-1366x768.png": {
+        "bytes": 138751,
+        "sha256": "edefcd1026ba6aea736161e773b82b5a5f2ec237dd2409b2130579b4bf25a871"
+      },
+      "shots/visual-playerbar-owner-1366x768.png": {
+        "bytes": 141885,
+        "sha256": "483e22855b17970616d09ebadfa0bead1198f13da93e5af1ac80d815696ba55f"
+      },
+      "shots/visual-playlists-1366x768.png": {
+        "bytes": 173962,
+        "sha256": "9e4d4da1cbbbe3322cf42b79417a2a403ef099fa19cfae313d6238e484ecc674"
+      },
+      "shots/visual-public-about-1366x768.png": {
+        "bytes": 427619,
+        "sha256": "e7aff4b940ec3fab072021153348bcdfb25a8fdb9462515e710575b84bfbd84c"
+      },
+      "shots/visual-public-details-links-1366x768.png": {
+        "bytes": 428603,
+        "sha256": "1a17f3bfed2683866b7be78914149626f35b68e23035381f4fb8e42bb4bff76f"
+      },
+      "shots/visual-public-origins-about-1366x768.png": {
+        "bytes": 428123,
+        "sha256": "2cf91e4b3a22d194629687615fed1bf7e88494191ab438c6183fbf49841b02e5"
+      },
+      "shots/visual-public-origins-links-1366x768.png": {
+        "bytes": 428929,
+        "sha256": "192f3ba3bb1732d1b803c36b24abc5f1fe0612e7b3aedb9d82e69ad1bf96ed98"
+      },
+      "shots/visual-schedule-disabled-empty-1366x768.png": {
+        "bytes": 80401,
+        "sha256": "c4f5ac188db52eb7988ce599701a6c701b0762f7f0c5fc659c4744263976ab88"
+      },
+      "shots/visual-schedule-disabled-rules-1366x768.png": {
+        "bytes": 101422,
+        "sha256": "da4d22e4445b750a1b5f0312fff5e46065a757968d6fcca02723bd169cb05609"
+      },
+      "shots/visual-schedule-disabled-rules-390x844.png": {
+        "bytes": 59458,
+        "sha256": "1530162e4f3ff4d0007ef62df231d1d9271f32d15e3846d56de03255577460a4"
+      },
+      "shots/visual-schedule-enabled-empty-1366x768.png": {
+        "bytes": 83667,
+        "sha256": "73fda6a704d50fb844c5d0b407ee3a2ab444799cd5d053bffb3e863fb0cc219b"
+      },
+      "shots/visual-schedule-enabled-rules-1366x768.png": {
+        "bytes": 93192,
+        "sha256": "b93d743f87a99424250c677b4c32e3b998d791fd9e5bd514392086e754a981d1"
+      },
+      "shots/visual-settings-1366x768-full.png": {
+        "bytes": 117180,
+        "sha256": "71c768c9a88e4ea55d19c187c0bb99b06ea065aa032f1784517ecd321312f16a"
+      },
+      "shots/visual-settings-1366x768.png": {
+        "bytes": 117180,
+        "sha256": "71c768c9a88e4ea55d19c187c0bb99b06ea065aa032f1784517ecd321312f16a"
+      },
+      "shots/visual-settings-1920x1080-full.png": {
+        "bytes": 160032,
+        "sha256": "ec38bc00c4f1cefb1a6433485f1deaaec922862c86d4d27599f4cb080b3ed97c"
+      },
+      "shots/visual-settings-1920x1080.png": {
+        "bytes": 160032,
+        "sha256": "ec38bc00c4f1cefb1a6433485f1deaaec922862c86d4d27599f4cb080b3ed97c"
+      },
+      "shots/visual-settings-320x568.png": {
+        "bytes": 43991,
+        "sha256": "344c1e28ebb6fba26ebdd611bb7b85a65d602ff4c1969e7ce51d27b9f39e84da"
+      },
+      "shots/visual-settings-390x844.png": {
+        "bytes": 62746,
+        "sha256": "86d09fc1966bd662521616e5ddd7e3261aec4ff1715f501d8eae6f283b96cd4e"
+      },
+      "shots/visual-settings-admin-1366x768.png": {
+        "bytes": 114218,
+        "sha256": "92d60d2e23bdcb42975c4fd9330141a7f1509f942be350ea3cad6722da7415d4"
+      },
+      "shots/visual-settings-admin-390x844.png": {
+        "bytes": 58321,
+        "sha256": "846aed2e34dceec654e8dd07191485800f89638545fbf4b9107a98dc75072561"
+      },
+      "shots/visual-settings-bitrate-warning-1366x768.png": {
+        "bytes": 126652,
+        "sha256": "1dbda52a80c1b6b91ff36283df6c3e8be190e3d1df7d74c31f30720d18677cd0"
+      },
+      "shots/visual-settings-dirty-actions-1366x768.png": {
+        "bytes": 118171,
+        "sha256": "8610e9ef72f27c017066bb9c45553856da0cba17545cfb3449da9574b25cf1cd"
+      },
+      "shots/visual-settings-storage-1366x768.png": {
+        "bytes": 117139,
+        "sha256": "d44e47a98a0fecc1bc7894d3c1590d33d1d0d075a12977ad2f6163064c20f4c8"
+      },
+      "typecheck.log": {
+        "bytes": 64,
+        "sha256": "bc667131c6084eaf19c5991dc18d46c6df1517d35eb4c0cc5f937ed2dd046d85"
+      },
+      "unit.log": {
+        "bytes": 1506,
+        "sha256": "87986fe36b7e2b3031c95ecc7c2fdf18c72c49bf381a022817c75e463ceb5444"
+      },
+      "verification-summary.md": {
+        "bytes": 23163,
+        "sha256": "8c427a8376580522d7961ad42b9b4e2f77a62c6bc3f4f139388ed1e741a85f65"
+      },
+      "visual-results.json": {
+        "bytes": 51161,
+        "sha256": "90fd8b0264b6af5d07a705429ae54262a76d5736e6a7be876f10d19050f498fe"
+      },
+      "visual-verify.log": {
+        "bytes": 20,
+        "sha256": "58932eafd2145ca6895340e18e959d931eb7c0b780224e4ed8bcde1b94ec4ab9"
+      }
+    },
+    "previous_831d7dc_refs_in_text_files": []
+  }
+}

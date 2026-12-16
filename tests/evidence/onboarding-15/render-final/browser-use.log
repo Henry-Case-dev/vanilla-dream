@@ -1,0 +1,25 @@
+# Browser Use independent real-click verification — candidate 828107f8e1e4b56a083251a255d85a4e236559ea
+# Local mock http://127.0.0.1:4201, Browser Use browser 1440x813, real CDP coordinate clicks + Input.insertText
+- opened /invite/inv-1-xgiacuzg; real clicks on label-bound Логин/Пароль/Подтверждение пароля; clicked Создать аккаунт
+- after accept: URL /admin/all-stations; dialog "Создать радио" visible; block "Первый эфир / Шаг 1 из 3 / Создайте своё радио";
+  primary "Создать радио" count in .page--all-stations = 1; header create button = 0
+  screenshot: shots/bu-828-01-step1-dialog.png
+- clicked dialog X (aria-label Закрыть): dialogs 0; block 0; honest empty "Нет доступных станций / Создайте первое радио — оно появится пустым и остановленным.";
+  primary create count still 1; localStorage vd.onboarding.v1:account:acc_1={"status":"skipped"}
+  screenshot: shots/bu-828-02-empty-skipped.png
+- reload: dialogs 0; block 0; honest empty persists
+- clicked visible "Первый запуск": dialog visible; block active "Первый эфир / Шаг 1 из 3 / Создайте своё радио";
+  localStorage vd.onboarding.v1:account:acc_1={"status":"active","resumed":true}
+  screenshot: shots/bu-828-03-resume-active.png  (O15-RENDER-01 fix confirmed)
+- filled Название "Живой эфир" (auto slug zhivoy-efir), replaced with live-radio via Ctrl+A + insertText; clicked "Другой значок": logo Infinity/#93D18D -> Zap/#D7A8F0
+- clicked "Создать радио": URL http://127.0.0.1:4201/admin/stations/live-radio/library (location.search empty); dialog "Загрузка музыки" visible; block "Шаг 2 из 3"
+  screenshot: shots/bu-828-04-library-upload.png
+- closed upload dialog: library main "0 треков · 0 Б", block "Шаг 2 из 3", "Добавьте музыку", "Загрузите хотя бы один трек, чтобы запустить эфир", "Загрузить музыку", dropzone
+- clicked "Загрузить музыку"; upload_file real MP3 /tmp/opencode/o15-render/verify-tone.mp3 (10075 bytes, sha256 7d0cd033...f82653)
+- dialog showed "Добавлено: 1"; screenshot shots/bu-828-05-upload-added.png
+- closed dialog; block "Шаг 3 из 3 / Музыка добавлена / Перейти к запуску эфира"; clicked CTA -> /admin/stations/live-radio
+- overview: block "Шаг 3 из 3 / Запустите эфир"; main button "Запустить эфир"
+- clicked "Запустить эфир": pending "Эфир запускается… / Ждём подтверждения эфира от сервера."; then final "Ваше радио в эфире", main button "Остановить эфир"
+  screenshot: shots/bu-828-06-on-air-final.png
+- clicked "Скопировать ссылку на эфир": status "Ссылка на эфир скопирована" (writeText resolved; clipboard read permission denied in Browser Use browser, content verified in Playwright)
+- clicked "Готово": .first-broadcast removed; localStorage station acc_1:st_... = completed, account acc_1 = completed

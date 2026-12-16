@@ -1,0 +1,202 @@
+{
+  "base": "http://127.0.0.1:4201",
+  "candidate": "828107f8e1e4b56a083251a255d85a4e236559ea",
+  "started_at": "2026-12-16T01:06:36.052Z",
+  "mp3_sha256": "7d0cd03315a43d86e48195ea862d869db7d6c9c5c09d1d16dd7a097865f82653",
+  "scenarios": {
+    "close_x_voluntary_resume_guided_path": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:06:36.161Z",
+      "checks": [
+        {
+          "xCloseHonest": true,
+          "onePrimaryCreate": true,
+          "resumeReactivatesAccount": true,
+          "resumeSecondXReturnsSkip": true,
+          "resumedCreateUrl": "/admin/stations/mayak-radio/library",
+          "uploadDialogOnce": true,
+          "queryStripped": true,
+          "reloadNoDialog": true,
+          "backForwardNoDialog": true,
+          "step2XAndTabSync": true,
+          "libraryResumePersists": true,
+          "realMp3Uploaded": true,
+          "uploadErrors507": true,
+          "duplicatePending": true,
+          "badFile": true,
+          "sourceSystemLibrary": true,
+          "manualModePreserved": true,
+          "noAutoStart": true,
+          "pendingShown": true,
+          "finalOnAir": {
+            "desired": "playing",
+            "status": "on_air"
+          },
+          "publicPlayerNoMutation": true,
+          "clipboardSuccess": "http://127.0.0.1:4201/mayak-radio/radio.mp3",
+          "manualFallback": true,
+          "doneCompletedPersist": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:06:46.670Z"
+    },
+    "close_x_steps_2_and_3": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:06:46.670Z",
+      "checks": [
+        {
+          "step2XSkipPersist": true,
+          "step2ResumePersist": true,
+          "step3XSkipPersist": true,
+          "manualStartStillWorks": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:06:50.330Z"
+    },
+    "completed_resume_and_next_station_no_repeat_course": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:06:50.330Z",
+      "checks": [
+        {
+          "completedLibraryResume": true,
+          "nextStationNoCourse": true,
+          "completedAllStationsResume": true,
+          "resumedCreateLibraryUpload": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:06:56.489Z"
+    },
+    "owner_new_station_settings_delete_existing_admin": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:06:56.489Z",
+      "checks": [
+        {
+          "existingOwnerNoBlock": true,
+          "ownerNewStationLibraryUploadNoBlock": true,
+          "settingsDeleteClearsScoped": true,
+          "onboardingWorksAfterDelete": true,
+          "primedAdminAssignedNoBlock": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:01.776Z"
+    },
+    "invite_matrix_assigned_no_right": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:01.776Z",
+      "checks": [
+        {
+          "assignedCanCreate": true,
+          "assignedOtherTabKept": true,
+          "adminSecondStationNoCourse": true
+        },
+        {
+          "assignedNoCreate": true
+        },
+        {
+          "noStationsNoCreateHonest": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:08.294Z"
+    },
+    "create_failure_network_idempotent_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:08.294Z",
+      "checks": [
+        {
+          "networkAbort": true,
+          "provision502": true,
+          "errorId": "err_o15_new",
+          "draftRetained": true,
+          "sameKey": "c49c311f-b7e7-42ba-ba01-2a2c0a6d7a2d",
+          "stationCount": 1,
+          "attempts": 3
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:09.419Z"
+    },
+    "library_states_filter_loading_error_unknown": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:09.419Z",
+      "checks": [
+        {
+          "empty": true,
+          "filterMiss": true,
+          "loading": true,
+          "error": true,
+          "unknownCount": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:12.597Z"
+    },
+    "upload_cancel_no_false_optimism_and_partial_batch": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:12.598Z",
+      "checks": [
+        {
+          "cancelNoOptimism": true,
+          "backendImportAfterCancel": true,
+          "refreshShowsActual": true,
+          "partialBatchAdded1Error1": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:16.206Z"
+    },
+    "start_error_pending_close_and_revoked_acl": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:16.206Z",
+      "checks": [
+        {
+          "sourceUnavailableNoModeOverwrite": true,
+          "startErrorHonest": true,
+          "retryWorks": true,
+          "pendingCloseKeepsAcceptedStart": true
+        },
+        {
+          "revokedAclClearsOnboarding": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:21.686Z"
+    },
+    "admin_permission_boundary_ui": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:21.686Z",
+      "checks": [
+        {
+          "adminNoTabStrip": true,
+          "adminNoDangerous": true,
+          "adminNoEngine": true,
+          "platformForbidden": 403
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:22.285Z"
+    },
+    "invite_token_and_session_errors": {
+      "status": "pass",
+      "started_at": "2026-12-16T01:07:22.285Z",
+      "checks": [
+        {
+          "usedToken": true,
+          "revokedToken": true,
+          "usernameConflict": true,
+          "networkRetry": true,
+          "unauthenticatedLoginNoLoop": true
+        }
+      ],
+      "steps": [],
+      "finished_at": "2026-12-16T01:07:24.737Z"
+    }
+  },
+  "errors": [],
+  "finished_at": "2026-12-16T01:07:24.737Z",
+  "status": "pass"
+}
