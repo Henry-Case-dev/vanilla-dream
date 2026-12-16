@@ -15,6 +15,7 @@ import type {
   InviteDetails,
   LogoChoice,
   MeResult,
+  PlatformAdmins,
   PlatformAnuMutationResult,
   PlatformAnuStatus,
   PlatformDefaults,
@@ -2840,11 +2841,28 @@ export function normalizeAdminAccount(raw: unknown): AdminAccount | null {
   const id = asString(pickField(source, 'id', 'account_id'));
   const username = asString(pickField(source, 'username', 'login'));
   if (!id || !username) return null;
+  const statusRaw = asString(pickField(source, 'status')).toLowerCase();
+  const statusValue = asString(pickField(source, 'state')).toLowerCase();
+  const blockedFlag = pickField(source, 'blocked');
+  const activeFlag = pickField(source, 'active');
+  const blockedAt = asStringOrNull(pickField(source, 'blocked_at', 'blockedAt'));
+  const revokedAt = asStringOrNull(pickField(source, 'revoked_at', 'revokedAt'));
+  const blocked =
+    statusRaw === 'blocked' ||
+    statusValue === 'blocked' ||
+    blockedFlag === true ||
+    activeFlag === false ||
+    Boolean(blockedAt || revokedAt);
   return {
     id,
     username,
     role: normalizeRole(source.role),
     canCreate: asBoolean(pickField(source, 'can_create', 'canCreate'), false),
+    status: blocked ? 'blocked' : 'active',
+    active: !blocked,
+    blocked,
+    blockedAt: blocked ? (blockedAt ?? revokedAt) : blockedAt,
+    isLastOwner: asBoolean(pickField(source, 'is_last_owner', 'isLastOwner'), false),
     stations: normalizeStationRefs(
       pickField(source, 'stations', 'assigned_stations', 'station_list') ?? [],
     ),
@@ -2857,7 +2875,7 @@ export function normalizeAdminAccount(raw: unknown): AdminAccount | null {
 }
 
 export function normalizeAdminAccounts(raw: unknown): AdminAccount[] {
-  const list = Array.isArray(raw)
+  const base = Array.isArray(raw)
     ? raw
     : isObject(raw)
       ? (Array.isArray(raw.accounts)
@@ -2868,9 +2886,70 @@ export function normalizeAdminAccounts(raw: unknown): AdminAccount[] {
               ? raw.items
               : [])
       : [];
-  return list
+  const blocked =
+    isObject(raw) && Array.isArray(raw.blocked_admins)
+      ? raw.blocked_admins
+      : isObject(raw) && Array.isArray(raw.blockedAdmins)
+        ? raw.blockedAdmins
+        : [];
+  return [...base, ...blocked]
     .map(normalizeAdminAccount)
     .filter((item): item is AdminAccount => item !== null);
+}
+
+export function normalizePlatformAdmins(raw: unknown): PlatformAdmins {
+  const data = isObject(raw) && !Array.isArray(raw) ? raw : {};
+  const rawActive = Array.isArray(raw)
+    ? raw
+    : Array.isArray(data.admins)
+      ? data.admins
+      : Array.isArray(data.accounts)
+        ? data.accounts
+        : Array.isArray(data.items)
+          ? data.items
+          : [];
+  const rawBlocked = Array.isArray(data.blocked_admins)
+    ? data.blocked_admins
+    : Array.isArray(data.blockedAdmins)
+      ? data.blockedAdmins
+      : [];
+  const fromActive = rawActive
+    .map(normalizeAdminAccount)
+    .filter((item): item is AdminAccount => item !== null);
+  const byId = new Map<string, AdminAccount>();
+  // Legacy responses put blocked accounts into the same list; split them here.
+  for (const account of fromActive) {
+    if (!account.blocked) byId.set(account.id, account);
+  }
+  for (const account of fromActive) {
+    if (account.blocked) byId.set(account.id, account);
+  }
+  const blockedFromList = fromActive.filter((account) => account.blocked);
+  for (const account of rawBlocked
+    .map(normalizeAdminAccount)
+    .filter((item): item is AdminAccount => item !== null)) {
+    const normalized: AdminAccount = { ...account, status: 'blocked', active: false, blocked: true };
+    byId.set(normalized.id, normalized);
+  }
+  const all = Array.from(byId.values());
+  const admins = all.filter((account) => !account.blocked);
+  const blockedAdmins = all.filter((account) => account.blocked);
+  const ownerCount =
+    asNumber(pickField(data, 'owner_count', 'ownerCount')) ??
+    admins.filter((account) => account.role === 'owner').length;
+  const activeCount =
+    asNumber(pickField(data, 'active_count', 'activeCount')) ?? admins.length;
+  const blockedCount =
+    asNumber(pickField(data, 'blocked_count', 'blockedCount')) ??
+    Math.max(blockedAdmins.length, blockedFromList.length);
+  return {
+    admins,
+    blockedAdmins,
+    invitations: normalizeInvitationList(data.invitations ?? []),
+    ownerCount,
+    activeCount,
+    blockedCount,
+  };
 }
 
 export function normalizeInvitation(raw: unknown, nowMs = Date.now()): InvitationState | null {
@@ -4142,8 +4221,18 @@ async function platformBackupEstimate(payload: {
   return normalizeBackupEstimate(raw);
 }
 
-async function platformAdminsList(): Promise<AdminAccount[]> {
-  return normalizeAdminAccounts(await request<unknown>('/api/platform/admins'));
+async function platformAdminsList(): Promise<PlatformAdmins> {
+  return normalizePlatformAdmins(await request<unknown>('/api/platform/admins'));
+}
+
+function adminAccountFromResponse(raw: unknown): AdminAccount {
+  const account = normalizeAdminAccount(raw);
+  if (account) return account;
+  if (isObject(raw) && isObject(raw.account)) {
+    const nested = normalizeAdminAccount(raw.account);
+    if (nested) return nested;
+  }
+  throw contractError('учётная запись');
 }
 
 async function platformAccountUpdate(
@@ -4159,16 +4248,41 @@ async function platformAccountUpdate(
     method: 'PATCH',
     body,
   });
-  const account = normalizeAdminAccount(raw);
-  if (account) return account;
-  if (isObject(raw) && isObject(raw.account)) {
-    const nested = normalizeAdminAccount(raw.account);
-    if (nested) return nested;
-  }
-  throw contractError('учётная запись');
+  return adminAccountFromResponse(raw);
 }
 
-async function platformAccountDelete(accountId: string, revision?: number | null): Promise<void> {
+async function platformAccountBlock(
+  accountId: string,
+  revision?: number | null,
+): Promise<AdminAccount> {
+  const raw = await request<unknown>(
+    `/api/platform/accounts/${encodeURIComponent(accountId)}/block`,
+    {
+      method: 'POST',
+      body: revision !== null && revision !== undefined ? { revision } : {},
+    },
+  );
+  return adminAccountFromResponse(raw);
+}
+
+async function platformAccountUnblock(
+  accountId: string,
+  revision?: number | null,
+): Promise<AdminAccount> {
+  const raw = await request<unknown>(
+    `/api/platform/accounts/${encodeURIComponent(accountId)}/unblock`,
+    {
+      method: 'POST',
+      body: revision !== null && revision !== undefined ? { revision } : {},
+    },
+  );
+  return adminAccountFromResponse(raw);
+}
+
+async function platformAccountDelete(
+  accountId: string,
+  revision?: number | null,
+): Promise<void> {
   await request<unknown>(`/api/platform/accounts/${encodeURIComponent(accountId)}`, {
     method: 'DELETE',
     body: revision !== null && revision !== undefined ? { revision } : {},
@@ -5349,6 +5463,8 @@ export const api = {
     },
     admins: platformAdminsList,
     accountUpdate: platformAccountUpdate,
+    accountBlock: platformAccountBlock,
+    accountUnblock: platformAccountUnblock,
     accountDelete: platformAccountDelete,
     accountResetPassword: platformAccountResetPassword,
     invitations: {

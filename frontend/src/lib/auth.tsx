@@ -60,11 +60,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const keys: string[] = [];
       for (let index = 0; index < window.localStorage.length; index += 1) {
         const key = window.localStorage.key(index);
-        if (key && (key.startsWith('vd.upload.batch') || key.startsWith('vd.export.job'))) {
+        if (
+          key &&
+          (key.startsWith('vd.upload.batch') ||
+            key.startsWith('vd.export.job') ||
+            key.startsWith('vd.onboarding.v1'))
+        ) {
           keys.push(key);
         }
       }
       keys.forEach((key) => window.localStorage.removeItem(key));
+      window.sessionStorage.removeItem(LAST_ADMIN_STATION_KEY);
     } catch {
       /* приватный режим */
     }
@@ -140,6 +146,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Blocked/deleted accounts lose access immediately on the server; an idle
+  // open tab re-checks the session when focused or visible and periodically
+  // so it drops to the login screen without waiting for the next mutation.
+  useEffect(() => {
+    if (state !== 'authenticated') return;
+    let cancelled = false;
+    const probe = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      const epoch = authEpoch.current;
+      try {
+        const result = await api.auth.me();
+        if (cancelled || !mounted.current || epoch !== authEpoch.current) return;
+        if (!result.authenticated) {
+          authEpoch.current += 1;
+          clearLocalSession();
+          setState('guest');
+          setBootError(null);
+        }
+      } catch (caught) {
+        if (cancelled || !mounted.current || epoch !== authEpoch.current) return;
+        if (caught instanceof ApiError && (caught.status === 401 || caught.status === 403)) {
+          authEpoch.current += 1;
+          clearLocalSession();
+          setState('guest');
+          setBootError(null);
+        }
+        /* Сетевая ошибка не завершает сессию. */
+      }
+    };
+    const timer = window.setInterval(() => void probe(), 15_000);
+    const onVisible = () => void probe();
+    const onFocus = () => void probe();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [state, clearLocalSession]);
 
   useEffect(() => {
     const onStationsChanged = () => {

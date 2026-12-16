@@ -6,6 +6,7 @@ import {
   normalizeBackupsPayload,
   normalizeInvitation,
   normalizeLogoChoice,
+  normalizePlatformAdmins,
   normalizePlatformDefaults,
   normalizePlatformResources,
   normalizePublicStationList,
@@ -216,6 +217,43 @@ describe('2.0 station payloads', () => {
       id: 'a1', username: 'admin', role: 'admin', can_create: true,
       stations: [{ id: 's1', slug: 'first', name: 'Первое' }], revision: 4,
     }] })[0]).toMatchObject({ id: 'a1', canCreate: true, role: 'admin', revision: 4 });
+  });
+
+  it('splits active and blocked platform accounts and preserves block metadata', () => {
+    const payload = normalizePlatformAdmins({
+      admins: [
+        { id: 'owner', username: 'owner', role: 'owner', can_create: true, status: 'active', active: true, blocked: false, is_last_owner: true, revision: 2 },
+        { id: 'a1', username: 'alice', role: 'admin', can_create: true, status: 'active', revision: 3 },
+      ],
+      blocked_admins: [
+        { id: 'a2', username: 'bob', role: 'admin', can_create: true, status: 'blocked', blocked: true, blocked_at: '2026-12-14T10:00:00Z', station_ids: ['s1'], revision: 4 },
+      ],
+      owner_count: 1,
+      active_count: 2,
+      blocked_count: 1,
+    });
+    expect(payload.admins.map((account) => account.id)).toEqual(['owner', 'a1']);
+    expect(payload.admins[0]).toMatchObject({ isLastOwner: true, blocked: false, status: 'active' });
+    expect(payload.blockedAdmins).toHaveLength(1);
+    expect(payload.blockedAdmins[0]).toMatchObject({
+      id: 'a2',
+      username: 'bob',
+      blocked: true,
+      active: false,
+      status: 'blocked',
+      blockedAt: '2026-12-14T10:00:00Z',
+      isLastOwner: false,
+    });
+    expect(payload.blockedCount).toBe(1);
+    // Legacy mixed list with revoked_at is still split defensively.
+    const legacy = normalizePlatformAdmins({
+      accounts: [
+        { id: 'legacy', username: 'legacy', role: 'admin', revoked_at: '2026-12-13T10:00:00Z', revision: 1 },
+        { id: 'live', username: 'live', role: 'admin', revision: 1 },
+      ],
+    });
+    expect(legacy.admins.map((account) => account.id)).toEqual(['live']);
+    expect(legacy.blockedAdmins.map((account) => account.id)).toEqual(['legacy']);
   });
 });
 

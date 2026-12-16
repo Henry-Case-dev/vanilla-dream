@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
-  UserX,
+  Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { Button, Panel, SelectField, Switch } from '../components/ui';
-import { ConfirmDialog, Modal } from '../components/Modal';
+import { Modal } from '../components/Modal';
 import { CopyButton } from '../components/CopyButton';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { MenuButton } from '../components/Menu';
 import { useToast } from '../components/Toasts';
-import { api, ApiError, errorMessage } from '../lib/api';
+import { api, ApiError, errorMessage, normalizeAdminAccount } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
@@ -417,7 +419,11 @@ function EditAccessDialog({
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         setConflict(true);
-        setError('Доступ изменён другим администратором. Проверьте актуальные данные и примените выбор повторно.');
+        setError(
+          caught.code === 'account_blocked'
+            ? 'Аккаунт заблокирован. Разблокируйте доступ, чтобы изменить назначения.'
+            : 'Доступ уже изменён. Обновите данные и повторите.',
+        );
         await refreshAdmins();
       } else {
         setError(errorMessage(caught));
@@ -482,6 +488,25 @@ function EditAccessDialog({
   );
 }
 
+type AccountAction = 'block' | 'unblock' | 'delete';
+
+interface ActionTarget {
+  account: AdminAccount;
+  action: AccountAction;
+}
+
+function accountActionErrorMessage(caught: unknown): string {
+  if (caught instanceof ApiError) {
+    if (caught.code === 'revision_conflict') {
+      return 'Данные аккаунта уже изменились. Список обновлён. Повторите действие.';
+    }
+    if (caught.code === 'account_not_found') return 'Аккаунт уже удалён.';
+    if (caught.code === 'account_not_blocked') return 'Аккаунт не заблокирован.';
+    if (caught.code === 'account_blocked') return 'Аккаунт заблокирован.';
+  }
+  return errorMessage(caught);
+}
+
 export function AdminsPage() {
   const toast = useToast();
   const auth = useAuth();
@@ -496,16 +521,67 @@ export function AdminsPage() {
   const [resetBusy, setResetBusy] = useState(false);
   const [resetLinks, setResetLinks] = useState<ShareLinks | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<AdminAccount | null>(null);
-  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [actionTarget, setActionTarget] = useState<ActionTarget | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [overrides, setOverrides] = useState<Record<string, AdminAccount | null>>({});
   const [rowError, setRowError] = useState<string | null>(null);
-  const revokeBusyRef = useRef(false);
+  const actionBusyRef = useRef(false);
 
   const stations = auth.stations;
-  const accounts = admins.data ?? [];
   const invitationsList = invitations.data ?? [];
+
+  // Drop optimistic overrides once the server snapshot reflects the change.
+  useEffect(() => {
+    const data = admins.data;
+    if (!data) return;
+    setOverrides((previous) => {
+      const keys = Object.keys(previous);
+      if (keys.length === 0) return previous;
+      const server = new Map<string, AdminAccount>();
+      for (const account of [...data.admins, ...data.blockedAdmins]) {
+        server.set(account.id, account);
+      }
+      const next = { ...previous };
+      let changed = false;
+      for (const id of keys) {
+        const override = next[id];
+        if (override === null) {
+          if (!server.has(id)) {
+            delete next[id];
+            changed = true;
+          }
+          continue;
+        }
+        const current = server.get(id);
+        if (current && current.revision !== null && current.revision === override.revision) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [admins.data]);
+
+  const combinedAccounts = useMemo(() => {
+    const map = new Map<string, AdminAccount>();
+    const data = admins.data;
+    if (data) {
+      for (const account of data.admins) map.set(account.id, account);
+      for (const account of data.blockedAdmins) map.set(account.id, account);
+    }
+    for (const [id, override] of Object.entries(overrides)) {
+      if (override === null) map.delete(id);
+      else map.set(id, override);
+    }
+    return Array.from(map.values());
+  }, [admins.data, overrides]);
+  const accounts = combinedAccounts.filter((account) => !account.blocked);
+  const blockedAccounts = combinedAccounts.filter((account) => account.blocked);
+  const activeOwnerCount = accounts.filter((account) => account.role === 'owner').length;
   const editAccount = editAccountId
-    ? accounts.find((account) => account.id === editAccountId) ?? null
+    ? combinedAccounts.find((account) => account.id === editAccountId && !account.blocked) ?? null
     : null;
 
   const stationName = (ref: StationRef): string => {
@@ -541,22 +617,74 @@ export function AdminsPage() {
     }
   };
 
-  const confirmRevoke = async () => {
-    if (!revokeTarget || revokeBusyRef.current) return;
-    revokeBusyRef.current = true;
-    setRevokeBusy(true);
-    setRowError(null);
+  const openAction = (account: AdminAccount, action: AccountAction) => {
+    setActionTarget({ account, action });
+    setActionError(null);
+    setDeleteConfirm('');
+  };
+
+  const closeAction = () => {
+    if (actionBusy) return;
+    setActionTarget(null);
+    setActionError(null);
+    setDeleteConfirm('');
+  };
+
+  const deleteMatches =
+    actionTarget?.action === 'delete' &&
+    deleteConfirm.trim() === actionTarget.account.username;
+
+  const confirmAction = async () => {
+    const target = actionTarget;
+    if (!target || actionBusyRef.current) return;
+    if (target.action === 'delete' && !deleteMatches) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    setActionError(null);
     try {
-      await api.platform.accountDelete(revokeTarget.id, revokeTarget.revision);
-      toast.notify('success', 'Доступ отозван');
-      setRevokeTarget(null);
-      reloadAll();
+      let updated: AdminAccount | null = null;
+      if (target.action === 'block') {
+        updated = await api.platform.accountBlock(target.account.id, target.account.revision);
+      } else if (target.action === 'unblock') {
+        updated = await api.platform.accountUnblock(target.account.id, target.account.revision);
+      } else {
+        await api.platform.accountDelete(target.account.id, target.account.revision);
+      }
+      setOverrides((previous) => ({
+        ...previous,
+        [target.account.id]: target.action === 'delete' ? null : updated,
+      }));
+      if (target.action === 'block') toast.notify('success', 'Доступ заблокирован');
+      else if (target.action === 'unblock') toast.notify('success', 'Доступ разблокирован');
+      else toast.notify('success', 'Аккаунт удалён');
+      setEditAccountId((previous) => (previous === target.account.id ? null : previous));
+      setResetTarget((previous) => (previous?.id === target.account.id ? null : previous));
+      setActionTarget(null);
+      setActionError(null);
+      setDeleteConfirm('');
+      void admins.reload(true);
     } catch (caught) {
-      setRowError(errorMessage(caught));
-      toast.notify('error', errorMessage(caught));
+      const message = accountActionErrorMessage(caught);
+      setActionError(message);
+      if (caught instanceof ApiError) {
+        if (caught.status === 409 || caught.status === 404) {
+          void admins.reload(true);
+        }
+        if (caught.code === 'revision_conflict') {
+          const freshRaw =
+            caught.detail && typeof caught.detail === 'object'
+              ? (caught.detail as Record<string, unknown>).current
+              : null;
+          const fresh = normalizeAdminAccount(freshRaw);
+          if (fresh) {
+            setActionTarget({ account: fresh, action: target.action });
+            setOverrides((previous) => ({ ...previous, [fresh.id]: fresh }));
+          }
+        }
+      }
     } finally {
-      revokeBusyRef.current = false;
-      setRevokeBusy(false);
+      actionBusyRef.current = false;
+      setActionBusy(false);
     }
   };
 
@@ -568,7 +696,6 @@ export function AdminsPage() {
       reloadAll();
     } catch (caught) {
       setRowError(errorMessage(caught));
-      toast.notify('error', errorMessage(caught));
     }
   };
 
@@ -637,82 +764,177 @@ export function AdminsPage() {
             <LoadingState label="Загружаем администраторов…" rows={3} />
           ) : admins.error && !admins.data ? (
             <ErrorState message={admins.error} onRetry={() => void admins.reload()} />
-          ) : accounts.length === 0 ? (
-            <EmptyState title="Нет администраторов" description="Пригласите первого администратора." />
           ) : (
-            <ul className="admins-list">
-              {accounts.map((account) => {
-                const isOwner = account.role === 'owner';
-                const stationNames =
-                  isOwner && stations.length > 0
-                    ? stations.map((station) => station.name)
-                    : account.stations.map(stationName);
-                const visibleNames = stationNames.slice(0, 2);
-                const rest = stationNames.slice(2);
-                const menuItems = [
-                  {
-                    label: 'Изменить доступ',
-                    icon: ShieldCheck,
-                    disabled: isOwner,
-                    hint: isOwner ? 'Владелец управляет всеми станциями' : undefined,
-                    onSelect: () => setEditAccountId(account.id),
-                  },
-                  {
-                    label: 'Сбросить пароль',
-                    icon: KeyRound,
-                    disabled: isOwner,
-                    hint: isOwner ? 'Пароль владельца меняется в меню аккаунта' : undefined,
-                    onSelect: () => openReset(account),
-                  },
-                  {
-                    label: 'Отозвать доступ',
-                    icon: UserX,
-                    danger: true,
-                    separatorBefore: true,
-                    disabled: isOwner,
-                    hint: isOwner ? 'Нельзя отозвать последнего владельца' : undefined,
-                    onSelect: () => setRevokeTarget(account),
-                  },
-                ];
-                return (
-                  <li key={account.id} className="admin-row">
-                    <div className="admin-row__main">
-                      <span className="admin-row__avatar" aria-hidden="true">
-                        {account.username.slice(0, 1).toUpperCase()}
-                      </span>
-                      <div className="admin-row__text">
-                        <div className="admin-row__title-line">
-                          <span className="admin-row__login">{account.username}</span>
-                          <span className={`chip ${isOwner ? 'chip--accent' : 'chip--neutral'}`}>
-                            {isOwner ? 'Владелец' : 'Администратор'}
+            <>
+              <p className="admin-accounts-summary">
+                Активных: {accounts.length} · Заблокировано: {blockedAccounts.length}
+              </p>
+              {accounts.length === 0 ? (
+                <EmptyState
+                  title="Нет активных администраторов"
+                  description="Пригласите администратора или разблокируйте существующий аккаунт."
+                />
+              ) : (
+                <ul className="admins-list">
+                  {accounts.map((account) => {
+                    const isOwner = account.role === 'owner';
+                    const isLastOwner =
+                      account.isLastOwner || (isOwner && activeOwnerCount <= 1);
+                    const stationNames =
+                      isOwner && stations.length > 0
+                        ? stations.map((station) => station.name)
+                        : account.stations.map(stationName);
+                    const visibleNames = stationNames.slice(0, 2);
+                    const rest = stationNames.slice(2);
+                    const menuItems = [
+                      {
+                        label: 'Изменить доступ',
+                        icon: ShieldCheck,
+                        disabled: isOwner,
+                        hint: isOwner ? 'Владелец управляет всеми станциями' : undefined,
+                        onSelect: () => setEditAccountId(account.id),
+                      },
+                      {
+                        label: 'Сбросить пароль',
+                        icon: KeyRound,
+                        disabled: isOwner,
+                        hint: isOwner ? 'Пароль владельца меняется в меню аккаунта' : undefined,
+                        onSelect: () => openReset(account),
+                      },
+                      {
+                        label: 'Заблокировать доступ',
+                        icon: Ban,
+                        danger: true,
+                        separatorBefore: true,
+                        disabled: isLastOwner,
+                        hint: isLastOwner
+                          ? 'Нельзя заблокировать последнего владельца'
+                          : undefined,
+                        onSelect: () => openAction(account, 'block'),
+                      },
+                      {
+                        label: 'Удалить аккаунт',
+                        icon: Trash2,
+                        danger: true,
+                        disabled: isLastOwner,
+                        hint: isLastOwner
+                          ? 'Нельзя удалить последнего владельца'
+                          : undefined,
+                        onSelect: () => openAction(account, 'delete'),
+                      },
+                    ];
+                    return (
+                      <li key={account.id} className="admin-row">
+                        <div className="admin-row__main">
+                          <span className="admin-row__avatar" aria-hidden="true">
+                            {account.username.slice(0, 1).toUpperCase()}
                           </span>
-                          {account.canCreate && (
-                            <span className="admin-row__note">Может создавать радио</span>
-                          )}
+                          <div className="admin-row__text">
+                            <div className="admin-row__title-line">
+                              <span className="admin-row__login">{account.username}</span>
+                              <span className={`chip ${isOwner ? 'chip--accent' : 'chip--neutral'}`}>
+                                {isOwner ? 'Владелец' : 'Администратор'}
+                              </span>
+                              {account.canCreate && (
+                                <span className="admin-row__note">Может создавать радио</span>
+                              )}
+                            </div>
+                            <div className="admin-row__stations">
+                              {isOwner && stations.length > 0
+                                ? `Все станции (${stations.length})`
+                                : visibleNames.length > 0
+                                  ? visibleNames.join(', ')
+                                  : 'Станции не назначены'}
+                              {rest.length > 0 && (
+                                <details className="admin-row__more">
+                                  <summary>+{rest.length}</summary>
+                                  <span className="admin-row__more-list">{rest.join(', ')}</span>
+                                </details>
+                              )}
+                            </div>
+                          </div>
+                          <MenuButton
+                            label={`Действия с администратором ${account.username}`}
+                            items={menuItems}
+                          />
                         </div>
-                        <div className="admin-row__stations">
-                          {isOwner && stations.length > 0
-                            ? `Все станции (${stations.length})`
-                            : visibleNames.length > 0
-                              ? visibleNames.join(', ')
-                              : 'Станции не назначены'}
-                          {rest.length > 0 && (
-                            <details className="admin-row__more">
-                              <summary>+{rest.length}</summary>
-                              <span className="admin-row__more-list">{rest.join(', ')}</span>
-                            </details>
-                          )}
-                        </div>
-                      </div>
-                      <MenuButton
-                        label={`Действия с администратором ${account.username}`}
-                        items={menuItems}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {blockedAccounts.length > 0 && (
+                <details className="admins-blocked">
+                  <summary>Заблокированные ({blockedAccounts.length})</summary>
+                  <ul className="admins-blocked__list">
+                    {blockedAccounts.map((account) => {
+                      const isOwner = account.role === 'owner';
+                      const stationNames =
+                        isOwner && stations.length > 0
+                          ? stations.map((station) => station.name)
+                          : account.stations.map(stationName);
+                      const visibleNames = stationNames.slice(0, 2);
+                      const rest = stationNames.slice(2);
+                      return (
+                        <li key={account.id} className="admin-row admin-row--blocked">
+                          <div className="admin-row__main">
+                            <span className="admin-row__avatar" aria-hidden="true">
+                              {account.username.slice(0, 1).toUpperCase()}
+                            </span>
+                            <div className="admin-row__text">
+                              <div className="admin-row__title-line">
+                                <span className="admin-row__login">{account.username}</span>
+                                <span className="chip chip--danger">Заблокирован</span>
+                                <span className={`chip ${isOwner ? 'chip--accent' : 'chip--neutral'}`}>
+                                  {isOwner ? 'Владелец' : 'Администратор'}
+                                </span>
+                                {account.canCreate && (
+                                  <span className="admin-row__note">Может создавать радио</span>
+                                )}
+                              </div>
+                              <div className="admin-row__stations">
+                                {isOwner && stations.length > 0
+                                  ? `Все станции (${stations.length})`
+                                  : visibleNames.length > 0
+                                    ? visibleNames.join(', ')
+                                    : 'Станции не назначены'}
+                                {rest.length > 0 && (
+                                  <details className="admin-row__more">
+                                    <summary>+{rest.length}</summary>
+                                    <span className="admin-row__more-list">{rest.join(', ')}</span>
+                                  </details>
+                                )}
+                                {account.blockedAt && (
+                                  <span> · Заблокирован: {formatDateTime(account.blockedAt)}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="admin-row__actions">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={UserCheck}
+                                onClick={() => openAction(account, 'unblock')}
+                              >
+                                Разблокировать доступ
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                icon={Trash2}
+                                onClick={() => openAction(account, 'delete')}
+                              >
+                                Удалить аккаунт
+                              </Button>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              )}
+            </>
           )}
         </Panel>
       ) : (
@@ -845,24 +1067,106 @@ export function AdminsPage() {
         )}
       </Modal>
 
-      <ConfirmDialog
-        open={revokeTarget !== null}
-        title="Отозвать доступ администратора?"
-        description={
-          revokeTarget ? (
-            <>
-              Пользователь <strong>{revokeTarget.username}</strong> потеряет управление назначенными
-              станциями. Станции и музыка не удаляются, эфиры не останавливаются. Активные вкладки
-              потеряют доступ при следующем запросе.
-            </>
-          ) : null
+      <Modal
+        open={actionTarget?.action === 'block' || actionTarget?.action === 'unblock'}
+        onClose={closeAction}
+        title={
+          actionTarget?.action === 'unblock'
+            ? 'Разблокировать доступ?'
+            : 'Заблокировать доступ?'
         }
-        confirmLabel="Отозвать доступ"
-        danger
-        busy={revokeBusy}
-        onConfirm={() => void confirmRevoke()}
-        onCancel={() => setRevokeTarget(null)}
-      />
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={closeAction} disabled={actionBusy}>
+              Отмена
+            </Button>
+            <Button
+              variant={actionTarget?.action === 'block' ? 'danger' : 'primary'}
+              onClick={() => void confirmAction()}
+              loading={actionBusy}
+            >
+              {actionTarget?.action === 'unblock'
+                ? 'Разблокировать доступ'
+                : 'Заблокировать доступ'}
+            </Button>
+          </>
+        }
+      >
+        <div className="form-grid">
+          {actionTarget?.action === 'unblock' ? (
+            <p className="confirm-text">
+              Пользователь <strong>{actionTarget.account.username}</strong> снова сможет войти.
+              Старые сессии и ссылки сброса пароля не восстановятся, сохранённые назначения
+              продолжат действовать. Станции, музыка и эфир не изменятся.
+            </p>
+          ) : actionTarget ? (
+            <p className="confirm-text">
+              Пользователь <strong>{actionTarget.account.username}</strong> потеряет вход и все
+              активные сессии. Назначения и права сохранятся и снова заработают после
+              разблокировки. Станции, музыка и эфир не изменятся.
+            </p>
+          ) : null}
+          {actionError && (
+            <p className="form-error" role="alert">
+              {actionError}
+            </p>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={actionTarget?.action === 'delete'}
+        onClose={closeAction}
+        title="Удалить аккаунт?"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={closeAction} disabled={actionBusy}>
+              Отмена
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void confirmAction()}
+              disabled={!deleteMatches || actionBusy}
+              loading={actionBusy}
+            >
+              Удалить аккаунт
+            </Button>
+          </>
+        }
+      >
+        {actionTarget && (
+          <div className="form-grid">
+            <p className="confirm-text">
+              Аккаунт <strong>{actionTarget.account.username}</strong> будет удалён навсегда:
+              логин освободится для нового приглашения, учётные данные, сессии, reset-токены и
+              назначения удалятся. Технический аудит сохранится. Станции, музыка и эфир не
+              изменятся.
+            </p>
+            <label className="field">
+              <span className="field__label">Логин для подтверждения</span>
+              <input
+                className="input"
+                value={deleteConfirm}
+                onChange={(event) => setDeleteConfirm(event.target.value)}
+                placeholder={actionTarget.account.username}
+                aria-label="Логин для подтверждения"
+                autoComplete="off"
+                disabled={actionBusy}
+              />
+            </label>
+            {deleteConfirm.trim().length > 0 && !deleteMatches && (
+              <p className="form-error">Логин не совпадает</p>
+            )}
+            {actionError && (
+              <p className="form-error" role="alert">
+                {actionError}
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
     </SettingsLayout>
   );
 }

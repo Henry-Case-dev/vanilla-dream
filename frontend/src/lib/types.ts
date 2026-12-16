@@ -1447,12 +1447,26 @@ export interface AdminAccount {
   username: string;
   role: UserRole;
   canCreate: boolean;
+  status: 'active' | 'blocked';
+  active: boolean;
+  blocked: boolean;
+  blockedAt: string | null;
+  isLastOwner: boolean;
   stations: StationRef[];
   revision: number | null;
   createdAt: string | null;
   updatedAt: string | null;
   lastLoginAt: string | null;
   raw: Record<string, unknown>;
+}
+
+export interface PlatformAdmins {
+  admins: AdminAccount[];
+  blockedAdmins: AdminAccount[];
+  invitations: InvitationState[];
+  ownerCount: number;
+  activeCount: number;
+  blockedCount: number;
 }
 
 export interface InvitationState {

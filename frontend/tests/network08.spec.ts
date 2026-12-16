@@ -1075,7 +1075,12 @@ test('owner invites, revokes and sees invitation states; non-owner loses owner-o
   const ownerRow = page.locator('.admin-row').filter({ hasText: 'Владелец' });
   await expect(ownerRow).toContainText('owner');
   await page.getByRole('button', { name: 'Действия с администратором owner' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Отозвать доступ' })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: 'Заблокировать доступ' })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: 'Заблокировать доступ' })).toHaveAttribute(
+    'title',
+    'Нельзя заблокировать последнего владельца',
+  );
+  await expect(page.getByRole('menuitem', { name: 'Удалить аккаунт' })).toBeDisabled();
   await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: 'Пригласить' }).click();
@@ -1280,11 +1285,15 @@ test('invitation acceptance creates an account once, reset link works once, owne
   await resetPage.close();
 
   await page.getByRole('button', { name: 'Действия с администратором friend' }).click();
-  await page.getByRole('menuitem', { name: 'Отозвать доступ' }).click();
-  const revokeDialog = page.getByRole('dialog', { name: 'Отозвать доступ администратора?' });
-  await expect(revokeDialog).toContainText('Станции и музыка не удаляются, эфиры не останавливаются');
-  await revokeDialog.getByRole('button', { name: 'Отозвать доступ' }).click();
-  await expect(revokeDialog).toBeHidden();
+  await page.getByRole('menuitem', { name: 'Удалить аккаунт' }).click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Удалить аккаунт?' });
+  await expect(deleteDialog).toContainText('Станции, музыка и эфир не изменятся');
+  const deleteButton = deleteDialog.getByRole('button', { name: 'Удалить аккаунт' });
+  await expect(deleteButton).toBeDisabled();
+  await deleteDialog.getByLabel('Логин для подтверждения').fill('friend');
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+  await expect(deleteDialog).toBeHidden();
   await expect(page.locator('.admin-row').filter({ hasText: 'friend' })).toHaveCount(0);
 });
 

@@ -1511,7 +1511,11 @@ function readBody(req) {
 }
 
 function isAuth(req) {
-  return String(req.headers.cookie || '').includes('mock_session=1');
+  return (
+    String(req.headers.cookie || '').includes('mock_session=1') &&
+    !state.mockUser.blocked_at &&
+    !state.mockUser.deleted_at
+  );
 }
 
 
@@ -2209,20 +2213,97 @@ function platformServicesPayload() {
   };
 }
 
-function platformAccountsPayload() {
+function adminAccountPayload(account) {
+  const stations = (account.stations || []).map((station) => {
+    const match = findStationById(station.id) || findStation(station.slug);
+    return match
+      ? { id: match.id, slug: match.slug, name: match.name }
+      : station;
+  });
+  const blockedAt = account.blocked_at ?? null;
+  const blocked = Boolean(blockedAt);
+  return {
+    id: account.id,
+    username: account.username,
+    role: account.role || 'admin',
+    can_create: Boolean(account.can_create),
+    status: blocked ? 'blocked' : 'active',
+    active: !blocked,
+    blocked,
+    blocked_at: blockedAt,
+    revoked_at: blockedAt,
+    stations,
+    station_ids: stations.map((station) => station.id),
+    is_last_owner: false,
+    revision: Number(account.revision || 1),
+    created_at: account.created_at ?? '2026-12-14T10:00:00Z',
+    updated_at: account.updated_at ?? blockedAt ?? '2026-12-14T10:00:00Z',
+  };
+}
+
+function mockOwnerAccount() {
   const owner = state.mockUser;
-  const base = [
-    {
-      id: owner.id,
-      username: owner.username,
-      role: 'owner',
-      can_create: true,
-      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
-      revision: 1,
+  return {
+    id: owner.id,
+    username: owner.username,
+    role: owner.role === 'owner' ? 'owner' : owner.role,
+    can_create: owner.can_create !== false,
+    stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+    blocked_at: owner.blocked_at ?? null,
+    revision: Number(owner.revision || 1),
+    created_at: '2026-12-14T10:00:00Z',
+    updated_at: owner.updated_at ?? '2026-12-14T10:00:00Z',
+  };
+}
+
+function platformAccountsPayload() {
+  const owner = mockOwnerAccount();
+  const entries = state.mockUser.deleted_at ? [] : [owner];
+  const all = [...entries, ...(state.mockAccounts || [])]
+    .filter((account, index, list) => list.findIndex((item) => item.id === account.id) === index)
+    .map(adminAccountPayload);
+  const activeOwners = all.filter((account) => account.role === 'owner' && !account.blocked);
+  for (const account of all) {
+    account.is_last_owner = Boolean(
+      account.role === 'owner' && !account.blocked && activeOwners.length === 1 && activeOwners[0].id === account.id,
+    );
+  }
+  const admins = all.filter((account) => !account.blocked);
+  const blocked_admins = all.filter((account) => account.blocked);
+  return {
+    admins,
+    blocked_admins,
+    invitations: state.invitations.map(invitationPayload),
+    owner_count: activeOwners.length,
+    active_count: admins.length,
+    blocked_count: blocked_admins.length,
+  };
+}
+
+function platformAccountEntry(id) {
+  const owner = state.mockUser;
+  if (owner.id === id) {
+    return {
+      get: () => mockOwnerAccount(),
+      update: (patch) => {
+        Object.assign(owner, patch);
+      },
+      remove: () => {
+        owner.deleted_at = nowIso();
+      },
+    };
+  }
+  const index = (state.mockAccounts || []).findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  return {
+    get: () => state.mockAccounts[index],
+    update: (patch) => {
+      Object.assign(state.mockAccounts[index], patch);
     },
-    ...(state.mockAccounts || []),
-  ];
-  return { accounts: base };
+    remove: () => {
+      state.mockAccounts.splice(index, 1);
+    },
+  };
 }
 
 function invitationPayload(invitation) {
@@ -3056,15 +3137,40 @@ const server = http.createServer(async (req, res) => {
     if (password === 'wrong-password') {
       return json(res, 401, { detail: { code: 'invalid_credentials', message: 'Неверный логин или пароль' } });
     }
-    state.mockUser = username === 'admin'
-      ? { id: 'acc_admin', username: 'admin', role: 'admin', can_create: false }
-      : { id: 'acc_owner', username, role: 'owner', can_create: true };
+    const existing = (state.mockAccounts || []).find(
+      (account) => String(account.username || '').toLowerCase() === username.toLowerCase(),
+    );
+    if (existing) {
+      if (existing.blocked_at) {
+        return json(res, 401, { detail: { code: 'invalid_credentials', message: 'Неверный логин или пароль' } });
+      }
+      if (existing.password && password !== existing.password) {
+        return json(res, 401, { detail: { code: 'invalid_credentials', message: 'Неверный логин или пароль' } });
+      }
+      state.mockUser = {
+        id: existing.id,
+        username: existing.username,
+        role: existing.role || 'admin',
+        can_create: Boolean(existing.can_create),
+        station_slugs: (existing.stations || []).map((station) => station.slug).filter(Boolean),
+        revision: Number(existing.revision || 1),
+      };
+    } else if (state.mockUser.username.toLowerCase() === username.toLowerCase() && state.mockUser.blocked_at) {
+      return json(res, 401, { detail: { code: 'invalid_credentials', message: 'Неверный логин или пароль' } });
+    } else {
+      state.mockUser = username === 'admin'
+        ? { id: 'acc_admin', username: 'admin', role: 'admin', can_create: false }
+        : { id: 'acc_owner', username, role: 'owner', can_create: true };
+    }
     res.setHeader('Set-Cookie', 'mock_session=1; Path=/; HttpOnly; SameSite=Lax');
+    const stations = state.mockUser.role === 'owner'
+      ? allStations()
+      : allStations().filter((station) => (state.mockUser.station_slugs || []).includes(station.slug));
     return json(res, 200, {
       ok: true,
       csrf_token: 'csrf-test',
       user: state.mockUser,
-      stations: allStations().map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
+      stations: stations.map((station) => ({ id: station.id, slug: station.slug, name: station.name })),
     });
   }
   if (route === '/api/auth/logout') {
@@ -3110,18 +3216,25 @@ const server = http.createServer(async (req, res) => {
     if (!username || password.length < 8) {
       return json(res, 400, { detail: { code: 'invalid_body', message: 'Проверьте логин и пароль' } });
     }
-    if (state.mockAccounts.some((account) => account.username === username) || username === state.mockUser.username) {
+    const lower = username.toLowerCase();
+    if (
+      state.mockAccounts.some((account) => String(account.username || '').toLowerCase() === lower) ||
+      String(state.mockUser.username || '').toLowerCase() === lower
+    ) {
       return json(res, 409, { detail: { code: 'username_taken', message: 'Этот логин уже занят' } });
     }
     invitation.accepted_at = nowIso();
     const account = {
       id: `acc_${state.mockAccounts.length + 1}`,
       username,
+      password,
       role: 'admin',
       can_create: payload.can_create,
       stations: payload.stations,
       station_slugs: payload.stations.map((station) => station.slug).filter(Boolean),
+      blocked_at: null,
       revision: 1,
+      created_at: nowIso(),
     };
     state.mockAccounts.push(account);
     state.mockUser = {
@@ -3749,10 +3862,51 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/platform/admins' && req.method === 'GET') {
       return json(res, 200, platformAccountsPayload());
     }
+    const accountAction = route.match(/^\/api\/platform\/accounts\/([^/]+)\/(block|unblock)$/);
+    if (accountAction && req.method === 'POST') {
+      const id = decodeURIComponent(accountAction[1]);
+      const action = accountAction[2];
+      const entry = platformAccountEntry(id);
+      if (!entry) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      const body = await readBody(req);
+      const all = platformAccountsPayload().admins.concat(platformAccountsPayload().blocked_admins);
+      const current = all.find((item) => item.id === id);
+      if (!current) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      if (action === 'block' && current.blocked) {
+        return json(res, 200, { ok: true, account: current });
+      }
+      if (action === 'unblock' && !current.blocked) {
+        return json(res, 409, { detail: { code: 'account_not_blocked', message: 'Аккаунт не заблокирован.' } });
+      }
+      if (body.revision != null && Number(body.revision) !== Number(current.revision)) {
+        return json(res, 409, {
+          detail: { code: 'revision_conflict', message: 'Доступ уже изменён. Обновите данные и повторите.', current },
+        });
+      }
+      if (action === 'block' && current.is_last_owner) {
+        return json(res, 409, { detail: { code: 'last_owner', message: 'Нельзя заблокировать последнего владельца платформы.' } });
+      }
+      const stamp = nowIso();
+      entry.update({
+        blocked_at: action === 'block' ? stamp : null,
+        updated_at: stamp,
+        revision: Number(current.revision) + 1,
+      });
+      const updated = platformAccountsPayload().admins
+        .concat(platformAccountsPayload().blocked_admins)
+        .find((item) => item.id === id);
+      return json(res, 200, { ok: true, account: updated });
+    }
     const accountReset = route.match(/^\/api\/platform\/accounts\/([^/]+)\/reset-password$/);
     if (accountReset && req.method === 'POST') {
-      const account = platformAccountsPayload().accounts.find((item) => item.id === decodeURIComponent(accountReset[1]));
-      if (!account) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      const account = platformAccountsPayload().admins.find((item) => item.id === decodeURIComponent(accountReset[1]));
+      if (!account) {
+        const blocked = platformAccountsPayload().blocked_admins.find(
+          (item) => item.id === decodeURIComponent(accountReset[1]),
+        );
+        if (blocked) return json(res, 409, { detail: { code: 'account_blocked', message: 'Аккаунт заблокирован.' } });
+        return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+      }
       const token = `reset-${state.passwordResets.length + 1}`;
       state.passwordResets.push({
         token,
@@ -3773,43 +3927,60 @@ const server = http.createServer(async (req, res) => {
     const accountMatch = route.match(/^\/api\/platform\/accounts\/([^/]+)$/);
     if (accountMatch) {
       const id = decodeURIComponent(accountMatch[1]);
-      const account = platformAccountsPayload().accounts.find((item) => item.id === id);
+      const payload = platformAccountsPayload();
+      const account = payload.admins.concat(payload.blocked_admins).find((item) => item.id === id);
       if (!account) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
       if (req.method === 'PATCH') {
         const body = await readBody(req);
-        if (body.revision != null && account.revision != null && Number(body.revision) !== account.revision) {
-          return json(res, 409, { detail: { code: 'revision_conflict', message: 'Доступ изменён другим администратором' } });
+        if (account.blocked) {
+          return json(res, 409, { detail: { code: 'account_blocked', message: 'Аккаунт заблокирован.' } });
         }
-        const target = state.mockAccounts.find((item) => item.id === id);
-        if (!target) return json(res, 400, { detail: { code: 'owner_immutable', message: 'Доступ владельца изменяется отдельно' } });
-        target.can_create = Boolean(body.can_create);
-        target.stations = (body.station_ids || []).map((stationId) => {
-          const station = findStationById(stationId) || findStation(stationId);
-          return station
-            ? { id: station.id, slug: station.slug, name: station.name }
-            : { id: stationId, slug: null, name: stationId };
-        });
-        target.station_slugs = target.stations.map((station) => station.slug).filter(Boolean);
+        if (body.revision != null && account.revision != null && Number(body.revision) !== account.revision) {
+          return json(res, 409, {
+            detail: { code: 'revision_conflict', message: 'Доступ уже изменён. Обновите данные и повторите.', current: account },
+          });
+        }
+        const entry = platformAccountEntry(id);
+        if (!entry) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+        const target = entry.get();
+        if (body.can_create !== undefined) target.can_create = Boolean(body.can_create);
+        if (body.role === 'owner' || body.role === 'admin') {
+          target.role = body.role;
+        }
+        if (body.station_ids !== undefined) {
+          target.stations = (body.station_ids || []).map((stationId) => {
+            const station = findStationById(stationId) || findStation(stationId);
+            return station
+              ? { id: station.id, slug: station.slug, name: station.name }
+              : { id: stationId, slug: null, name: stationId };
+          });
+          target.station_slugs = target.stations.map((station) => station.slug).filter(Boolean);
+        }
         if (state.mockUser.id === target.id) {
-          state.mockUser.can_create = target.can_create;
-          state.mockUser.station_slugs = target.station_slugs;
+          state.mockUser.can_create = Boolean(target.can_create);
+          if (target.role) state.mockUser.role = target.role;
+          if (target.station_slugs) state.mockUser.station_slugs = target.station_slugs;
         }
         target.revision = (target.revision || 1) + 1;
-        return json(res, 200, {
-          id: target.id,
-          username: target.username,
-          role: 'admin',
-          can_create: target.can_create,
-          stations: target.stations,
-          revision: target.revision,
-        });
+        const updated = platformAccountsPayload().admins
+          .concat(platformAccountsPayload().blocked_admins)
+          .find((item) => item.id === id);
+        return json(res, 200, updated || adminAccountPayload(target));
       }
       if (req.method === 'DELETE') {
-        if (account.role === 'owner') {
-          return json(res, 400, { detail: { code: 'last_owner', message: 'Нельзя отозвать последнего владельца' } });
+        const body = await readBody(req);
+        if (body.revision != null && Number(body.revision) !== Number(account.revision)) {
+          return json(res, 409, {
+            detail: { code: 'revision_conflict', message: 'Доступ уже изменён. Обновите данные и повторите.', current: account },
+          });
         }
-        state.mockAccounts = state.mockAccounts.filter((item) => item.id !== id);
-        return json(res, 200, { ok: true });
+        if (account.is_last_owner) {
+          return json(res, 409, { detail: { code: 'last_owner', message: 'Нельзя удалить последнего владельца платформы.' } });
+        }
+        const entry = platformAccountEntry(id);
+        if (!entry) return json(res, 404, { detail: { code: 'account_not_found', message: 'Аккаунт не найден' } });
+        entry.remove();
+        return json(res, 200, { ok: true, deleted_id: id });
       }
     }
     if (route === '/api/platform/invitations' && req.method === 'GET') {

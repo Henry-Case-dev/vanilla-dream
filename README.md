@@ -120,8 +120,9 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   Плейлисты, Расписание and Настройки. Settings is one page with horizontal
   tabs **Станция** (metadata, visibility, ICY stream name, vector logo, slug
   with an explicit warning for old links, bitrate, schedule timezone, default
-  transition, ANU key mode and deletion), **Администраторы** (accounts,
-  permissions, invitations, password resets) and **Платформа** (owner defaults,
+  transition, ANU key mode and deletion), **Администраторы** (active and
+  blocked accounts, access permissions, blocking/unblocking, deletion with
+  username release, invitations, password resets) and **Платформа** (owner defaults,
   ANU, domains, resources, disk reserve, backups, services). Owners see all
   three tabs; ordinary admins see only «Станция» without a redundant single-tab
   strip (`/admin/settings/*`; legacy
