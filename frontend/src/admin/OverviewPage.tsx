@@ -764,7 +764,9 @@ export function OverviewPage() {
                       : statusError
                         ? 'Ошибка эфира'
                         : starting
-                          ? 'Запуск эфира'
+                          ? displayReason === 'recovering'
+                            ? 'Восстановление эфира'
+                            : 'Запуск эфира'
                           : displayReason === 'audio_silent'
                             ? 'Тишина в эфире'
                             : 'Сейчас в эфире'}
@@ -825,7 +827,9 @@ export function OverviewPage() {
                       : maintenance
                         ? 'Обслуживание'
                         : starting
-                          ? 'Запуск эфира'
+                          ? displayReason === 'recovering'
+                            ? 'Восстановление'
+                            : 'Запуск эфира'
                           : stationStopped
                             ? controlKind === 'empty_source'
                               ? 'Нет музыки'

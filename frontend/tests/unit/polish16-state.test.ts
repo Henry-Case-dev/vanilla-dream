@@ -276,6 +276,103 @@ describe('POLISH-16 broadcast control phases', () => {
     expect(terminal.showSecondaryStop).toBe(true);
   });
 
+  it('treats an active server operation phase unknown as non-final recovery, not client unknown', () => {
+    const unknownOp = {
+      ...normalizePlaybackOperation(operationPayload)!,
+      phase: 'unknown' as const,
+    };
+    const serverRecovering = derive({
+      state: state({
+        status: 'starting',
+        reason: 'recovering',
+        activeOperation: unknownOp,
+      }),
+      runtime: runtime({ state: 'starting', reason: 'recovering' }),
+      operationPhase: 'unknown',
+      pendingUnknown: false,
+    });
+    expect(serverRecovering.kind).toBe('starting');
+    expect(serverRecovering.mainLabel).toBe('Восстанавливается…');
+    expect(serverRecovering.mainDisabled).toBe(true);
+    expect(serverRecovering.mainAction).toBe('none');
+    expect(serverRecovering.showSecondaryStop).toBe(true);
+    expect(serverRecovering.showRefresh).toBe(false);
+    expect(serverRecovering.hintKind).toBe('starting');
+    expect(serverRecovering.hint).toContain('восстанавливается');
+
+    // Legacy/raw error snapshot with an active unknown operation is still
+    // non-terminal recovery, never a final fault or on-air.
+    const rawErrorUnknown = derive({
+      state: state({
+        status: 'error',
+        reason: 'engine_sync_failed',
+        activeOperation: unknownOp,
+      }),
+      runtime: runtime({ state: 'error', reason: 'engine_sync_failed' }),
+      operationPhase: 'unknown',
+      pendingUnknown: false,
+    });
+    expect(rawErrorUnknown.kind).toBe('starting');
+    expect(rawErrorUnknown.mainLabel).toBe('Восстанавливается…');
+
+    const serverStarting = derive({
+      state: state({
+        status: 'starting',
+        reason: 'engine_starting',
+        activeOperation: unknownOp,
+      }),
+      runtime: runtime({ state: 'starting', reason: 'engine_starting' }),
+      operationPhase: 'unknown',
+      pendingUnknown: false,
+    });
+    expect(serverStarting.kind).toBe('starting');
+    expect(serverStarting.mainLabel).toBe('Запускается…');
+    expect(serverStarting.showRefresh).toBe(false);
+
+    // Client-side unknown result (lost response/timeout) keeps the honest
+    // neutral unknown state even when the server snapshot is non-final.
+    const clientUnknown = derive({
+      state: state({
+        status: 'starting',
+        reason: 'recovering',
+        activeOperation: unknownOp,
+      }),
+      runtime: runtime({ state: 'starting', reason: 'recovering' }),
+      pendingKind: 'start',
+      pendingUnknown: true,
+      operationPhase: 'unknown',
+    });
+    expect(clientUnknown.kind).toBe('unknown');
+    expect(clientUnknown.mainLabel).toBe('Состояние уточняется');
+    expect(clientUnknown.showRefresh).toBe(true);
+
+    // No active operation + real terminal error stays a fault with retry.
+    const terminal = derive({
+      state: state({ status: 'error', reason: 'engine_sync_failed' }),
+      runtime: runtime({ state: 'error', reason: 'engine_sync_failed' }),
+      operationPhase: null,
+      pendingUnknown: false,
+    });
+    expect(terminal.kind).toBe('fault');
+    expect(terminal.mainAction).toBe('retry');
+  });
+
+  it('keeps playlist air starting/recovering for an active unknown operation snapshot', () => {
+    const op = normalizePlaybackOperation({ ...operationPayload, phase: 'unknown' })!;
+    expect(
+      playlistAirState({
+        playlistId: 'p1',
+        state: state({
+          status: 'starting',
+          reason: 'recovering',
+          activeOperation: op,
+          sync: { pending: true, reason: 'unknown', since: null, attempts: 0, nextRetry: null, synced: false },
+        }),
+        now: null,
+      }),
+    ).toBe('starting');
+  });
+
   it('uses a neutral recovering copy without exposing a final error reason', () => {
     const view = describeStationStatus('starting', 'recovering');
     expect(view.label).toBe('Эфир восстанавливается…');

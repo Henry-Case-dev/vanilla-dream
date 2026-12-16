@@ -334,28 +334,10 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
       secondaryStopLabel: 'Остановить запуск',
       showRefresh: false,
       hint:
-        operationPhase === 'recovering'
+        operationPhase === 'recovering' || operationPhase === 'unknown'
           ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
           : 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.',
       hintKind: 'starting',
-      showSourceLinks: false,
-    };
-  }
-
-  if (desired === 'playing' && operationPhase === 'unknown') {
-    return {
-      kind: 'unknown',
-      mainAction: 'none',
-      mainLabel: 'Состояние уточняется',
-      mainIcon: 'refresh',
-      mainTone: 'neutral',
-      mainDisabled: true,
-      mainLoading: false,
-      showSecondaryStop: false,
-      secondaryStopLabel: '',
-      showRefresh: true,
-      hint: 'Результат команды ещё не подтверждён сервером. Обновите состояние.',
-      hintKind: 'unknown',
       showSourceLinks: false,
     };
   }
@@ -366,15 +348,28 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
     operationPhase === 'preparing_queue' ||
     operationPhase === 'recovering' ||
     syncPending;
+  // Серверная активная операция в фазе unknown при desired=playing — это
+  // неокончательное восстановление/подготовка (сервер уже отдаёт
+  // starting/recovering), а не клиентское ожидание неизвестного результата.
+  // Клиентский pendingUnknown обработан выше и остаётся честным unknown.
+  const serverUnknownActive = operationPhase === 'unknown';
+  const recoveringOperation =
+    operationPhase === 'recovering' ||
+    reason === 'recovering' ||
+    (serverUnknownActive &&
+      (statusRaw === 'error' ||
+        reason === 'engine_sync_failed' ||
+        reason === 'engine_unavailable' ||
+        reason === 'playback_stalled'));
   if (
     desired === 'playing' &&
-    operationTransient &&
+    (operationTransient || serverUnknownActive) &&
     !(statusRaw === 'on_air' && reason === 'playing')
   ) {
     return {
       kind: 'starting',
       mainAction: 'none',
-      mainLabel: operationPhase === 'recovering' ? 'Восстанавливается…' : 'Запускается…',
+      mainLabel: recoveringOperation ? 'Восстанавливается…' : 'Запускается…',
       mainIcon: 'loader',
       mainTone: 'start',
       mainDisabled: true,
@@ -382,10 +377,9 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
       showSecondaryStop: true,
       secondaryStopLabel: 'Остановить запуск',
       showRefresh: false,
-      hint:
-        operationPhase === 'recovering'
-          ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
-          : 'Готовим очередь и ждём подтверждения эфира от сервера.',
+      hint: recoveringOperation
+        ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
+        : 'Готовим очередь и ждём подтверждения эфира от сервера.',
       hintKind: 'starting',
       showSourceLinks: false,
     };
@@ -1221,13 +1215,16 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
     if (control.kind === 'starting') {
       const rawReason = state?.reason ?? live.now?.station.reason ?? null;
       if (rawReason === 'mount_missing') return 'mount_missing';
-      if (operationPhase === 'recovering') return 'recovering';
+      if (operationPhase === 'recovering' || rawReason === 'recovering') return 'recovering';
       if (rawReason === 'engine_starting') return 'engine_starting';
       const rawStatus = state?.status ?? live.now?.station.status ?? null;
       if (rawStatus === 'reconnecting') return rawReason ?? 'mount_missing';
       if (rawStatus === 'no_music' && rawReason && EMPTY_SOURCE_REASONS.has(rawReason)) {
         return rawReason;
       }
+      // Активная серверная операция unknown без явной причины подготовки —
+      // неокончательное восстановление (backend отдаёт starting/recovering).
+      if (operationPhase === 'unknown') return 'recovering';
       const transientPhase =
         operationPhase === 'accepted' ||
         operationPhase === 'executing' ||
@@ -1506,11 +1503,12 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         return;
       }
       if (operation.phase === 'unknown') {
-        if (!pending.unknown || pending.operationPhase !== 'unknown') {
+        if (pending.unknown) return;
+        if (pending.operationPhase !== 'unknown' || pending.serverOperation !== operation) {
           updatePending({
             ...pending,
             operationPhase: 'unknown',
-            unknown: true,
+            unknown: false,
             serverOperation: operation,
           });
         }

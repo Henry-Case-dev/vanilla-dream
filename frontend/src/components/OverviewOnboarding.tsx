@@ -237,7 +237,9 @@ export function OverviewOnboarding({
         </div>
         <p className="first-broadcast__title">
           {starting
-            ? 'Эфир запускается…'
+            ? lifecycle.displayReason === 'recovering'
+              ? 'Эфир восстанавливается…'
+              : 'Эфир запускается…'
             : broadcastError
               ? lifecycle.pending?.unknown
                 ? 'Состояние эфира уточняется'

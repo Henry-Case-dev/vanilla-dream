@@ -683,3 +683,210 @@ test('raw error status with active recovering/preparing operation stays non-fina
   await expect(page.locator('.public')).not.toContainText('Эфир временно недоступен');
   expect(errors).toEqual([]);
 });
+
+test('active server operation unknown with starting/recovering snapshot stays consistent and non-final on every surface', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await mock(request, '/api/mock/station?desired=playing&status=error&reason=engine_sync_failed&bump=1');
+  await mock(request, '/api/mock/operation?kind=start&phase=unknown&id=op_server_unknown&bump=1');
+
+  // Production-like server snapshot: active unknown phase is presented as
+  // non-terminal starting/recovering on state, summary and public endpoints.
+  const stateRes = await request.get(`${BASE}/api/admin/station/state`, { headers: COOKIE });
+  expect(stateRes.ok()).toBe(true);
+  const stateBody = (await stateRes.json()) as {
+    status: string;
+    reason: string;
+    active_operation: { operation_id: string; phase: string } | null;
+  };
+  expect(stateBody.status).toBe('starting');
+  expect(stateBody.reason).toBe('recovering');
+  expect(stateBody.active_operation?.phase).toBe('unknown');
+  expect(stateBody.active_operation?.operation_id).toBe('op_server_unknown');
+
+  const summaryRes = await request.get(`${BASE}/api/admin/stations`, { headers: COOKIE });
+  expect(summaryRes.ok()).toBe(true);
+  const summaryBody = (await summaryRes.json()) as {
+    stations: Array<{ slug: string; status: string; reason: string }>;
+  };
+  const summary = summaryBody.stations.find((item) => item.slug === 'vanilla-dream');
+  expect(summary?.status).toBe('starting');
+  expect(summary?.reason).toBe('recovering');
+
+  const publicRes = await request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`, {
+    headers: COOKIE,
+  });
+  expect(publicRes.ok()).toBe(true);
+  const publicBody = (await publicRes.json()) as {
+    station: { status: string; reason: string };
+  };
+  expect(publicBody.station.status).toBe('starting');
+  expect(publicBody.station.reason).toBe('recovering');
+
+  // Overview + onboarding + PlayerBar agree on non-final recovery.
+  await page.goto('/admin/stations/vanilla-dream');
+  await page.evaluate(() => {
+    localStorage.setItem(
+      'vd.onboarding.v1:station:acc_owner:st_vanilladream',
+      JSON.stringify({ status: 'active' }),
+    );
+    localStorage.setItem(
+      'vd.onboarding.v1:account:acc_owner',
+      JSON.stringify({ status: 'active' }),
+    );
+  });
+  await page.reload();
+  const kind = page.locator('[data-broadcast-kind]');
+  const main = page.locator('[data-testid="broadcast-main-action"]');
+  const headerPill = page.locator('.page-header__status .status-pill');
+  await expect(kind).toHaveAttribute('data-broadcast-kind', 'starting');
+  await expect(headerPill).toContainText('Эфир восстанавливается');
+  await expect(headerPill).not.toContainText('Состояние неизвестно');
+  await expect(headerPill).not.toContainText('В эфире');
+  await expect(main).toHaveText('Восстанавливается…');
+  await expect(main).toBeDisabled();
+  await expect(page.locator('.np-hero__title')).toContainText('Эфир восстанавливается');
+  await expect(page.locator('.np-hero__title')).not.toContainText('Состояние уточняется');
+  await expect(page.locator('.np-hero__error')).toHaveCount(0);
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('.player-bar .pb-air__text')).toContainText('Восстановление');
+  await expect(page.locator('.player-bar .pb-air__text')).not.toContainText('Нет данных');
+  const onboarding = page.locator('.first-broadcast');
+  await expect(onboarding).toContainText('Эфир восстанавливается…');
+  await expect(onboarding).not.toContainText('Состояние эфира уточняется');
+  await expect(onboarding).not.toContainText('Ваше радио в эфире');
+  await expect(onboarding).not.toContainText('Не удалось запустить эфир');
+
+  // Playlist page: awaiting marker instead of hidden unknown state.
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  const playlistMain = page.locator('[data-testid="playlist-broadcast-main"]');
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Эфир запускается');
+  await expect(page.locator('.playlist-error-marker')).toHaveCount(0);
+  await expect(page.locator('.playlist-action-error')).toHaveCount(0);
+  await expect(playlistMain).toHaveText('Восстанавливается…');
+  await expect(playlistMain).toBeDisabled();
+  await expect(page.locator('.player-bar .pb-air__text')).toContainText('Восстановление');
+  await expect(page.locator('.player-bar .pb-air__text')).not.toContainText('Нет данных');
+
+  // All stations uses the same presented summary status.
+  await page.goto('/admin/all-stations');
+  const rowStatus = page.locator('.station-row__status').first();
+  await expect(rowStatus).toContainText('Восстановление');
+  await expect(rowStatus).not.toContainText('Ошибка');
+  await expect(rowStatus).not.toContainText('В эфире');
+
+  // Public player never claims on-air or leaks internal operation/error data.
+  await page.goto('/vanilla-dream/');
+  await expect(page.locator('.public .status-pill')).toContainText('Эфир запускается');
+  await expect(page.locator('.public')).not.toContainText('Эфир временно недоступен');
+  await expect(page.locator('.public')).not.toContainText('op_server_unknown');
+  await expect(page.locator('.public')).not.toContainText('engine_sync_failed');
+
+  // The server snapshot stays non-final: no on_air was fabricated.
+  const afterRes = await request.get(`${BASE}/api/admin/station/state`, { headers: COOKIE });
+  const afterBody = (await afterRes.json()) as {
+    status: string;
+    reason: string;
+    active_operation: { phase: string } | null;
+  };
+  expect(afterBody.status).toBe('starting');
+  expect(afterBody.reason).toBe('recovering');
+  expect(afterBody.active_operation?.phase).toBe('unknown');
+  expect(errors).toEqual([]);
+});
+
+test('lost client command stays honestly unknown even when server snapshot is starting/recovering, then confirms on_air', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await mock(request, '/api/mock/station?desired=stopped&status=off&bump=1');
+  await page.goto('/admin/stations/vanilla-dream');
+  await page.evaluate(() => {
+    localStorage.setItem(
+      'vd.onboarding.v1:station:acc_owner:st_vanilladream',
+      JSON.stringify({ status: 'active' }),
+    );
+    localStorage.setItem(
+      'vd.onboarding.v1:account:acc_owner',
+      JSON.stringify({ status: 'active' }),
+    );
+  });
+  await page.reload();
+  const main = page.locator('[data-testid="broadcast-main-action"]');
+  const kind = page.locator('[data-broadcast-kind]');
+  let lostOperationId = '';
+  await page.route('**/api/admin/stations/vanilla-dream/station/start', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}') as { operation_id?: string };
+    lostOperationId = body.operation_id ?? '';
+    await mock(request, '/api/mock/station?desired=playing&status=starting&reason=recovering&bump=1');
+    await mock(
+      request,
+      `/api/mock/operation?kind=start&phase=unknown&id=${encodeURIComponent(lostOperationId)}&bump=1`,
+    );
+    await route.abort();
+  });
+  await main.click();
+  await expect(kind).toHaveAttribute('data-broadcast-kind', 'unknown', { timeout: 5000 });
+  await expect(main).toHaveText('Состояние уточняется');
+  await expect(page.locator('.broadcast-action').getByRole('button', { name: 'Обновить' })).toBeVisible();
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  const onboarding = page.locator('.first-broadcast');
+  await expect(onboarding).toContainText('Состояние эфира уточняется');
+  await expect(onboarding).not.toContainText('Ваше радио в эфире');
+  await expect(onboarding).not.toContainText('Не удалось запустить эфир');
+  await page.unroute('**/api/admin/stations/vanilla-dream/station/start');
+
+  // Server confirms the same correlated operation and the real on-air fact.
+  await mock(
+    request,
+    `/api/mock/operation?kind=start&phase=confirmed&outcome=on_air&id=${encodeURIComponent(lostOperationId)}&bump=1`,
+  );
+  await mock(request, '/api/mock/station?status=on_air&reason=playing&bump=1');
+  await expect(kind).toHaveAttribute('data-broadcast-kind', 'on_air', { timeout: 8000 });
+  await expect(main).toHaveText('Остановить эфир');
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('terminal failed snapshot still shows one safe error with id and never fake on_air', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await mock(
+    request,
+    '/api/mock/station?desired=playing&status=error&reason=engine_sync_failed&last_error=' +
+      encodeURIComponent('Движок не принял подготовленную очередь.') +
+      '&last_error_id=err_terminal_only&last_error_correlation_id=req_terminal_only&bump=1',
+  );
+  await mock(
+    request,
+    '/api/mock/operation?kind=start&phase=failed&id=op_terminal_failed&code=engine_sync_failed&message=' +
+      encodeURIComponent('Движок не принял подготовленную очередь.') +
+      '&error_id=err_terminal_only&correlation_id=req_terminal_only&bump=1',
+  );
+  await page.goto('/admin/stations/vanilla-dream');
+  const kind = page.locator('[data-broadcast-kind]');
+  await expect(kind).toHaveAttribute('data-broadcast-kind', 'fault');
+  await expect(page.locator('.page-header__status .status-pill')).not.toContainText('В эфире');
+  await expect(page.locator('.page-header__status .status-pill')).not.toContainText(
+    'Эфир восстанавливается',
+  );
+  const heroError = page.locator('.np-hero__error');
+  await expect(heroError).toHaveCount(1);
+  await expect(heroError).toContainText('Движок не принял подготовленную очередь');
+  await expect(heroError).toContainText('err_terminal_only / req_terminal_only');
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('.player-bar .pb-air__text')).toContainText('Сбой очереди');
+  const bodyText = await page.locator('body').innerText();
+  expect(bodyText.split('err_terminal_only').length - 1).toBe(1);
+  expect(bodyText.split('req_terminal_only').length - 1).toBe(1);
+  expect(errors).toEqual([]);
+});

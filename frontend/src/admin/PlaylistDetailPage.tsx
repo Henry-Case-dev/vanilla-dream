@@ -591,14 +591,17 @@ export function PlaylistDetailPage() {
     }
   } else if (effectiveSource) {
     if (starting) {
-      mainLabel = 'Запускается…';
+      const recovering = lifecycle.displayReason === 'recovering';
+      mainLabel = recovering ? 'Восстанавливается…' : 'Запускается…';
       mainIcon = Play;
       mainTone = 'start';
       mainDisabled = true;
       mainLoading = true;
       showStopSecondary = true;
       stopSecondaryLabel = 'Остановить запуск';
-      hint = 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.';
+      hint = recovering
+        ? 'Эфир восстанавливается. Ждём подтверждения сервера.'
+        : 'Ждём подтверждения эфира от сервера. Повторный запуск не требуется.';
       hintKind = 'starting';
     } else if (fault) {
       mainLabel = 'Повторить запуск';

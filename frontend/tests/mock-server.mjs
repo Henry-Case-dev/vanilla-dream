@@ -1050,20 +1050,26 @@ function mockOperationPayload(op) {
 const TRANSIENT_OPERATION_PHASES = ['accepted', 'executing', 'preparing_queue', 'recovering', 'unknown'];
 const TERMINAL_TECHNICAL_REASONS = new Set(['engine_sync_failed', 'engine_unavailable', 'playback_stalled']);
 
+// Совпадает с backend playback_operations.present_status: активная операция
+// не должна представляться терминальной ошибкой; unknown/recovering при
+// starting/error дают starting/recovering, остальные транзитные фазы с
+// терминальной ошибкой — starting/engine_starting.
 function presentedStationStatus(status, reason, desired) {
-  if (desired !== 'playing' || status !== 'error' || !TERMINAL_TECHNICAL_REASONS.has(reason)) {
-    return { status, reason };
-  }
+  if (desired !== 'playing') return { status, reason };
   const active = state.activeOperation;
   if (!active || !TRANSIENT_OPERATION_PHASES.includes(active.phase)) {
     return { status, reason };
   }
-  return {
-    status: 'starting',
-    reason: active.phase === 'recovering' || active.phase === 'unknown'
-      ? 'recovering'
-      : 'engine_starting',
-  };
+  if (
+    (active.phase === 'recovering' || active.phase === 'unknown') &&
+    (status === 'starting' || status === 'error')
+  ) {
+    return { status: 'starting', reason: 'recovering' };
+  }
+  if (status === 'error' && TERMINAL_TECHNICAL_REASONS.has(reason)) {
+    return { status: 'starting', reason: 'engine_starting' };
+  }
+  return { status, reason };
 }
 
 function mockOperationFields() {
@@ -1147,8 +1153,11 @@ function stationRuntimePayload(req) {
   const service = state.stationServiceStatus;
   const maintenance = Boolean(service.maintenance || state.platformServicesGlobalMaintenance);
   const playing = !maintenance && desired === 'playing';
-  const status = maintenance ? 'off' : playing ? state.status : 'off';
-  const reason = maintenance ? 'maintenance' : playing ? state.reason : 'stopped_by_owner';
+  const rawStatus = maintenance ? 'off' : playing ? state.status : 'off';
+  const rawReason = maintenance ? 'maintenance' : playing ? state.reason : 'stopped_by_owner';
+  const { status, reason } = maintenance
+    ? { status: rawStatus, reason: rawReason }
+    : presentedStationStatus(rawStatus, rawReason, desired);
   return {
     state: status,
     status,
@@ -1188,7 +1197,16 @@ function stationRuntimePayload(req) {
 function stationStatePayload() {
   const service = state.stationServiceStatus;
   const maintenance = Boolean(service.maintenance || state.platformServicesGlobalMaintenance);
-  const status = maintenance ? 'off' : state.desired === 'playing' ? state.status : 'off';
+  const desired = state.desired === 'playing' ? 'playing' : 'stopped';
+  const rawStatus = maintenance ? 'off' : desired === 'playing' ? state.status : 'off';
+  const rawReason = maintenance
+    ? 'maintenance'
+    : desired === 'playing'
+      ? state.reason
+      : 'stopped_by_owner';
+  const presented = maintenance
+    ? { status: rawStatus, reason: rawReason }
+    : presentedStationStatus(rawStatus, rawReason, desired);
   return {
     mode: state.mode,
     selected_playlist_id: state.selectedPlaylistId,
@@ -1196,13 +1214,9 @@ function stationStatePayload() {
     effective_source: effectiveSourcePayload(),
     pending_source: state.pendingSource,
     override: overridePayload(),
-    desired: state.desired,
-    status,
-    reason: maintenance
-      ? 'maintenance'
-      : state.desired === 'playing'
-        ? state.reason
-        : 'stopped_by_owner',
+    desired,
+    status: presented.status,
+    reason: presented.reason,
     repeat_governed_by: repeatGovernedBy(),
     engine_instance: 'mock-engine-1',
     state_revision: state.revision,
