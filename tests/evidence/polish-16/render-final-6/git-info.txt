@@ -1,0 +1,13 @@
+HEAD 756ee409479b01050fdfbe69def0f140cacb7baa
+VERSION 2.1.4
+frontend diff e021b15..756ee40 (must be empty):
+diff 7551949..756ee40 files:
+backend/app/station.py
+backend/tests/test_usability14_a_backend.py
+worktree status:
+?? frontend/node_modules
+?? tests/evidence/polish-16/render-final-2/
+?? tests/evidence/polish-16/render-final-4/
+?? tests/evidence/polish-16/render-final-5/
+?? tests/evidence/polish-16/render-final-6/
+?? tests/evidence/polish-16/render-final/

@@ -1,0 +1,77 @@
+
+> vanilla-dream-radio-frontend@2.1.4 test:unit
+> vitest run
+
+
+ RUN  v3.2.4 /scratch/vdr-p16-render/frontend
+
+ ✓ tests/unit/playlist-air.test.ts (17 tests) 4ms
+ ✓ tests/unit/format.test.ts (5 tests) 15ms
+ ✓ tests/unit/player-controller.test.ts (27 tests) 15ms
+ ✓ tests/unit/onboarding.test.ts (7 tests) 6ms
+ ✓ tests/unit/station-deletion-state.test.ts (3 tests) 3ms
+ ✓ tests/unit/service-diagnostics.test.ts (4 tests) 3ms
+ ✓ tests/unit/usability14-c-ui.test.ts (6 tests) 5ms
+ ✓ tests/unit/core03-payloads.test.ts (5 tests) 6ms
+ ✓ tests/unit/experience12-idempotency.test.ts (3 tests) 7ms
+stderr | tests/unit/api-errors.test.ts > ApiError diagnostic metadata > keeps constructor metadata sanitized and optional
+Unexpected UI error Error: Traceback: /etc/secret stderr boom
+    at [90m/scratch/vdr-p16-render/frontend/[39mtests/unit/api-errors.test.ts:86:25
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:155:11
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:752:26
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1863:10)
+    at runTest (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1574:12)
+[90m    at processTicksAndRejections (node:internal/process/task_queues:103:5)[39m
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+Unexpected UI error Error: request failed
+    at [90m/scratch/vdr-p16-render/frontend/[39mtests/unit/api-errors.test.ts:87:25
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:155:11
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:752:26
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1863:10)
+    at runTest (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1574:12)
+[90m    at processTicksAndRejections (node:internal/process/task_queues:103:5)[39m
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+
+ ✓ tests/unit/origins-pool.test.ts (15 tests) 108ms
+ ✓ tests/unit/media.test.ts (11 tests) 7ms
+ ✓ tests/unit/api-errors.test.ts (6 tests) 16ms
+ ✓ tests/unit/usability14-delete.test.ts (27 tests) 31ms
+ ✓ tests/unit/disk-space.test.ts (8 tests) 6ms
+stderr | tests/unit/text-errors.test.ts > POLISH-16 text and error boundary > never exposes arbitrary exception messages through errorMessage
+Unexpected UI error Error: OSError: /etc/secret
+    at [90m/scratch/vdr-p16-render/frontend/[39mtests/unit/text-errors.test.ts:55:25
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:155:11
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:752:26
+    at file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1863:10)
+    at runTest (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1574:12)
+[90m    at processTicksAndRejections (node:internal/process/task_queues:103:5)[39m
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+    at runSuite (file:///workspace/vanilla-dream/frontend/node_modules/[4m@vitest/runner[24m/dist/chunk-hooks.js:1729:8)
+
+ ✓ tests/unit/text-errors.test.ts (4 tests) 6ms
+ ✓ tests/unit/status.test.ts (5 tests) 5ms
+ ✓ tests/unit/upload-state.test.ts (4 tests) 3ms
+ ✓ tests/unit/live-revision.test.ts (13 tests) 4ms
+ ✓ tests/unit/network08.test.ts (15 tests) 12ms
+ ✓ tests/unit/randomness.test.ts (4 tests) 5ms
+ ✓ tests/unit/public-feed.test.ts (16 tests) 31ms
+ ✓ tests/unit/registration-status.test.ts (14 tests) 4ms
+ ✓ tests/unit/experience12-player.test.ts (6 tests) 7ms
+ ✓ tests/unit/normalize.test.ts (37 tests) 18ms
+ ✓ tests/unit/polish16-state.test.ts (9 tests) 7ms
+ ✓ tests/unit/usability14.test.ts (9 tests) 7ms
+
+ Test Files  26 passed (26)
+      Tests  280 passed (280)
+   Start at  13:20:37
+   Duration  974ms (transform 2.91s, setup 0ms, collect 9.40s, tests 343ms, environment 4ms, prepare 3.42s)
+
+EXIT:0

@@ -1,13 +1,16 @@
 # Release 2.1.4 — согласованность запуска, управление аккаунтами и эргономика
 
-- **Статус:** финальный код-кандидат **`e021b1532c1179862453929609ddd619efdf42c9`**
-  (`main`, `VERSION` 2.1.4) прошёл финальную независимую rendered-проверку
-  **PASS** (см. «Финальная независимая проверка `e021b15`» и
-  [`render-final-3/verification-summary.md`](polish-16/render-final-3/verification-summary.md)).
-  Production deploy/live 2.1.4, тег `v2.1.4` и реальные production-прохождения
-  **ещё впереди** (будут добавлены финальным delivery evidence). Hosted CI на
-  `e021b15`/финальном main evidence-коммите проверяется после push; ID запуска
-  здесь не выдумывается.
+- **Статус:** финальный код-кандидат **`756ee409479b01050fdfbe69def0f140cacb7baa`**
+  (`756ee40`, `main`, `VERSION` 2.1.4) прошёл финальную независимую
+  rendered/gateway-проверку **PASS** (см. «Финальная независимая
+  rendered/gateway проверка `756ee40` — PASS» и
+  [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md)).
+  Frontend-diff `e021b15..756ee40` пуст, поэтому визуальные/Browser Use
+  доказательства `render-final-3` применимы по эквивалентности. Production
+  deploy 2.1.4 (обновление с `e021b15` на `756ee40`), production live recheck
+  и тег `v2.1.4` **ещё впереди**; production PASS для `756ee40` не заявляется.
+  Hosted CI на `756ee40`/финальном main evidence-коммите будет подтверждён
+  после push фактическим запуском; ID запуска здесь не выдумывается.
 - **Утверждённое ТЗ:**
   [`plans/VD-RADIO-POLISH-16.md`](../../plans/VD-RADIO-POLISH-16.md), включая
   дополнение **AMEND-1** (единственная кнопка «Публичный плеер» в заголовке
@@ -19,8 +22,10 @@
   `806ccda`), **ACCOUNTS** `160fb69` (код `f3e8f07`/`160fb69`), **PLAYERBAR**
   `e7477b6` (код `f9a2bc1`), **TEXT** `2464321` (код `8dbdba4`), release
   version/docs `ff44ba6`; затем **FIX-UI** `9bd200c` (код `6959fd4`, merge
-  `406eb5c`), **FIX-STATE** `dfa84e3`, **FIX-UNKNOWN** `e021b15` (финальный
-  кандидат).
+  `406eb5c`), **FIX-STATE** `dfa84e3`, **FIX-UNKNOWN** `e021b15`, release
+  evidence `82bee85`, затем исправления production-приёмки: **gateway fix**
+  `d554bf6`, **preapply/contract fix** `7551949`, **failures fix** `756ee40`
+  (финальный кандидат `756ee409479b01050fdfbe69def0f140cacb7baa`).
 - **Версия `2.1.4`:** синхронно в `VERSION`, `backend/app/__init__.py`,
   `frontend/package.json` и корневых `version` в `frontend/package-lock.json`
   (зависимости `check-error`/`ms` не менялись). Актуальные упоминания версии
@@ -34,15 +39,24 @@
   [RUNBOOK](../../docs/RUNBOOK.md), [DEVELOPMENT](../../docs/DEVELOPMENT.md),
   [backend platform README](../../backend/app/platform/README.md).
 - **Секреты:** приватные значения, токены, cookies, пароли, конфиги и
-  production-логи в evidence не включены; финальный каталог
-  `render-final-3/` скопирован из независимого executor и проверен побайтно
+  production-логи в evidence не включены; каталог `render-final-3/` (baseline
+  `e021b15`) скопирован из независимого executor и проверен побайтно
   (67 файлов, 45 PNG, 8 024 897 байт / ~7.8 МБ; SHA-256 всех файлов совпал).
   Для чистого `git diff --cached --check` удалены только 5 хвостовых
   пробельных байт в двух текстовых артефактах (`logs/playwright-full.log:1`
   и 4 строки `scripts/mock-server-4399.diff`); итог 8 024 892 байт, JSON/PNG/
-  скрипты/summary не переписывались. Скан на явные токены/пароли/cookie/
-  authorization/key не нашёл production-секретов — только синтетические
-  тестовые фикстуры в скриптах.
+  скрипты/summary не переписывались. Финальный каталог `render-final-6/`
+  скопирован из независимого executor и проверен побайтно при копировании
+  (23 файла, 5 PNG, 874 659 байт / ~920K на диске; SHA-256 всех файлов
+  совпал): `verification-summary.md`, `gateway-verification.json`,
+  `rendered-evidence.json`, `ui-smoke.json`, `git-info.txt`, 11 логов в
+  `logs/`, 2 скрипта в `scripts/`, 5 PNG в `shots/`. Для чистого
+  `git diff --cached --check` удалены только 13 хвостовых пробельных байт в
+  двух логах (`logs/old-code-new-test.log` — 3 строки, 12 байт;
+  `logs/playwright-full.log:1` — 1 байт); итог 874 646 байт, summary/JSON/
+  PNG/скрипты не переписывались. Скан обоих каталогов на явные токены/
+  пароли/cookie/authorization/key не нашёл production-секретов — только
+  синтетические тестовые фикстуры в скриптах.
 
 ## Что реализовано
 
@@ -95,6 +109,20 @@
     честным `unknown` («Состояние уточняется» + «Обновить») до сверки по
     `operation_id`, а терминальный `failed` показывает одну безопасную
     ошибку+ID без дублей.
+- **Gateway/bitrate-исправления после production-приёмки `e021b15`:** причина
+  FAIL — gateway перехватывал `/station/start|stop` в обход станционных
+  `playback_operations`, что давало ложный fault ~3350 мс и не позволяло
+  автоподтверждать потерянный ответ. **`d554bf6`:** operation-aware gateway
+  proxy прокидывает `operation_id`/`Idempotency-Key`/`X-Operation-Id` в
+  реальные station playback operations, сохраняет guards/maintenance/ACL/CSRF/
+  owner-only/fallback/honest 502; effective settings отправляются до proxy.
+  **`7551949`:** pre-apply `restart_required` и post-start retry; top-level
+  `application`/`engine_sync`/`engine_synced`/`applied_revision`/
+  `state_revision`; transient pre-apply 503 переживает ограниченный retry,
+  failed start не делает post-retry. **`756ee40`:** успешный bitrate restart
+  после 3 последовательных отказов очищает `_engine_failures`/ошибки и
+  error-ID, retry-операция не остаётся `failed`, статус не показывает ложный
+  `error`/`engine_unavailable`. Документация обновлена в этих коммитах.
 - **Остальные поверхности:** Обзор, onboarding, плейлисты, PlayerBar, список
   станций и публичный плеер используют согласованный серверный статус;
   публичный плеер не раскрывает operation id/внутренние ошибки и показывает
@@ -117,7 +145,9 @@
   отражён в `fix-unknown-implementation.md`, документации и
   `render-final-3/`), [`fix-unknown-implementation.md`](polish-16/fix-unknown-implementation.md),
   [`fix-ui-implementation.md`](polish-16/fix-ui-implementation.md),
-  [`render-final-3/verification-summary.md`](polish-16/render-final-3/verification-summary.md).
+  [`render-final-3/verification-summary.md`](polish-16/render-final-3/verification-summary.md),
+  [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md)
+  и [`render-final-6/gateway-verification.json`](polish-16/render-final-6/gateway-verification.json).
 
 ### ACCOUNTS — блокировка, разблокировка и удаление
 
@@ -251,7 +281,7 @@
 ## Фактические проверки по веткам/предыдущим кандидатам
 
 Проверки ниже относятся к отдельным веткам/предыдущим кандидатам до финального
-объединённого прогона на `e021b15`; они сохранены как история и не заменяют
+объединённого прогона на `756ee40`; они сохранены как история и не заменяют
 финальную проверку ниже.
 
 | Блок | Проверки на ветке/кандидате |
@@ -262,16 +292,58 @@
 | TEXT (`feat/polish16-text`) | Backend: **1126 passed, 20 skipped**; frontend unit: **278 passed** (26 файлов); полный Playwright: **282 passed**; `typecheck`/`build` ok; изолированная браузерная проверка InviteAccept/ошибок (1920/1366/390, overflow 0, raw-текст отсутствует) и 5 скриншотов. |
 | FIX-UI (`406eb5c`) | `polish16-fix-ui.spec.ts` 5 тестов; полный Playwright **291 passed** (на тот момент); targeted-прогоны и обновлённые оракулы. |
 | FIX-STATE (`dfa84e3`) | Backend-регрессии `test_polish16_state.py`/`test_contract_101.py`/`test_corrective_07_station.py`/`test_stability_05_integrity.py` на `e021b15`: **78 passed, 2 warnings**; независимая проверка на `dfa84e3` — **1129 passed, 20 skipped** (render-final-2 выявил active unknown дефект → FIX-UNKNOWN). |
-| FIX-UNKNOWN (`e021b15`) | Targeted Playwright 95 passed; полный Playwright **296 passed**; unit **280**; см. финальную таблицу ниже. |
+| FIX-UNKNOWN (`e021b15`) | Targeted Playwright 95 passed; полный Playwright **296 passed**; unit **280**; локальная render-проверка `e021b15` PASS; см. финальную таблицу ниже. |
+| Gateway/preapply/failures (`d554bf6`, `7551949`, `756ee40`) | Production-приёмка `e021b15` FAIL по gateway operation contract; после исправлений финальный независимый gateway+real station probe **5/5**; backend **1143 passed / 20 skipped**; targeted **75 passed**; см. финальную таблицу `756ee40` ниже. |
 
 - **Интеграция:** STATE `4e4ba9b`, ACCOUNTS `160fb69`, PLAYERBAR `e7477b6`,
-  TEXT `2464321`, FIX-UI `406eb5c`, FIX-STATE `dfa84e3`, FIX-UNKNOWN `e021b15`;
-  отслеживаемое дерево на базе чистое (`frontend/node_modules` —
-  предсуществующий untracked симлинк, не коммитится). Старые
-  `render-final/` (`406eb5c`) и `render-final-2/` (`dfa84e3`, FAIL по active
-  unknown) и прочие исторические каталоги сохранены без изменений.
+  TEXT `2464321`, FIX-UI `406eb5c`, FIX-STATE `dfa84e3`, FIX-UNKNOWN `e021b15`,
+  release evidence `82bee85`, gateway fix `d554bf6`, preapply/contract
+  `7551949`, failures `756ee40`; отслеживаемое дерево на базе чистое
+  (`frontend/node_modules` — предсуществующий untracked симлинк, не
+  коммитится). Старые `render-final/` (`406eb5c`), `render-final-2/`
+  (`dfa84e3`, FAIL по active unknown), `render-final-3/` (`e021b15`, local PASS,
+  visual baseline), `render-final-4/5` и прочие исторические каталоги
+  сохранены без изменений.
 
-## Финальная независимая проверка `e021b15` — PASS
+## Production-приёмка `e021b15` — FAIL и исправления `d554bf6`/`7551949`/`756ee40`
+
+Production-приёмка кандидата `e021b15` выявила **FAIL по gateway operation
+contract**: gateway перехватывал `/station/start|stop` в обход станционных
+`playback_operations` (команды не получали коррелированную операцию на
+станции), из-за чего возникал ложный fault примерно через **3350 мс**, а
+потерянный ответ команды не автоподтверждался. Исправления:
+
+- **`d554bf6` (`fix(gateway): proxy product station lifecycle to playback
+  operations`):** operation-aware gateway proxy для продуктовых
+  `/station/start|stop` передаёт `operation_id`/`Idempotency-Key`/
+  `X-Operation-Id` в реальные station playback operations; effective settings
+  отправляются до proxy; сохранены guards, maintenance 409, ACL/CSRF,
+  owner-only `/restart`, fallback-путь и честные 502.
+- **`7551949` (`fix(playback): preserve pre-apply, bitrate restart and sync
+  contract`):** pre-apply `restart_required` и post-start retry effective
+  settings; top-level `application`/`engine_sync`/`engine_synced`/
+  `applied_revision`/`state_revision` в ответах lifecycle; transient
+  pre-apply 503×2→200 переживает retry после старта, а failed start не
+  выполняет post-retry.
+- **`756ee40` (`fix(playback): clear lifecycle failures after bitrate restart
+  success`):** успешный bitrate restart после 3 последовательных отказов
+  `restart_engine` очищает `_engine_failures`, `engine_last_error` и error-ID;
+  retry-операция не остаётся `failed`, status не содержит ложных
+  `error`/`engine_unavailable`/`engine_sync_failed`, platform target остаётся
+  `playing/running`, вторая станция не затрагивается.
+- Guards/maintenance/ACL/CSRF/owner-only/fallback/honest 502 сохранены;
+  документация (`PLATFORM`, `PUBLIC_INTERFACES`, `RUNBOOK`, platform README)
+  обновлена в этих исправлениях. Финальная проверка `756ee40` — ниже.
+
+## Предыдущая независимая проверка `e021b15` — local PASS (визуальный baseline)
+
+Локальная независимая rendered-проверка `e021b15` (до production-приёмки)
+дала **PASS** по UI/active unknown/аккаунтам/визуалу; последующая
+production-приёмка выявила gateway-operation-contract FAIL (см. раздел выше),
+исправленный в `d554bf6`/`7551949`/`756ee40`. Поскольку frontend-diff
+`e021b15..756ee40` пуст, визуальные/Browser Use/геометрические доказательства
+этой проверки остаются применимыми к финальному `756ee40` по эквивалентности
+(полный Playwright и targeted UI-smoke дополнительно прогнаны на `756ee40`).
 
 Независимый non-authoring executor в `/scratch/vdr-p16-render` (tracked
 исходники/тесты не изменялись, коммитов/push/деплоя не было) проверил
@@ -355,6 +427,159 @@ fake engine/systemctl). **Вердикт: PASS.** Полный отчёт и а�
   fallback/reserve и состояние active unknown; полный Playwright 296 включает
   существующие `experience12-*`, `origins`, `public04`, `public-player-source`.
 
+## Финальная независимая rendered/gateway проверка `756ee40` — PASS
+
+Независимый non-authoring executor проверил финальный кандидат
+**`756ee409479b01050fdfbe69def0f140cacb7baa`** (`main`, VERSION 2.1.4) на
+локальном controlled-стенде. **Вердикт: PASS.** Полный отчёт и self-contained
+evidence — [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md);
+каталог скопирован в репозиторий и проверен побайтно при копировании
+(**23 файла**, **5 PNG**, 874 659 байт / ~920K на диске, SHA-256 всех файлов
+совпал; после удаления 13 хвостовых пробельных байт в двух логах для
+`git diff --check` — 874 646 байт, summary/JSON/PNG/скрипты не
+переписывались): `gateway-verification.json`, `rendered-evidence.json`,
+`ui-smoke.json`, `git-info.txt`, 11 логов в `logs/`, 2 скрипта в `scripts/`,
+5 PNG UI smoke в `shots/`.
+
+### Полные сьюты и регрессионное доказательство на `756ee40`
+
+| Проверка | Фактический результат |
+| --- | --- |
+| Backend `pytest -q` | **1143 passed, 20 skipped**, 4 warnings, exit 0 (446.72s / 7m26s). 20 skip — условия окружения: 18 BIND-утилит, 1 root-only, 1 `icecast2`. |
+| Frontend `npm run typecheck` | exit 0, чисто. |
+| Frontend `npm run test:unit` | **26 files, 280 tests passed**. |
+| Frontend `npm run build` | exit 0 (Vite production build; только предсуществующее предупреждение chunk >500 kB). |
+| Frontend полный `npx playwright test` | **296 passed (11.8m), 0 failed, 0 skipped**, exit 0; флейков/retry нет. |
+| Целевой backend-прогон изменённых/новых файлов | **75 passed, 2 warnings** in 85.43s, exit 0 (`test_polish16_gateway_lifecycle.py`, `test_usability14_a_backend.py`, `test_usability14_b_deletion.py`, `test_polish16_state.py`). |
+| Старый код + новый тест (эмпирически) | `7551949` + новый тест: **1 failed** in 2.21s (retry-операция оставалась failed из-за исчерпанного failure limit); `756ee40` + тот же тест: **1 passed** in 1.12s. Тест входит в полный (1143) и целевой (75) прогоны; существующие тесты не ослаблены. |
+| UI smoke | **PASS** (`scripts/ui-smoke.mjs`, `ui-smoke.json`, `logs/ui-smoke.log`), console/page errors 0; 5 PNG просмотрены глазами. |
+
+### Независимый gateway + real station backend probe — 5/5 PASS
+
+Скрипт `scripts/verify-gateway-contract.py`, JSON
+[`gateway-verification.json`](polish-16/render-final-6/gateway-verification.json),
+stdout `logs/gateway-probe.stdout.log`. Метод: реальное FastAPI
+gateway-приложение + реальное FastAPI station backend-приложение через
+`httpx.ASGITransport` (не mock/fake station для контрактных проверок; внешние
+engine/icecast/systemctl — детерминированные test doubles). **5/5 сценариев
+PASS, verdict PASS.**
+
+- **Contract / replay / surfaces / guards:** `POST .../station/start` с телом
+  `{operation_id}` + `Idempotency-Key` + `X-Operation-Id` дошёл до реального
+  station `/api/admin/station/start` с теми же body/ключами; effective settings
+  отправлены до proxy; worker `start_engine`; station DB row создана; platform
+  row `playing/running`. Ответ 200: `operation_id=op_probe_start_1`,
+  `phase=preparing_queue`, `active_operation`/`last_operation`,
+  `state/status=starting`, `desired=playing`, **top-level
+  `application="applied"`**, `engine_sync={acknowledged:true,
+  application:"applied"}`, `engine_synced=true`, `state_revision=6`,
+  `applied_revision=6`, `server_time` — поля внутренне согласованы.
+  Replay по `operation_id`/`Idempotency-Key`: 200 с полным набором полей,
+  `phase=preparing_queue` (активная preparing_queue-фаза даёт
+  `application=pending`/`engine_synced=false`), без новой station row и без
+  дубля worker side effect; stop replay — `application="applied"`,
+  `engine_synced=true`, `phase=confirmed`, без нового `stop_engine`. Stop во
+  время maintenance: 200, `operation_id=op_probe_stop_1`, `phase=confirmed`,
+  `state=off`, `desired=stopped`, top-level `application="applied"`,
+  `engine_synced=true`, `applied_revision` int, `last_operation` с тем же id,
+  worker `stop_engine`, station DB `[op_probe_start_1, op_probe_stop_1]`
+  (start `superseded_by` stop), platform `stopped/stopped`, maintenance state
+  rewrite сохраняет operation fields. State/status, внутренний station
+  `/api/internal/platform/health`, gateway admin health enrichment/AllStations
+  содержат operation поля и `state_revision`/`applied_revision`; публичный
+  payload/SSE-снимок дают `starting`/`state_revision=6` без утечки внутренних
+  `operation_id`. Guards: без CSRF — 403 `csrf_failed` без proxy/push/
+  operation; admin без ACL — 403 без side effects; maintenance start
+  (legacy/primary) — 409 `maintenance_active`, 0 station requests/worker/
+  operations; canonical owner-only `/restart` и `/station/restart` для admin —
+  403, trailing slash — 404, 0 proxy/worker; plain primary `/start|stop` без
+  operation-полей сохраняют worker-путь; primary body/header-only correlation
+  проксируется в playback operation. Недоступный backend: start 502
+  `station_unavailable` без worker/ложного успеха; stop fallback worker stop
+  200, `station_state_synced=false`,
+  `station_state_sync={applied:false,error:"unreachable"}`, platform
+  `stopped/stopped`, station operations 0. Достижимый backend: реальные 422
+  `invalid_operation_id` (start/stop) и контролируемый 502
+  `station_backend_probe_reject` relay без подмены/fallback, 0 worker.
+- **Bitrate restart: 3 failures → success и обычные режимы:** initial
+  operation-aware start — worker `[("start_engine", target)]`, flag
+  отсутствует; ordinary already-playing start без флага — снова ровно
+  `start_engine`, без `restart_engine`. Config bitrate 256 у playing-станции:
+  `runtime_apply.applied=true`, `restart_required=true`, station
+  `_platform_bitrate_restart_required=1`, encoder file `encoder_bitrate = 256`,
+  config apply не вызывает worker. Обычный успешный pending bitrate restart:
+  ровно один `restart_engine` **только target**, ответ содержит
+  operation/application/engine_sync/engine_synced/`state_revision=12`/
+  `applied_revision=12`/`phase=preparing_queue`/`desired=playing`, flag
+  очищен, platform target `playing/running`, вторая станция не изменилась.
+  **3 последовательных отказа:** config bitrate 320 → flag `1`; три операции
+  start с `runner.fail_actions={"restart_engine"}` дают 3×502
+  `engine_restart_failed`; после каждого отказа flag `1`, `_engine_failures`
+  длиной 1→2→3, `engine_last_error` — безопасная фраза «Не удалось
+  перезапустить движок. Проверьте службу и журнал.», operation row
+  `phase=failed`, `error_code=engine_restart_failed`; runner calls ровно 3×
+  `("restart_engine", target)`, вторая станция не тронута. **4-й успешный
+  retry:** 200, `operation_id=op_bt_restart_retry`,
+  `phase=preparing_queue` (не failed), `desired=playing`,
+  `application="applied"`, `engine_sync={acknowledged:true,
+  application:"applied"}`, `engine_synced=true`; runner calls = 3 failed +
+  1 success; flag отсутствует, `_engine_failures`/`engine_last_error`/
+  `_engine_last_error_id`/`_engine_last_error_correlation_id` очищены,
+  platform target `playing/running`, `last_lifecycle_error=null`; state
+  endpoint `status=starting`/`reason=engine_starting`/`last_error=null`,
+  status endpoint `state=starting`/`status=starting`/`reason=engine_starting`/
+  `last_error=null`, сериализованные ответы не содержат
+  `engine_unavailable`/`engine_sync_failed`; вторая станция не изменилась.
+  Остановленная станция с оставшимся flag=1: operation-aware start делает
+  обычный `start_engine` (0 `restart_engine`), flag очищен, desired playing,
+  вторая станция не тронута.
+- **Transient pre-apply и failed start:** реальный backend + транспорт
+  503×2→200 на effective settings: start 200 с полным operation-контрактом
+  (`op_flaky_start`, `phase=preparing_queue`, `application=applied`,
+  `engine_sync` согласован, `engine_synced=true`, `state_revision=6`,
+  `applied_revision=6`); на момент ответа ровно **3** effective-settings
+  запроса (failed pre-apply + failed retry + успешный retry), station
+  `bitrate="256"`, encoder file обновлён,
+  `_platform_bitrate_restart_required=1` (честный pending restart после
+  позднего apply), worker `start_engine` однократно, operation row не failed;
+  следующий operation-aware start делает `restart_engine`, очищает flag,
+  platform `playing/running`. Failed start (pre-apply 503 + реальный отказ
+  worker `start_engine`): 502 `engine_start_failed`; effective requests = **1**
+  (post-retry после failed start не выполнялся), worker `start_engine`
+  однократно, station operation `phase=failed`,
+  `error_code=engine_start_failed`.
+
+### UI smoke и эквивалентность визуала на `756ee40`
+
+- **Frontend-diff `e021b15..756ee40` пуст.** Поэтому визуальные/Browser Use/
+  геометрические доказательства `render-final-3/` применимы к `756ee40` по
+  эквивалентности; полный Playwright на `756ee40` также перепрогнан и дал
+  **296 passed (11.8m), 0 failed, 0 skipped**. Diff `7551949..756ee40`
+  затрагивает только `backend/app/station.py` (+1 строка очистки failures
+  после успешного bitrate restart) и backend-тест.
+- `scripts/ui-smoke.mjs` / `ui-smoke.json` / `logs/ui-smoke.log`: **PASS**,
+  console/page errors 0. `/station/start`: реальный клик отправляет
+  `operation_id` и совпадающий `Idempotency-Key`; ответ содержит
+  operation_id/phase/active_operation/last_operation/state/status; UI
+  переходит в `on_air`/«Остановить эфир», ошибок/toast нет. Active unknown
+  1366/390: «Эфир восстанавливается…»/«Восстанавливается…»/
+  «ВОССТАНОВЛЕНИЕ»/onboarding «Эфир восстанавливается…», overflow 0, ошибок 0.
+  Terminal failed: `kind=fault`, один `.np-hero__error` с безопасным текстом
+  и `err_ui_probe_1 / req_ui_probe_1` (по 1 вхождению), ошибок/toast 0,
+  «Ваше радио в эфире» нет. `already_active`: `operation_id` запроса
+  совпадает с ответом (`status="already_active"`, `phase="confirmed"`,
+  `application="already_active"`, `engine_synced=false`, `error=null`,
+  `outcome="already_active"`), info-toast «Плейлист уже является источником
+  эфира», без playlist-action/toast ошибок. 5 PNG в `shots/` просмотрены
+  глазами: состояния согласованы, overflow 0, console/page errors 0.
+- **Наблюдения:** replay start на активной `preparing_queue` возвращает
+  `application=pending`/`engine_synced=false`, тогда как первичный cold-start
+  ACK был `applied/true`; оба ответа внутренне согласованы, поля полные,
+  дубля side effect нет. Публичный SSE по контракту безопасности не раскрывает
+  внутренние operation fields; передаёт non-final status/state_revision,
+  совпадающие с state; operation fields доступны в state/status/internal
+  health/AllStations.
+
 ## Visual-quality и visual_scope
 
 - Для пользовательских поверхностей 2.1.4 применены обязательные правила
@@ -383,33 +608,53 @@ fake engine/systemctl). **Вердикт: PASS.** Полный отчёт и а�
     `after-nonfinal-*`, `after-terminal-failed-1366`,
     `bu-09-active-unknown.png`; состояния loading/empty/error в
     `render-final-3/shots/` и полном Playwright.
-- Финальная независимая rendered-проверка (Chromium/Playwright + Browser Use)
-  на `e021b15` выполнена и **PASS**; доказательства — 45 PNG и отчёты
-  [`render-final-3/`](polish-16/render-final-3/).
+- Финальная независимая rendered/gateway-проверка на `756ee40` выполнена и
+  **PASS**: frontend-diff `e021b15..756ee40` пуст, поэтому визуальные/
+  Browser Use/геометрические доказательства `render-final-3/` (45 PNG)
+  применимы по эквивалентности; дополнительный UI smoke на `756ee40` — 5 PNG
+  и `ui-smoke.json` в [`render-final-6/`](polish-16/render-final-6/), полный
+  Playwright 296 passed. Отчёты —
+  [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md)
+  и [`render-final-3/verification-summary.md`](polish-16/render-final-3/verification-summary.md).
 
 ## Ограничения
 
-- **Production 2.1.4 ещё не развёрнут и не принят:** deploy, тег `v2.1.4`,
-  live-проверка обоих доменов, реального Liquidsoap/аудио и повторных
-  production-прохождений пути «приглашение → регистрация → создание станции →
-  загрузка одного трека → запуск эфира» (холодные запуски, остановка/повтор,
-  отказы/таймауты, отзыв доступа) впереди; финальный PASS относится к
-  локальному controlled-стенду/mock, а не к production.
-- **Hosted CI ещё не подтверждён:** запуск на `e021b15`/финальном main
-  evidence-коммите проверяется после push; ID запуска не выдумывается и здесь
-  не указан. Реальный Liquidsoap/аудио в этом контейнере недоступен.
-- **Стенд проверки:** controlled mock API + контролируемый backend
-  (изолированные temp DB + детерминированный fake engine/systemctl); реальный
-  Liquidsoap, Icecast и оба публичных домена не проверялись.
+- **Production 2.1.4 (`756ee40`) ещё не развёрнут и не принят:** требуется
+  production deploy/обновление с `e021b15` на `756ee40`, production live
+  recheck, тег `v2.1.4` и реальные production-прохождения пути «приглашение →
+  регистрация → создание станции → загрузка одного трека → запуск эфира»
+  (холодные запуски, остановка/повтор, отказы/таймауты, отзыв доступа) на
+  реальном VPS/обоих доменах; финальный PASS относится к локальному
+  controlled-стенду, а не к production. Production-приёмка `e021b15` ранее
+  дала FAIL по gateway operation contract (исправлено в
+  `d554bf6`/`7551949`/`756ee40`).
+- **Hosted CI будет подтверждён после push:** запуск на `756ee40`/финальном
+  main evidence-коммите ещё не выполнялся/не проверен; ID запуска не
+  выдумывается и здесь не указан.
+- **Стенд проверки:** локальный controlled ASGI runtime (реальные FastAPI
+  gateway + station apps, изолированные temp DB, детерминированные fake
+  engine/icecast/systemctl) и mock API для UI smoke; production live с реальным
+  Liquidsoap/аудио и обоими публичными доменами ещё впереди после deploy.
 - **Onboarding-предпочтение:** хранится только в `localStorage` браузера
   (scope по аккаунту и неизменяемому station ID), не синхронизируется между
   устройствами и не является источником прав или состояния эфира.
 - **200% zoom:** проверен эквивалентом CSS viewport 683×384 при DPR 2 (не
   отдельным браузерным zoom-профилем).
+- **Frontend UI evidence reused by equivalence:** frontend-diff
+  `e021b15..756ee40` пуст, поэтому визуальные/Browser Use/геометрические
+  PASS-доказательства `render-final-3/` применяются к `756ee40` по
+  эквивалентности; полный Browser Use критический путь на `756ee40` не
+  перезапускался (frontend/тесты/mock не менялись), но полный Playwright
+  (296) и 5-скриншотный UI smoke на `756ee40` выполнены.
 - **Неблокирующие наблюдения:** (1) в панели «Службы станции» один и тот же
   sanitized ID станционной ошибки отображается в строках Backend/Liquidsoap и
   футере панели (3 вхождения внутри одного блока, без toast/hero-дубля);
-  (2) `already_active` показывает info-toast (наблюдение, не ошибка).
+  (2) `already_active` показывает info-toast (не ошибка); (3) replay start на
+  активной `preparing_queue` возвращает `application=pending`/
+  `engine_synced=false`, тогда как первичный cold-start ACK был `applied/true`
+  — оба ответа внутренне согласованы, полные и без дубля side effect;
+  (4) публичный SSE по контракту безопасности не раскрывает operation fields,
+  передавая non-final `starting`/`state_revision`.
 - **Ограничения инструментов:** Browser Use `clipboard.readText()` →
   `NotAllowedError` (запись подтверждена UI-статусом, точное значение ссылки
   проверено Playwright), а `upload_file` в mock импортировал 2 копии трека
@@ -418,22 +663,28 @@ fake engine/systemctl). **Вердикт: PASS.** Полный отчёт и а�
 - **Секреты:** в evidence/документации нет паролей, токенов, cookies,
   приватных production-логов, конфигов, ключей и authorization-заголовков;
   production/VPS/Adminbot/DNS/harness не затрагивались. В скриптах
-  `render-final-3/scripts/` присутствуют только синтетические тестовые
-  фикстуры (mock-cookie/тестовые пароли), не production-секреты.
+  `render-final-3/scripts/` и `render-final-6/scripts/` присутствуют только
+  синтетические тестовые фикстуры (mock-cookie/тестовые пароли/fake tokens),
+  не production-секреты.
 - **Исторические evidence:** старые `render-final/`, `render-final-2/`,
-  веточные `state/text/playerbar/fix-*` и скриншоты сохранены без удаления и
-  переписывания; `state-implementation.md` остаётся веточной записью с
-  прежними числами (1116/20, unit 273, Playwright 273), финальные числа —
-  в этом файле и `render-final-3/`.
+  `render-final-3/` (визуальный baseline `e021b15`), `render-final-4/`,
+  `render-final-5/`, веточные `state/text/playerbar/fix-*` и скриншоты
+  сохранены без удаления и переписывания; `render-final-6/` — финальное
+  evidence `756ee40`. `state-implementation.md` остаётся веточной записью с
+  прежними числами (1116/20, unit 273, Playwright 273), финальные числа
+  (`756ee40`) — в этом файле и `render-final-6/`.
 
 ## Следующие шаги
 
-1. Опубликовать ветку/интеграцию и подтвердить hosted CI на `e021b15` и
-   финальном main/evidence-коммите (указать фактический run ID после проверки).
-2. Выполнить production deploy 2.1.4 по runbook и live-приёмку на реальном
-   VPS/обоих доменах: реальный звук, повторные холодные запуски/остановки/
-   восстановление, отказы/таймауты/потерянный ответ, block/unblock/delete и
-   немедленный отзыв на обоих доменах, PlayerBar/AMEND-1/тексты/визуал.
-3. Только после фактической приёмки опубликовать тег `v2.1.4` на принятом
-   deployed-коммите и добавить финальное delivery evidence с реальными
-   production-результатами (без секретов).
+1. Опубликовать ветку/интеграцию и подтвердить hosted CI на `756ee40` и
+   финальном main/evidence-коммите фактическим запуском (указать run ID после
+   проверки).
+2. Выполнить production deploy 2.1.4 (обновление с `e021b15` на `756ee40`) по
+   runbook и live recheck на реальном VPS/обоих доменах: реальный
+   Liquidsoap/звук, повторные холодные запуски/остановки/восстановление,
+   отказы/таймауты/потерянный ответ, gateway operation contract и
+   bitrate-restart semantics, block/unblock/delete и немедленный отзыв на
+   обоих доменах, PlayerBar/AMEND-1/тексты/визуал.
+3. Только после фактической production-приёмки опубликовать тег `v2.1.4` на
+   принятом deployed-коммите и добавить финальное delivery evidence с
+   реальными production-результатами (без секретов).

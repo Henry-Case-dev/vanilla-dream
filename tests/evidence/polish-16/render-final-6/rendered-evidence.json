@@ -1,0 +1,98 @@
+{
+  "candidate": "756ee409479b01050fdfbe69def0f140cacb7baa",
+  "version": "2.1.4",
+  "verdict": "PASS",
+  "frontend_diff_e021b15_to_756ee40": "empty",
+  "render_final_3_equivalence": {
+    "source": "/scratch/vdr-p16-render/tests/evidence/polish-16/render-final-3/",
+    "reason": "frontend tree/tests/mock unchanged from e021b15 to 756ee40; full rendered visual/UI/Browser Use PASS evidence remains applicable"
+  },
+  "full_playwright": {
+    "command": "cd frontend && npx playwright test",
+    "result": "296 passed (11.8m), 0 failed, 0 skipped",
+    "exit": 0,
+    "log": "logs/playwright-full.log"
+  },
+  "ui_smoke": {
+    "script": "scripts/ui-smoke.mjs",
+    "result_file": "ui-smoke.json",
+    "log": "logs/ui-smoke.log",
+    "verdict": "PASS",
+    "console_page_errors": [],
+    "start_request": {
+      "path": "/api/admin/stations/vanilla-dream/station/start",
+      "body": {
+        "operation_id": "op_9d5e99645ace411f9d59f98f"
+      },
+      "idempotencyKey": "op_9d5e99645ace411f9d59f98f",
+      "operationIdPattern": true,
+      "idempotencyMatchesOperation": true
+    },
+    "start_response_operation_fields": {
+      "status": 200,
+      "operation_id": "op_9d5e99645ace411f9d59f98f",
+      "phase": "preparing_queue",
+      "state": "starting",
+      "statusField": "starting",
+      "hasActive": true,
+      "hasLast": true,
+      "phaseMatches": true
+    },
+    "active_unknown_1366": {
+      "pill": "Эфир восстанавливается…",
+      "hero": "Эфир восстанавливается…",
+      "kind": "starting",
+      "main": "Восстанавливается…",
+      "mainDisabled": true,
+      "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+      "onboarding": "Первый эфир\nШаг 3 из 3\n\nЭфир восстанавливается…\n\nЖдём подтверждения эфира от сервера.",
+      "overflow": 0,
+      "toastErr": 0
+    },
+    "active_unknown_390": {
+      "pill": "Эфир восстанавливается…",
+      "hero": "Эфир восстанавливается…",
+      "kind": "starting",
+      "main": "Восстанавливается…",
+      "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+      "overflow": 0,
+      "toastErr": 0
+    },
+    "terminal_failed": {
+      "kind": "fault",
+      "heroErrors": 1,
+      "actionErrors": 0,
+      "toastErrors": 0,
+      "hasErrorId": true,
+      "errorIdOccurrences": 1,
+      "correlationIdOccurrences": 1,
+      "rawErrorHidden": true,
+      "main": "Повторить запуск",
+      "pill": "Очередь не передана движку",
+      "playerBarAir": "СБОЙ ОЧЕРЕДИ"
+    },
+    "already_active": {
+      "requestOperationId": "op_85786b0a2bac4f018af35ba8",
+      "responseStatus": "already_active",
+      "operationId": "op_85786b0a2bac4f018af35ba8",
+      "operationMatchesRequest": true,
+      "phase": "confirmed",
+      "outcome": "already_active",
+      "application": "already_active",
+      "engineSynced": false,
+      "error": null,
+      "infoToast": "Плейлист уже является источником эфира",
+      "actionErrors": 0,
+      "toastErrors": 0,
+      "consolePageErrors": []
+    },
+    "screenshots": [
+      "shots/ui-smoke-active-unknown-1366.png",
+      "shots/ui-smoke-active-unknown-390.png",
+      "shots/ui-smoke-already-active-1366.png",
+      "shots/ui-smoke-start-onair-1366.png",
+      "shots/ui-smoke-terminal-failed-1366.png"
+    ]
+  },
+  "visual_review": "5 PNG просмотрены глазами: start on_air, active unknown 1366/390, terminal failed, already_active; согласованы, overflow 0/ошибок 0."
+}

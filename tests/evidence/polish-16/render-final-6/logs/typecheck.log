@@ -1,0 +1,5 @@
+
+> vanilla-dream-radio-frontend@2.1.4 typecheck
+> tsc --noEmit
+
+EXIT:0

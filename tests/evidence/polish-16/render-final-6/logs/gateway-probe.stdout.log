@@ -1,0 +1,702 @@
+/workspace/vanilla-dream/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+engine lifecycle failed station_id=st_233047110320 action=restart_engine correlation_id=req_95b9ee66c648c36e error_id=err_65f59a13 code=RuntimeError
+engine lifecycle failed station_id=st_233047110320 action=restart_engine correlation_id=req_3003b1e70934528d error_id=err_7b5ee362 code=RuntimeError
+engine lifecycle failed station_id=st_233047110320 action=restart_engine correlation_id=req_a95917e72d474012 error_id=err_a2383e04 code=RuntimeError
+engine lifecycle failed station_id=st_f0c3fcdf521e action=start_engine correlation_id=req_d9d274cbd54acc50 error_id=err_515ce22b code=RuntimeError
+{
+  "candidate": "756ee409479b01050fdfbe69def0f140cacb7baa",
+  "version": "2.1.4",
+  "method": "real platform gateway ASGI + real station backend ASGI via httpx.ASGITransport; external engine/icecast/systemctl simulated",
+  "scenarios": [
+    {
+      "name": "gateway_operation_contract_surfaces_ACL_CSRF_maintenance",
+      "passed": true,
+      "facts": {
+        "maintenance_start": {
+          "status": 409,
+          "code": "maintenance_active",
+          "station_requests": 0,
+          "worker_calls": 0,
+          "operations": 0
+        },
+        "start_response": {
+          "ok": null,
+          "operation_id": "op_probe_start_1",
+          "phase": "preparing_queue",
+          "state": "starting",
+          "status": "starting",
+          "desired": "playing",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "state_revision": 6,
+          "applied_revision": 6,
+          "last_operation": {
+            "operation_id": "op_probe_start_1",
+            "kind": "start",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "playlist_id": null,
+            "playlist_mode": null,
+            "restart": false,
+            "started_from_stopped": true,
+            "accepted_revision": 2,
+            "required_applied_revision": 5,
+            "result_revision": null,
+            "outcome": null,
+            "created_at": "2026-12-14T10:00:00.000Z",
+            "updated_at": "2026-12-14T10:00:00.000Z",
+            "completed_at": null,
+            "error": null,
+            "superseded_by": null
+          },
+          "active_operation": {
+            "operation_id": "op_probe_start_1",
+            "kind": "start",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "playlist_id": null,
+            "playlist_mode": null,
+            "restart": false,
+            "started_from_stopped": true,
+            "accepted_revision": 2,
+            "required_applied_revision": 5,
+            "result_revision": null,
+            "outcome": null,
+            "created_at": "2026-12-14T10:00:00.000Z",
+            "updated_at": "2026-12-14T10:00:00.000Z",
+            "completed_at": null,
+            "error": null,
+            "superseded_by": null
+          },
+          "top_level_application_present": true,
+          "keys": [
+            "active_operation",
+            "api_unit",
+            "application",
+            "applied_revision",
+            "audio_reality",
+            "bitrate",
+            "current_duration",
+            "desired",
+            "diagnostic_reason",
+            "effective_source",
+            "engine_instance",
+            "engine_sync",
+            "engine_synced",
+            "future_count",
+            "has_current",
+            "icecast_mount",
+            "label",
+            "last_error",
+            "last_error_correlation_id",
+            "last_error_id",
+            "last_operation",
+            "last_start",
+            "listeners",
+            "mode",
+            "mount_present",
+            "notice",
+            "operation_id",
+            "override",
+            "pending_source",
+            "phase",
+            "program_playlist_id",
+            "reason",
+            "recovery_blocked",
+            "recovery_pending",
+            "repeat_governed_by",
+            "selected_playlist_id",
+            "server_time",
+            "since",
+            "source_has_tracks",
+            "state",
+            "state_revision",
+            "stats_available",
+            "status",
+            "sync",
+            "unit",
+            "unit_active",
+            "unit_state"
+          ]
+        },
+        "start_proxy": {
+          "station_path": "/api/admin/station/start",
+          "forwarded_body": {
+            "operation_id": "op_probe_start_1"
+          },
+          "forwarded_idempotency_key": "probe-start-key-1",
+          "forwarded_x_operation_id": "op_probe_start_envelope",
+          "x_vd_station_id": "st_a5a30593d39f",
+          "x_vd_account_id": "acc_7d0e7d02ba2f",
+          "effective_settings_pushed_before_start": true,
+          "station_requests_order": [
+            "/api/internal/station/effective-settings",
+            "/api/admin/station/start"
+          ],
+          "worker_calls": [
+            [
+              "start_engine",
+              "st_a5a30593d39f"
+            ]
+          ],
+          "station_db_operation": {
+            "operation_id": "op_probe_start_1",
+            "idempotency_key": "probe-start-key-1",
+            "kind": "start",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "station_id": "st_a5a30593d39f"
+          },
+          "platform_row": {
+            "desired_state": "playing",
+            "observed_state": "running"
+          }
+        },
+        "start_idempotent_retry": {
+          "status": 200,
+          "operation_id": "op_probe_start_1",
+          "phase": "preparing_queue",
+          "application": "pending",
+          "engine_sync": {
+            "acknowledged": false,
+            "application": "pending"
+          },
+          "engine_synced": false,
+          "applied_revision": 6,
+          "state_revision": 6,
+          "station_rows": 1,
+          "worker_calls_unchanged": true
+        },
+        "state_status": {
+          "state": {
+            "operation_id": "op_probe_start_1",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "status": "starting",
+            "state": null,
+            "state_revision": 6,
+            "applied_revision": 6
+          },
+          "state_last_operation": "op_probe_start_1",
+          "state_active_operation": "op_probe_start_1",
+          "status": {
+            "operation_id": "op_probe_start_1",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "state": "starting",
+            "state_revision": 6
+          },
+          "status_last_operation": "op_probe_start_1"
+        },
+        "internal_health": {
+          "state": "starting",
+          "desired": "playing",
+          "reason": "engine_starting",
+          "operation_id": "op_probe_start_1",
+          "phase": "preparing_queue",
+          "state_revision": 6,
+          "applied_revision": 6,
+          "active_operation": "op_probe_start_1",
+          "last_operation": "op_probe_start_1",
+          "detail_applied_revision": 6
+        },
+        "all_stations_health_enrichment": {
+          "status": "starting",
+          "desired": "playing",
+          "reason": "engine_starting",
+          "operation_id": "op_probe_start_1",
+          "phase": "preparing_queue",
+          "state_revision": 6,
+          "applied_revision": 6,
+          "maintenance": false,
+          "last_operation": "op_probe_start_1",
+          "active_operation": "op_probe_start_1"
+        },
+        "public_station": {
+          "status": "starting",
+          "desired": "playing",
+          "reason": "engine_starting",
+          "no_internal_operation_fields": true
+        },
+        "public_sse_snapshot": {
+          "source": "real station api_public._snapshot/_read_revisions (SSE feed) + real gateway rewrite_sse_line",
+          "station_status": "starting",
+          "reason": "engine_starting",
+          "state_revision": 6,
+          "sse_revision_signal_state": 6,
+          "matches_state_revision": true,
+          "no_internal_operation_id": true,
+          "gateway_rewrite_status": "starting",
+          "gateway_rewrite_state_revision": 6
+        },
+        "stop_during_maintenance": {
+          "status": 200,
+          "operation_id": "op_probe_stop_1",
+          "application_field_present": true,
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "keys": [
+            "active_operation",
+            "api_unit",
+            "application",
+            "applied_revision",
+            "audio_reality",
+            "bitrate",
+            "current_duration",
+            "desired",
+            "diagnostic_reason",
+            "effective_source",
+            "engine_instance",
+            "engine_sync",
+            "engine_synced",
+            "future_count",
+            "has_current",
+            "icecast_mount",
+            "label",
+            "last_error",
+            "last_error_correlation_id",
+            "last_error_id",
+            "last_operation",
+            "last_start",
+            "listeners",
+            "mode",
+            "mount_present",
+            "notice",
+            "operation_id",
+            "override",
+            "pending_source",
+            "phase",
+            "program_playlist_id",
+            "reason",
+            "recovery_blocked",
+            "recovery_pending",
+            "repeat_governed_by",
+            "selected_playlist_id",
+            "server_time",
+            "since",
+            "source_has_tracks",
+            "state",
+            "state_revision",
+            "stats_available",
+            "status",
+            "sync",
+            "unit",
+            "unit_active",
+            "unit_state"
+          ],
+          "phase": "confirmed",
+          "state": "off",
+          "desired": "stopped",
+          "forwarded_path": "/api/admin/station/stop",
+          "forwarded_body": {
+            "operation_id": "op_probe_stop_1"
+          },
+          "forwarded_idempotency_key": "probe-stop-key-1",
+          "worker_calls": [
+            [
+              "stop_engine",
+              "st_a5a30593d39f"
+            ]
+          ],
+          "station_db_rows": [
+            "op_probe_start_1",
+            "op_probe_stop_1"
+          ],
+          "start_superseded_by": "op_probe_stop_1",
+          "platform_row": {
+            "desired_state": "stopped",
+            "observed_state": "stopped"
+          },
+          "maintenance_state_rewrite_kept_operation": true
+        },
+        "stop_idempotent_retry": {
+          "status": 200,
+          "operation_id": "op_probe_stop_1",
+          "phase": "confirmed",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "applied_revision": 6,
+          "station_rows": 2,
+          "worker_calls_unchanged": true
+        },
+        "admin_restart_aliases": {
+          "statuses": {
+            "/api/admin/stations/gateway-probe/restart": 403,
+            "/api/admin/stations/gateway-probe/station/restart": 403,
+            "/api/admin/stations/gateway-probe/station/restart/": 404
+          },
+          "canonical_aliases_403": true,
+          "station_requests": 0,
+          "worker_calls": 0
+        },
+        "plain_primary_worker_path": {
+          "start": {
+            "status": 200,
+            "action": "start",
+            "worker_calls": [
+              [
+                "start",
+                "st_a5a30593d39f"
+              ],
+              [
+                "stop",
+                "st_a5a30593d39f"
+              ]
+            ],
+            "station_operation_calls": 0
+          },
+          "stop": {
+            "status": 200,
+            "action": "stop",
+            "station_state_synced": true,
+            "station_operation_calls": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "gateway_unavailable_fallback_and_reachable_errors",
+      "passed": true,
+      "facts": {
+        "unreachable_start": {
+          "status": 502,
+          "code": "station_unavailable",
+          "worker_calls": 0,
+          "station_requests": [
+            "/api/internal/station/effective-settings",
+            "/api/internal/platform/effective-settings",
+            "/api/admin/station/start"
+          ],
+          "platform_row": {
+            "desired_state": "playing",
+            "observed_state": "running"
+          },
+          "station_operations": 0
+        },
+        "unreachable_stop_fallback": {
+          "status": 200,
+          "ok": true,
+          "action": "stop",
+          "station_state_synced": false,
+          "station_state_sync": {
+            "applied": false,
+            "error": "unreachable"
+          },
+          "worker_calls": [
+            [
+              "stop",
+              "st_0ebbfb542988"
+            ]
+          ],
+          "station_requests": [
+            "/api/admin/station/stop",
+            "/api/internal/station/stopped"
+          ],
+          "platform_row": {
+            "desired_state": "stopped",
+            "observed_state": "stopped"
+          },
+          "station_operations": 0
+        },
+        "reachable_real_validation_errors": {
+          "responses": {
+            "start": {
+              "status": 422,
+              "detail": {
+                "code": "invalid_operation_id",
+                "message": "Некорректный идентификатор операции."
+              }
+            },
+            "stop": {
+              "status": 422,
+              "detail": {
+                "code": "invalid_operation_id",
+                "message": "Некорректный идентификатор операции."
+              }
+            }
+          },
+          "proxied_paths": [
+            "/api/admin/station/start",
+            "/api/admin/station/stop"
+          ],
+          "worker_calls": 0,
+          "station_operations": 0
+        },
+        "reachable_backend_502_relayed": {
+          "responses": {
+            "start": {
+              "status": 502,
+              "detail": {
+                "code": "station_backend_probe_reject",
+                "message": "Станционный backend отклонил действие."
+              }
+            },
+            "stop": {
+              "status": 502,
+              "detail": {
+                "code": "station_backend_probe_reject",
+                "message": "Станционный backend отклонил действие."
+              }
+            }
+          },
+          "worker_calls": 0,
+          "station_operations": 0
+        }
+      }
+    },
+    {
+      "name": "primary_alias_operation_correlation_detection",
+      "passed": true,
+      "facts": {
+        "primary_start_body_operation_id": {
+          "status": 200,
+          "operation_id": "op_probe_alias_body",
+          "phase": "preparing_queue",
+          "proxied": true
+        },
+        "primary_stop_idempotency_header_only": {
+          "status": 200,
+          "operation_id": "op_42cfe805165bdbb8",
+          "phase": "confirmed",
+          "proxied": true
+        },
+        "primary_start_x_operation_id_header_only": {
+          "status": 200,
+          "operation_id": "op_probe_alias_header",
+          "phase": "preparing_queue",
+          "proxied": true
+        }
+      }
+    },
+    {
+      "name": "bitrate_restart_semantics_real_backend",
+      "passed": true,
+      "facts": {
+        "pending_bitrate_restart": {
+          "initial_worker_calls": [
+            [
+              "start_engine",
+              "st_233047110320"
+            ]
+          ],
+          "plain_playing_worker_calls": [
+            [
+              "start_engine",
+              "st_233047110320"
+            ]
+          ],
+          "config_runtime_apply": {
+            "applied": true,
+            "restart_required": true
+          },
+          "flag_before_restart": "1",
+          "restart_worker_calls": [
+            [
+              "restart_engine",
+              "st_233047110320"
+            ]
+          ],
+          "response": {
+            "operation_id": "op_bt_restart",
+            "phase": "preparing_queue",
+            "application": "applied",
+            "engine_sync": {
+              "acknowledged": true,
+              "application": "applied"
+            },
+            "engine_synced": true,
+            "state_revision": 12,
+            "applied_revision": 12,
+            "desired": "playing"
+          },
+          "flag_after_restart": null,
+          "platform_row": {
+            "desired_state": "playing",
+            "observed_state": "running"
+          },
+          "other_station_unchanged": true
+        },
+        "three_restart_failures_then_success": {
+          "failures": [
+            {
+              "attempt": 1,
+              "status": 502,
+              "code": "engine_restart_failed",
+              "flag": "1",
+              "failures_count": 1,
+              "engine_last_error": "Не удалось перезапустить движок. Проверьте службу и журнал.",
+              "operation_phase": "failed",
+              "operation_error_code": "engine_restart_failed"
+            },
+            {
+              "attempt": 2,
+              "status": 502,
+              "code": "engine_restart_failed",
+              "flag": "1",
+              "failures_count": 2,
+              "engine_last_error": "Не удалось перезапустить движок. Проверьте службу и журнал.",
+              "operation_phase": "failed",
+              "operation_error_code": "engine_restart_failed"
+            },
+            {
+              "attempt": 3,
+              "status": 502,
+              "code": "engine_restart_failed",
+              "flag": "1",
+              "failures_count": 3,
+              "engine_last_error": "Не удалось перезапустить движок. Проверьте службу и журнал.",
+              "operation_phase": "failed",
+              "operation_error_code": "engine_restart_failed"
+            }
+          ],
+          "retry": {
+            "status": 200,
+            "operation_id": "op_bt_restart_retry",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "application": "applied",
+            "engine_sync": {
+              "acknowledged": true,
+              "application": "applied"
+            },
+            "engine_synced": true,
+            "worker_calls": [
+              [
+                "restart_engine",
+                "st_233047110320"
+              ],
+              [
+                "restart_engine",
+                "st_233047110320"
+              ],
+              [
+                "restart_engine",
+                "st_233047110320"
+              ],
+              [
+                "restart_engine",
+                "st_233047110320"
+              ]
+            ],
+            "flag_after": null,
+            "engine_failures_after": null,
+            "engine_last_error_after": null,
+            "error_ids_after": {
+              "_engine_last_error_id": null,
+              "_engine_last_error_correlation_id": null
+            },
+            "platform_row": {
+              "desired_state": "playing",
+              "observed_state": "running",
+              "last_lifecycle_error": null
+            },
+            "state_after": {
+              "state": null,
+              "status": "starting",
+              "reason": "engine_starting",
+              "last_error": null
+            },
+            "status_after": {
+              "state": "starting",
+              "status": "starting",
+              "reason": "engine_starting",
+              "last_error": null
+            },
+            "station_operation_phases": {
+              "failed": [
+                "failed",
+                "failed",
+                "failed"
+              ],
+              "retry": "preparing_queue"
+            },
+            "other_station_unchanged": true
+          }
+        },
+        "stopped_lingering_flag": {
+          "worker_calls": [
+            [
+              "start_engine",
+              "st_233047110320"
+            ]
+          ],
+          "restart_engine_calls": 0,
+          "flag_after": null,
+          "desired": "playing",
+          "phase": "preparing_queue"
+        }
+      }
+    },
+    {
+      "name": "preapply_transient_retry_and_failed_start_no_retry",
+      "passed": true,
+      "facts": {
+        "transient_preapply_retry": {
+          "response": {
+            "operation_id": "op_flaky_start",
+            "phase": "preparing_queue",
+            "application": "applied",
+            "engine_sync": {
+              "acknowledged": true,
+              "application": "applied"
+            },
+            "engine_synced": true,
+            "state_revision": 6,
+            "applied_revision": 6
+          },
+          "effective_requests_at_initial_response": 3,
+          "failures_remaining_at_initial_response": 0,
+          "effective_requests_total_with_followup": 4,
+          "worker_calls": [
+            [
+              "start_engine",
+              "st_59c050e81dec"
+            ]
+          ],
+          "station_bitrate": "256",
+          "encoder_updated": true,
+          "pending_restart_flag_after_late_apply": "1",
+          "followup_worker_calls": [
+            [
+              "restart_engine",
+              "st_59c050e81dec"
+            ]
+          ],
+          "followup_flag_after": null
+        },
+        "failed_start_no_post_retry": {
+          "status": 502,
+          "code": "engine_start_failed",
+          "effective_requests": 1,
+          "effective_requests_after": 1,
+          "worker_calls": [
+            [
+              "start_engine",
+              "st_f0c3fcdf521e"
+            ]
+          ],
+          "station_operation_phase": "failed",
+          "station_operation_error_code": "engine_start_failed"
+        }
+      }
+    }
+  ],
+  "summary": {
+    "total": 5,
+    "passed": 5,
+    "failed": 0
+  },
+  "verdict": "PASS"
+}

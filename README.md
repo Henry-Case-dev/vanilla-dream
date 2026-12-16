@@ -135,7 +135,14 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   re-selection of the already active source gets its own confirmed
   `already_active` no-op operation, a lost client response/timeout remains
   `unknown` with reconciliation until confirmed, and only a terminal `failed`
-  shows one sanitized error with a diagnostic ID. Ordinary station admins have no
+  shows one sanitized error with a diagnostic ID. Gateway product lifecycle
+  endpoints proxy `/station/start|stop` to the station's playback operations
+  with the request correlation/idempotency keys, pre-apply effective settings
+  with a bounded `restart_required`/post-start retry, return top-level
+  `application`/`engine_sync`/`engine_synced`/`applied_revision`/
+  `state_revision`, and a successful bitrate restart after repeated failures
+  clears failure/error state while preserving guards, maintenance, ACL, CSRF,
+  owner-only restart boundaries, fallback and honest 502 errors. Ordinary station admins have no
   owner service block in
   the DOM and make no owner-only requests, while the owner gets the compact
   «Движок/Службы» panel and Services card with scope dialogs and durable
@@ -637,9 +644,14 @@ line by hand.
   synchronized across devices or treated as a source of rights or broadcast
   state. Release 2.1.4 adds durable playback-operation correlation to the
   station backend, a separate account block/unblock/delete model in the
-  gateway, and sanitized error boundaries; independent local rendered
-  verification on `e021b15` passed, while hosted CI, production deployment, tag
-  `v2.1.4` and live acceptance of 2.1.4 are still tracked in
+  gateway, and sanitized error boundaries. Local independent rendered
+  verification on `e021b15` passed, but production acceptance found a gateway
+  operation-contract failure fixed in `d554bf6`/`7551949`/`756ee40`; final
+  independent rendered/gateway verification on `756ee40` passed (frontend
+  diff `e021b15..756ee40` is empty, so `render-final-3` visual evidence applies
+  by equivalence). Hosted CI is confirmed after push, while production
+  deployment of 2.1.4 (updating from `e021b15` to `756ee40`), live recheck and
+  tag `v2.1.4` are still ahead and tracked in
   [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee
