@@ -1,0 +1,19 @@
+[PASS] settings_delete_track_seeded_keys_1366
+[PASS] settings_delete_empty_390
+[PASS] real_onboarding_then_settings_delete
+[PASS] delete_failure_incomplete_retry
+[PASS] delete_failure_tombstone_retry
+[PASS] delete_failure_server_error_retry
+[PASS] delete_failure_conflict_409_retry
+[PASS] delete_failure_network_retry
+[PASS] delete_failure_mobile_390
+[PASS] allstations_inflight_two_tabs_other_station
+[PASS] allstations_delete_other_preserves_selected
+[PASS] incomplete_tracked_tombstone_retry
+[PASS] tombstone_close_releases_pin_no_false_cleanup
+[PASS] parallel_404_station_removed
+[PASS] timeout_abort_and_retry
+[PASS] timeout_finish_then_404_exit
+[PASS] delete_422_400_network_keep_retry
+[PASS] edge_states_mobile_390
+DELETE STATION RESULT: pass (18 scenarios)

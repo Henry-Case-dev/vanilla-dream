@@ -1,0 +1,1927 @@
+{
+  "base": "http://127.0.0.1:4201",
+  "candidate": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+  "started_at": "2026-12-16T03:38:40.263Z",
+  "baseline_ref": {
+    "tree": "main 55d82d2",
+    "captured_at": "2026-12-15T22:28:51.985Z",
+    "path": "/workspace/vanilla-dream/tests/evidence/onboarding-15/baseline-metrics.json"
+  },
+  "overview": {
+    "overview_1920x1080": {
+      "viewport": {
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1
+      },
+      "cover": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "coverInner": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "coverImg": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "baselineCover": {
+        "width": 288,
+        "height": 288,
+        "x": 343,
+        "y": 199.89
+      },
+      "overflow": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920,
+        "innerWidth": 1920,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        549.89,
+        549.89,
+        549.89
+      ],
+      "queuePanel": {
+        "x": 322,
+        "y": 658.6875,
+        "width": 895.1875,
+        "height": 408.125,
+        "top": 658.6875,
+        "left": 322,
+        "right": 1217.1875,
+        "bottom": 1066.8125
+      },
+      "linksPanel": {
+        "x": 1233.1875,
+        "y": 658.6875,
+        "width": 596.796875,
+        "height": 470.453125,
+        "top": 658.6875,
+        "left": 1233.1875,
+        "right": 1829.984375,
+        "bottom": 1129.140625
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-1920x1080.png",
+        "visual-overview-1920x1080-full.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      }
+    },
+    "overview_1366x768": {
+      "viewport": {
+        "width": 1366,
+        "height": 768,
+        "dpr": 1
+      },
+      "cover": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "coverInner": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "coverImg": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "baselineCover": {
+        "width": 288,
+        "height": 288,
+        "x": 279,
+        "y": 199.89
+      },
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        549.89,
+        549.89,
+        549.89
+      ],
+      "queuePanel": {
+        "x": 258,
+        "y": 658.6875,
+        "width": 639.59375,
+        "height": 408.125,
+        "top": 658.6875,
+        "left": 258,
+        "right": 897.59375,
+        "bottom": 1066.8125
+      },
+      "linksPanel": {
+        "x": 913.59375,
+        "y": 658.6875,
+        "width": 426.390625,
+        "height": 558.015625,
+        "top": 658.6875,
+        "left": 913.59375,
+        "right": 1339.984375,
+        "bottom": 1216.703125
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-1366x768.png",
+        "visual-overview-1366x768-full.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      }
+    },
+    "overview_390x844": {
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 1
+      },
+      "cover": {
+        "x": 83,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 83,
+        "right": 307,
+        "bottom": 727.4375
+      },
+      "coverInner": {
+        "x": 83,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 83,
+        "right": 307,
+        "bottom": 727.4375
+      },
+      "coverImg": {
+        "x": 83,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 83,
+        "right": 307,
+        "bottom": 727.4375
+      },
+      "baselineCover": {
+        "width": 224,
+        "height": 224,
+        "x": 83,
+        "y": 441.44
+      },
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        1046.81,
+        1138.61,
+        1231.41
+      ],
+      "queuePanel": {
+        "x": 12,
+        "y": 1341.203125,
+        "width": 366,
+        "height": 662.25,
+        "top": 1341.203125,
+        "left": 12,
+        "right": 378,
+        "bottom": 2003.453125
+      },
+      "linksPanel": {
+        "x": 12,
+        "y": 2019.453125,
+        "width": 366,
+        "height": 680.234375,
+        "top": 2019.453125,
+        "left": 12,
+        "right": 378,
+        "bottom": 2699.6875
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-390x844.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      }
+    },
+    "overview_320x568": {
+      "viewport": {
+        "width": 320,
+        "height": 568,
+        "dpr": 1
+      },
+      "cover": {
+        "x": 48,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 48,
+        "right": 272,
+        "bottom": 727.4375
+      },
+      "coverInner": {
+        "x": 48,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 48,
+        "right": 272,
+        "bottom": 727.4375
+      },
+      "coverImg": {
+        "x": 48,
+        "y": 503.4375,
+        "width": 224,
+        "height": 224,
+        "top": 503.4375,
+        "left": 48,
+        "right": 272,
+        "bottom": 727.4375
+      },
+      "baselineCover": {
+        "width": 224,
+        "height": 224,
+        "x": 48,
+        "y": 466.69
+      },
+      "overflow": {
+        "scrollWidth": 320,
+        "clientWidth": 320,
+        "innerWidth": 320,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        1046.81,
+        1138.61,
+        1231.41
+      ],
+      "queuePanel": {
+        "x": 12,
+        "y": 1341.203125,
+        "width": 296,
+        "height": 662.25,
+        "top": 1341.203125,
+        "left": 12,
+        "right": 308,
+        "bottom": 2003.453125
+      },
+      "linksPanel": {
+        "x": 12,
+        "y": 2019.453125,
+        "width": 296,
+        "height": 806.40625,
+        "top": 2019.453125,
+        "left": 12,
+        "right": 308,
+        "bottom": 2825.859375
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-320x568.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      }
+    },
+    "overview_844x390_landscape": {
+      "viewport": {
+        "width": 844,
+        "height": 390,
+        "dpr": 1
+      },
+      "cover": {
+        "x": 37,
+        "y": 284.890625,
+        "width": 200,
+        "height": 200,
+        "top": 284.890625,
+        "left": 37,
+        "right": 237,
+        "bottom": 484.890625
+      },
+      "coverInner": {
+        "x": 37,
+        "y": 284.890625,
+        "width": 200,
+        "height": 200,
+        "top": 284.890625,
+        "left": 37,
+        "right": 237,
+        "bottom": 484.890625
+      },
+      "coverImg": {
+        "x": 37,
+        "y": 284.890625,
+        "width": 200,
+        "height": 200,
+        "top": 284.890625,
+        "left": 37,
+        "right": 237,
+        "bottom": 484.890625
+      },
+      "baselineCover": {
+        "width": 200,
+        "height": 200,
+        "x": 37,
+        "y": 260.89
+      },
+      "overflow": {
+        "scrollWidth": 844,
+        "clientWidth": 844,
+        "innerWidth": 844,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        590,
+        590,
+        590
+      ],
+      "queuePanel": {
+        "x": 16,
+        "y": 698.796875,
+        "width": 812,
+        "height": 408.125,
+        "top": 698.796875,
+        "left": 16,
+        "right": 828,
+        "bottom": 1106.921875
+      },
+      "linksPanel": {
+        "x": 16,
+        "y": 1122.921875,
+        "width": 812,
+        "height": 452.453125,
+        "top": 1122.921875,
+        "left": 16,
+        "right": 828,
+        "bottom": 1575.375
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-844x390-landscape.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      }
+    },
+    "overview_zoom200_683x384_dpr2": {
+      "viewport": {
+        "width": 683,
+        "height": 384,
+        "dpr": 2
+      },
+      "cover": {
+        "x": 229.5,
+        "y": 402.890625,
+        "width": 224,
+        "height": 224,
+        "top": 402.890625,
+        "left": 229.5,
+        "right": 453.5,
+        "bottom": 626.890625
+      },
+      "coverInner": {
+        "x": 229.5,
+        "y": 402.890625,
+        "width": 224,
+        "height": 224,
+        "top": 402.890625,
+        "left": 229.5,
+        "right": 453.5,
+        "bottom": 626.890625
+      },
+      "coverImg": {
+        "x": 229.5,
+        "y": 402.890625,
+        "width": 224,
+        "height": 224,
+        "top": 402.890625,
+        "left": 229.5,
+        "right": 453.5,
+        "bottom": 626.890625
+      },
+      "baselineCover": {
+        "width": 224,
+        "height": 224,
+        "x": 229.5,
+        "y": 298.89
+      },
+      "overflow": {
+        "scrollWidth": 683,
+        "clientWidth": 683,
+        "innerWidth": 683,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "metricTops": [
+        950.27,
+        1042.06,
+        1134.86
+      ],
+      "queuePanel": {
+        "x": 16,
+        "y": 1244.65625,
+        "width": 651,
+        "height": 574.125,
+        "top": 1244.65625,
+        "left": 16,
+        "right": 667,
+        "bottom": 1818.78125
+      },
+      "linksPanel": {
+        "x": 16,
+        "y": 1834.78125,
+        "width": 651,
+        "height": 470.453125,
+        "top": 1834.78125,
+        "left": 16,
+        "right": 667,
+        "bottom": 2305.234375
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-zoom200-683x384.png"
+      ],
+      "checks": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      }
+    },
+    "desktop_1366": {
+      "queuePanel": {
+        "x": 258,
+        "y": 658.6875,
+        "width": 639.59375,
+        "height": 408.125,
+        "top": 658.6875,
+        "left": 258,
+        "right": 897.59375,
+        "bottom": 1066.8125
+      },
+      "linksPanel": {
+        "x": 913.59375,
+        "y": 658.6875,
+        "width": 426.390625,
+        "height": 558.015625,
+        "top": 658.6875,
+        "left": 913.59375,
+        "right": 1339.984375,
+        "bottom": 1216.703125
+      },
+      "gap": 16,
+      "queueRatio": 0.591,
+      "metricTops": [
+        549.89,
+        549.89,
+        549.89
+      ],
+      "metricIcons": 0,
+      "actionsOpacity": "1",
+      "actionBox": {
+        "x": 746.59375,
+        "y": 800.1875,
+        "width": 30,
+        "height": 30
+      },
+      "timeStyle": {
+        "display": "block",
+        "fontSize": 12
+      },
+      "firstLinkPrimary": true,
+      "nonPrimaryBg": "rgba(0, 0, 0, 0)",
+      "copyLabel": "Копировать",
+      "openLabel": "Открыть Прямой MP3 в новой вкладке",
+      "focusedQueueAction": true,
+      "focusedOutline": {
+        "label": "Убрать из очереди",
+        "outlineStyle": "solid",
+        "outlineWidth": "2px"
+      },
+      "sourceTextHasPlaylistMode": true,
+      "segmentedButtons": [
+        "Плейлист",
+        "Автоматически"
+      ],
+      "contrastSamples": {
+        "mainAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(196, 61, 73)",
+          "ratio": 5.11,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        },
+        "metricLabel": {
+          "selector": ".metric__label",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "metricValue": {
+          "selector": ".metric__value",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 14.98,
+          "fontSize": "20px",
+          "fontWeight": "600"
+        },
+        "pageTitle": {
+          "selector": ".page-header__title",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(16, 16, 22)",
+          "ratio": 16.67,
+          "fontSize": "26px",
+          "fontWeight": "620"
+        },
+        "navInactive": {
+          "selector": ".nav__item:not(.is-active)",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(23, 23, 31)",
+          "ratio": 7.37,
+          "fontSize": "13.5px",
+          "fontWeight": "500"
+        },
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "sidebarRole": {
+          "selector": ".sidebar__account-role",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(23, 23, 31)",
+          "ratio": 4.73,
+          "fontSize": "10px",
+          "fontWeight": "400"
+        },
+        "queueTime": {
+          "selector": ".queue-row:not(.queue-row--current) .queue-row__time",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 7.05,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "queueSub": {
+          "selector": ".queue-row:not(.queue-row--current) .queue-row__sub",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 7.05,
+          "fontSize": "11.5px",
+          "fontWeight": "400"
+        },
+        "firstBroadcastDesc": null
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-1366x768.png",
+        "visual-overview-1366x768-full.png"
+      ],
+      "checks": {
+        "queueLinksTopAligned": true,
+        "queueRatio60_40": true,
+        "threeMetricsSameTop": true,
+        "noMetricIconCards": true,
+        "queueActionsVisible": true,
+        "queueTimeReadable": true,
+        "linksPrimaryFirst": true,
+        "copyAndOpenDistinct": true,
+        "queueFocusableKeyboard": true,
+        "focusRingVisible": true,
+        "sourceModeSeparated": true
+      }
+    },
+    "fallback_1920": {
+      "beforeFallback": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "fallback": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "fallbackLogo": {
+        "x": 343,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 343,
+        "right": 631,
+        "bottom": 511.890625
+      },
+      "overflow": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920,
+        "innerWidth": 1920,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-overview-cover-fallback-1920.png"
+      ],
+      "checks": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      }
+    },
+    "fallback_1366": {
+      "beforeFallback": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "fallback": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "fallbackLogo": {
+        "x": 279,
+        "y": 223.890625,
+        "width": 288,
+        "height": 288,
+        "top": 223.890625,
+        "left": 279,
+        "right": 567,
+        "bottom": 511.890625
+      },
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": [],
+      "screenshots": [],
+      "checks": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      }
+    },
+    "states": {
+      "listenersUnknownText": "Слушатели\nНет данных\nСтатистика Icecast недоступна",
+      "scheduleDisabledText": "Следующее переключение\nРасписание выключено\nЭфир идёт по ротации или плейлисту по умолчанию",
+      "warningChips": 0,
+      "stopped": {
+        "title": "Эфир остановлен",
+        "progressCount": 0,
+        "nextCount": 0,
+        "currentQueue": 0
+      },
+      "errors": [],
+      "checks": {
+        "listenersUnknownNotZero": true,
+        "scheduleDisabledNoWarning": true,
+        "stoppedHonest": true
+      }
+    }
+  },
+  "contrast": {
+    "desktop_1366": {
+      "samples": {
+        "mainAction": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(196, 61, 73)",
+          "ratio": 5.11,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        },
+        "metricLabel": {
+          "selector": ".metric__label",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "metricValue": {
+          "selector": ".metric__value",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 14.98,
+          "fontSize": "20px",
+          "fontWeight": "600"
+        },
+        "pageTitle": {
+          "selector": ".page-header__title",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(16, 16, 22)",
+          "ratio": 16.67,
+          "fontSize": "26px",
+          "fontWeight": "620"
+        },
+        "navInactive": {
+          "selector": ".nav__item:not(.is-active)",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(23, 23, 31)",
+          "ratio": 7.37,
+          "fontSize": "13.5px",
+          "fontWeight": "500"
+        },
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "sidebarRole": {
+          "selector": ".sidebar__account-role",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(23, 23, 31)",
+          "ratio": 4.73,
+          "fontSize": "10px",
+          "fontWeight": "400"
+        },
+        "queueTime": {
+          "selector": ".queue-row:not(.queue-row--current) .queue-row__time",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 7.05,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "queueSub": {
+          "selector": ".queue-row:not(.queue-row--current) .queue-row__sub",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 7.05,
+          "fontSize": "11.5px",
+          "fontWeight": "400"
+        },
+        "firstBroadcastDesc": null
+      },
+      "requiredKeys": [
+        "mainAction",
+        "metricLabel",
+        "metricValue",
+        "pageTitle",
+        "navInactive",
+        "primaryHint",
+        "nonPrimaryHint",
+        "primaryLabel",
+        "primaryUrl",
+        "sidebarRole",
+        "queueTime"
+      ],
+      "failures": [],
+      "primaryHint": {
+        "selector": ".links-panel .link-row--primary .link-row__hint",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 5.65,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "nonPrimaryHint": {
+        "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+        "color": "rgb(135, 129, 145)",
+        "background": "rgb(28, 27, 37)",
+        "ratio": 4.53,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "primaryLabel": {
+        "selector": ".links-panel .link-row--primary .link-row__label",
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 12.01,
+        "fontSize": "13.5px",
+        "fontWeight": "560"
+      },
+      "primaryUrl": {
+        "selector": ".links-panel .link-row--primary .link-row__url",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 5.65,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "checks": {
+        "requiredAA": true,
+        "primaryHintAtLeast4_5": true
+      }
+    },
+    "mobile_390": {
+      "primaryHint": {
+        "selector": ".links-panel .link-row--primary .link-row__hint",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 5.65,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "nonPrimaryHint": {
+        "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+        "color": "rgb(135, 129, 145)",
+        "background": "rgb(28, 27, 37)",
+        "ratio": 4.53,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "primaryLabel": {
+        "selector": ".links-panel .link-row--primary .link-row__label",
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 12.01,
+        "fontSize": "13.5px",
+        "fontWeight": "560"
+      },
+      "primaryUrl": {
+        "selector": ".links-panel .link-row--primary .link-row__url",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(47, 43, 62)",
+        "ratio": 5.65,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "checks": {
+        "primaryHintAtLeast4_5": true,
+        "nonPrimaryHintAtLeast4_5": true,
+        "primaryLabelAtLeast4_5": true,
+        "primaryUrlAtLeast4_5": true,
+        "noOverflow": true
+      }
+    }
+  },
+  "settings": {
+    "settings_1920x1080": {
+      "about": {
+        "x": 322,
+        "y": 156.390625,
+        "width": 746,
+        "height": 733.96875,
+        "top": 156.390625,
+        "left": 322,
+        "right": 1068,
+        "bottom": 890.359375
+      },
+      "broadcast": {
+        "x": 1084,
+        "y": 156.390625,
+        "width": 746,
+        "height": 387.46875,
+        "top": 156.390625,
+        "left": 1084,
+        "right": 1830,
+        "bottom": 543.859375
+      },
+      "schedule": {
+        "x": 1084,
+        "y": 587.375,
+        "width": 746,
+        "height": 275.46875,
+        "top": 587.375,
+        "left": 1084,
+        "right": 1830,
+        "bottom": 862.84375
+      },
+      "overflow": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920,
+        "innerWidth": 1920,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "tabsCount": 1,
+      "slugPreviewCount": 1,
+      "clean": {
+        "saveDisabled": true,
+        "cancelCount": 0,
+        "saveStateCount": 0,
+        "visibilityExplain": 1,
+        "slugCopyLabel": "Копировать адрес",
+        "bitrateOption": "По умолчанию — 128 кбит/с"
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-settings-1920x1080.png",
+        "visual-settings-1920x1080-full.png"
+      ],
+      "checks": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      }
+    },
+    "settings_1366x768": {
+      "about": {
+        "x": 258,
+        "y": 156.390625,
+        "width": 533,
+        "height": 733.96875,
+        "top": 156.390625,
+        "left": 258,
+        "right": 791,
+        "bottom": 890.359375
+      },
+      "broadcast": {
+        "x": 807,
+        "y": 156.390625,
+        "width": 533,
+        "height": 387.46875,
+        "top": 156.390625,
+        "left": 807,
+        "right": 1340,
+        "bottom": 543.859375
+      },
+      "schedule": {
+        "x": 807,
+        "y": 587.375,
+        "width": 533,
+        "height": 275.46875,
+        "top": 587.375,
+        "left": 807,
+        "right": 1340,
+        "bottom": 862.84375
+      },
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "tabsCount": 1,
+      "slugPreviewCount": 1,
+      "clean": {
+        "saveDisabled": true,
+        "cancelCount": 0,
+        "saveStateCount": 0,
+        "visibilityExplain": 1,
+        "slugCopyLabel": "Копировать адрес",
+        "bitrateOption": "По умолчанию — 128 кбит/с"
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-settings-1366x768.png",
+        "visual-settings-1366x768-full.png"
+      ],
+      "checks": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      }
+    },
+    "dirty": {
+      "saveEnabled": true,
+      "cancelVisible": true,
+      "warningText": "Старые ссылки перестанут работать\n\nПосле сохранения http://127.0.0.1:4201/vanilla-dream/ перестанет открывать станцию и не будет перенаправлять на неё. Новый адрес: http://127.0.0.1:4201/new-slug/.",
+      "bitrateRestartWarning": true,
+      "cleanAfterCancel": true
+    },
+    "settings_390x844": {
+      "about": {
+        "x": 12,
+        "y": 249.9375,
+        "width": 366,
+        "height": 744.8125,
+        "top": 249.9375,
+        "left": 12,
+        "right": 378,
+        "bottom": 994.75
+      },
+      "broadcast": {
+        "x": 12,
+        "y": 1010.75,
+        "width": 366,
+        "height": 383.46875,
+        "top": 1010.75,
+        "left": 12,
+        "right": 378,
+        "bottom": 1394.21875
+      },
+      "schedule": {
+        "x": 12,
+        "y": 1410.21875,
+        "width": 366,
+        "height": 287.5625,
+        "top": 1410.21875,
+        "left": 12,
+        "right": 378,
+        "bottom": 1697.78125
+      },
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "tabsCount": 1,
+      "slugPreviewCount": 1,
+      "clean": {
+        "saveDisabled": true,
+        "cancelCount": 0,
+        "saveStateCount": 0,
+        "visibilityExplain": 1,
+        "slugCopyLabel": "Копировать адрес",
+        "bitrateOption": "По умолчанию — 128 кбит/с"
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-settings-390x844.png"
+      ],
+      "checks": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      }
+    },
+    "settings_320x568": {
+      "about": {
+        "x": 12,
+        "y": 249.9375,
+        "width": 296,
+        "height": 744.8125,
+        "top": 249.9375,
+        "left": 12,
+        "right": 308,
+        "bottom": 994.75
+      },
+      "broadcast": {
+        "x": 12,
+        "y": 1010.75,
+        "width": 296,
+        "height": 399.5625,
+        "top": 1010.75,
+        "left": 12,
+        "right": 308,
+        "bottom": 1410.3125
+      },
+      "schedule": {
+        "x": 12,
+        "y": 1426.3125,
+        "width": 296,
+        "height": 303.65625,
+        "top": 1426.3125,
+        "left": 12,
+        "right": 308,
+        "bottom": 1729.96875
+      },
+      "overflow": {
+        "scrollWidth": 320,
+        "clientWidth": 320,
+        "innerWidth": 320,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "tabsCount": 1,
+      "slugPreviewCount": 1,
+      "clean": {
+        "saveDisabled": true,
+        "cancelCount": 0,
+        "saveStateCount": 0,
+        "visibilityExplain": 1,
+        "slugCopyLabel": "Копировать адрес",
+        "bitrateOption": "По умолчанию — 128 кбит/с"
+      },
+      "errors": [],
+      "screenshots": [
+        "visual-settings-320x568.png"
+      ],
+      "checks": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      }
+    },
+    "admin_1366": {
+      "tablists": 0,
+      "settingsTabs": 0,
+      "danger": 0,
+      "about": {
+        "x": 258,
+        "y": 98.390625,
+        "width": 533,
+        "height": 733.96875,
+        "top": 98.390625,
+        "left": 258,
+        "right": 791,
+        "bottom": 832.359375
+      },
+      "broadcast": {
+        "x": 807,
+        "y": 98.390625,
+        "width": 533,
+        "height": 387.46875,
+        "top": 98.390625,
+        "left": 807,
+        "right": 1340,
+        "bottom": 485.859375
+      },
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "engine": 0,
+      "ownerRequests": 0,
+      "errors": [],
+      "checks": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": true,
+        "noOverflow": true
+      },
+      "screenshots": [
+        "visual-settings-admin-1366x768.png"
+      ]
+    },
+    "admin_390": {
+      "tablists": 0,
+      "settingsTabs": 0,
+      "danger": 0,
+      "about": {
+        "x": 12,
+        "y": 193.9375,
+        "width": 366,
+        "height": 744.8125,
+        "top": 193.9375,
+        "left": 12,
+        "right": 378,
+        "bottom": 938.75
+      },
+      "broadcast": {
+        "x": 12,
+        "y": 954.75,
+        "width": 366,
+        "height": 383.46875,
+        "top": 954.75,
+        "left": 12,
+        "right": 378,
+        "bottom": 1338.21875
+      },
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "engine": 0,
+      "ownerRequests": 0,
+      "errors": [],
+      "checks": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": null,
+        "noOverflow": true
+      },
+      "screenshots": [
+        "visual-settings-admin-390x844.png"
+      ]
+    }
+  },
+  "library": {
+    "tracks": {
+      "tableBefore": {
+        "x": 258,
+        "y": 148.390625,
+        "width": 1082,
+        "height": 2346,
+        "top": 148.390625,
+        "left": 258,
+        "right": 1340,
+        "bottom": 2494.390625
+      },
+      "tableAfter": {
+        "x": 258,
+        "y": 148.390625,
+        "width": 1082,
+        "height": 2346,
+        "top": 148.390625,
+        "left": 258,
+        "right": 1340,
+        "bottom": 2494.390625
+      },
+      "shift": 0,
+      "bulk": {
+        "x": 258,
+        "y": 616,
+        "width": 1082,
+        "height": 52,
+        "top": 616,
+        "left": 258,
+        "right": 1340,
+        "bottom": 668
+      },
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "previewButtons": 50,
+      "previewChipText": "Ночной трамвай\nVanilla Dream",
+      "storageText": "Хранилище\n\nМедиатека этой станции\n\nТреков\n120\nМузыка\n922 МБ\nОбложки\n117 КБ\nБаза данных\n64,0 КБ",
+      "storageApi": {
+        "tracks": 120,
+        "bytes": 967140000,
+        "cover_bytes": 120000,
+        "db_bytes": 65536,
+        "free_bytes": 41000000000,
+        "total_bytes": 97000000000,
+        "limit_gb": 0
+      },
+      "diskApi": {
+        "ok": true,
+        "available": true,
+        "total_bytes": 97000000000,
+        "used_bytes": 56000000000,
+        "free_bytes": 41000000000,
+        "reserved_bytes": 0,
+        "system_reserve_bytes": 3221225472,
+        "available_bytes": 37778774528
+      },
+      "errors": [],
+      "checks": {
+        "bulkNoShift": true,
+        "bulkVisibleInViewport": true,
+        "previewButtonsExist": true,
+        "previewOpens": true,
+        "noOverflow": true
+      },
+      "screenshots": [
+        "visual-library-tracks-1366x768.png",
+        "visual-library-bulk-1366x768.png",
+        "visual-settings-storage-1366x768.png"
+      ]
+    },
+    "empty": {
+      "title": "Добавьте музыку",
+      "desc": "Добавьте музыку\n\nЗагрузите хотя бы один трек, чтобы запустить эфир\n\nЗагрузить музыку\nПеретащите аудиофайлы сюда\nMP3, FLAC, OGG, M4A\nПервый запуск",
+      "primaryButtons": 1,
+      "dropzone": 1,
+      "toolbar": 0,
+      "table": 0,
+      "search": 0,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    },
+    "empty390": {
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      }
+    },
+    "filterMiss": {
+      "title": 1,
+      "resetButton": 1,
+      "uploadCta": 0
+    },
+    "playlists": {
+      "cards": 4,
+      "systemLabels": 1,
+      "sidebarSystemLabels": 1,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    }
+  },
+  "schedule": {
+    "enabledEmpty": {
+      "text": "Правила расписания\n\nПриоритет, дни и переходы\n\nДобавить\n\nНет правил\n\nДобавьте правило, чтобы задать программу по дням и часам. Пока действует источник по умолчанию.\n\nНовое правило",
+      "title": "Нет правил",
+      "weekPanel": 0,
+      "primaryCount": 1,
+      "primaryTexts": [
+        "Новое правило"
+      ],
+      "headerNew": 0,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    },
+    "enabledRules": {
+      "weekPanel": 1,
+      "dayPanel": 1,
+      "rulesPanel": 1,
+      "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+      "primaryCount": 1,
+      "primaryTexts": [
+        "Новое правило"
+      ],
+      "headerNew": 1,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    },
+    "disabledRules": {
+      "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Сохранённые правила не применяются. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+      "rulesPanelText": "Правила расписания\n\nСохранённые правила не применяются, пока расписание выключено\n\nДобавить\nПравило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+      "rulesSubtitle": "Сохранённые правила не применяются, пока расписание выключено",
+      "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+      "warning": 0,
+      "weekPanel": 0,
+      "dayPanel": 0,
+      "primaryCount": 1,
+      "primaryTexts": [
+        "Включить расписание"
+      ],
+      "headerNew": 0,
+      "addButton": 1,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    },
+    "disabledEmpty": {
+      "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Правил пока нет. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+      "rulesPanel": 0,
+      "weekPanel": 0,
+      "warning": 0,
+      "primaryCount": 1,
+      "primaryTexts": [
+        "Включить расписание"
+      ],
+      "headerNew": 0,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": []
+    },
+    "mobileDisabledRules": {
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "primaryTexts": [
+        "Включить расписание"
+      ]
+    },
+    "checks": {
+      "fourStatesDistinct": true,
+      "disabledRulesVisible": true,
+      "singlePrimaryEachState": true,
+      "noOverflow": true
+    }
+  },
+  "playerbar": {
+    "owner": {
+      "ownerEngine": 1,
+      "ownerEngineTestId": 1,
+      "airText": "В ЭФИРЕ\nДВИЖОК\nРаботает",
+      "localControls": 2,
+      "barRect": {
+        "x": 0,
+        "y": 684,
+        "width": 1366,
+        "height": 84,
+        "top": 684,
+        "left": 0,
+        "right": 1366,
+        "bottom": 768
+      },
+      "errors": []
+    },
+    "admin": {
+      "ownerEngine": 0,
+      "ownerEngineTestId": 0,
+      "airText": "В ЭФИРЕ",
+      "airButtons": 0,
+      "localControls": 2,
+      "barRect": {
+        "x": 0,
+        "y": 684,
+        "width": 1366,
+        "height": 84,
+        "top": 684,
+        "left": 0,
+        "right": 1366,
+        "bottom": 768
+      },
+      "errors": []
+    },
+    "engineDialogText": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio» будут остановлены: backend станции остановится, движок и вещание этой станции прекратятся. Другие станции не затрагиваются.\n\nВосстановление остаётся доступно через gateway: кнопка «Запустить службы» или «Восстановить службы» этой зоны либо страница Настройки → Платформа → Службы. Сохранённое намерение вещать не меняется.\n\nОтмена\nОстановить службы"
+  },
+  "long_name": {
+    "longName": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+    "long1366": {
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "innerWidth": 1366,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "cover": {
+        "x": 279,
+        "y": 399.046875,
+        "width": 288,
+        "height": 288,
+        "top": 399.046875,
+        "left": 279,
+        "right": 567,
+        "bottom": 687.046875
+      },
+      "fallbackLogo": 1,
+      "title": "Эфир остановлен",
+      "stationSelectorText": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+      "stationSelectorTitle": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса"
+    },
+    "long390": {
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "cover": {
+        "x": 83,
+        "y": 701.359375,
+        "width": 224,
+        "height": 224,
+        "top": 701.359375,
+        "left": 83,
+        "right": 307,
+        "bottom": 925.359375
+      },
+      "fallbackLogo": 1
+    },
+    "sidebar": {
+      "navCount": 5,
+      "navTexts": [
+        "Обзор",
+        "Медиатека",
+        "Плейлисты",
+        "Расписание",
+        "Настройки"
+      ],
+      "playlistSystemLabels": 1
+    },
+    "checks": {
+      "noOverflow": true,
+      "fallback288": true,
+      "cyrillicEllipsisWithTitle": true
+    }
+  },
+  "mobile_touch_motion": {
+    "reducedMotionDuration": "1e-05s",
+    "touchActionBox": {
+      "x": 205,
+      "y": 1590.203125,
+      "width": 36,
+      "height": 36
+    },
+    "navLabels": [
+      {
+        "text": "Обзор",
+        "clipped": false
+      },
+      {
+        "text": "Медиатека",
+        "clipped": false
+      },
+      {
+        "text": "Плейлисты",
+        "clipped": false
+      },
+      {
+        "text": "Расписание",
+        "clipped": false
+      },
+      {
+        "text": "Настройки",
+        "clipped": false
+      }
+    ],
+    "overflow390": {
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "innerWidth": 390,
+      "docOverflow": 0,
+      "bad": []
+    },
+    "settingsTabsFit390": {
+      "scrollWidth": 364,
+      "clientWidth": 364,
+      "right": 378
+    },
+    "settingsTabsFit320": {
+      "scrollWidth": 294,
+      "clientWidth": 294,
+      "right": 308
+    },
+    "settingsOverflow320": {
+      "scrollWidth": 320,
+      "clientWidth": 320,
+      "innerWidth": 320,
+      "docOverflow": 0,
+      "bad": []
+    },
+    "errors": [],
+    "checks": {
+      "reducedMotion": true,
+      "touch": true,
+      "navLabels": true,
+      "noOverflow": true,
+      "tabsFit320": true
+    },
+    "firstLaunchTargetDesktop": {
+      "allStations": {
+        "x": 822.53125,
+        "y": 269.390625,
+        "width": 96.765625,
+        "height": 24
+      },
+      "library": {
+        "x": 750.609375,
+        "y": 450.390625,
+        "width": 96.765625,
+        "height": 24
+      }
+    },
+    "firstLaunchTargetCoarse": {
+      "allStations": {
+        "x": 214.53125,
+        "y": 333.4375,
+        "width": 104.765625,
+        "height": 44
+      }
+    }
+  },
+  "public": {
+    "topText": "vanilla dream\nRADIO\nVanilla Dream Radio\nКруглосуточный сиреневый эфир\nВ эфире",
+    "publicHintCount": 0,
+    "pubLabel": {
+      "selector": ".player-sheet .link-row--primary .link-row__label",
+      "color": "rgb(242, 239, 247)",
+      "background": "rgb(34, 30, 47)",
+      "ratio": 14.28,
+      "fontSize": "13.5px",
+      "fontWeight": "560"
+    },
+    "pubUrl": {
+      "selector": ".player-sheet .link-row--primary .link-row__url",
+      "color": "rgb(170, 164, 181)",
+      "background": "rgb(34, 30, 47)",
+      "ratio": 6.72,
+      "fontSize": "12px",
+      "fontWeight": "400"
+    },
+    "pubHint": null,
+    "aboutText": "Vanilla Dream Radio\n\nEclectic\n\nКруглосуточный сиреневый эфир\n\nСостояние эфира\nВ эфире\nТекущий источник\nНочной сиреневый\nБитрейт\n128 кбит/с\nСлушатели\n3 слушателя\nМетаданные\n127.0.0.1:4201\n\nАдрес станции: /vanilla-dream/",
+    "aboutAttrs": {
+      "metadataOrigin": "http://127.0.0.1:4201",
+      "metadataRole": "",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorkingOrigin": "http://127.0.0.1:4201"
+    },
+    "checks": {
+      "topNoReserve": true,
+      "primaryHintAbsent": true,
+      "publicLabelAA": true,
+      "publicUrlAA": true
+    }
+  },
+  "usability14_smoke": {
+    "broadcastButtons": {
+      "stopColors": {
+        "bg": "rgb(196, 61, 73)",
+        "color": "rgb(255, 255, 255)",
+        "text": "Остановить эфир"
+      },
+      "startColors": {
+        "bg": "rgb(31, 127, 78)",
+        "color": "rgb(255, 255, 255)",
+        "text": "Запустить эфир"
+      },
+      "stopContrast": {
+        "selector": "[data-testid=\"broadcast-main-action\"]",
+        "color": "rgb(255, 255, 255)",
+        "background": "rgb(196, 61, 73)",
+        "ratio": 5.11,
+        "fontSize": "13.5px",
+        "fontWeight": "620"
+      },
+      "startContrast": {
+        "selector": "[data-testid=\"broadcast-main-action\"]",
+        "color": "rgb(255, 255, 255)",
+        "background": "rgb(31, 127, 78)",
+        "ratio": 5,
+        "fontSize": "13.5px",
+        "fontWeight": "620"
+      }
+    },
+    "ownerEngineDialogScopeVerified": true,
+    "ownerPlatformGlobalRestartDialog": true,
+    "adminOverviewEngine": 0,
+    "publicDetailsPrimaryAA": true,
+    "checks": {
+      "stopRed": true,
+      "startGreen": true,
+      "contrastAA": true,
+      "adminNoOwnerEngine": true,
+      "publicPrimaryAA": true
+    }
+  },
+  "before_after_comparison": {
+    "cover_1920": {
+      "before": {
+        "width": 288,
+        "height": 288,
+        "x": 343,
+        "y": 199.89
+      },
+      "after": {
+        "width": 288,
+        "height": 288
+      }
+    },
+    "cover_1366": {
+      "before": {
+        "width": 288,
+        "height": 288,
+        "x": 279,
+        "y": 199.89
+      },
+      "after": {
+        "width": 288,
+        "height": 288
+      }
+    },
+    "cover_mobile_390": {
+      "before": {
+        "width": 224,
+        "height": 224,
+        "x": 83,
+        "y": 441.44
+      },
+      "after": {
+        "width": 224,
+        "height": 224
+      }
+    },
+    "cover_mobile_320": {
+      "before": {
+        "width": 224,
+        "height": 224,
+        "x": 48,
+        "y": 466.69
+      },
+      "after": {
+        "width": 224,
+        "height": 224
+      }
+    },
+    "cover_landscape": {
+      "before": {
+        "width": 200,
+        "height": 200,
+        "x": 37,
+        "y": 260.89
+      },
+      "after": {
+        "width": 200,
+        "height": 200
+      }
+    },
+    "cover_zoom200": {
+      "before": {
+        "width": 224,
+        "height": 224,
+        "x": 229.5,
+        "y": 298.89
+      },
+      "after": {
+        "width": 224,
+        "height": 224
+      }
+    },
+    "settings_card_top_delta_1920": {
+      "before": 14,
+      "after": 0
+    },
+    "queue_links_top_delta_1366": {
+      "before": 14,
+      "after": 0
+    },
+    "queue_ratio_1366": 0.591,
+    "library_bulk_shift": 0,
+    "primary_link_hint_contrast": {
+      "before": 3.63,
+      "after": 5.65,
+      "afterMobile390": 5.65
+    },
+    "mobile_overflow": {
+      "390_overview": 0,
+      "320_overview": 0,
+      "390_settings": 0,
+      "320_settings": 0,
+      "zoom200_overview": 0,
+      "390_schedule_disabled_rules": 0
+    }
+  },
+  "errors": [],
+  "finished_at": "2026-12-16T03:38:58.298Z",
+  "status": "pass"
+}

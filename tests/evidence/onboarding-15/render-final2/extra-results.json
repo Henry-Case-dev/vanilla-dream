@@ -1,0 +1,40 @@
+{
+  "candidate": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+  "started_at": "2026-12-16T03:38:58.609Z",
+  "scenarios": {
+    "late_create_response_after_navigation": {
+      "status": "pass",
+      "checks": {
+        "beforeUrl": "http://127.0.0.1:4201/admin/all-stations",
+        "afterUrl": "http://127.0.0.1:4201/admin/all-stations",
+        "serverCreatedCount": 1
+      }
+    },
+    "actual_acl_403_for_admin_without_station": {
+      "status": "pass",
+      "checks": {
+        "title": "Доступ к станции отозван",
+        "forbiddenRequests": [
+          "/api/admin/stations/vanilla-dream/queue",
+          "/api/admin/stations/vanilla-dream/links",
+          "/api/admin/stations/vanilla-dream/history",
+          "/api/admin/stations/vanilla-dream/tracks",
+          "/api/admin/stations/vanilla-dream/settings"
+        ],
+        "firstBlock": 0,
+        "createBtn": 0,
+        "link": 1
+      }
+    },
+    "playlist_smoke_and_visual": {
+      "status": "pass",
+      "checks": {
+        "cards": 4,
+        "systemLabels": 1
+      }
+    }
+  },
+  "errors": [],
+  "finished_at": "2026-12-16T03:39:02.452Z",
+  "status": "pass"
+}

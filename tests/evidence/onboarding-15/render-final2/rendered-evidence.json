@@ -1,0 +1,2999 @@
+{
+  "candidate": {
+    "sha": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+    "commit_subject": "fix(frontend): keep station deletion dialog across tombstones and timeout",
+    "base_sha": "a783658",
+    "code_base_sha": "828107f",
+    "version": "2.1.3",
+    "worktree": "/scratch/vdr-o15-render",
+    "tracked_worktree_changes": false,
+    "verdict": "PASS",
+    "open_material_defects": [],
+    "ticket": "PROD-213-01 final review fixes: tombstone pin, timeout/abort, 404/error handling"
+  },
+  "environment": {
+    "type": "local mock stand, not production/VPS",
+    "mock_server": "frontend/tests/mock-server.mjs at http://127.0.0.1:4201 (PORT=4201), production-like tombstone/404/timeout modes",
+    "browser": "Chromium /usr/bin/chromium via Playwright 1.64.0",
+    "browser_use": "Browser Use local session (real CDP coordinate clicks + Input.insertText), 1440x813",
+    "node": "v22.24.0",
+    "captured_at": "2026-12-16T03:44:20Z"
+  },
+  "commands": {
+    "typecheck": {
+      "command": "npm run typecheck",
+      "exit": 0,
+      "log": "typecheck.log"
+    },
+    "unit": {
+      "command": "npm run test:unit",
+      "exit": 0,
+      "files": 24,
+      "passed": 266,
+      "failed": 0,
+      "log": "unit.log"
+    },
+    "build": {
+      "command": "npm run build",
+      "exit": 0,
+      "log": "build.log",
+      "note": "Vite chunk >500kB warning only"
+    },
+    "playwright": {
+      "command": "npx playwright test --reporter=list",
+      "exit": 0,
+      "passed": 265,
+      "failed": 0,
+      "skipped": 0,
+      "duration": "11.2m",
+      "log": "playwright-full.log",
+      "exit_file": "playwright-exit.txt",
+      "spec_counts": {
+        "onboarding15.spec.ts": 29,
+        "visual15-ui.spec.ts": 7
+      },
+      "new_regression_tests": [
+        "onboarding15.spec.ts:1715 Settings delete_incomplete over hidden tombstone keeps dialog and retries with fresh preview",
+        "onboarding15.spec.ts:1793 Settings delete 404 for station removed in parallel keeps dialog honest and exits cleanly",
+        "onboarding15.spec.ts:1882 hung station DELETE times out with honest error, clears busy and retries successfully",
+        "onboarding15.spec.ts:1946 timeout then server finishes deletion: retry reports honest 404 without success or stuck state",
+        "onboarding15.spec.ts:2016 Settings delete 400, 422 and network errors keep dialog, state and URL, then succeed"
+      ],
+      "includes": [
+        "onboarding15",
+        "visual15-ui",
+        "usability14-a/b/c-ui",
+        "admin13-nav",
+        "origins",
+        "public04",
+        "public-player-source",
+        "experience12-premium-player",
+        "experience12-motion",
+        "all remaining existing specs"
+      ],
+      "flakes": "none in this run (265 passed, 0 failed/skipped); both experience12-motion tests passed (✓34, ✓35); no isolated rerun needed"
+    }
+  },
+  "test_audit": {
+    "skip_only_fixme_in_scope": 0,
+    "onboarding15_test_count": 29,
+    "visual15_test_count": 7,
+    "new_tests_not_fake_oracles": "New regressions create real stations (with/without track), seed scoped onboarding keys/sessionStorage, use delayed mock DELETE with tombstone/404/timeout/timeout_finish/error/conflict modes; observe background 404s and hidden station in list/auth via network responses; assert dialog/Settings/busy/URL, error/ID/hint/retry, fresh tombstone preview, 404 honest hint, timeout abort via Playwright clock, timeout_finish 404, cleanup/keep keys, no false success/navigation/stuck state. Unit tests verify deletion pin lifecycle, aborted hung DELETE timeout with zero leaked timers on success/error.",
+    "existing_specs_not_weakened": "Total Playwright grew 260 -> 265 (onboarding 24 -> 29; visual15-ui stays 7); USABILITY-14/Premium Player/public/origins/admin13 specs remain included and passed."
+  },
+  "delete_station_prod_213_01": {
+    "script": "scripts/delete-station-verify.mjs",
+    "log": "delete-station-verify.log",
+    "results_file": "delete-station-results.json",
+    "status": "pass",
+    "scenarios_total": 18,
+    "scenarios_passed": 18,
+    "scenarios": {
+      "settings_delete_track_seeded_keys_1366": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "preview1Track": true,
+          "background404": [
+            {
+              "path": "/api/public/stations/prod-delete-track/now-playing",
+              "status": 404
+            },
+            {
+              "path": "/api/public/stations/prod-delete-track/now-playing",
+              "status": 404
+            }
+          ],
+          "listWithoutStation": 2,
+          "authWithoutStation": 0,
+          "authMeDuringExcludedStation": true,
+          "inFlightDialogStayed": true,
+          "inFlightUrlStayedSettings": true,
+          "inFlightNoTerminal": true,
+          "inFlightKeysKept": true,
+          "deleteStatus": 200,
+          "deleteBody": {
+            "ok": true,
+            "deleted_station_id": "st_11c50f7ec51f",
+            "station_id": "st_11c50f7ec51f",
+            "slug": "prod-delete-track",
+            "station_dir_removed": true,
+            "correlation_id": "req_mock_delete"
+          },
+          "navigatedAllStations": true,
+          "toast": "Радио удалено",
+          "scopedKeysCleared": true,
+          "keepKeyPreserved": true,
+          "sessionStorageCleared": true,
+          "authStationsUpdated": true,
+          "reloadBackNoRestore": true
+        },
+        "screenshots": [
+          "del-01-settings-preview-track-1366x768.png",
+          "del-02-settings-confirm-track-1366x768.png",
+          "del-03-settings-inflight-1366x768.png",
+          "del-04-settings-after-success-1366x768.png"
+        ]
+      },
+      "settings_delete_empty_390": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "preview0Tracks": true,
+          "background404": [
+            {
+              "path": "/api/public/stations/prod-delete-empty/now-playing",
+              "status": 404
+            },
+            {
+              "path": "/api/public/stations/prod-delete-empty/now-playing",
+              "status": 404
+            }
+          ],
+          "listWithoutStation": 2,
+          "authWithoutStation": 0,
+          "deleteStatus": 200,
+          "deleteBody": {
+            "ok": true,
+            "deleted_station_id": "st_d3aa67c5e758",
+            "station_id": "st_d3aa67c5e758",
+            "slug": "prod-delete-empty",
+            "station_dir_removed": true,
+            "correlation_id": "req_mock_delete"
+          },
+          "toast": "Радио удалено",
+          "scopedKeysCleared": true,
+          "sessionStorageCleared": true,
+          "overflow": {
+            "preview": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            },
+            "inflight": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            },
+            "after": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            }
+          }
+        },
+        "screenshots": [
+          "del-05-settings-preview-empty-390x844.png",
+          "del-06-settings-inflight-empty-390x844.png",
+          "del-07-settings-after-success-empty-390x844.png"
+        ]
+      },
+      "real_onboarding_then_settings_delete": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "realOnboardingScopedKeys": true,
+          "inFlightKeysKept": true,
+          "deleteStatus": 200,
+          "deleteBody": {
+            "ok": true,
+            "deleted_station_id": "st_941bc8ace982",
+            "station_id": "st_941bc8ace982",
+            "slug": "onb-delete",
+            "station_dir_removed": true,
+            "correlation_id": "req_mock_delete"
+          },
+          "toast": "Радио удалено",
+          "scopedKeysCleared": true,
+          "sessionStorageCleared": true,
+          "keepKeyPreserved": true,
+          "otherStationPresent": true,
+          "background404": [
+            {
+              "path": "/api/public/stations/onb-delete/now-playing",
+              "status": 404
+            }
+          ]
+        },
+        "screenshots": [
+          "del-08-real-onboarding-after-delete-1366x768.png"
+        ]
+      },
+      "delete_failure_incomplete_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "mode": "incomplete",
+          "errorText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+          "dialogStayed": true,
+          "urlStayed": true,
+          "noSuccessToast": true,
+          "noTerminal": true,
+          "keysKeptDuringFailure": true,
+          "sessionStorageKept": true,
+          "stationHiddenAfterFailure": true,
+          "stationListedAfterFailure": false,
+          "authStationsListedAfterFailure": false,
+          "tombstonePreviewStatus": 200,
+          "tombstonePreviewStationId": "st_bda40f3d09d7",
+          "retrySucceeded": true,
+          "toastAfterRetry": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-09-failure-incomplete-1366x768.png"
+        ]
+      },
+      "delete_failure_tombstone_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "mode": "tombstone",
+          "errorText": "Станция ожидает повторного удаления. (ID: err_mock_delete_tombstone, req_mock_delete_tombstone)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+          "dialogStayed": true,
+          "urlStayed": true,
+          "noSuccessToast": true,
+          "noTerminal": true,
+          "keysKeptDuringFailure": true,
+          "sessionStorageKept": true,
+          "stationHiddenAfterFailure": true,
+          "stationListedAfterFailure": false,
+          "authStationsListedAfterFailure": false,
+          "tombstonePreviewStatus": 200,
+          "tombstonePreviewStationId": "st_e6bcc3d847e8",
+          "retrySucceeded": true,
+          "toastAfterRetry": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-10-failure-tombstone-1366x768.png"
+        ]
+      },
+      "delete_failure_server_error_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "mode": "server_error",
+          "errorText": "Не удалось удалить станцию. Повторите попытку. (ID: err_mock_delete_failed, req_mock_delete_failed)\n\nУдаление не завершено. Проверьте диагностику и повторите попытку.",
+          "dialogStayed": true,
+          "urlStayed": true,
+          "noSuccessToast": true,
+          "noTerminal": true,
+          "keysKeptDuringFailure": true,
+          "sessionStorageKept": true,
+          "stationHiddenAfterFailure": true,
+          "stationListedAfterFailure": false,
+          "authStationsListedAfterFailure": false,
+          "tombstonePreviewStatus": 200,
+          "tombstonePreviewStationId": "st_0810b2a610a7",
+          "retrySucceeded": true,
+          "toastAfterRetry": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-10b-failure-error-1366x768.png"
+        ]
+      },
+      "delete_failure_conflict_409_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "mode": "conflict_409",
+          "errorText": "Данные станции изменились. Обновите подтверждение и повторите удаление.\n\nСостояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.",
+          "dialogStayed": true,
+          "urlStayed": true,
+          "noSuccessToast": true,
+          "noTerminal": true,
+          "keysKeptDuringFailure": true,
+          "sessionStorageKept": true,
+          "stationHiddenAfterFailure": false,
+          "stationListedAfterFailure": true,
+          "authStationsListedAfterFailure": true,
+          "tombstonePreviewStatus": null,
+          "tombstonePreviewStationId": null,
+          "retrySucceeded": true,
+          "toastAfterRetry": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-11-failure-conflict-1366x768.png"
+        ]
+      },
+      "delete_failure_network_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "mode": "network",
+          "errorText": "Нет связи с сервером. Проверьте подключение и повторите попытку.\n\nНет связи с сервером. Проверьте состояние станции и повторите попытку.",
+          "dialogStayed": true,
+          "urlStayed": true,
+          "noSuccessToast": true,
+          "noTerminal": true,
+          "keysKeptDuringFailure": true,
+          "sessionStorageKept": true,
+          "stationHiddenAfterFailure": false,
+          "stationListedAfterFailure": true,
+          "authStationsListedAfterFailure": true,
+          "tombstonePreviewStatus": null,
+          "tombstonePreviewStationId": null,
+          "retrySucceeded": true,
+          "toastAfterRetry": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-12-network-error-1366x768.png"
+        ]
+      },
+      "delete_failure_mobile_390": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "incompleteText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+          "conflictText": "Данные станции изменились. Обновите подтверждение и повторите удаление.\n\nСостояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.",
+          "keysKeptDuringFailures": true,
+          "overflow": {
+            "incomplete": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            },
+            "conflict": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            },
+            "after": {
+              "docOverflow": 0,
+              "innerWidth": 390,
+              "clientWidth": 390,
+              "bad": []
+            }
+          },
+          "retrySucceeded": true,
+          "toast": "Радио удалено",
+          "keysCleared": true
+        },
+        "screenshots": [
+          "del-13-failure-incomplete-390x844.png",
+          "del-14-failure-conflict-390x844.png"
+        ]
+      },
+      "allstations_inflight_two_tabs_other_station": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "background404": [
+            {
+              "path": "/api/public/stations/list-delete/now-playing",
+              "status": 404
+            },
+            {
+              "path": "/api/public/stations/list-delete/now-playing",
+              "status": 404
+            }
+          ],
+          "listWithoutStation": 2,
+          "authWithoutStation": 0,
+          "dialogStayedInflight": true,
+          "toast": "Радио удалено",
+          "listGoneOtherRemains": true,
+          "scopedKeysCleared": true,
+          "keepKeyPreserved": true,
+          "sessionStorageCleared": true,
+          "otherTabUnaffected": true
+        },
+        "screenshots": [
+          "del-15-allstations-inflight-1366x768.png",
+          "del-16-allstations-after-success-1366x768.png"
+        ]
+      },
+      "allstations_delete_other_preserves_selected": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "deleteStatus": 200,
+          "deleteBody": {
+            "ok": true,
+            "deleted_station_id": "st_412f187d4c7e",
+            "station_id": "st_412f187d4c7e",
+            "slug": "delete-other",
+            "station_dir_removed": true,
+            "correlation_id": "req_mock_delete"
+          },
+          "toast": "Радио удалено",
+          "selectedStationPreserved": true,
+          "selectedScopedKeyPreserved": true,
+          "sessionStoragePreserved": "keep-selected",
+          "deletedScopedKeysCleared": true,
+          "otherTabUnaffected": true
+        },
+        "screenshots": [
+          "del-17-delete-other-inflight-1366x768.png",
+          "del-18-delete-other-after-1366x768.png"
+        ]
+      },
+      "incomplete_tracked_tombstone_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "errorText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+          "deleteStatusOnIncomplete": 500,
+          "deleteBodyOnIncomplete": {
+            "detail": {
+              "code": "delete_incomplete",
+              "message": "Не удалось полностью удалить станцию. Повторите попытку.",
+              "error_id": "err_mock_delete_incomplete",
+              "correlation_id": "req_mock_delete_incomplete",
+              "stage": "files",
+              "repairable": true
+            }
+          },
+          "retryDeleteStatus": 200,
+          "background404": [
+            {
+              "path": "/api/public/stations/incomplete-tracked/now-playing",
+              "status": 404
+            }
+          ],
+          "listWithoutStation": 1,
+          "dialogStayed": true,
+          "settingsStayed": true,
+          "urlStayed": true,
+          "busyCleared": true,
+          "previewRefreshedTombstone": true,
+          "confirmKept": true,
+          "retryEnabled": true,
+          "scopedKeysSessionKept": true,
+          "tombstoneHiddenFromList": true,
+          "tombstoneHiddenFromAuthMe": true,
+          "tombstonePreviewStatus": 200,
+          "retrySucceeded": true,
+          "toast": "Радио удалено",
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-19-incomplete-tracked-1366x768.png",
+          "del-20-incomplete-tracked-after-1366x768.png"
+        ]
+      },
+      "tombstone_close_releases_pin_no_false_cleanup": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "tombstonePreviewBeforeClose": 200,
+          "closeNavigatedAllStations": true,
+          "noFalseSuccess": true,
+          "noFalseCleanup": true,
+          "keysSessionPreserved": true,
+          "keepKeyPreserved": true,
+          "oldUrlHonestTerminalAfterPinRelease": true,
+          "tombstonePreviewAvailableAfterClose": 200,
+          "nextNormalDeleteSucceeded": true,
+          "overflowList": 0
+        },
+        "screenshots": [
+          "del-21-tombstone-close-before-1366x768.png",
+          "del-22-tombstone-close-after-1366x768.png"
+        ]
+      },
+      "parallel_404_station_removed": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "background404": [
+            "/api/public/stations/parallel-404/now-playing",
+            "/api/admin/stations/parallel-404",
+            "/api/admin/stations/parallel-404/station/state",
+            "/api/public/stations/parallel-404/now-playing",
+            "/api/public/stations/parallel-404/events",
+            "/api/admin/stations/parallel-404/station/status"
+          ],
+          "errorText": "Станция не найдена\n\nСтанция не найдена или уже удалена. Закройте окно, чтобы вернуться к списку станций.",
+          "dialogStayed": true,
+          "settingsStayed": true,
+          "urlStayed": true,
+          "noTerminalWhilePinned": true,
+          "noFalseSuccess": true,
+          "keysSessionPreserved": true,
+          "authStationsKeepPresentRemovedAbsent": true,
+          "closeNavigatedAllStations": true,
+          "closeNoFalseCleanup": true,
+          "ordinary404NotSuppressedAfterRelease": true
+        },
+        "screenshots": [
+          "del-23-parallel-404-1366x768.png",
+          "del-24-parallel-404-after-close-1366x768.png"
+        ]
+      },
+      "timeout_abort_and_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "errorText": "Превышено время ожидания удаления. Проверьте состояние станции и повторите.\n\nСервер мог ещё завершать удаление. Проверьте данные станции и повторите попытку или закройте окно.",
+          "deleteAborted": [
+            "net::ERR_ABORTED"
+          ],
+          "dialogStayed": true,
+          "settingsStayed": true,
+          "urlStayed": true,
+          "busyCleared": true,
+          "previewRefreshedTombstone": true,
+          "confirmKept": true,
+          "retryEnabled": true,
+          "scopedKeysSessionKept": true,
+          "tombstoneHiddenFromListAndAuth": true,
+          "tombstonePreviewStatus": 200,
+          "retrySucceeded": true,
+          "toast": "Радио удалено",
+          "keysClearedAfterRetry": true,
+          "timerAbortCleanedUp": true,
+          "failedDeleteCountAfterCleanup": 1
+        },
+        "screenshots": [
+          "del-25-timeout-1366x768.png",
+          "del-26-timeout-after-retry-1366x768.png"
+        ]
+      },
+      "timeout_finish_then_404_exit": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "errorText": "Станция не найдена\n\nСтанция не найдена или уже удалена. Закройте окно, чтобы вернуться к списку станций.",
+          "timeoutErrorShown": true,
+          "serverCompletedAfterAbort": true,
+          "retryReports404": true,
+          "dialogStayed": true,
+          "settingsStayed": true,
+          "urlStayed": true,
+          "noTerminal": true,
+          "noFalseSuccess": true,
+          "stateKeptAfter404": true,
+          "closeNavigatedAllStations": true,
+          "closeNoFalseCleanup": true,
+          "deleteButtonDisabledAfter404": true
+        },
+        "screenshots": [
+          "del-27-timeout-finish-404-1366x768.png",
+          "del-28-timeout-finish-after-close-1366x768.png"
+        ]
+      },
+      "delete_422_400_network_keep_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "attempts": 4,
+          "errors422_400_network": true,
+          "dialogStayed": true,
+          "urlStayed": true,
+          "keysSessionKept": true,
+          "noFalseSuccess": true,
+          "stationVisibleAfterErrors": true,
+          "retrySucceeded": true,
+          "keysClearedAfterRetry": true
+        },
+        "screenshots": [
+          "del-29-error-422-1366x768.png",
+          "del-30-error-400-1366x768.png",
+          "del-31-error-network-1366x768.png"
+        ]
+      },
+      "edge_states_mobile_390": {
+        "status": "pass",
+        "error": null,
+        "checks": {
+          "tombstoneOverflow": 0,
+          "tombstoneCloseStateKept": true,
+          "parallel404Overflow": 0,
+          "parallelCloseStateKept": true,
+          "timeoutOverflow": 0,
+          "timeoutStateKept": true,
+          "finalOverflow": 0,
+          "noTerminal": true
+        },
+        "screenshots": [
+          "del-32-tombstone-error-390x844.png",
+          "del-33-tombstone-closed-list-390x844.png",
+          "del-34-parallel-404-390x844.png",
+          "del-35-timeout-390x844.png",
+          "del-36-edge-after-close-390x844.png"
+        ]
+      }
+    },
+    "timeout_test_note": "Product constant STATION_DELETE_TIMEOUT_MS=120000 unchanged; test-side acceleration maps setTimeout >=120000ms to 150ms. Mock timeout waits for client abort; timeout_finish completes station deletion after abort+delay."
+  },
+  "flow_independent": {
+    "status": "pass",
+    "scenarios_total": 11,
+    "scenarios_passed": 11,
+    "log": "flow-verify.log",
+    "results_file": "flow-results.json",
+    "scenarios": {
+      "close_x_voluntary_resume_guided_path": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "xCloseHonest": true,
+            "onePrimaryCreate": true,
+            "resumeReactivatesAccount": true,
+            "resumeSecondXReturnsSkip": true,
+            "resumedCreateUrl": "/admin/stations/mayak-radio/library",
+            "uploadDialogOnce": true,
+            "queryStripped": true,
+            "reloadNoDialog": true,
+            "backForwardNoDialog": true,
+            "step2XAndTabSync": true,
+            "libraryResumePersists": true,
+            "realMp3Uploaded": true,
+            "uploadErrors507": true,
+            "duplicatePending": true,
+            "badFile": true,
+            "sourceSystemLibrary": true,
+            "manualModePreserved": true,
+            "noAutoStart": true,
+            "pendingShown": true,
+            "finalOnAir": {
+              "desired": "playing",
+              "status": "on_air"
+            },
+            "publicPlayerNoMutation": true,
+            "clipboardSuccess": "http://127.0.0.1:4201/mayak-radio/radio.mp3",
+            "manualFallback": true,
+            "doneCompletedPersist": true
+          }
+        ]
+      },
+      "close_x_steps_2_and_3": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "step2XSkipPersist": true,
+            "step2ResumePersist": true,
+            "step3XSkipPersist": true,
+            "manualStartStillWorks": true
+          }
+        ]
+      },
+      "completed_resume_and_next_station_no_repeat_course": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "completedLibraryResume": true,
+            "nextStationNoCourse": true,
+            "completedAllStationsResume": true,
+            "resumedCreateLibraryUpload": true
+          }
+        ]
+      },
+      "owner_new_station_settings_delete_existing_admin": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "existingOwnerNoBlock": true,
+            "ownerNewStationLibraryUploadNoBlock": true,
+            "settingsDeleteClearsScoped": true,
+            "onboardingWorksAfterDelete": true,
+            "primedAdminAssignedNoBlock": true
+          }
+        ]
+      },
+      "invite_matrix_assigned_no_right": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "assignedCanCreate": true,
+            "assignedOtherTabKept": true,
+            "adminSecondStationNoCourse": true
+          },
+          {
+            "assignedNoCreate": true
+          },
+          {
+            "noStationsNoCreateHonest": true
+          }
+        ]
+      },
+      "create_failure_network_idempotent_retry": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "networkAbort": true,
+            "provision502": true,
+            "errorId": "err_o15_new",
+            "draftRetained": true,
+            "sameKey": "a126a158-2831-46c6-aeab-9104d4cdbd22",
+            "stationCount": 1,
+            "attempts": 3
+          }
+        ]
+      },
+      "library_states_filter_loading_error_unknown": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "empty": true,
+            "filterMiss": true,
+            "loading": true,
+            "error": true,
+            "unknownCount": true
+          }
+        ]
+      },
+      "upload_cancel_no_false_optimism_and_partial_batch": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "cancelNoOptimism": true,
+            "backendImportAfterCancel": true,
+            "refreshShowsActual": true,
+            "partialBatchAdded1Error1": true
+          }
+        ]
+      },
+      "start_error_pending_close_and_revoked_acl": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "sourceUnavailableNoModeOverwrite": true,
+            "startErrorHonest": true,
+            "retryWorks": true,
+            "pendingCloseKeepsAcceptedStart": true
+          },
+          {
+            "revokedAclClearsOnboarding": true
+          }
+        ]
+      },
+      "admin_permission_boundary_ui": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "adminNoTabStrip": true,
+            "adminNoDangerous": true,
+            "adminNoEngine": true,
+            "platformForbidden": 403
+          }
+        ]
+      },
+      "invite_token_and_session_errors": {
+        "status": "pass",
+        "error": null,
+        "checks": [
+          {
+            "usedToken": true,
+            "revokedToken": true,
+            "usernameConflict": true,
+            "networkRetry": true,
+            "unauthenticatedLoginNoLoop": true
+          }
+        ]
+      }
+    }
+  },
+  "visual_independent": {
+    "status": "pass",
+    "results_file": "visual-results.json",
+    "log": "visual-verify.log",
+    "before_after": {
+      "cover_1920": {
+        "before": {
+          "width": 288,
+          "height": 288,
+          "x": 343,
+          "y": 199.89
+        },
+        "after": {
+          "width": 288,
+          "height": 288
+        }
+      },
+      "cover_1366": {
+        "before": {
+          "width": 288,
+          "height": 288,
+          "x": 279,
+          "y": 199.89
+        },
+        "after": {
+          "width": 288,
+          "height": 288
+        }
+      },
+      "cover_mobile_390": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 83,
+          "y": 441.44
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "cover_mobile_320": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 48,
+          "y": 466.69
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "cover_landscape": {
+        "before": {
+          "width": 200,
+          "height": 200,
+          "x": 37,
+          "y": 260.89
+        },
+        "after": {
+          "width": 200,
+          "height": 200
+        }
+      },
+      "cover_zoom200": {
+        "before": {
+          "width": 224,
+          "height": 224,
+          "x": 229.5,
+          "y": 298.89
+        },
+        "after": {
+          "width": 224,
+          "height": 224
+        }
+      },
+      "settings_card_top_delta_1920": {
+        "before": 14,
+        "after": 0
+      },
+      "queue_links_top_delta_1366": {
+        "before": 14,
+        "after": 0
+      },
+      "queue_ratio_1366": 0.591,
+      "library_bulk_shift": 0,
+      "primary_link_hint_contrast": {
+        "before": 3.63,
+        "after": 5.65,
+        "afterMobile390": 5.65
+      },
+      "mobile_overflow": {
+        "390_overview": 0,
+        "320_overview": 0,
+        "390_settings": 0,
+        "320_settings": 0,
+        "zoom200_overview": 0,
+        "390_schedule_disabled_rules": 0
+      }
+    },
+    "contrast": {
+      "desktop_1366": {
+        "samples": {
+          "mainAction": {
+            "selector": "[data-testid=\"broadcast-main-action\"]",
+            "color": "rgb(255, 255, 255)",
+            "background": "rgb(196, 61, 73)",
+            "ratio": 5.11,
+            "fontSize": "13.5px",
+            "fontWeight": "620"
+          },
+          "metricLabel": {
+            "selector": ".metric__label",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 4.53,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "metricValue": {
+            "selector": ".metric__value",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 14.98,
+            "fontSize": "20px",
+            "fontWeight": "600"
+          },
+          "pageTitle": {
+            "selector": ".page-header__title",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(16, 16, 22)",
+            "ratio": 16.67,
+            "fontSize": "26px",
+            "fontWeight": "620"
+          },
+          "navInactive": {
+            "selector": ".nav__item:not(.is-active)",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(23, 23, 31)",
+            "ratio": 7.37,
+            "fontSize": "13.5px",
+            "fontWeight": "500"
+          },
+          "primaryHint": {
+            "selector": ".links-panel .link-row--primary .link-row__hint",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "nonPrimaryHint": {
+            "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 4.53,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "primaryLabel": {
+            "selector": ".links-panel .link-row--primary .link-row__label",
+            "color": "rgb(242, 239, 247)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 12.01,
+            "fontSize": "13.5px",
+            "fontWeight": "560"
+          },
+          "primaryUrl": {
+            "selector": ".links-panel .link-row--primary .link-row__url",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "sidebarRole": {
+            "selector": ".sidebar__account-role",
+            "color": "rgb(135, 129, 145)",
+            "background": "rgb(23, 23, 31)",
+            "ratio": 4.73,
+            "fontSize": "10px",
+            "fontWeight": "400"
+          },
+          "queueTime": {
+            "selector": ".queue-row:not(.queue-row--current) .queue-row__time",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 7.05,
+            "fontSize": "12px",
+            "fontWeight": "400"
+          },
+          "queueSub": {
+            "selector": ".queue-row:not(.queue-row--current) .queue-row__sub",
+            "color": "rgb(170, 164, 181)",
+            "background": "rgb(28, 27, 37)",
+            "ratio": 7.05,
+            "fontSize": "11.5px",
+            "fontWeight": "400"
+          },
+          "firstBroadcastDesc": null
+        },
+        "requiredKeys": [
+          "mainAction",
+          "metricLabel",
+          "metricValue",
+          "pageTitle",
+          "navInactive",
+          "primaryHint",
+          "nonPrimaryHint",
+          "primaryLabel",
+          "primaryUrl",
+          "sidebarRole",
+          "queueTime"
+        ],
+        "failures": [],
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "checks": {
+          "requiredAA": true,
+          "primaryHintAtLeast4_5": true
+        }
+      },
+      "mobile_390": {
+        "primaryHint": {
+          "selector": ".links-panel .link-row--primary .link-row__hint",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "nonPrimaryHint": {
+          "selector": ".links-panel .link-row:not(.link-row--primary) .link-row__hint",
+          "color": "rgb(135, 129, 145)",
+          "background": "rgb(28, 27, 37)",
+          "ratio": 4.53,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "primaryLabel": {
+          "selector": ".links-panel .link-row--primary .link-row__label",
+          "color": "rgb(242, 239, 247)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 12.01,
+          "fontSize": "13.5px",
+          "fontWeight": "560"
+        },
+        "primaryUrl": {
+          "selector": ".links-panel .link-row--primary .link-row__url",
+          "color": "rgb(170, 164, 181)",
+          "background": "rgb(47, 43, 62)",
+          "ratio": 5.65,
+          "fontSize": "12px",
+          "fontWeight": "400"
+        },
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "checks": {
+          "primaryHintAtLeast4_5": true,
+          "nonPrimaryHintAtLeast4_5": true,
+          "primaryLabelAtLeast4_5": true,
+          "primaryUrlAtLeast4_5": true,
+          "noOverflow": true
+        }
+      }
+    },
+    "settings_clean_1366": {
+      "saveDisabled": true,
+      "cancelCount": 0,
+      "saveStateCount": 0,
+      "visibilityExplain": 1,
+      "slugCopyLabel": "Копировать адрес",
+      "bitrateOption": "По умолчанию — 128 кбит/с"
+    },
+    "settings_dirty": {
+      "saveEnabled": true,
+      "cancelVisible": true,
+      "warningText": "Старые ссылки перестанут работать\n\nПосле сохранения http://127.0.0.1:4201/vanilla-dream/ перестанет открывать станцию и не будет перенаправлять на неё. Новый адрес: http://127.0.0.1:4201/new-slug/.",
+      "bitrateRestartWarning": true,
+      "cleanAfterCancel": true
+    },
+    "settings_checks": {
+      "settings_1920x1080": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      },
+      "settings_1366x768": {
+        "topEdgesAligned": true,
+        "rightColumnBalanced": true,
+        "noOverflow": true
+      },
+      "settings_390x844": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      },
+      "settings_320x568": {
+        "topEdgesAligned": null,
+        "rightColumnBalanced": null,
+        "noOverflow": true
+      },
+      "admin_1366": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": true,
+        "noOverflow": true
+      },
+      "admin_390": {
+        "noTabStrip": true,
+        "noDangerous": true,
+        "noOwnerEngine": true,
+        "noOwnerApiRequests": true,
+        "topEdgesAligned": null,
+        "noOverflow": true
+      }
+    },
+    "overview_checks": {
+      "overview_1920x1080": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      },
+      "overview_1366x768": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": true,
+        "noOverflow": true
+      },
+      "overview_390x844": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_320x568": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_844x390_landscape": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "overview_zoom200_683x384_dpr2": {
+        "coverSquare": true,
+        "coverNoShrinkVsBaseline": true,
+        "desktopAtLeast288": null,
+        "noOverflow": true
+      },
+      "desktop_1366": {
+        "queueLinksTopAligned": true,
+        "queueRatio60_40": true,
+        "threeMetricsSameTop": true,
+        "noMetricIconCards": true,
+        "queueActionsVisible": true,
+        "queueTimeReadable": true,
+        "linksPrimaryFirst": true,
+        "copyAndOpenDistinct": true,
+        "queueFocusableKeyboard": true,
+        "focusRingVisible": true,
+        "sourceModeSeparated": true
+      },
+      "fallback_1920": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      },
+      "fallback_1366": {
+        "geometrySame": true,
+        "atLeast288": true,
+        "logoSquare": true,
+        "noOverflow": true
+      },
+      "states": {
+        "listenersUnknownNotZero": true,
+        "scheduleDisabledNoWarning": true,
+        "stoppedHonest": true
+      }
+    },
+    "schedule": {
+      "enabledEmpty": {
+        "text": "Правила расписания\n\nПриоритет, дни и переходы\n\nДобавить\n\nНет правил\n\nДобавьте правило, чтобы задать программу по дням и часам. Пока действует источник по умолчанию.\n\nНовое правило",
+        "title": "Нет правил",
+        "weekPanel": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Новое правило"
+        ],
+        "headerNew": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "enabledRules": {
+        "weekPanel": 1,
+        "dayPanel": 1,
+        "rulesPanel": 1,
+        "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Новое правило"
+        ],
+        "headerNew": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "disabledRules": {
+        "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Сохранённые правила не применяются. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+        "rulesPanelText": "Правила расписания\n\nСохранённые правила не применяются, пока расписание выключено\n\nДобавить\nПравило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "rulesSubtitle": "Сохранённые правила не применяются, пока расписание выключено",
+        "rulesText": "Правило\tДни\tИнтервал\tИсточник\tПриоритет\tПереход\tВкл.\t\nУтренний эфир\t\nВт\nСр\nЧт\nПт\nСб\n\t08:00–09:00\tРотация\t0\tПосле трека\t\n\t",
+        "warning": 0,
+        "weekPanel": 0,
+        "dayPanel": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Включить расписание"
+        ],
+        "headerNew": 0,
+        "addButton": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "disabledEmpty": {
+        "offText": "Расписание выключено\n\nЭфир идёт по источнику по умолчанию: всей медиатеки. Правил пока нет. Настроить ротацию · Изменить в настройках\n\nВключить расписание",
+        "rulesPanel": 0,
+        "weekPanel": 0,
+        "warning": 0,
+        "primaryCount": 1,
+        "primaryTexts": [
+          "Включить расписание"
+        ],
+        "headerNew": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "mobileDisabledRules": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "primaryTexts": [
+          "Включить расписание"
+        ]
+      },
+      "checks": {
+        "fourStatesDistinct": true,
+        "disabledRulesVisible": true,
+        "singlePrimaryEachState": true,
+        "noOverflow": true
+      }
+    },
+    "playerbar": {
+      "owner": {
+        "ownerEngine": 1,
+        "ownerEngineTestId": 1,
+        "airText": "В ЭФИРЕ\nДВИЖОК\nРаботает",
+        "localControls": 2,
+        "barRect": {
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768
+        },
+        "errors": []
+      },
+      "admin": {
+        "ownerEngine": 0,
+        "ownerEngineTestId": 0,
+        "airText": "В ЭФИРЕ",
+        "airButtons": 0,
+        "localControls": 2,
+        "barRect": {
+          "x": 0,
+          "y": 684,
+          "width": 1366,
+          "height": 84,
+          "top": 684,
+          "left": 0,
+          "right": 1366,
+          "bottom": 768
+        },
+        "errors": []
+      },
+      "engineDialogText": "Остановить службы станции «Vanilla Dream Radio»?\n\nТехническая остановка служб выбранной станции. Другие станции не затронуты.\n\nЦелевая станция: Vanilla Dream Radio\n\nСлужбы станции «Vanilla Dream Radio» будут остановлены: backend станции остановится, движок и вещание этой станции прекратятся. Другие станции не затрагиваются.\n\nВосстановление остаётся доступно через gateway: кнопка «Запустить службы» или «Восстановить службы» этой зоны либо страница Настройки → Платформа → Службы. Сохранённое намерение вещать не меняется.\n\nОтмена\nОстановить службы"
+    },
+    "library": {
+      "tracks": {
+        "tableBefore": {
+          "x": 258,
+          "y": 148.390625,
+          "width": 1082,
+          "height": 2346,
+          "top": 148.390625,
+          "left": 258,
+          "right": 1340,
+          "bottom": 2494.390625
+        },
+        "tableAfter": {
+          "x": 258,
+          "y": 148.390625,
+          "width": 1082,
+          "height": 2346,
+          "top": 148.390625,
+          "left": 258,
+          "right": 1340,
+          "bottom": 2494.390625
+        },
+        "shift": 0,
+        "bulk": {
+          "x": 258,
+          "y": 616,
+          "width": 1082,
+          "height": 52,
+          "top": 616,
+          "left": 258,
+          "right": 1340,
+          "bottom": 668
+        },
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "previewButtons": 50,
+        "previewChipText": "Ночной трамвай\nVanilla Dream",
+        "storageText": "Хранилище\n\nМедиатека этой станции\n\nТреков\n120\nМузыка\n922 МБ\nОбложки\n117 КБ\nБаза данных\n64,0 КБ",
+        "storageApi": {
+          "tracks": 120,
+          "bytes": 967140000,
+          "cover_bytes": 120000,
+          "db_bytes": 65536,
+          "free_bytes": 41000000000,
+          "total_bytes": 97000000000,
+          "limit_gb": 0
+        },
+        "diskApi": {
+          "ok": true,
+          "available": true,
+          "total_bytes": 97000000000,
+          "used_bytes": 56000000000,
+          "free_bytes": 41000000000,
+          "reserved_bytes": 0,
+          "system_reserve_bytes": 3221225472,
+          "available_bytes": 37778774528
+        },
+        "errors": [],
+        "checks": {
+          "bulkNoShift": true,
+          "bulkVisibleInViewport": true,
+          "previewButtonsExist": true,
+          "previewOpens": true,
+          "noOverflow": true
+        },
+        "screenshots": [
+          "visual-library-tracks-1366x768.png",
+          "visual-library-bulk-1366x768.png",
+          "visual-settings-storage-1366x768.png"
+        ]
+      },
+      "empty": {
+        "title": "Добавьте музыку",
+        "desc": "Добавьте музыку\n\nЗагрузите хотя бы один трек, чтобы запустить эфир\n\nЗагрузить музыку\nПеретащите аудиофайлы сюда\nMP3, FLAC, OGG, M4A\nПервый запуск",
+        "primaryButtons": 1,
+        "dropzone": 1,
+        "toolbar": 0,
+        "table": 0,
+        "search": 0,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      },
+      "empty390": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        }
+      },
+      "filterMiss": {
+        "title": 1,
+        "resetButton": 1,
+        "uploadCta": 0
+      },
+      "playlists": {
+        "cards": 4,
+        "systemLabels": 1,
+        "sidebarSystemLabels": 1,
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "errors": []
+      }
+    },
+    "long_name": {
+      "longName": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+      "long1366": {
+        "overflow": {
+          "scrollWidth": 1366,
+          "clientWidth": 1366,
+          "innerWidth": 1366,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "cover": {
+          "x": 279,
+          "y": 399.046875,
+          "width": 288,
+          "height": 288,
+          "top": 399.046875,
+          "left": 279,
+          "right": 567,
+          "bottom": 687.046875
+        },
+        "fallbackLogo": 1,
+        "title": "Эфир остановлен",
+        "stationSelectorText": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса",
+        "stationSelectorTitle": "Очень длинное сиреневое радио с кириллическим названием для проверки переносов и эллипсиса"
+      },
+      "long390": {
+        "overflow": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "innerWidth": 390,
+          "docOverflow": 0,
+          "bad": []
+        },
+        "cover": {
+          "x": 83,
+          "y": 701.359375,
+          "width": 224,
+          "height": 224,
+          "top": 701.359375,
+          "left": 83,
+          "right": 307,
+          "bottom": 925.359375
+        },
+        "fallbackLogo": 1
+      },
+      "sidebar": {
+        "navCount": 5,
+        "navTexts": [
+          "Обзор",
+          "Медиатека",
+          "Плейлисты",
+          "Расписание",
+          "Настройки"
+        ],
+        "playlistSystemLabels": 1
+      },
+      "checks": {
+        "noOverflow": true,
+        "fallback288": true,
+        "cyrillicEllipsisWithTitle": true
+      }
+    },
+    "mobile_touch_motion": {
+      "reducedMotionDuration": "1e-05s",
+      "touchActionBox": {
+        "x": 205,
+        "y": 1590.203125,
+        "width": 36,
+        "height": 36
+      },
+      "navLabels": [
+        {
+          "text": "Обзор",
+          "clipped": false
+        },
+        {
+          "text": "Медиатека",
+          "clipped": false
+        },
+        {
+          "text": "Плейлисты",
+          "clipped": false
+        },
+        {
+          "text": "Расписание",
+          "clipped": false
+        },
+        {
+          "text": "Настройки",
+          "clipped": false
+        }
+      ],
+      "overflow390": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "innerWidth": 390,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "settingsTabsFit390": {
+        "scrollWidth": 364,
+        "clientWidth": 364,
+        "right": 378
+      },
+      "settingsTabsFit320": {
+        "scrollWidth": 294,
+        "clientWidth": 294,
+        "right": 308
+      },
+      "settingsOverflow320": {
+        "scrollWidth": 320,
+        "clientWidth": 320,
+        "innerWidth": 320,
+        "docOverflow": 0,
+        "bad": []
+      },
+      "errors": [],
+      "checks": {
+        "reducedMotion": true,
+        "touch": true,
+        "navLabels": true,
+        "noOverflow": true,
+        "tabsFit320": true
+      },
+      "firstLaunchTargetDesktop": {
+        "allStations": {
+          "x": 822.53125,
+          "y": 269.390625,
+          "width": 96.765625,
+          "height": 24
+        },
+        "library": {
+          "x": 750.609375,
+          "y": 450.390625,
+          "width": 96.765625,
+          "height": 24
+        }
+      },
+      "firstLaunchTargetCoarse": {
+        "allStations": {
+          "x": 214.53125,
+          "y": 333.4375,
+          "width": 104.765625,
+          "height": 44
+        }
+      }
+    },
+    "public_default": {
+      "topText": "vanilla dream\nRADIO\nVanilla Dream Radio\nКруглосуточный сиреневый эфир\nВ эфире",
+      "publicHintCount": 0,
+      "pubLabel": {
+        "selector": ".player-sheet .link-row--primary .link-row__label",
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 14.28,
+        "fontSize": "13.5px",
+        "fontWeight": "560"
+      },
+      "pubUrl": {
+        "selector": ".player-sheet .link-row--primary .link-row__url",
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 6.72,
+        "fontSize": "12px",
+        "fontWeight": "400"
+      },
+      "pubHint": null,
+      "aboutText": "Vanilla Dream Radio\n\nEclectic\n\nКруглосуточный сиреневый эфир\n\nСостояние эфира\nВ эфире\nТекущий источник\nНочной сиреневый\nБитрейт\n128 кбит/с\nСлушатели\n3 слушателя\nМетаданные\n127.0.0.1:4201\n\nАдрес станции: /vanilla-dream/",
+      "aboutAttrs": {
+        "metadataOrigin": "http://127.0.0.1:4201",
+        "metadataRole": "",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "http://127.0.0.1:4201"
+      },
+      "checks": {
+        "topNoReserve": true,
+        "primaryHintAbsent": true,
+        "publicLabelAA": true,
+        "publicUrlAA": true
+      }
+    },
+    "usability14_smoke": {
+      "broadcastButtons": {
+        "stopColors": {
+          "bg": "rgb(196, 61, 73)",
+          "color": "rgb(255, 255, 255)",
+          "text": "Остановить эфир"
+        },
+        "startColors": {
+          "bg": "rgb(31, 127, 78)",
+          "color": "rgb(255, 255, 255)",
+          "text": "Запустить эфир"
+        },
+        "stopContrast": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(196, 61, 73)",
+          "ratio": 5.11,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        },
+        "startContrast": {
+          "selector": "[data-testid=\"broadcast-main-action\"]",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(31, 127, 78)",
+          "ratio": 5,
+          "fontSize": "13.5px",
+          "fontWeight": "620"
+        }
+      },
+      "ownerEngineDialogScopeVerified": true,
+      "ownerPlatformGlobalRestartDialog": true,
+      "adminOverviewEngine": 0,
+      "publicDetailsPrimaryAA": true,
+      "checks": {
+        "stopRed": true,
+        "startGreen": true,
+        "contrastAA": true,
+        "adminNoOwnerEngine": true,
+        "publicPrimaryAA": true
+      }
+    }
+  },
+  "onboarding_visual_independent": {
+    "status": "pass",
+    "log": "onboarding-visual.log",
+    "results_file": "onboarding-visual-results.json",
+    "viewports": {
+      "1920x1080": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "1366x768": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "390x844": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "320x568": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "844x390-landscape": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      },
+      "zoom200-683x384-dpr2": {
+        "status": "pass",
+        "states": 14,
+        "screenshots": 12,
+        "error": null
+      }
+    },
+    "overflow_all_zero": true
+  },
+  "extra_independent": {
+    "candidate": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+    "started_at": "2026-12-16T03:38:58.609Z",
+    "scenarios": {
+      "late_create_response_after_navigation": {
+        "status": "pass",
+        "checks": {
+          "beforeUrl": "http://127.0.0.1:4201/admin/all-stations",
+          "afterUrl": "http://127.0.0.1:4201/admin/all-stations",
+          "serverCreatedCount": 1
+        }
+      },
+      "actual_acl_403_for_admin_without_station": {
+        "status": "pass",
+        "checks": {
+          "title": "Доступ к станции отозван",
+          "forbiddenRequests": [
+            "/api/admin/stations/vanilla-dream/queue",
+            "/api/admin/stations/vanilla-dream/links",
+            "/api/admin/stations/vanilla-dream/history",
+            "/api/admin/stations/vanilla-dream/tracks",
+            "/api/admin/stations/vanilla-dream/settings"
+          ],
+          "firstBlock": 0,
+          "createBtn": 0,
+          "link": 1
+        }
+      },
+      "playlist_smoke_and_visual": {
+        "status": "pass",
+        "checks": {
+          "cards": 4,
+          "systemLabels": 1
+        }
+      }
+    },
+    "errors": [],
+    "finished_at": "2026-12-16T03:39:02.452Z",
+    "status": "pass"
+  },
+  "public_origins_smoke": {
+    "status": "pass",
+    "results_file": "public-origins-results.json",
+    "log": "public-origins-verify.log",
+    "checks": {
+      "topNoReserve": true,
+      "metadataPrimary": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "https://radio.example"
+      },
+      "groupAttrs": {
+        "role": "primary",
+        "current": "true",
+        "text": "Основной адрес\nradio.example\nПрямой MP3\nhttps://radio.example/vanilla-dream/radio.mp3\nСкопировать Прямой MP3\nM3U-плейлист\nhttps://radio.example/vanilla-dream/radio.m3u\nPLS-плейлист\nhttps://radio.example/vanilla-dream/radio.pls\nВеб-плеер\nhttps://radio.example/vanilla-dream/"
+      },
+      "reserveCurrent": null,
+      "hintCount": 0,
+      "labelContrast": {
+        "color": "rgb(242, 239, 247)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 14.28,
+        "fontSize": "13.5px"
+      },
+      "urlContrast": {
+        "color": "rgb(170, 164, 181)",
+        "background": "rgb(34, 30, 47)",
+        "ratio": 6.72,
+        "fontSize": "12px"
+      },
+      "aboutAttrs": {
+        "metadataOrigin": "https://radio.example",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorkingOrigin": "https://radio.example"
+      },
+      "facts": [
+        {
+          "kind": "metadata",
+          "role": "primary",
+          "text": "Метаданные\nradio.example · основной"
+        }
+      ],
+      "aboutNoReserve": true,
+      "overflow": 0
+    }
+  },
+  "browser_use": {
+    "status": "pass",
+    "mode": "real coordinate clicks + text input in local Browser Use browser, 1440x813, mock 4201",
+    "log": "browser-use.log",
+    "screenshots": [
+      "shots/bu-final2-01-confirm.png",
+      "shots/bu-final2-02-inflight.png",
+      "shots/bu-final2-03-after-success.png",
+      "shots/bu-final2-04-after-reload.png",
+      "shots/bu-final2-05-incomplete-error.png",
+      "shots/bu-final2-06-incomplete-retry-success.png",
+      "shots/bu-final2-07-timeout-error.png",
+      "shots/bu-final2-08-timeout-after-close.png",
+      "shots/bu-final2-09-onboarding-resume.png"
+    ]
+  },
+  "unexpected_console_page_errors": {
+    "full_playwright": "all 265 passed; tests collect pageerror/console.error and passed",
+    "delete_station_script": "0 unexpected in 18 scenarios",
+    "flow": "0 unexpected",
+    "visual": "0 unexpected",
+    "onboarding_visual": "0 unexpected across 6 viewports",
+    "browser_use": "0 page errors observed"
+  },
+  "limitations": [
+    "Local mock-server + Chromium only; production/VPS real station deletion/systemd/provisioning, invite→first sound and both production domains after deploy are still pending.",
+    "Production-like tombstone/404/timeout semantics modeled by mock-server; real backend unchanged. Timeout accelerated on test side only (product 120000ms constant unchanged, no test-only product parameters).",
+    "200% zoom checked as equivalent CSS viewport 683x384 at DPR 2, not interactive Chrome zoom.",
+    "Onboarding skip/completed preference is localStorage per browser; cross-device sync not implemented.",
+    "Backend/engine/ACL/DNS unchanged; backend suite and production live were not run in this render verification.",
+    "Old untracked evidence directories onboarding15-render and onboarding15-render-fix left untouched as instructed; new evidence is self-contained in onboarding15-render-final2."
+  ],
+  "evidence_files": {
+    "shots_count": 185,
+    "before_count": 6,
+    "shots": [
+      "bu-final2-01-confirm.png",
+      "bu-final2-02-inflight.png",
+      "bu-final2-03-after-success.png",
+      "bu-final2-04-after-reload.png",
+      "bu-final2-05-incomplete-error.png",
+      "bu-final2-06-incomplete-retry-success.png",
+      "bu-final2-07-timeout-error.png",
+      "bu-final2-08-timeout-after-close.png",
+      "bu-final2-09-onboarding-resume.png",
+      "del-01-settings-preview-track-1366x768.png",
+      "del-02-settings-confirm-track-1366x768.png",
+      "del-03-settings-inflight-1366x768.png",
+      "del-04-settings-after-success-1366x768.png",
+      "del-05-settings-preview-empty-390x844.png",
+      "del-06-settings-inflight-empty-390x844.png",
+      "del-07-settings-after-success-empty-390x844.png",
+      "del-08-real-onboarding-after-delete-1366x768.png",
+      "del-09-failure-incomplete-1366x768.png",
+      "del-10-failure-tombstone-1366x768.png",
+      "del-10b-failure-error-1366x768.png",
+      "del-11-failure-conflict-1366x768.png",
+      "del-12-network-error-1366x768.png",
+      "del-13-failure-incomplete-390x844.png",
+      "del-14-failure-conflict-390x844.png",
+      "del-15-allstations-inflight-1366x768.png",
+      "del-16-allstations-after-success-1366x768.png",
+      "del-17-delete-other-inflight-1366x768.png",
+      "del-18-delete-other-after-1366x768.png",
+      "del-19-incomplete-tracked-1366x768.png",
+      "del-20-incomplete-tracked-after-1366x768.png",
+      "del-21-tombstone-close-before-1366x768.png",
+      "del-22-tombstone-close-after-1366x768.png",
+      "del-23-parallel-404-1366x768.png",
+      "del-24-parallel-404-after-close-1366x768.png",
+      "del-25-timeout-1366x768.png",
+      "del-26-timeout-after-retry-1366x768.png",
+      "del-27-timeout-finish-404-1366x768.png",
+      "del-28-timeout-finish-after-close-1366x768.png",
+      "del-29-error-422-1366x768.png",
+      "del-30-error-400-1366x768.png",
+      "del-31-error-network-1366x768.png",
+      "del-32-tombstone-error-390x844.png",
+      "del-33-tombstone-closed-list-390x844.png",
+      "del-34-parallel-404-390x844.png",
+      "del-35-timeout-390x844.png",
+      "del-36-edge-after-close-390x844.png",
+      "extra-acl-forbidden-1366x768.png",
+      "extra-playlists-1366x768.png",
+      "flow-01-invite-step1-dialog.png",
+      "flow-02-empty-skipped.png",
+      "flow-03-resume-step1-active.png",
+      "flow-04-create-filled.png",
+      "flow-05-library-auto-upload.png",
+      "flow-06-library-empty-step2.png",
+      "flow-07-library-resume-step2.png",
+      "flow-08-upload-added.png",
+      "flow-09-upload-errors-duplicate.png",
+      "flow-10-overview-ready.png",
+      "flow-11-on-air-final.png",
+      "flow-12-copy-manual-fallback.png",
+      "flow-13-owner-onboarding-after-delete.png",
+      "flow-14-no-right-honest.png",
+      "flow-15-partial-batch.png",
+      "flow-16-start-error.png",
+      "flow-17-revoked-acl.png",
+      "onb-1366x768-01-invite-page.png",
+      "onb-1366x768-02-step1-create-dialog.png",
+      "onb-1366x768-03-step1-skipped.png",
+      "onb-1366x768-04-step2-upload-dialog.png",
+      "onb-1366x768-05-step2-empty-library.png",
+      "onb-1366x768-06-upload-added.png",
+      "onb-1366x768-07-step3-cta-library.png",
+      "onb-1366x768-08-step3-overview-ready.png",
+      "onb-1366x768-09-start-error.png",
+      "onb-1366x768-10-starting.png",
+      "onb-1366x768-11-final-on-air.png",
+      "onb-1366x768-12-done-reload.png",
+      "onb-1920x1080-01-invite-page.png",
+      "onb-1920x1080-02-step1-create-dialog.png",
+      "onb-1920x1080-03-step1-skipped.png",
+      "onb-1920x1080-04-step2-upload-dialog.png",
+      "onb-1920x1080-05-step2-empty-library.png",
+      "onb-1920x1080-06-upload-added.png",
+      "onb-1920x1080-07-step3-cta-library.png",
+      "onb-1920x1080-08-step3-overview-ready.png",
+      "onb-1920x1080-09-start-error.png",
+      "onb-1920x1080-10-starting.png",
+      "onb-1920x1080-11-final-on-air.png",
+      "onb-1920x1080-12-done-reload.png",
+      "onb-320x568-01-invite-page.png",
+      "onb-320x568-02-step1-create-dialog.png",
+      "onb-320x568-03-step1-skipped.png",
+      "onb-320x568-04-step2-upload-dialog.png",
+      "onb-320x568-05-step2-empty-library.png",
+      "onb-320x568-06-upload-added.png",
+      "onb-320x568-07-step3-cta-library.png",
+      "onb-320x568-08-step3-overview-ready.png",
+      "onb-320x568-09-start-error.png",
+      "onb-320x568-10-starting.png",
+      "onb-320x568-11-final-on-air.png",
+      "onb-320x568-12-done-reload.png",
+      "onb-390x844-01-invite-page.png",
+      "onb-390x844-02-step1-create-dialog.png",
+      "onb-390x844-03-step1-skipped.png",
+      "onb-390x844-04-step2-upload-dialog.png",
+      "onb-390x844-05-step2-empty-library.png",
+      "onb-390x844-06-upload-added.png",
+      "onb-390x844-07-step3-cta-library.png",
+      "onb-390x844-08-step3-overview-ready.png",
+      "onb-390x844-09-start-error.png",
+      "onb-390x844-10-starting.png",
+      "onb-390x844-11-final-on-air.png",
+      "onb-390x844-12-done-reload.png",
+      "onb-844x390-landscape-01-invite-page.png",
+      "onb-844x390-landscape-02-step1-create-dialog.png",
+      "onb-844x390-landscape-03-step1-skipped.png",
+      "onb-844x390-landscape-04-step2-upload-dialog.png",
+      "onb-844x390-landscape-05-step2-empty-library.png",
+      "onb-844x390-landscape-06-upload-added.png",
+      "onb-844x390-landscape-07-step3-cta-library.png",
+      "onb-844x390-landscape-08-step3-overview-ready.png",
+      "onb-844x390-landscape-09-start-error.png",
+      "onb-844x390-landscape-10-starting.png",
+      "onb-844x390-landscape-11-final-on-air.png",
+      "onb-844x390-landscape-12-done-reload.png",
+      "onb-zoom200-683x384-dpr2-01-invite-page.png",
+      "onb-zoom200-683x384-dpr2-02-step1-create-dialog.png",
+      "onb-zoom200-683x384-dpr2-03-step1-skipped.png",
+      "onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png",
+      "onb-zoom200-683x384-dpr2-05-step2-empty-library.png",
+      "onb-zoom200-683x384-dpr2-06-upload-added.png",
+      "onb-zoom200-683x384-dpr2-07-step3-cta-library.png",
+      "onb-zoom200-683x384-dpr2-08-step3-overview-ready.png",
+      "onb-zoom200-683x384-dpr2-09-start-error.png",
+      "onb-zoom200-683x384-dpr2-10-starting.png",
+      "onb-zoom200-683x384-dpr2-11-final-on-air.png",
+      "onb-zoom200-683x384-dpr2-12-done-reload.png",
+      "u14-overview-admin-1366x768.png",
+      "u14-overview-owner-on-air-1366x768.png",
+      "u14-overview-owner-stopped-1366x768.png",
+      "u14-owner-engine-stop-dialog-1366x768.png",
+      "u14-platform-global-restart-dialog-1366x768.png",
+      "u14-platform-services-1366x768.png",
+      "visual-library-bulk-1366x768.png",
+      "visual-library-empty-1366x768.png",
+      "visual-library-empty-390x844.png",
+      "visual-library-tracks-1366x768.png",
+      "visual-long-name-no-art-1366x768.png",
+      "visual-long-name-no-art-390x844.png",
+      "visual-onboarding-empty-coarse-390x844.png",
+      "visual-overview-1366x768-full.png",
+      "visual-overview-1366x768.png",
+      "visual-overview-1920x1080-full.png",
+      "visual-overview-1920x1080.png",
+      "visual-overview-320x568.png",
+      "visual-overview-390x844.png",
+      "visual-overview-844x390-landscape.png",
+      "visual-overview-cover-fallback-1920.png",
+      "visual-overview-listeners-unknown.png",
+      "visual-overview-schedule-disabled-metric.png",
+      "visual-overview-stopped.png",
+      "visual-overview-zoom200-683x384.png",
+      "visual-playerbar-admin-1366x768.png",
+      "visual-playerbar-owner-1366x768.png",
+      "visual-playlists-1366x768.png",
+      "visual-public-about-1366x768.png",
+      "visual-public-details-links-1366x768.png",
+      "visual-public-origins-about-1366x768.png",
+      "visual-public-origins-links-1366x768.png",
+      "visual-schedule-disabled-empty-1366x768.png",
+      "visual-schedule-disabled-rules-1366x768.png",
+      "visual-schedule-disabled-rules-390x844.png",
+      "visual-schedule-enabled-empty-1366x768.png",
+      "visual-schedule-enabled-rules-1366x768.png",
+      "visual-settings-1366x768-full.png",
+      "visual-settings-1366x768.png",
+      "visual-settings-1920x1080-full.png",
+      "visual-settings-1920x1080.png",
+      "visual-settings-320x568.png",
+      "visual-settings-390x844.png",
+      "visual-settings-admin-1366x768.png",
+      "visual-settings-admin-390x844.png",
+      "visual-settings-bitrate-warning-1366x768.png",
+      "visual-settings-dirty-actions-1366x768.png",
+      "visual-settings-storage-1366x768.png"
+    ],
+    "before": [
+      "before-overview-1366x768.png",
+      "before-overview-1920x1080.png",
+      "before-playerbar-admin-1366.png",
+      "before-playerbar-owner-1366.png",
+      "before-settings-station-1366x768.png",
+      "before-settings-station-1920x1080.png"
+    ],
+    "shot_groups": {
+      "del-": 37,
+      "bu-final2-": 9,
+      "flow-": 17,
+      "onb-": 72,
+      "visual-": 42,
+      "u14-": 6,
+      "extra-": 2
+    },
+    "logs": [
+      "typecheck.log",
+      "unit.log",
+      "build.log",
+      "playwright-full.log",
+      "playwright-exit.txt",
+      "mock-server.log",
+      "delete-station-verify.log",
+      "flow-verify.log",
+      "onboarding-visual.log",
+      "visual-verify.log",
+      "extra-verify.log",
+      "public-origins-verify.log",
+      "browser-use.log"
+    ],
+    "results": [
+      "delete-station-results.json",
+      "flow-results.json",
+      "onboarding-visual-results.json",
+      "visual-results.json",
+      "extra-results.json",
+      "public-origins-results.json"
+    ],
+    "fixtures": [
+      "fixtures/verify-tone.mp3"
+    ],
+    "scripts": [
+      "delete-station-verify.mjs",
+      "extra-verify.mjs",
+      "flow-verify.mjs",
+      "onboarding-visual.mjs",
+      "public-origins-smoke.mjs",
+      "visual-verify.mjs"
+    ],
+    "retained_paths": {
+      "/scratch/vdr-o15-render/tests/evidence/onboarding15-render-final2": "all fresh evidence for candidate 293c228",
+      "/scratch/vdr-o15-render/tests/evidence/onboarding15-render-fix": "old untracked evidence from a783658 left untouched",
+      "/scratch/vdr-o15-render/tests/evidence/onboarding15-render": "old untracked evidence from 828107f left untouched"
+    },
+    "manifest": {
+      "before/before-overview-1366x768.png": {
+        "bytes": 148522,
+        "sha256": "d342426b0c4af4cfd7f82250fa578ca99b01279fd2b42904dab58c3321f955a2"
+      },
+      "before/before-overview-1920x1080.png": {
+        "bytes": 224399,
+        "sha256": "8a9e25e3ddde067f0d993526fb1a9032e278a0ab3b716cc34b6b8d67e75cf0f7"
+      },
+      "before/before-playerbar-admin-1366.png": {
+        "bytes": 9580,
+        "sha256": "fcc38ed5068f1e4fdbfecc91c442b49ca41f30e99a1829a62eed78b085185ee7"
+      },
+      "before/before-playerbar-owner-1366.png": {
+        "bytes": 12454,
+        "sha256": "d13f12585f63bba8e60e16bb7820ef280021f0d604e67c159626725cb55534d1"
+      },
+      "before/before-settings-station-1366x768.png": {
+        "bytes": 125338,
+        "sha256": "a9b979292b8b940cfd1447150573f9d497c49a9eba34016a6c891f74c60658d2"
+      },
+      "before/before-settings-station-1920x1080.png": {
+        "bytes": 153760,
+        "sha256": "0865e60d4dc2647eacc51b0d2badbc373e8a066350badd07f0a971f44f68fbd9"
+      },
+      "browser-use.log": {
+        "bytes": 3680,
+        "sha256": "fa08afa11dc2666f1a5461b0b9f052b39cf54545521f055339d545c2bd75f367"
+      },
+      "build.log": {
+        "bytes": 1303,
+        "sha256": "46e9474301be76f8ac7604298d454043344aa8a2d00288c354c9a8ea7ed4b697"
+      },
+      "delete-station-results.json": {
+        "bytes": 21419,
+        "sha256": "46ab9677205ea5e036fb13955152940d5ca2003ff1227a04c5e4f0b9030301c8"
+      },
+      "delete-station-verify.log": {
+        "bytes": 765,
+        "sha256": "a1757d5d499d9010c3fb57afc52eb475e186f4ffd40b72996c44c57794f8daa8"
+      },
+      "extra-results.json": {
+        "bytes": 1162,
+        "sha256": "5aa8e9a884199f85dfd9752fb78255f51ec5a5b2928f0d027e0028ab26cbb3ba"
+      },
+      "extra-verify.log": {
+        "bytes": 145,
+        "sha256": "ea94b78fbc496f3f2849c13d8c514e223cfc40653d0b5b998dec86a86b0de1b9"
+      },
+      "fixtures/verify-tone.mp3": {
+        "bytes": 10075,
+        "sha256": "7d0cd03315a43d86e48195ea862d869db7d6c9c5c09d1d16dd7a097865f82653"
+      },
+      "flow-results.json": {
+        "bytes": 5880,
+        "sha256": "875661e586a807b839f81c88e19ec905f9edc13bb4522ad8313e9c758488b794"
+      },
+      "flow-verify.log": {
+        "bytes": 648,
+        "sha256": "8ede7ded41c536ad33398cd14e4b9cc82daf4a6f03d5a543817ab86148661ece"
+      },
+      "mock-server.log": {
+        "bytes": 37,
+        "sha256": "4830a1c674e7b1f8b490e0b6ad85b1ba6c9d11c6920c214dadd5b78833aa2d06"
+      },
+      "onboarding-visual-results.json": {
+        "bytes": 29168,
+        "sha256": "56ec6d4662f6fb22da8c7dbb6b81bb39adf3c7c2e3d00f0ac439005fdc6688d2"
+      },
+      "onboarding-visual.log": {
+        "bytes": 321,
+        "sha256": "499007246f3e3215cb5183099a5d561fc3fe0b68fc3563a6ad0569cbe521e78e"
+      },
+      "playwright-exit.txt": {
+        "bytes": 2,
+        "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+      },
+      "playwright-full.log": {
+        "bytes": 49261,
+        "sha256": "d67afe7634ae5fdad4389ed548c760a1bb21c29aa51d969698fd705dad44334d"
+      },
+      "public-origins-results.json": {
+        "bytes": 2477,
+        "sha256": "e7e1cb927841aa846d39264c7b4ec74a383ede522285af01a85d735e3d987446"
+      },
+      "public-origins-verify.log": {
+        "bytes": 92,
+        "sha256": "aa039db50b50db674a9a29a8c0d6e1a0de38fa65b292ac3c58f2b9da391d337d"
+      },
+      "scripts/delete-station-verify.mjs": {
+        "bytes": 97417,
+        "sha256": "2dbc71a744f0f89b11926a6d54fe75cd22e061bfa75061819ea3ea0a998f7c44"
+      },
+      "scripts/extra-verify.mjs": {
+        "bytes": 7599,
+        "sha256": "039628b3079c6c0ae29e5d47280726111ba53b526efafa66f51f74e7a94847ee"
+      },
+      "scripts/flow-verify.mjs": {
+        "bytes": 75021,
+        "sha256": "705e3d0ce4b0c1f87fa7e9f05bcb1da4109b81dde6813fd0c8501d74cce06b8a"
+      },
+      "scripts/onboarding-visual.mjs": {
+        "bytes": 13540,
+        "sha256": "6960cf6abd47c169af334e05a4061c033568a654539b8dbf0f64828db011be84"
+      },
+      "scripts/public-origins-smoke.mjs": {
+        "bytes": 9298,
+        "sha256": "983df55411c939d775ecbf0ce459815bf7b737d0fe07a7a14f2f7a9d457b5a12"
+      },
+      "scripts/visual-verify.mjs": {
+        "bytes": 72333,
+        "sha256": "460ec537b03c7d57441a548cf5e49588985b650554cb219cb8106f1533caa467"
+      },
+      "shots/bu-final2-01-confirm.png": {
+        "bytes": 166765,
+        "sha256": "4c206f42a2010a21730e421268feb9b17c5b7b5a7fecbd47cb2bc5f79a99215a"
+      },
+      "shots/bu-final2-02-inflight.png": {
+        "bytes": 165046,
+        "sha256": "6e31031c8df0c5acbeb11209e1ad780f33e5f42bd296eb02ce04e5502a61f1de"
+      },
+      "shots/bu-final2-03-after-success.png": {
+        "bytes": 51542,
+        "sha256": "3c6b7c17a176f4e8a4a85d8bdbb8f9380988fcab87f0718ca3a415a8a38c053c"
+      },
+      "shots/bu-final2-04-after-reload.png": {
+        "bytes": 46287,
+        "sha256": "6f7022395bbec95b1748ddd24bd97e0f5db07faa2193ac6934f46a75566ce4e1"
+      },
+      "shots/bu-final2-05-incomplete-error.png": {
+        "bytes": 167014,
+        "sha256": "902e86a44c6b13f4e67c4776ae0dbed02cd5befde96cf5cdab3ba60f74c6001b"
+      },
+      "shots/bu-final2-06-incomplete-retry-success.png": {
+        "bytes": 51542,
+        "sha256": "3c6b7c17a176f4e8a4a85d8bdbb8f9380988fcab87f0718ca3a415a8a38c053c"
+      },
+      "shots/bu-final2-07-timeout-error.png": {
+        "bytes": 164830,
+        "sha256": "75b601ebd303cc02bfc3af2ecff817ec79a7de3502517dc92b597989b5285bd6"
+      },
+      "shots/bu-final2-08-timeout-after-close.png": {
+        "bytes": 46287,
+        "sha256": "6f7022395bbec95b1748ddd24bd97e0f5db07faa2193ac6934f46a75566ce4e1"
+      },
+      "shots/bu-final2-09-onboarding-resume.png": {
+        "bytes": 83406,
+        "sha256": "8e8a8c8622505d2e40177963235217d178ef6aaadfa90f0ec710ec1b39b342c6"
+      },
+      "shots/del-01-settings-preview-track-1366x768.png": {
+        "bytes": 151287,
+        "sha256": "3f709bbde5ed05d5acd2f6bb3f261bb935d81dc5d628fed48d41879d4dd0edf6"
+      },
+      "shots/del-02-settings-confirm-track-1366x768.png": {
+        "bytes": 151525,
+        "sha256": "c55a57c3f159ab1cffeaea54084a33f992ef618cb8baec0c5b46d98156fe63f1"
+      },
+      "shots/del-03-settings-inflight-1366x768.png": {
+        "bytes": 150390,
+        "sha256": "6fad8f6ff3032439eb77f415d7c6b340749a01def66c3f6680b33f57bf7fad95"
+      },
+      "shots/del-04-settings-after-success-1366x768.png": {
+        "bytes": 50869,
+        "sha256": "8416f8018698afc46595a464fe404e0e017f112481eef7c6298dd1feff0f4da3"
+      },
+      "shots/del-05-settings-preview-empty-390x844.png": {
+        "bytes": 50375,
+        "sha256": "dad55b5c7994f17f407900b86a60b59badb032a6c9a719872f7cc0d80f450483"
+      },
+      "shots/del-06-settings-inflight-empty-390x844.png": {
+        "bytes": 57164,
+        "sha256": "4c44ca26391d1025857727cbeab6b5c522b585030845dfae6cff42be0125a1c7"
+      },
+      "shots/del-07-settings-after-success-empty-390x844.png": {
+        "bytes": 35484,
+        "sha256": "4d5795aa0b7111f47b45a6ef18a1b4ca986ffb216defad055d179b02a7e8dd27"
+      },
+      "shots/del-08-real-onboarding-after-delete-1366x768.png": {
+        "bytes": 46172,
+        "sha256": "9c627c2893272f04332fc0a4d761d64c74b3fc36a810cf2ae8507a4867093337"
+      },
+      "shots/del-09-failure-incomplete-1366x768.png": {
+        "bytes": 154423,
+        "sha256": "f4aab27aeea071cae64d1695c8171728b4711dcf10081ada2e2d97d981bb6f2d"
+      },
+      "shots/del-10-failure-tombstone-1366x768.png": {
+        "bytes": 153747,
+        "sha256": "c8444cc24b9f003de3e5c4d2d52ec6540f06521d2d3fcfd92486413f01d44ed0"
+      },
+      "shots/del-10b-failure-error-1366x768.png": {
+        "bytes": 153670,
+        "sha256": "b1052cbfa26ba358c08bdf4f4caa53123e5fb68fa0d137170246cec1e5e3865c"
+      },
+      "shots/del-11-failure-conflict-1366x768.png": {
+        "bytes": 155244,
+        "sha256": "14680ebbb561ee78fdf3a006e07c54d2bbf1270974bed0e9f5b1e1e724a1c08b"
+      },
+      "shots/del-12-network-error-1366x768.png": {
+        "bytes": 153536,
+        "sha256": "deb18502d45fc673b4cf5598325e5dca2d017812cf3bcb7fec0e072cb7056513"
+      },
+      "shots/del-13-failure-incomplete-390x844.png": {
+        "bytes": 66077,
+        "sha256": "dbca94d9d3dc39f41003290b174e06580552462829d1dbf1cf4e1fd4eaa1da7e"
+      },
+      "shots/del-14-failure-conflict-390x844.png": {
+        "bytes": 63022,
+        "sha256": "71977cc2be5e567416dcf7a05045ec12dbe54a7497a1732208c8f9e92da4250d"
+      },
+      "shots/del-15-allstations-inflight-1366x768.png": {
+        "bytes": 125909,
+        "sha256": "15e905439853f8bfea8df4ce4e8b06bf94ec9f455d8dcac8b16b262e0c8cf02c"
+      },
+      "shots/del-16-allstations-after-success-1366x768.png": {
+        "bytes": 52464,
+        "sha256": "45fdacfb1bc0631f44e2a63cdb9ab63ec45630d0a1d3fcf75ced0509d6443cc3"
+      },
+      "shots/del-17-delete-other-inflight-1366x768.png": {
+        "bytes": 132254,
+        "sha256": "42c084846ee5937fdd82b8635d0fc6d524603bc68ece84643aca3162a20f2fcf"
+      },
+      "shots/del-18-delete-other-after-1366x768.png": {
+        "bytes": 76221,
+        "sha256": "695a04f0bce0ed06de82255651977338b0598aa34580c70a705c7687aa887027"
+      },
+      "shots/del-19-incomplete-tracked-1366x768.png": {
+        "bytes": 153059,
+        "sha256": "74b28fbf9a6fb555472acddf30be6a187fcc06d3515f74044f3168e1446a78a4"
+      },
+      "shots/del-20-incomplete-tracked-after-1366x768.png": {
+        "bytes": 49521,
+        "sha256": "63a33793be968dd7319c51c339f0c2eae71a4bfc05d3eab096fa364a9feeadbd"
+      },
+      "shots/del-21-tombstone-close-before-1366x768.png": {
+        "bytes": 153363,
+        "sha256": "18a2f99ed0ae96af4d3b046197b07aa0ccb2b9e57f967ddda63f7de29258b266"
+      },
+      "shots/del-22-tombstone-close-after-1366x768.png": {
+        "bytes": 51903,
+        "sha256": "54bccbbf02014fcba67f0354f8b6683a1ac4cf7bfad7dbe262ad2da8d26de498"
+      },
+      "shots/del-23-parallel-404-1366x768.png": {
+        "bytes": 134790,
+        "sha256": "1a147a95f96dc8eb243d7c243d776a1af116921db8184402e7ad7b8bb07194e3"
+      },
+      "shots/del-24-parallel-404-after-close-1366x768.png": {
+        "bytes": 53125,
+        "sha256": "72b0d55ca19ad2b52e4526099edfd68b20d774ed73d14afa2a034bb3ed884f50"
+      },
+      "shots/del-25-timeout-1366x768.png": {
+        "bytes": 152954,
+        "sha256": "86d5ebadcd4226e90befdd65550a7383411d13492f4e9aeb75da4f76e38abd1f"
+      },
+      "shots/del-26-timeout-after-retry-1366x768.png": {
+        "bytes": 48869,
+        "sha256": "a48c463c006452e96a29fee3d789c11f6d4d5fbf756254c05441e0a343af752c"
+      },
+      "shots/del-27-timeout-finish-404-1366x768.png": {
+        "bytes": 134790,
+        "sha256": "2cf6549c55e5b67a20782099b4aedbf7033262719bb7576aa2bc72c53a793dfa"
+      },
+      "shots/del-28-timeout-finish-after-close-1366x768.png": {
+        "bytes": 45838,
+        "sha256": "5d90aee3a3d66f44e8a9c04aa3642481a1564394f203dce312b5f962b2ce8375"
+      },
+      "shots/del-29-error-422-1366x768.png": {
+        "bytes": 150806,
+        "sha256": "519b56fdc6039d740736a3944ee359b79dc76c676fb02c0401ba739d7387886f"
+      },
+      "shots/del-30-error-400-1366x768.png": {
+        "bytes": 150623,
+        "sha256": "b94a433d771298bbb60db1797f5dc1c13596649e0754656beced545bec63bb7d"
+      },
+      "shots/del-31-error-network-1366x768.png": {
+        "bytes": 152869,
+        "sha256": "e8f60843c128527a828d49430a69e9a20b1483d4b26dced5fc1573bc41172eb9"
+      },
+      "shots/del-32-tombstone-error-390x844.png": {
+        "bytes": 66115,
+        "sha256": "708c7738e0b79456a7aa3abf23cc5e634a5cdda4535cab821fd3024ef4efff21"
+      },
+      "shots/del-33-tombstone-closed-list-390x844.png": {
+        "bytes": 31535,
+        "sha256": "9c4de39dc91958f2ac6e606dc0cf7ba067a98b64e470c8894a1f14b5b78c19c8"
+      },
+      "shots/del-34-parallel-404-390x844.png": {
+        "bytes": 62685,
+        "sha256": "e5a8fce6341f265ae8537999a1bc6cb1bc2273dbebac3320ccac12b5b2514c7d"
+      },
+      "shots/del-35-timeout-390x844.png": {
+        "bytes": 63394,
+        "sha256": "782d3c1938017aeff7f47634d3be78c52750d96aec5dcc7647cc2ab3a0b3512c"
+      },
+      "shots/del-36-edge-after-close-390x844.png": {
+        "bytes": 31535,
+        "sha256": "9c4de39dc91958f2ac6e606dc0cf7ba067a98b64e470c8894a1f14b5b78c19c8"
+      },
+      "shots/extra-acl-forbidden-1366x768.png": {
+        "bytes": 38467,
+        "sha256": "d9137c1023bf36e70467ea4f404a69035fe823cfdd7ea40781ec5de1f6fd30e2"
+      },
+      "shots/extra-playlists-1366x768.png": {
+        "bytes": 173995,
+        "sha256": "ad7cac7fd21ae2afcb2eb1776ff17b5987bcec61da7f2bc9d2f98aad6f22bb3e"
+      },
+      "shots/flow-01-invite-step1-dialog.png": {
+        "bytes": 90397,
+        "sha256": "2c9ae9d3e3e13072491067071206f8cb3d7289c9fe57c071cf41087e9aa456e2"
+      },
+      "shots/flow-02-empty-skipped.png": {
+        "bytes": 46247,
+        "sha256": "b3fb837d33cfeba82ac01c37789a7da2a68220e2680ddabf459dbb0a43402de7"
+      },
+      "shots/flow-03-resume-step1-active.png": {
+        "bytes": 82816,
+        "sha256": "bf5d5d69cc7909323f4aa359403c4339ca5f53f4f61f374a23b4eb3e1ff05410"
+      },
+      "shots/flow-04-create-filled.png": {
+        "bytes": 80085,
+        "sha256": "306f20dcdb712543887e15a262609976c95416f59a9348da21cf7b69af96c6e5"
+      },
+      "shots/flow-05-library-auto-upload.png": {
+        "bytes": 119173,
+        "sha256": "4103873e9411cc0d48bf9412ab866e7aba721138bd9d5610b77707e6b05ed0b7"
+      },
+      "shots/flow-06-library-empty-step2.png": {
+        "bytes": 66044,
+        "sha256": "b09521e66cb2bf4fd95df5b25b1279ad94e939494d1e64ab4c9a7a7eb0a60cc2"
+      },
+      "shots/flow-07-library-resume-step2.png": {
+        "bytes": 66044,
+        "sha256": "b09521e66cb2bf4fd95df5b25b1279ad94e939494d1e64ab4c9a7a7eb0a60cc2"
+      },
+      "shots/flow-08-upload-added.png": {
+        "bytes": 116519,
+        "sha256": "d59df6fcc4251d3bae4e5c281756ccba215b9dc6e257254625c0d394ec5b7cea"
+      },
+      "shots/flow-09-upload-errors-duplicate.png": {
+        "bytes": 143671,
+        "sha256": "4f506cc422930eae6546ca68bca6d145c5f486eaf225c3854599bd2e35efef49"
+      },
+      "shots/flow-10-overview-ready.png": {
+        "bytes": 141330,
+        "sha256": "2e65a1a502a16f788790eab51397224e256680acad7632c579f7cdc089c69945"
+      },
+      "shots/flow-11-on-air-final.png": {
+        "bytes": 134216,
+        "sha256": "5edd7270e1605ce02eabfff5a88b4cd89bea34f0d9d16c32410247b3795e2d13"
+      },
+      "shots/flow-12-copy-manual-fallback.png": {
+        "bytes": 134486,
+        "sha256": "9299671226d0b39112c972879eef6ddaf7e5fb7c08f82d2b85e0c2cb8612db8d"
+      },
+      "shots/flow-13-owner-onboarding-after-delete.png": {
+        "bytes": 77479,
+        "sha256": "6784b421e58c4229fea6288058f232592e7387d48e86a37346a4ad5c60d1e340"
+      },
+      "shots/flow-14-no-right-honest.png": {
+        "bytes": 43692,
+        "sha256": "0bdf888c57eab16a8d347c7a5573b4a21d56a9f5d39bf53c84df6f2fc4e8d72a"
+      },
+      "shots/flow-15-partial-batch.png": {
+        "bytes": 124466,
+        "sha256": "281fdd45812666c3cb5d314ba53523058ccc41180acbeb8469fec44c1232ec0d"
+      },
+      "shots/flow-16-start-error.png": {
+        "bytes": 165085,
+        "sha256": "ed292852210553a2eb7281c3a89b29ee8e2079e50a110f025221ae3fbb68f8e3"
+      },
+      "shots/flow-17-revoked-acl.png": {
+        "bytes": 46759,
+        "sha256": "0990a86923951bc6b1c665afd9cd98bb795e4c8e8dc016a08ad1d9a144b1ee71"
+      },
+      "shots/onb-1366x768-01-invite-page.png": {
+        "bytes": 45425,
+        "sha256": "a4b5feece81802c289adb4b112017d258b77ac547ee88899e614c418d93ef635"
+      },
+      "shots/onb-1366x768-02-step1-create-dialog.png": {
+        "bytes": 85993,
+        "sha256": "8abf359f59823eed6fa206b279040e378cbb14a697d0331c14978a09bb6f54db"
+      },
+      "shots/onb-1366x768-03-step1-skipped.png": {
+        "bytes": 45530,
+        "sha256": "a974e23f6d83dd0c20abb9cb37e16c464c1e57b76f841784ff9560328867d39f"
+      },
+      "shots/onb-1366x768-04-step2-upload-dialog.png": {
+        "bytes": 118057,
+        "sha256": "388b1c93f455eb878172e60ed48c2d22ace13e686ba6cff84715bb2e881ef2c3"
+      },
+      "shots/onb-1366x768-05-step2-empty-library.png": {
+        "bytes": 70614,
+        "sha256": "324d3d8d82b59d06b29a03409d3131c559964343206376f73e9462f2d4729a18"
+      },
+      "shots/onb-1366x768-06-upload-added.png": {
+        "bytes": 140001,
+        "sha256": "dc12a84be4e8361723868bcc263b7eebc3aa75c12954970aab544bd0c613a0ef"
+      },
+      "shots/onb-1366x768-07-step3-cta-library.png": {
+        "bytes": 82056,
+        "sha256": "04aadbf1498a83acc81039322ff055f1e5dd76e07b6597b3314ce37b8fcd93e4"
+      },
+      "shots/onb-1366x768-08-step3-overview-ready.png": {
+        "bytes": 144721,
+        "sha256": "de771b28d79c36ec375b44a9662197ebdb1736d1b73e4bd13268b9812cce52d5"
+      },
+      "shots/onb-1366x768-09-start-error.png": {
+        "bytes": 161559,
+        "sha256": "9b1186830aff445a4708f6cfd44338ae19e394b12dd08c4d6b5342f1c136b08f"
+      },
+      "shots/onb-1366x768-10-starting.png": {
+        "bytes": 152169,
+        "sha256": "49cdf7994015d3afd2aecceaea97cd36a8f58367604e825d8a45079d6b786fe8"
+      },
+      "shots/onb-1366x768-11-final-on-air.png": {
+        "bytes": 133314,
+        "sha256": "3c085fd37a481631bc5b9f4ba9891fde706e90f993ef5b9df78947e6753764bc"
+      },
+      "shots/onb-1366x768-12-done-reload.png": {
+        "bytes": 129995,
+        "sha256": "8e6952787948ae9b7d56cdadce2066e015c4b6b9ebc2babc850f052daf43cd67"
+      },
+      "shots/onb-1920x1080-01-invite-page.png": {
+        "bytes": 50281,
+        "sha256": "2f38cbcf3bc0c10927a2142007047b746c178bc863dacb0056cd0b77c27941c8"
+      },
+      "shots/onb-1920x1080-02-step1-create-dialog.png": {
+        "bytes": 96010,
+        "sha256": "b6f39c312df248b184b6bfb94b924b72669ae429e8f964ca202cd46c5e8427f2"
+      },
+      "shots/onb-1920x1080-03-step1-skipped.png": {
+        "bytes": 49757,
+        "sha256": "daad4ec57d31b3e9c2139ac4031605f47c73a8aff701d3d8fbec13546b1b502f"
+      },
+      "shots/onb-1920x1080-04-step2-upload-dialog.png": {
+        "bytes": 130418,
+        "sha256": "f830060e968098cc272a640b0a16f9c36a36d4684a59acf983604d191ee0dc34"
+      },
+      "shots/onb-1920x1080-05-step2-empty-library.png": {
+        "bytes": 76147,
+        "sha256": "f4ea976ddd9d174a670d9256cb98ef7e6ca8530f0a3dec509c5c1e1de757377c"
+      },
+      "shots/onb-1920x1080-06-upload-added.png": {
+        "bytes": 138619,
+        "sha256": "53bcc9f27aff0fb0ebb4afa6741ac4489569cb227234dfd36d88e9bddfad0d19"
+      },
+      "shots/onb-1920x1080-07-step3-cta-library.png": {
+        "bytes": 88057,
+        "sha256": "b42347905c126f8992ac0ed3600b99bae567b0a0471af7dbbfdded1d18e9aa25"
+      },
+      "shots/onb-1920x1080-08-step3-overview-ready.png": {
+        "bytes": 200156,
+        "sha256": "e1cf322ef23c7abc728754ae3053afb057945b597f2f48bf6bca1b17241292e5"
+      },
+      "shots/onb-1920x1080-09-start-error.png": {
+        "bytes": 209279,
+        "sha256": "d14fad49768b35f02fb62a535d69f78b453b48b7d7ced8c19e3d13aaba39fc98"
+      },
+      "shots/onb-1920x1080-10-starting.png": {
+        "bytes": 200208,
+        "sha256": "7b532f1dfb4e8ca1334044c80914b4e1798af70e12ff70185ceb15f959e71270"
+      },
+      "shots/onb-1920x1080-11-final-on-air.png": {
+        "bytes": 185192,
+        "sha256": "d53ffc4234ed6156dd8eba3872c88840744498e5bc0ce63b2d85152a8b396f1b"
+      },
+      "shots/onb-1920x1080-12-done-reload.png": {
+        "bytes": 185873,
+        "sha256": "b381e89cb24367b24adc7aae42fbc7c3b36dff99271133f2f6131d88a44ccbd2"
+      },
+      "shots/onb-320x568-01-invite-page.png": {
+        "bytes": 28011,
+        "sha256": "8b8b1562a9ad8a22835057358d224724c59394c2a2dda7e68f1df4e1c3333b48"
+      },
+      "shots/onb-320x568-02-step1-create-dialog.png": {
+        "bytes": 49791,
+        "sha256": "499dfcec1877327f9a5b0ef1d2d77fc38ac43106cafb141a6f94d841c2b7cf05"
+      },
+      "shots/onb-320x568-03-step1-skipped.png": {
+        "bytes": 28322,
+        "sha256": "a7c5d14686e6b952c606917c5d4336b0e448a85aebd57709df86223a08698146"
+      },
+      "shots/onb-320x568-04-step2-upload-dialog.png": {
+        "bytes": 68246,
+        "sha256": "601996aeb95e87e25beac942da2d4a3c64040f9cf21cc830c8581a3cc4c3da1c"
+      },
+      "shots/onb-320x568-05-step2-empty-library.png": {
+        "bytes": 34536,
+        "sha256": "3a1935236e10887b9f915c718d3eea4428fce15eed9d0725e6c625d341071e5e"
+      },
+      "shots/onb-320x568-06-upload-added.png": {
+        "bytes": 55206,
+        "sha256": "9dab2f4ea252c37f3244b55fec4cd0579a9e25041f3a58725344d5046ce12b1e"
+      },
+      "shots/onb-320x568-07-step3-cta-library.png": {
+        "bytes": 39527,
+        "sha256": "340636a22a0c922d8e9d2809d6f918e28324ca2b45d28c9376742525db43be67"
+      },
+      "shots/onb-320x568-08-step3-overview-ready.png": {
+        "bytes": 40696,
+        "sha256": "bb528235686a8f794871c9f0ed8d9e94dd4eb04546ae9ce6e37c9785005bd6be"
+      },
+      "shots/onb-320x568-09-start-error.png": {
+        "bytes": 51141,
+        "sha256": "1fa006c54cfb99a1c2b16ef251a6ff4930295e681bf3ceab042b1da01a88709d"
+      },
+      "shots/onb-320x568-10-starting.png": {
+        "bytes": 49359,
+        "sha256": "39c99df14d67f3f3736d96319d981f73a390264d689d87115c9ab0dfa00defe5"
+      },
+      "shots/onb-320x568-11-final-on-air.png": {
+        "bytes": 39073,
+        "sha256": "bda2e1a6680ed157c81e577ac83b4748638dc46ef8c2c05cfd77d09fe0f10ccb"
+      },
+      "shots/onb-320x568-12-done-reload.png": {
+        "bytes": 37466,
+        "sha256": "22769ef151ba2a46d79bf90642ab90ea32d3a3ac4671853a308bfd32a4f51d16"
+      },
+      "shots/onb-390x844-01-invite-page.png": {
+        "bytes": 40009,
+        "sha256": "5ef0f4b95821fc76cba893f4d317391d852bb0d1043be29df25922b6d7bad379"
+      },
+      "shots/onb-390x844-02-step1-create-dialog.png": {
+        "bytes": 55971,
+        "sha256": "1e6d310d2f1683a1151c2e0618b31a73eb12d12ad72222f26d5c9c0653ce9c53"
+      },
+      "shots/onb-390x844-03-step1-skipped.png": {
+        "bytes": 31064,
+        "sha256": "08c1bd94efbc144b126ee1920802455f5bdab7a5f3626687c90c914992f650a0"
+      },
+      "shots/onb-390x844-04-step2-upload-dialog.png": {
+        "bytes": 92666,
+        "sha256": "a63882603e57b607af14faa4a9ba6b79cbd24ceff52165ca575bf0393c8b1105"
+      },
+      "shots/onb-390x844-05-step2-empty-library.png": {
+        "bytes": 51700,
+        "sha256": "d700c724503b727a2448907e0a2cf7fd8aeea7d8ff6f92ff65f5a96e4bc80a9f"
+      },
+      "shots/onb-390x844-06-upload-added.png": {
+        "bytes": 90290,
+        "sha256": "e7b03ba07989ad47888ab97dc9b4e71348a269ceaad69f5486d5d6c8806e9c89"
+      },
+      "shots/onb-390x844-07-step3-cta-library.png": {
+        "bytes": 59903,
+        "sha256": "2c5810cea8291bed6f07aa8e9b73f13f71eaadf18650790da3b583190a3ca5ac"
+      },
+      "shots/onb-390x844-08-step3-overview-ready.png": {
+        "bytes": 61576,
+        "sha256": "cf9e76d91640c8de2ef1556bab9e2fec3eca4b35f3568545302c5254d9688c6d"
+      },
+      "shots/onb-390x844-09-start-error.png": {
+        "bytes": 71841,
+        "sha256": "6ada8912848d4df02ee5bc50bfcf9dfc61269832dcc32d92e3fde77fa38d9dcb"
+      },
+      "shots/onb-390x844-10-starting.png": {
+        "bytes": 65139,
+        "sha256": "83a6f100258f34720e10e3e058da97c65e1d7a0301f899b5eaa1ffe006a6ca04"
+      },
+      "shots/onb-390x844-11-final-on-air.png": {
+        "bytes": 57598,
+        "sha256": "5178d8ba9bef5233fa5912d015822996bbbde9c7913b22e04a2426e4819e1fa7"
+      },
+      "shots/onb-390x844-12-done-reload.png": {
+        "bytes": 58229,
+        "sha256": "4d07d4af2dc8edc8ef975b5d66633d9d7414b83fc610c69035f4b2eaf39c1764"
+      },
+      "shots/onb-844x390-landscape-01-invite-page.png": {
+        "bytes": 26659,
+        "sha256": "746a747fa73818392b679619ebb7ee2429c09277d8c34744c6e2e33fcad209e5"
+      },
+      "shots/onb-844x390-landscape-02-step1-create-dialog.png": {
+        "bytes": 52627,
+        "sha256": "2532418597f072b998247dd2b9ea6da6be9a2eacc41e2a23f7386f510e641837"
+      },
+      "shots/onb-844x390-landscape-03-step1-skipped.png": {
+        "bytes": 26987,
+        "sha256": "e514d6da2f249ef24d3e922d3ec091160d9468c7f353d464e81f3935a0aef94f"
+      },
+      "shots/onb-844x390-landscape-04-step2-upload-dialog.png": {
+        "bytes": 58722,
+        "sha256": "3651c9ced5b968117342d6105af2d8cbec3bf22c7de2c8816f804d8b82e237fd"
+      },
+      "shots/onb-844x390-landscape-05-step2-empty-library.png": {
+        "bytes": 35294,
+        "sha256": "c2f2b939b0fee935842655c630b0e703ea9e81c842899c24025eee12ab70621f"
+      },
+      "shots/onb-844x390-landscape-06-upload-added.png": {
+        "bytes": 52719,
+        "sha256": "3bc3c4789104d0eaba48e9287cd9326ce7c8f65d5f3b9f54f77b4d6ae2760c8a"
+      },
+      "shots/onb-844x390-landscape-07-step3-cta-library.png": {
+        "bytes": 36630,
+        "sha256": "b00d26ad512f8e69ae9bb7ac391e40d1a259bdba804beaf0f8439edd15c68c25"
+      },
+      "shots/onb-844x390-landscape-08-step3-overview-ready.png": {
+        "bytes": 41319,
+        "sha256": "4b4bab4794e4642d4f8bc58f18e36b468ec0248b85fd47d33cbf196e06d34a6a"
+      },
+      "shots/onb-844x390-landscape-09-start-error.png": {
+        "bytes": 55423,
+        "sha256": "1324b2fb415f3bb243fb7c6fce6a6373c0d2ad321f0fb3d8f592b56be794aad0"
+      },
+      "shots/onb-844x390-landscape-10-starting.png": {
+        "bytes": 52406,
+        "sha256": "282cf01b7b2cff6a59a24bc47c2f42387c87d3dfa5bb1146c159e201dd885c2c"
+      },
+      "shots/onb-844x390-landscape-11-final-on-air.png": {
+        "bytes": 44065,
+        "sha256": "50db6dfa1826e0b17acb3f69326eb8a9b096fb78c8e0cd8658482f3d0525655f"
+      },
+      "shots/onb-844x390-landscape-12-done-reload.png": {
+        "bytes": 44436,
+        "sha256": "3fbe1c512e08b03cd322f97985a0a5460034070ad39a625a8a9e2c776379f1a1"
+      },
+      "shots/onb-zoom200-683x384-dpr2-01-invite-page.png": {
+        "bytes": 60448,
+        "sha256": "97faa5b0d9bbfbafd9dc8ec4b38ff1e70ff2f35c1beffbf1a33c097783abc23d"
+      },
+      "shots/onb-zoom200-683x384-dpr2-02-step1-create-dialog.png": {
+        "bytes": 130979,
+        "sha256": "95b4a3dc6e669bf2b3087fc62b77b8558a6e82868f36064356a525381cb53e66"
+      },
+      "shots/onb-zoom200-683x384-dpr2-03-step1-skipped.png": {
+        "bytes": 62821,
+        "sha256": "0bf55a940a5f30ff9e7eedc1edf57e6d3d74001b82189108b37b69793d6d0b8d"
+      },
+      "shots/onb-zoom200-683x384-dpr2-04-step2-upload-dialog.png": {
+        "bytes": 146068,
+        "sha256": "dbd4721446e4b029abb0976431de270059b61058bfe8b0a25a7c9b68d7accb82"
+      },
+      "shots/onb-zoom200-683x384-dpr2-05-step2-empty-library.png": {
+        "bytes": 84725,
+        "sha256": "8931bdb35d01a0117293356d2380ef30fc5976a68febdf71e94bd696a57fcf01"
+      },
+      "shots/onb-zoom200-683x384-dpr2-06-upload-added.png": {
+        "bytes": 111893,
+        "sha256": "f2de5f5d650b85bd99bc17d5cec64be341c6f5d992b49b6e478b568525828f02"
+      },
+      "shots/onb-zoom200-683x384-dpr2-07-step3-cta-library.png": {
+        "bytes": 82647,
+        "sha256": "2b22465d46869679fd7babd15f5bb5f3e0e7804b6ea20e1ec294f0ea0d53eea3"
+      },
+      "shots/onb-zoom200-683x384-dpr2-08-step3-overview-ready.png": {
+        "bytes": 93418,
+        "sha256": "4c4aaa9fcd684a390f5c7eacbb016fc14a3bbf5b8ce12d6e64016368b3ca5b5d"
+      },
+      "shots/onb-zoom200-683x384-dpr2-09-start-error.png": {
+        "bytes": 118964,
+        "sha256": "66f4a2283655cb88162f50ae1da4d7ad27f8283a4a5706d1679d26f44b6ce30d"
+      },
+      "shots/onb-zoom200-683x384-dpr2-10-starting.png": {
+        "bytes": 112378,
+        "sha256": "93e23964eae35725d69459091d37a265e5818c17c8eb5e4eade86d5ded1f06ca"
+      },
+      "shots/onb-zoom200-683x384-dpr2-11-final-on-air.png": {
+        "bytes": 102615,
+        "sha256": "0a067429279154dc9308a12597ab1d232d8d77f30c1f2faf6a00c0a94fd15ff5"
+      },
+      "shots/onb-zoom200-683x384-dpr2-12-done-reload.png": {
+        "bytes": 92063,
+        "sha256": "34208b87a85099cd2a94b7e072d3a1b51cf84ea42c57bd2d5adda787825f6ab8"
+      },
+      "shots/u14-overview-admin-1366x768.png": {
+        "bytes": 138467,
+        "sha256": "a93dd2f76a5b78ccafd79b39b41a2c6c953893bc833af403fd18aecda126a584"
+      },
+      "shots/u14-overview-owner-on-air-1366x768.png": {
+        "bytes": 142256,
+        "sha256": "80b582a39f3c8f63c237b78879641b1d34ca8a249517180863401c92c5eef886"
+      },
+      "shots/u14-overview-owner-stopped-1366x768.png": {
+        "bytes": 156488,
+        "sha256": "09c5276dc207c197101a21a743c7a91f384ce367ffec5720295229acdafb487e"
+      },
+      "shots/u14-owner-engine-stop-dialog-1366x768.png": {
+        "bytes": 158874,
+        "sha256": "144671d3171a402968ced6b41b4e5d567b2501fbd5df1edb1213b978fec43ae5"
+      },
+      "shots/u14-platform-global-restart-dialog-1366x768.png": {
+        "bytes": 155906,
+        "sha256": "292462891db72160721d4c61f37ba9a4923c1b2aa6b46b553be4e57d79f1da3c"
+      },
+      "shots/u14-platform-services-1366x768.png": {
+        "bytes": 101333,
+        "sha256": "2b1556717523a8f9cad9227ba7d5e5c91b8018aa0a7dfa0358ed83aad96d6b7e"
+      },
+      "shots/visual-library-bulk-1366x768.png": {
+        "bytes": 130355,
+        "sha256": "4b1c1abec68ef2c2f5ba3626109aceb86c843d57de57e678616cf8133cc4eabd"
+      },
+      "shots/visual-library-empty-1366x768.png": {
+        "bytes": 67390,
+        "sha256": "eeb18a8cabc6f363d7228de81daaee81b8cf145581b588a7c3f93d4ab3311f33"
+      },
+      "shots/visual-library-empty-390x844.png": {
+        "bytes": 48312,
+        "sha256": "6a4c4dbc6ec5fdd50db62b32ae10cf939d1a98fc46d17e1078bf6e69d3293b2e"
+      },
+      "shots/visual-library-tracks-1366x768.png": {
+        "bytes": 130393,
+        "sha256": "066d4efc702f301c37676d77a6a92a39b3518728cf74be41b3a48c51872e0ebe"
+      },
+      "shots/visual-long-name-no-art-1366x768.png": {
+        "bytes": 152860,
+        "sha256": "65536cdd6ca01505084ed80d8b5ad26e796c6710532f736508d1da71fd10094e"
+      },
+      "shots/visual-long-name-no-art-390x844.png": {
+        "bytes": 65995,
+        "sha256": "9953a187319199405d6ff62704761a7769b141d02277c9f8383554e9099cb7c8"
+      },
+      "shots/visual-onboarding-empty-coarse-390x844.png": {
+        "bytes": 31068,
+        "sha256": "f0bbcbd3d12d5a1bc3553682e7aa4fddd3ecc6e3ef3dd709cfea1c44f4aadf89"
+      },
+      "shots/visual-overview-1366x768-full.png": {
+        "bytes": 142301,
+        "sha256": "14bb1ba00dc77f48946951129e9899889261aba11c7c23bf6cffd155fb8c245b"
+      },
+      "shots/visual-overview-1366x768.png": {
+        "bytes": 142305,
+        "sha256": "64e58351a993797a4eded48b2b3c5c9d05f4e7fb9edfda3cb382fc86c6bca625"
+      },
+      "shots/visual-overview-1920x1080-full.png": {
+        "bytes": 220816,
+        "sha256": "8c0cc34e54347fb1372b5d3527b267cf62b4076b615bcf469931a933630a27ea"
+      },
+      "shots/visual-overview-1920x1080.png": {
+        "bytes": 220816,
+        "sha256": "8c0cc34e54347fb1372b5d3527b267cf62b4076b615bcf469931a933630a27ea"
+      },
+      "shots/visual-overview-320x568.png": {
+        "bytes": 39556,
+        "sha256": "06065580e3ed1473734955b351a5a782e334b458282a91d439adffe130c699fa"
+      },
+      "shots/visual-overview-390x844.png": {
+        "bytes": 59988,
+        "sha256": "ceb8994d5186cc27c7075359300b80816a060645b7dc3c132ab84d55763410d7"
+      },
+      "shots/visual-overview-844x390-landscape.png": {
+        "bytes": 49350,
+        "sha256": "bc2972368cc45a7d3bc3447577abe5bfbc7e229545937ffc58ff23d017d61902"
+      },
+      "shots/visual-overview-cover-fallback-1920.png": {
+        "bytes": 228227,
+        "sha256": "484a02f205035a4f7611c52648de09776d5317676461e44edf403073ec55a612"
+      },
+      "shots/visual-overview-listeners-unknown.png": {
+        "bytes": 142715,
+        "sha256": "c4435fcbb9f6c11ce07a7a28e4333797bf9a0d4122c78f03911ce5dd7a04a6bb"
+      },
+      "shots/visual-overview-schedule-disabled-metric.png": {
+        "bytes": 145074,
+        "sha256": "c5cef6e6a258698e45f2b56360355d2b65869ca271a7d7e5e73d09d3a31be028"
+      },
+      "shots/visual-overview-stopped.png": {
+        "bytes": 155769,
+        "sha256": "3a2ef084a3977d1b719f273db3b84ec3461e24d45546848f3d2b59f64f4c4ba6"
+      },
+      "shots/visual-overview-zoom200-683x384.png": {
+        "bytes": 105157,
+        "sha256": "4eaee8249e32cc7c48ff1d015261415248418ef929d447657673147e45cdf463"
+      },
+      "shots/visual-playerbar-admin-1366x768.png": {
+        "bytes": 138932,
+        "sha256": "61690a0dfada5878cad33bcc12568c75472e04b6e83eee694b067ee70fb80bc5"
+      },
+      "shots/visual-playerbar-owner-1366x768.png": {
+        "bytes": 142068,
+        "sha256": "f229128900c785281529bb894dcbe1a382e1abd6847d5ea87bee49092e848d1e"
+      },
+      "shots/visual-playlists-1366x768.png": {
+        "bytes": 173995,
+        "sha256": "ad7cac7fd21ae2afcb2eb1776ff17b5987bcec61da7f2bc9d2f98aad6f22bb3e"
+      },
+      "shots/visual-public-about-1366x768.png": {
+        "bytes": 427628,
+        "sha256": "0218190cba4004569cd501f13b807940356a18ff5ce70859894abd6047a43cca"
+      },
+      "shots/visual-public-details-links-1366x768.png": {
+        "bytes": 428603,
+        "sha256": "1a17f3bfed2683866b7be78914149626f35b68e23035381f4fb8e42bb4bff76f"
+      },
+      "shots/visual-public-origins-about-1366x768.png": {
+        "bytes": 428123,
+        "sha256": "2cf91e4b3a22d194629687615fed1bf7e88494191ab438c6183fbf49841b02e5"
+      },
+      "shots/visual-public-origins-links-1366x768.png": {
+        "bytes": 428929,
+        "sha256": "192f3ba3bb1732d1b803c36b24abc5f1fe0612e7b3aedb9d82e69ad1bf96ed98"
+      },
+      "shots/visual-schedule-disabled-empty-1366x768.png": {
+        "bytes": 80288,
+        "sha256": "9409084552ae4f3f8a11d1692b3521c79837c8402e57ee64ae1ed3786f65cc6f"
+      },
+      "shots/visual-schedule-disabled-rules-1366x768.png": {
+        "bytes": 101360,
+        "sha256": "7ad3b5c688ca29dd275f2bf0fa1fdc6e44c6968c82bc0ac0eadcef5fe145ef21"
+      },
+      "shots/visual-schedule-disabled-rules-390x844.png": {
+        "bytes": 59437,
+        "sha256": "e53751317b763ddf35f022b8ad8f5f90dc5d6cef2ec3cb86ebf1c7a8216aa3f8"
+      },
+      "shots/visual-schedule-enabled-empty-1366x768.png": {
+        "bytes": 83844,
+        "sha256": "c835f48696975b19c726e9854ba38f7c48fb39249cd3e035abaa24485972fa6e"
+      },
+      "shots/visual-schedule-enabled-rules-1366x768.png": {
+        "bytes": 93074,
+        "sha256": "e195371fb5a25d70481aa31ef7aad3ee104565ea06b94be0a80722074d57d631"
+      },
+      "shots/visual-settings-1366x768-full.png": {
+        "bytes": 117180,
+        "sha256": "71c768c9a88e4ea55d19c187c0bb99b06ea065aa032f1784517ecd321312f16a"
+      },
+      "shots/visual-settings-1366x768.png": {
+        "bytes": 117180,
+        "sha256": "71c768c9a88e4ea55d19c187c0bb99b06ea065aa032f1784517ecd321312f16a"
+      },
+      "shots/visual-settings-1920x1080-full.png": {
+        "bytes": 160013,
+        "sha256": "fabc26eaa309d6d5ebdc1f28304d790b741b280f1b6d281f23f1aa4527728b65"
+      },
+      "shots/visual-settings-1920x1080.png": {
+        "bytes": 160013,
+        "sha256": "fabc26eaa309d6d5ebdc1f28304d790b741b280f1b6d281f23f1aa4527728b65"
+      },
+      "shots/visual-settings-320x568.png": {
+        "bytes": 43991,
+        "sha256": "344c1e28ebb6fba26ebdd611bb7b85a65d602ff4c1969e7ce51d27b9f39e84da"
+      },
+      "shots/visual-settings-390x844.png": {
+        "bytes": 62746,
+        "sha256": "86d09fc1966bd662521616e5ddd7e3261aec4ff1715f501d8eae6f283b96cd4e"
+      },
+      "shots/visual-settings-admin-1366x768.png": {
+        "bytes": 114218,
+        "sha256": "92d60d2e23bdcb42975c4fd9330141a7f1509f942be350ea3cad6722da7415d4"
+      },
+      "shots/visual-settings-admin-390x844.png": {
+        "bytes": 58321,
+        "sha256": "846aed2e34dceec654e8dd07191485800f89638545fbf4b9107a98dc75072561"
+      },
+      "shots/visual-settings-bitrate-warning-1366x768.png": {
+        "bytes": 126653,
+        "sha256": "ae98fa5f74e7d96e6090703d0f0551cc8598300879fc30f29ab020ef9bbe1615"
+      },
+      "shots/visual-settings-dirty-actions-1366x768.png": {
+        "bytes": 118171,
+        "sha256": "8610e9ef72f27c017066bb9c45553856da0cba17545cfb3449da9574b25cf1cd"
+      },
+      "shots/visual-settings-storage-1366x768.png": {
+        "bytes": 117136,
+        "sha256": "7c33a2fcae5ebcd45ab2ee367ba64ce49686e16ed763c2d2e9999a458acc51b3"
+      },
+      "typecheck.log": {
+        "bytes": 64,
+        "sha256": "bc667131c6084eaf19c5991dc18d46c6df1517d35eb4c0cc5f937ed2dd046d85"
+      },
+      "unit.log": {
+        "bytes": 1569,
+        "sha256": "123f1c32a63418b2672dee24c6afb1a750942f91e7ff9a3cfe377372b45a300a"
+      },
+      "verification-summary.md": {
+        "bytes": 19857,
+        "sha256": "78ac00fa7c9310bc04dd2e6a15d7a53c09b4d626954684266d5d9500339da833"
+      },
+      "visual-results.json": {
+        "bytes": 51161,
+        "sha256": "68bcf99488c8e1ab98aa62f79bb875a7d00a30a5eb313ec318ec4ee5b0fda66c"
+      },
+      "visual-verify.log": {
+        "bytes": 20,
+        "sha256": "58932eafd2145ca6895340e18e959d931eb7c0b780224e4ed8bcde1b94ec4ab9"
+      }
+    }
+  }
+}

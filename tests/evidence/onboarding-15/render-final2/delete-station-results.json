@@ -1,0 +1,563 @@
+{
+  "base": "http://127.0.0.1:4201",
+  "candidate": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+  "ticket": "PROD-213-01",
+  "started_at": "2026-12-16T03:42:16.371Z",
+  "scenarios": {
+    "settings_delete_track_seeded_keys_1366": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:16.607Z",
+      "checks": {
+        "preview1Track": true,
+        "background404": [
+          {
+            "path": "/api/public/stations/prod-delete-track/now-playing",
+            "status": 404
+          },
+          {
+            "path": "/api/public/stations/prod-delete-track/now-playing",
+            "status": 404
+          }
+        ],
+        "listWithoutStation": 2,
+        "authWithoutStation": 0,
+        "authMeDuringExcludedStation": true,
+        "inFlightDialogStayed": true,
+        "inFlightUrlStayedSettings": true,
+        "inFlightNoTerminal": true,
+        "inFlightKeysKept": true,
+        "deleteStatus": 200,
+        "deleteBody": {
+          "ok": true,
+          "deleted_station_id": "st_11c50f7ec51f",
+          "station_id": "st_11c50f7ec51f",
+          "slug": "prod-delete-track",
+          "station_dir_removed": true,
+          "correlation_id": "req_mock_delete"
+        },
+        "navigatedAllStations": true,
+        "toast": "Радио удалено",
+        "scopedKeysCleared": true,
+        "keepKeyPreserved": true,
+        "sessionStorageCleared": true,
+        "authStationsUpdated": true,
+        "reloadBackNoRestore": true
+      },
+      "screenshots": [
+        "del-01-settings-preview-track-1366x768.png",
+        "del-02-settings-confirm-track-1366x768.png",
+        "del-03-settings-inflight-1366x768.png",
+        "del-04-settings-after-success-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:20.980Z"
+    },
+    "settings_delete_empty_390": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:20.980Z",
+      "checks": {
+        "preview0Tracks": true,
+        "background404": [
+          {
+            "path": "/api/public/stations/prod-delete-empty/now-playing",
+            "status": 404
+          },
+          {
+            "path": "/api/public/stations/prod-delete-empty/now-playing",
+            "status": 404
+          }
+        ],
+        "listWithoutStation": 2,
+        "authWithoutStation": 0,
+        "deleteStatus": 200,
+        "deleteBody": {
+          "ok": true,
+          "deleted_station_id": "st_d3aa67c5e758",
+          "station_id": "st_d3aa67c5e758",
+          "slug": "prod-delete-empty",
+          "station_dir_removed": true,
+          "correlation_id": "req_mock_delete"
+        },
+        "toast": "Радио удалено",
+        "scopedKeysCleared": true,
+        "sessionStorageCleared": true,
+        "overflow": {
+          "preview": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          },
+          "inflight": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          },
+          "after": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          }
+        }
+      },
+      "screenshots": [
+        "del-05-settings-preview-empty-390x844.png",
+        "del-06-settings-inflight-empty-390x844.png",
+        "del-07-settings-after-success-empty-390x844.png"
+      ],
+      "finished_at": "2026-12-16T03:42:24.378Z"
+    },
+    "real_onboarding_then_settings_delete": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:24.378Z",
+      "checks": {
+        "realOnboardingScopedKeys": true,
+        "inFlightKeysKept": true,
+        "deleteStatus": 200,
+        "deleteBody": {
+          "ok": true,
+          "deleted_station_id": "st_941bc8ace982",
+          "station_id": "st_941bc8ace982",
+          "slug": "onb-delete",
+          "station_dir_removed": true,
+          "correlation_id": "req_mock_delete"
+        },
+        "toast": "Радио удалено",
+        "scopedKeysCleared": true,
+        "sessionStorageCleared": true,
+        "keepKeyPreserved": true,
+        "otherStationPresent": true,
+        "background404": [
+          {
+            "path": "/api/public/stations/onb-delete/now-playing",
+            "status": 404
+          }
+        ]
+      },
+      "screenshots": [
+        "del-08-real-onboarding-after-delete-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:27.859Z"
+    },
+    "delete_failure_incomplete_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:27.859Z",
+      "checks": {
+        "mode": "incomplete",
+        "errorText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+        "dialogStayed": true,
+        "urlStayed": true,
+        "noSuccessToast": true,
+        "noTerminal": true,
+        "keysKeptDuringFailure": true,
+        "sessionStorageKept": true,
+        "stationHiddenAfterFailure": true,
+        "stationListedAfterFailure": false,
+        "authStationsListedAfterFailure": false,
+        "tombstonePreviewStatus": 200,
+        "tombstonePreviewStationId": "st_bda40f3d09d7",
+        "retrySucceeded": true,
+        "toastAfterRetry": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-09-failure-incomplete-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:32.567Z"
+    },
+    "delete_failure_tombstone_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:32.567Z",
+      "checks": {
+        "mode": "tombstone",
+        "errorText": "Станция ожидает повторного удаления. (ID: err_mock_delete_tombstone, req_mock_delete_tombstone)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+        "dialogStayed": true,
+        "urlStayed": true,
+        "noSuccessToast": true,
+        "noTerminal": true,
+        "keysKeptDuringFailure": true,
+        "sessionStorageKept": true,
+        "stationHiddenAfterFailure": true,
+        "stationListedAfterFailure": false,
+        "authStationsListedAfterFailure": false,
+        "tombstonePreviewStatus": 200,
+        "tombstonePreviewStationId": "st_e6bcc3d847e8",
+        "retrySucceeded": true,
+        "toastAfterRetry": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-10-failure-tombstone-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:36.520Z"
+    },
+    "delete_failure_server_error_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:36.520Z",
+      "checks": {
+        "mode": "server_error",
+        "errorText": "Не удалось удалить станцию. Повторите попытку. (ID: err_mock_delete_failed, req_mock_delete_failed)\n\nУдаление не завершено. Проверьте диагностику и повторите попытку.",
+        "dialogStayed": true,
+        "urlStayed": true,
+        "noSuccessToast": true,
+        "noTerminal": true,
+        "keysKeptDuringFailure": true,
+        "sessionStorageKept": true,
+        "stationHiddenAfterFailure": true,
+        "stationListedAfterFailure": false,
+        "authStationsListedAfterFailure": false,
+        "tombstonePreviewStatus": 200,
+        "tombstonePreviewStationId": "st_0810b2a610a7",
+        "retrySucceeded": true,
+        "toastAfterRetry": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-10b-failure-error-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:40.450Z"
+    },
+    "delete_failure_conflict_409_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:40.450Z",
+      "checks": {
+        "mode": "conflict_409",
+        "errorText": "Данные станции изменились. Обновите подтверждение и повторите удаление.\n\nСостояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.",
+        "dialogStayed": true,
+        "urlStayed": true,
+        "noSuccessToast": true,
+        "noTerminal": true,
+        "keysKeptDuringFailure": true,
+        "sessionStorageKept": true,
+        "stationHiddenAfterFailure": false,
+        "stationListedAfterFailure": true,
+        "authStationsListedAfterFailure": true,
+        "tombstonePreviewStatus": null,
+        "tombstonePreviewStationId": null,
+        "retrySucceeded": true,
+        "toastAfterRetry": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-11-failure-conflict-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:42.047Z"
+    },
+    "delete_failure_network_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:42.047Z",
+      "checks": {
+        "mode": "network",
+        "errorText": "Нет связи с сервером. Проверьте подключение и повторите попытку.\n\nНет связи с сервером. Проверьте состояние станции и повторите попытку.",
+        "dialogStayed": true,
+        "urlStayed": true,
+        "noSuccessToast": true,
+        "noTerminal": true,
+        "keysKeptDuringFailure": true,
+        "sessionStorageKept": true,
+        "stationHiddenAfterFailure": false,
+        "stationListedAfterFailure": true,
+        "authStationsListedAfterFailure": true,
+        "tombstonePreviewStatus": null,
+        "tombstonePreviewStationId": null,
+        "retrySucceeded": true,
+        "toastAfterRetry": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-12-network-error-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:43.653Z"
+    },
+    "delete_failure_mobile_390": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:43.653Z",
+      "checks": {
+        "incompleteText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+        "conflictText": "Данные станции изменились. Обновите подтверждение и повторите удаление.\n\nСостояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.",
+        "keysKeptDuringFailures": true,
+        "overflow": {
+          "incomplete": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          },
+          "conflict": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          },
+          "after": {
+            "docOverflow": 0,
+            "innerWidth": 390,
+            "clientWidth": 390,
+            "bad": []
+          }
+        },
+        "retrySucceeded": true,
+        "toast": "Радио удалено",
+        "keysCleared": true
+      },
+      "screenshots": [
+        "del-13-failure-incomplete-390x844.png",
+        "del-14-failure-conflict-390x844.png"
+      ],
+      "finished_at": "2026-12-16T03:42:47.686Z"
+    },
+    "allstations_inflight_two_tabs_other_station": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:47.686Z",
+      "checks": {
+        "background404": [
+          {
+            "path": "/api/public/stations/list-delete/now-playing",
+            "status": 404
+          },
+          {
+            "path": "/api/public/stations/list-delete/now-playing",
+            "status": 404
+          }
+        ],
+        "listWithoutStation": 2,
+        "authWithoutStation": 0,
+        "dialogStayedInflight": true,
+        "toast": "Радио удалено",
+        "listGoneOtherRemains": true,
+        "scopedKeysCleared": true,
+        "keepKeyPreserved": true,
+        "sessionStorageCleared": true,
+        "otherTabUnaffected": true
+      },
+      "screenshots": [
+        "del-15-allstations-inflight-1366x768.png",
+        "del-16-allstations-after-success-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:42:57.252Z"
+    },
+    "allstations_delete_other_preserves_selected": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:42:57.252Z",
+      "checks": {
+        "deleteStatus": 200,
+        "deleteBody": {
+          "ok": true,
+          "deleted_station_id": "st_412f187d4c7e",
+          "station_id": "st_412f187d4c7e",
+          "slug": "delete-other",
+          "station_dir_removed": true,
+          "correlation_id": "req_mock_delete"
+        },
+        "toast": "Радио удалено",
+        "selectedStationPreserved": true,
+        "selectedScopedKeyPreserved": true,
+        "sessionStoragePreserved": "keep-selected",
+        "deletedScopedKeysCleared": true,
+        "otherTabUnaffected": true
+      },
+      "screenshots": [
+        "del-17-delete-other-inflight-1366x768.png",
+        "del-18-delete-other-after-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:02.681Z"
+    },
+    "incomplete_tracked_tombstone_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:02.681Z",
+      "checks": {
+        "errorText": "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, req_mock_delete_incomplete)\n\nСтанция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.",
+        "deleteStatusOnIncomplete": 500,
+        "deleteBodyOnIncomplete": {
+          "detail": {
+            "code": "delete_incomplete",
+            "message": "Не удалось полностью удалить станцию. Повторите попытку.",
+            "error_id": "err_mock_delete_incomplete",
+            "correlation_id": "req_mock_delete_incomplete",
+            "stage": "files",
+            "repairable": true
+          }
+        },
+        "retryDeleteStatus": 200,
+        "background404": [
+          {
+            "path": "/api/public/stations/incomplete-tracked/now-playing",
+            "status": 404
+          }
+        ],
+        "listWithoutStation": 1,
+        "dialogStayed": true,
+        "settingsStayed": true,
+        "urlStayed": true,
+        "busyCleared": true,
+        "previewRefreshedTombstone": true,
+        "confirmKept": true,
+        "retryEnabled": true,
+        "scopedKeysSessionKept": true,
+        "tombstoneHiddenFromList": true,
+        "tombstoneHiddenFromAuthMe": true,
+        "tombstonePreviewStatus": 200,
+        "retrySucceeded": true,
+        "toast": "Радио удалено",
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-19-incomplete-tracked-1366x768.png",
+        "del-20-incomplete-tracked-after-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:06.776Z"
+    },
+    "tombstone_close_releases_pin_no_false_cleanup": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:06.776Z",
+      "checks": {
+        "tombstonePreviewBeforeClose": 200,
+        "closeNavigatedAllStations": true,
+        "noFalseSuccess": true,
+        "noFalseCleanup": true,
+        "keysSessionPreserved": true,
+        "keepKeyPreserved": true,
+        "oldUrlHonestTerminalAfterPinRelease": true,
+        "tombstonePreviewAvailableAfterClose": 200,
+        "nextNormalDeleteSucceeded": true,
+        "overflowList": 0
+      },
+      "screenshots": [
+        "del-21-tombstone-close-before-1366x768.png",
+        "del-22-tombstone-close-after-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:10.211Z"
+    },
+    "parallel_404_station_removed": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:10.211Z",
+      "checks": {
+        "background404": [
+          "/api/public/stations/parallel-404/now-playing",
+          "/api/admin/stations/parallel-404",
+          "/api/admin/stations/parallel-404/station/state",
+          "/api/public/stations/parallel-404/now-playing",
+          "/api/public/stations/parallel-404/events",
+          "/api/admin/stations/parallel-404/station/status"
+        ],
+        "errorText": "Станция не найдена\n\nСтанция не найдена или уже удалена. Закройте окно, чтобы вернуться к списку станций.",
+        "dialogStayed": true,
+        "settingsStayed": true,
+        "urlStayed": true,
+        "noTerminalWhilePinned": true,
+        "noFalseSuccess": true,
+        "keysSessionPreserved": true,
+        "authStationsKeepPresentRemovedAbsent": true,
+        "closeNavigatedAllStations": true,
+        "closeNoFalseCleanup": true,
+        "ordinary404NotSuppressedAfterRelease": true
+      },
+      "screenshots": [
+        "del-23-parallel-404-1366x768.png",
+        "del-24-parallel-404-after-close-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:12.408Z"
+    },
+    "timeout_abort_and_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:12.408Z",
+      "checks": {
+        "errorText": "Превышено время ожидания удаления. Проверьте состояние станции и повторите.\n\nСервер мог ещё завершать удаление. Проверьте данные станции и повторите попытку или закройте окно.",
+        "deleteAborted": [
+          "net::ERR_ABORTED"
+        ],
+        "dialogStayed": true,
+        "settingsStayed": true,
+        "urlStayed": true,
+        "busyCleared": true,
+        "previewRefreshedTombstone": true,
+        "confirmKept": true,
+        "retryEnabled": true,
+        "scopedKeysSessionKept": true,
+        "tombstoneHiddenFromListAndAuth": true,
+        "tombstonePreviewStatus": 200,
+        "retrySucceeded": true,
+        "toast": "Радио удалено",
+        "keysClearedAfterRetry": true,
+        "timerAbortCleanedUp": true,
+        "failedDeleteCountAfterCleanup": 1
+      },
+      "screenshots": [
+        "del-25-timeout-1366x768.png",
+        "del-26-timeout-after-retry-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:14.692Z"
+    },
+    "timeout_finish_then_404_exit": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:14.693Z",
+      "checks": {
+        "errorText": "Станция не найдена\n\nСтанция не найдена или уже удалена. Закройте окно, чтобы вернуться к списку станций.",
+        "timeoutErrorShown": true,
+        "serverCompletedAfterAbort": true,
+        "retryReports404": true,
+        "dialogStayed": true,
+        "settingsStayed": true,
+        "urlStayed": true,
+        "noTerminal": true,
+        "noFalseSuccess": true,
+        "stateKeptAfter404": true,
+        "closeNavigatedAllStations": true,
+        "closeNoFalseCleanup": true,
+        "deleteButtonDisabledAfter404": true
+      },
+      "screenshots": [
+        "del-27-timeout-finish-404-1366x768.png",
+        "del-28-timeout-finish-after-close-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:17.316Z"
+    },
+    "delete_422_400_network_keep_retry": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:17.316Z",
+      "checks": {
+        "attempts": 4,
+        "errors422_400_network": true,
+        "dialogStayed": true,
+        "urlStayed": true,
+        "keysSessionKept": true,
+        "noFalseSuccess": true,
+        "stationVisibleAfterErrors": true,
+        "retrySucceeded": true,
+        "keysClearedAfterRetry": true
+      },
+      "screenshots": [
+        "del-29-error-422-1366x768.png",
+        "del-30-error-400-1366x768.png",
+        "del-31-error-network-1366x768.png"
+      ],
+      "finished_at": "2026-12-16T03:43:19.815Z"
+    },
+    "edge_states_mobile_390": {
+      "status": "pass",
+      "started_at": "2026-12-16T03:43:19.815Z",
+      "checks": {
+        "tombstoneOverflow": 0,
+        "tombstoneCloseStateKept": true,
+        "parallel404Overflow": 0,
+        "parallelCloseStateKept": true,
+        "timeoutOverflow": 0,
+        "timeoutStateKept": true,
+        "finalOverflow": 0,
+        "noTerminal": true
+      },
+      "screenshots": [
+        "del-32-tombstone-error-390x844.png",
+        "del-33-tombstone-closed-list-390x844.png",
+        "del-34-parallel-404-390x844.png",
+        "del-35-timeout-390x844.png",
+        "del-36-edge-after-close-390x844.png"
+      ],
+      "finished_at": "2026-12-16T03:43:24.913Z"
+    }
+  },
+  "errors": [],
+  "finished_at": "2026-12-16T03:43:24.913Z",
+  "status": "pass"
+}

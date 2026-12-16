@@ -1,0 +1,26 @@
+# Browser Use independent real-click verification — candidate 293c22848efa55a2edd9e28e9d6ec6a35bdf5d58
+# Local mock http://127.0.0.1:4201, Browser Use browser 1440x813, real CDP coordinate clicks + Input.insertText
+# Session A: PROD-213-01 successful Settings delete (1 track, seeded scoped keys)
+- reset mock; created bu-final-delete (st_695f99633a3b, "Живое удаление final2") + 1 track; station_delete_delay_ms=2200 mode ok
+- cleared storage; opened /admin/stations/bu-final-delete/settings; seeded acc_owner id active / acc_other id skipped / st_keep completed / account active; sessionStorage vd.admin.station=bu-final-delete
+- real clicks: "Удалить радио" (scroll into view) -> dialog preview "1 трек"; scrolled modal confirm input into view, typed "Живое удаление final2"; clicked "Удалить навсегда"
+- in-flight: URL stayed settings; dialog 1; no terminal "Станция не найдена или удалена"; no success toast; button busy=true; screenshot shots/bu-final2-02-inflight.png
+- after DELETE 200: URL replaced to /admin/all-stations; toast "Радио удалено"; terminal false; onboarding keys left st_keep + account (deleted station id/slug gone); sessionStorage null; rows ["Vanilla Dream Radio"]; reload deleted text absent
+  screenshots bu-final2-01-confirm.png, bu-final2-03-after-success.png, bu-final2-04-after-reload.png
+# Session B: incomplete/repairable error + retry (real clicks)
+- reset mock; bu-final-error (st_dad9b628a70d), mode incomplete delay 1200; seeded scoped keys/session
+- delete + confirm -> error block "Не удалось полностью удалить станцию. Повторите попытку. (ID: err_mock_delete_incomplete, ...)" + hint "Станция не удалена полностью..." ; URL settings; dialog 1; terminal false; success toast 0; busy false; keys/session kept; preview facts visible (tombstone)
+  screenshot shots/bu-final2-05-incomplete-error.png
+- set mock mode ok delay 100 via page fetch; clicked retry "Удалить навсегда" -> /admin/all-stations; toast "Радио удалено"; terminal false; deleted keys/session cleared; st_keep preserved
+  screenshot shots/bu-final2-06-incomplete-retry-success.png
+# Session C: deterministic timeout/abort (CDP Page.addScriptToEvaluateOnNewDocument accelerates >=120000ms timer to 150ms)
+- reset mock; bu-final-timeout (st_e367b4a1c384), mode timeout; injected timer acceleration before document; seeded keys/session
+- delete + confirm -> error "Превышено время ожидания удаления. Проверьте состояние станции и повторите." + hint "Сервер мог ещё завершать удаление..."; URL settings; dialog 1; terminal false; success toast 0; busy false; keys/session kept; preview facts visible (tombstone); instead of nav/cleanup
+  screenshot shots/bu-final2-07-timeout-error.png
+- clicked "Отмена" -> dialog 0; URL /admin/all-stations; terminal false; success toast 0; keys/session preserved (no false cleanup)
+  screenshot shots/bu-final2-08-timeout-after-close.png
+# Session D: onboarding smoke
+- reset mock + invitation inv-1-rkil6r1j; logout/clear; accepted via real clicks as bu-finalhost
+- /admin/all-stations: dialog "Создать радио" + block "Шаг 1 из 3 / Создайте своё радио"; clicked X -> dialogs 0, block 0, honest empty + "Первый запуск"
+- clicked "Первый запуск" -> dialog visible + block active; localStorage acc_1 {"status":"active","resumed":true}
+  screenshot shots/bu-final2-09-onboarding-resume.png

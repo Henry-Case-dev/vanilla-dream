@@ -1,0 +1,70 @@
+{
+  "candidate": "293c22848efa55a2edd9e28e9d6ec6a35bdf5d58",
+  "started_at": "2026-12-16T03:39:02.755Z",
+  "checks": {
+    "topNoReserve": true,
+    "metadataPrimary": {
+      "metadataOrigin": "https://radio.example",
+      "metadataRole": "primary",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorkingOrigin": "https://radio.example"
+    },
+    "groupAttrs": {
+      "role": "primary",
+      "current": "true",
+      "text": "Основной адрес\nradio.example\nПрямой MP3\nhttps://radio.example/vanilla-dream/radio.mp3\nСкопировать Прямой MP3\nM3U-плейлист\nhttps://radio.example/vanilla-dream/radio.m3u\nPLS-плейлист\nhttps://radio.example/vanilla-dream/radio.pls\nВеб-плеер\nhttps://radio.example/vanilla-dream/"
+    },
+    "reserveCurrent": null,
+    "hintCount": 0,
+    "labelContrast": {
+      "color": "rgb(242, 239, 247)",
+      "background": "rgb(34, 30, 47)",
+      "ratio": 14.28,
+      "fontSize": "13.5px"
+    },
+    "urlContrast": {
+      "color": "rgb(170, 164, 181)",
+      "background": "rgb(34, 30, 47)",
+      "ratio": 6.72,
+      "fontSize": "12px"
+    },
+    "aboutAttrs": {
+      "metadataOrigin": "https://radio.example",
+      "metadataRole": "primary",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorkingOrigin": "https://radio.example"
+    },
+    "facts": [
+      {
+        "kind": "metadata",
+        "role": "primary",
+        "text": "Метаданные\nradio.example · основной"
+      }
+    ],
+    "aboutNoReserve": true,
+    "overflow": 0
+  },
+  "errors": [],
+  "debug": {
+    "aboutAttrs": {
+      "metadataOrigin": "https://radio.example",
+      "metadataRole": "primary",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorkingOrigin": "https://radio.example"
+    },
+    "facts": [
+      {
+        "kind": "metadata",
+        "role": "primary",
+        "text": "Метаданные\nradio.example · основной"
+      }
+    ],
+    "aboutText": "Vanilla Dream Radio\n\nEclectic\n\nКруглосуточный сиреневый эфир\n\nСостояние эфира\nВ эфире\nТекущий источник\nНочной сиреневый\nБитрейт\n128 кбит/с\nСлушатели\n3 слушателя\nМетаданные\nradio.example · основной\n\nАдрес станции: /vanilla-dream/",
+    "reserveInAbout": []
+  },
+  "status": "pass",
+  "finished_at": "2026-12-16T03:39:04.553Z"
+}
