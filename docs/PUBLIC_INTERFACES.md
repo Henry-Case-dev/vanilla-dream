@@ -2,7 +2,7 @@
 
 This document describes the externally visible HTTP/stream surface, origin and
 fallback behavior, authentication boundaries and client limitations for the
-2.1.3 multi-station platform. Queue internals are in
+2.1.4 multi-station platform. Queue internals are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); platform internals are in
 [`PLATFORM.md`](PLATFORM.md); DNS/provider rollout is in [`DNS.md`](DNS.md).
 
@@ -181,13 +181,14 @@ of different stations are never shared.
   station list), `POST /api/auth/change-password`
   (`current_password`/`current`, `new_password`/`new`, optional confirmation).
   Every authenticated mutation requires `X-CSRF-Token`; missing/wrong → 403
-  `csrf_failed`. Password change invalidates other sessions; password reset and
-  account revocation invalidate all sessions.
+  `csrf_failed`. Password change invalidates other sessions; password reset
+  and account blocking/deletion invalidate all sessions.
 - Roles: `owner` (all stations and platform endpoints) and `admin` (assigned
   stations in `station_admins`; optional `can_create` allows station creation
   and grants ACL on the created station). Only the owner can manage accounts/
   invitations/resets, platform defaults/ANU/backups, and delete stations; the
-  last active owner cannot be revoked/demoted. Ordinary admins get
+  last active owner cannot be blocked, deleted or demoted (409 `last_owner`).
+  Ordinary admins get
   `403 platform_endpoint_forbidden` on legacy global-only station paths
   (`settings/origins*`, `settings/anu*`, `settings/qrng`).
 - Invitations: owner creates via `POST /api/platform/invitations` with selected
@@ -199,10 +200,31 @@ of different stations are never shared.
   admin account atomically and sets the session cookie. Expired/revoked/used
   tokens return honest 404/410/422; a username conflict leaves the invitation
   usable; concurrent/repeated accept yields 410.
+- Owner account management: `GET /api/platform/admins` returns separate active
+  `admins` and `blocked_admins`, `invitations`, `owner_count`, `active_count`,
+  `blocked_count`; account payloads include `status` (`active|blocked`),
+  `active`, `blocked`, `blocked_at`, compatibility `revoked_at`, `can_create`,
+  saved stations/`station_ids`, `revision` and `is_last_owner` (never hashes or
+  tokens). `POST /api/platform/accounts/{id}/block` keeps role, creation right
+  and station assignments but deletes sessions and revokes pending reset links;
+  `POST /api/platform/accounts/{id}/unblock` restores login without old sessions
+  or reset tokens; `DELETE /api/platform/accounts/{id}` removes credentials,
+  sessions, reset tokens, assignments and idempotency keys, revokes pending
+  invitations/reset links issued by the account, preserves audit and accepted
+  invitation history, frees the username and leaves stations/media/playlists/
+  on-air untouched. Mutations require current `revision` (409
+  `revision_conflict` with `detail.current`), protect the last active owner and
+  reject deletion with 409 `account_busy` while a station creation is pending.
+  The panel shows active accounts and a compact collapsed blocked list with
+  separate block/unblock/delete actions and confirmations, and removes deleted
+  rows without a manual refresh. Blocking/deleting immediately revokes open
+  tabs on both origins, silent SSE, upload bodies, export downloads, password
+  changes and direct API calls.
 - Password reset: owner `POST /api/platform/accounts/{id}/reset-password`
   creates a single-use 1-hour link (`/reset/<token>` page, `/api/password-reset/<token>`
-  API endpoints on both origins). Successful reset marks token used, changes
-  password, invalidates all sessions and revokes other pending resets.
+  API endpoints on both origins; blocked account → 409 `account_blocked`).
+  Successful reset marks token used, changes password, invalidates all sessions
+  and revokes other pending resets.
 - Admin panel routes: `/admin` (login or station index), `/admin/stations/<slug>`
   (overview), `.../library`, `.../playlists`, `.../playlists/<id>`,
   `.../schedule`, `.../settings`; `/admin/all-stations` (create if permitted,
@@ -230,8 +252,18 @@ of different stations are never shared.
   available through the gateway catch-all under
   `/api/admin/stations/<slug>/...` with their station JSON shapes; mutations
   require session + CSRF + ACL. `GET .../station/state` includes
-  `state_revision`, `applied_revision` and `server_time` for rollback/barrier
-  reconciliation. Config is centralized at
+  `state_revision`, `applied_revision`, `server_time` and the playback
+  operation view (`operation_id`, `phase`, `active_operation`,
+  `last_operation`, `sync`). Playback commands (`start/stop/restart/skip`,
+  playlist `play/restart`) return `operation_id`, `phase`, `sync` and accept a
+  client `operation_id` or `Idempotency-Key` for idempotent replay without
+  duplicate side effects. Operation phases are `accepted`, `executing`,
+  `preparing_queue` (cold-start socket pending/queue ACK, `application: pending`,
+  not an error), `recovering`, `confirmed` (only observed `on_air`
+  with a real current track, stopped/off, or confirmed target source/ACK),
+  `failed` (proven lifecycle/engine failure with safe `error_id`/
+  `correlation_id`) and `unknown` (lost response/timeout/restart, reconciled
+  later). Config is centralized at
   `GET/PUT /api/admin/stations/<slug>/config` (metadata, visibility, logo,
   slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
   `revision`); logos via `POST .../logo/random` and draft
@@ -435,7 +467,9 @@ receive 421 `untrusted_host`.
   all origins are unavailable the player shows an honest error with
   backoff/retry and never displays (or plays) another station's state.
   In admin views, lifecycle failures expose compact `error_id`/`correlation_id`
-  for support while the public surface stays human-readable.
+  and sanitized short reasons for support while the public surface stays
+  human-readable and never leaks internal operation identifiers; raw
+  exceptions, stderr, paths and secrets are never returned.
 - Audio uses one `<audio>` element per tab with the preferred origin's
   `/<slug>/radio.mp3` and configured alternatives for that same station; the
   controller keeps volume/listening intent in localStorage. A working audio

@@ -1,6 +1,6 @@
-# Platform (2.1.3)
+# Platform (2.1.4)
 
-Vanilla Dream Radio 2.1.3 is a multi-station platform. A compact **platform
+Vanilla Dream Radio 2.1.4 is a multi-station platform. A compact **platform
 gateway** owns accounts, access control, the station registry, shared defaults,
 QRNG, lifecycle and backup orchestration. Every station runs an isolated copy
 of the station runtime with its own SQLite database, media, encoder and Icecast
@@ -134,7 +134,7 @@ All additive columns/tables are applied idempotently on startup and by
 default 3 GiB disk reserve are preserved unchanged.
 
 Station runtime databases remain independent SQLite files
-(`stations/<station_id>/app.db`, station schema 6). The platform registry never
+(`stations/<station_id>/app.db`, station schema 8). The platform registry never
 stores a station's tracks, playlists, queue or media. A per-station convenience
 `station.json` mirrors id/slug/name/port/paths for `station_provision.py`.
 
@@ -143,7 +143,8 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
 - Roles: `owner` (all stations + platform endpoints + account/backup/delete
   management) and `admin` (only assigned stations; `can_create` adds station
   creation and automatic ACL on stations it creates). The last active owner
-  cannot be demoted or revoked.
+  cannot be demoted, blocked or deleted (checked in the same transaction;
+  409 `last_owner`).
 - Cookie `vd_session` is `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when
   `VD_SECURE_COOKIES=1`, TTL 7 days. Every authenticated mutation requires
   `X-CSRF-Token` = HMAC(pepper, SHA-256(session token)); login/me/accept/
@@ -154,12 +155,32 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   `POST /api/auth/logout`; `GET /api/auth/me`; `POST /api/auth/change-password`
   (`current_password`/`current`, `new_password`/`new`, optional confirmation).
   Password change invalidates the account's other sessions; password reset and
-  account revocation delete all sessions.
+  account blocking/deletion delete all sessions.
 - Owner account administration:
-  `GET /api/platform/admins` (accounts, assignments, invitations; no hashes/
-  tokens), `PATCH/DELETE /api/platform/accounts/{id}` (`PATCH` requires current
-  `revision`; stale → 409 with `detail.current`; deleting/revoking keeps
-  stations and their streams), `POST /api/platform/accounts/{id}/reset-password`.
+  `GET /api/platform/admins` returns active `admins`, separate
+  `blocked_admins`, `invitations`, `owner_count` (active owners),
+  `active_count`, `blocked_count` and account payloads with `status`
+  (`active|blocked`), `active`, `blocked`, `blocked_at`, legacy `revoked_at`
+  alias, `can_create`, saved `stations`/`station_ids`, `revision` and
+  `is_last_owner` (no hashes/tokens).
+  `POST /api/platform/accounts/{id}/block` sets the blocked state (`revoked_at`),
+  keeps role/`can_create`/`station_admins`, deletes all sessions and revokes
+  pending reset tokens (idempotent when already blocked);
+  `POST /api/platform/accounts/{id}/unblock` clears the blocked state while old
+  sessions/reset tokens stay invalid; `DELETE /api/platform/accounts/{id}`
+  hard-deletes the row with credentials, sessions, reset tokens, assignments
+  and idempotency keys, revokes pending reset links/invitations issued by that
+  account and detaches `stations.create_account_id` while preserving technical
+  audit and accepted-invitation history; the username is free for a new
+  invitation and stations/media/playlists/on-air are untouched (409
+  `account_busy` while it has a pending station creation). `PATCH` updates
+  access (`blocked` → 409 `account_blocked`). All account mutations require
+  current `revision` (stale → 409 `revision_conflict` with `detail.current`)
+  and return `account`/`deleted_id`; `POST /api/platform/accounts/{id}/reset-password`
+  refuses blocked accounts with 409 `account_blocked`. Legacy rows with
+  `revoked_at IS NOT NULL` are treated as blocked accounts; idempotent
+  startup/migration cleanup removes leftover sessions and pending reset tokens
+  without deleting accounts or inventing lost assignments.
 - Invitations: owner `POST /api/platform/invitations {station_ids?, can_create?,
   ttl_hours?}` (24/72/168, default 72; empty station list allowed only with
   `can_create`), `GET /api/platform/invitations[/{id}]`,
@@ -177,10 +198,12 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   `GET /api/password-reset/{token}` and `POST /api/password-reset/{token}`
   (SPA page `/reset/<token>`). Successful reset marks the token used, changes
   the password, invalidates all sessions and revokes other pending reset tokens.
-- Every station admin/proxy request, SSE stream, export/download asset and
-  callback rechecks session, CSRF and ACL. Revocation blocks new operations and
-  closes streaming/private results (streaming responses are rechecked at start
-  and at least every second). Ordinary admins receive
+- Every station admin/proxy request, SSE stream, upload body, export/download
+  asset and callback rechecks session, CSRF and ACL. Blocking or deleting an
+  account revokes access immediately: silent SSE streams and download/upload
+  bodies are checked with a bounded interval during transfer, open admin tabs
+  re-probe the session on focus/visibility and clear local personal keys on
+  401, and password changes/direct API calls fail with 401/403. Ordinary admins receive
   `403 platform_endpoint_forbidden` for legacy global-only station paths
   (`settings/origins*`, `settings/anu*`, `settings/qrng`); owner requests are
   proxied.
@@ -316,7 +339,14 @@ nullable columns; inheritance is computed by the gateway.
   effects. `application` reports `error` with sanitized
   `error:"engine_sync_failed"` and `engine_synced:false` when a recorded engine
   sync failure exists, `pending` only when no error was recorded, `applied`
-  after a confirmed ACK, and `saved` for stopped/intent-only changes.
+  after a confirmed ACK, and `saved` for stopped/intent-only changes. Playback
+  commands (`start/stop/restart/skip`, playlist `play/restart`) also return
+  durable operation fields (`operation_id`, `phase`, `operation`,
+  `active_operation`, `last_operation`, `sync`, `server_time`); during a cold
+  start with a pending Liquidsoap socket/queue ACK `application` is `pending`,
+  not `error`. Errors returned by the API are sanitized user-facing messages
+  with optional safe `error_id`/`correlation_id`; raw exceptions, stderr and
+  paths never leave the backend.
 - Config `GET/PUT` includes the flat aliases the station panel reads; legacy
   station settings endpoints may exist in the station runtime for tests, but
   the gateway config API is authoritative.

@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.1.3 platform and station runtime. Production deployment
+test suites for the 2.1.4 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).
@@ -65,13 +65,17 @@ isolated tmp directories, a fake station/Icecast ASGI transport, fake lifecycle
 runner and deterministic provider stubs. Worker IPC protocol/auth/socket
 permissions, origin-role resolution, durable pending/failed creation cleanup,
 the shared disk ledger, engine lifecycle (station backend → gateway HMAC IPC →
-root worker guard/desired sync), platform DNS/HTTPS monitoring statuses,
-admin navigation/settings and the premium player/public queue are covered by
+root worker guard/desired sync), account block/unblock/delete and immediate
+revocation, playback-operation phases/correlation and sanitized error
+boundaries, platform DNS/HTTPS monitoring statuses, admin navigation/settings
+and the premium player/public queue are covered by
 `test_network08_deploy.py`, `test_platform_*.py`, `test_platform_engine_lifecycle.py`,
 `test_platform_domains_monitor.py`, `test_runtime13_storage.py`,
-`test_public_queue.py`, `test_platform_public_queue.py`, the Playwright
-`experience12-*`, `admin13-nav.spec.ts`, `storage13.spec.ts` and
-`origins.spec.ts` specs; station runtime changes are covered by
+`test_public_queue.py`, `test_platform_public_queue.py`, the 2.1.4
+`test_polish16_state.py`/`test_polish16_text.py`/`test_platform_accounts16.py`
+suites, the Playwright `experience12-*`, `admin13-nav.spec.ts`,
+`storage13.spec.ts`, `origins.spec.ts` and `polish16-*` specs; station runtime
+changes are covered by
 `test_network08_runtime.py`, deploy/migration/Caddy/systemd/stationctl/backup_v2
 checks by `test_network08_deploy.py` and `test_deploy_update.py`. No production
 ANU quota or network access is used. A few POSIX-only permission/ownership checks

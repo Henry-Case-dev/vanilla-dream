@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.1.3 runs several independent radio stations on one
+Vanilla Dream Radio 2.1.4 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -78,10 +78,20 @@ external players once to the canonical `/<slug>/...` URLs of the station.
 - **Accounts, ACL and invitations.** Owner and admin roles with server-side
   sessions and CSRF protection. The owner manages all stations, platform
   settings, accounts, invitations, password resets, backups and station
-  deletion. Ordinary admins see only assigned stations and can create stations
-  only with the create permission. Invitations are single-use (default 72
-  hours) and password-reset links are single-use (1 hour); tokens are stored
-  hashed at rest.
+  deletion. Accounts support separate **block** (keeps role, creation right and
+  station assignments while deleting sessions and pending reset links),
+  **unblock** (restores login without resurrecting old sessions) and **delete**
+  (removes credentials/sessions/reset links/assignments, revokes pending
+  outgoing invitations and frees the username while preserving audit and
+  accepted invitation history and never touching stations, media, playlists or
+  on-air state). The last active owner is protected server-side; blocking or
+  deleting revokes access immediately in open tabs on both origins, silent SSE
+  streams, in-flight uploads, exports, password changes and direct API calls.
+  The admin panel separates active accounts from a compact collapsed blocked
+  list and removes deleted rows without a manual refresh. Ordinary admins see
+  only assigned stations and can create stations only with the create
+  permission. Invitations are single-use (default 72 hours) and password-reset
+  links are single-use (1 hour); tokens are stored hashed at rest.
 - **Privileged engine lifecycle.** In platform mode the station backend never
   runs mutating `systemctl`: every engine `start`/`stop`/`restart` (including
   settings, recovery and scheduler paths) goes through a narrow per-station
@@ -176,7 +186,20 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   separate add action, all four schedule states stay distinct, playlist cards
   and the bottom dock stay consistent, and keyboard focus, touch targets
   (including a 24 px / 44 px coarse First launch link), reduced motion and
-  320 px mobile layouts are covered.
+  320 px mobile layouts are covered. The bottom player bar keeps its control
+  block (shuffle, repeat, next, local listening and volume) centered
+  regardless of role, owner service controls, track title, station status,
+  section or audio connection state; temporary audio states sit in a fixed
+  `aria-live` slot, the constant «Локально» label is gone, and tooltips/ARIA
+  labels are concise action names with short reasons (consequences live in
+  confirmation dialogs). The duplicate «Публичный плеер» link is gone from the
+  sidebar and onboarding; Overview keeps one neutral link in its header next
+  to the broadcast action, pointing to the current station's canonical
+  `/<slug>/` and following station switches on desktop, tablet and mobile.
+  Invitation, admin and error copy is shorter: known failures name the
+  concrete cause, unknown ones show a safe phrase and diagnostic ID instead of
+  raw exceptions or internal details, and the same error is not duplicated in
+  an inline block and a toast.
 - **Defaults and overrides.** Platform defaults for bitrate, schedule timezone
   and default transition are inherited by stations unless overridden locally.
   Changing a default updates only inheriting stations and warns when a bitrate
@@ -381,8 +404,8 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.1.3` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
-| Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 6, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
+| Release | `2.1.4` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 8, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
 | Tests | pytest 9.2, httpx 0.28, Vitest 3.2, Playwright 1.64, isolated Python/Node flows |
@@ -463,10 +486,12 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
-[`tests/evidence/release-2.1.3.md`](tests/evidence/release-2.1.3.md), with
-before/after onboarding and calm-UI evidence in
-[`tests/evidence/onboarding-15/`](tests/evidence/onboarding-15/); earlier
-acceptance records and UI screenshots remain under `tests/evidence/`.
+[`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md) and the
+POLISH-16 audits/implementation notes in
+[`tests/evidence/polish-16/`](tests/evidence/polish-16/) (owner mandate and
+contract: [`plans/VD-RADIO-POLISH-16.md`](plans/VD-RADIO-POLISH-16.md)); earlier
+onboarding, release acceptance records and UI screenshots remain under
+`tests/evidence/`.
 
 ## Deployment, migration and rollback
 
@@ -564,6 +589,7 @@ tests/         isolated flows and release acceptance evidence
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Units incl. root provisioning worker/socket, migration, backup/restore, deploy/rollback, Icecast reload, Caddy, diagnostics |
 | [`docs/DNS.md`](docs/DNS.md) | Hidden Primary, delegation, providers, renewal, monitoring |
 | [`CHANGELOG.md`](CHANGELOG.md) | Full release history |
+| [`plans/VD-RADIO-POLISH-16.md`](plans/VD-RADIO-POLISH-16.md) | 2.1.4 owner mandate, STATE/ACCOUNTS/TEXT/PLAYERBAR audit and contracts |
 | [`tests/evidence/`](tests/evidence/README.md) | Acceptance summaries and reproducible checks |
 
 ## Screenshots
@@ -601,8 +627,11 @@ line by hand.
   accounts without stations: skip/completion is stored only in the browser
   (`localStorage`, scoped by account and immutable station ID) and is not
   synchronized across devices or treated as a source of rights or broadcast
-  state. Onboarding and calm-UI changes are frontend-only; backend, engine
-  lifecycle, ACL and DNS are unchanged from the preceding release.
+  state. Release 2.1.4 adds durable playback-operation correlation to the
+  station backend, a separate account block/unblock/delete model in the
+  gateway, and sanitized error boundaries; production deployment and live
+  acceptance of 2.1.4 are tracked in
+  [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee
   against external disk use. Infrastructure database backups exclude music by

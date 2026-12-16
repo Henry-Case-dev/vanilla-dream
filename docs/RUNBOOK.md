@@ -1,6 +1,6 @@
 # Runbook
 
-Operations for Vanilla Dream Radio 2.1.3 (platform gateway, root provisioning
+Operations for Vanilla Dream Radio 2.1.4 (platform gateway, root provisioning
 worker, isolated station runtimes, shared Icecast). Architecture and API
 contracts are in [`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
@@ -317,6 +317,32 @@ revision returns 422 `state_revision_required`, stale/other revision returns
 409 `stale_state` with the current state — refresh the form and retry. A
 recorded engine sync failure is reported as `application:"error"` with
 `error:"engine_sync_failed"`, not as pending.
+
+### Аккаунты, ошибки запуска и нижняя панель (2.1.4)
+
+«Заблокировать доступ» сохраняет роль, `can_create` и назначения станций, но
+удаляет сессии и отзывает ожидающие reset-ссылки; «Разблокировать доступ»
+требует нового входа (старые сессии/reset-токены не восстанавливаются);
+«Удалить аккаунт» освобождает логин и удаляет credentials/сессии/reset/назначения/
+idempotency-ключи, сохраняя аудит и историю принятых приглашений и не затрагивая
+станции, музыку, плейлисты и эфир. Последний активный владелец защищён (409
+`last_owner`), при незавершённом создании станции удаление отвечает 409
+`account_busy`; существующие `revoked_at`-аккаунты остаются заблокированными
+без автоудаления. Аудит: `account.block`, `account.unblock`, `account.delete`
+(без credentials).
+
+Команды эфира коррелируются durable-таблицей `playback_operations` в
+станционной БД (`operation_id`, фазы `accepted`/`executing`/`preparing_queue`/
+`recovering`/`confirmed`/`failed`/`unknown`, `active_operation`/`last_operation`/
+`sync` в `/station/state` и `/station/status`). Холодный старт с ещё не готовым
+сокетом Liquidsoap — `preparing_queue`, не окончательная ошибка; потерянный
+ответ/таймаут — `unknown` с последующей сверкой. При диагностике смотрите
+последнюю операцию в `/station/state` и `/station/status`; сырые stderr/пути/
+исключения остаются в journal-логах, а API/UI показывают короткую безопасную
+причину и `error_id`/`correlation_id`. Нижняя панель центрирует блок управления
+независимо от роли/трека/статуса, owner-техблок виден только владельцу, а
+единственная кнопка «Публичный плеер» находится в заголовке «Обзора» и ведёт на
+канонический `/<slug>/` текущей станции.
 
 ### Админ-панель: навигация и настройки
 
@@ -807,7 +833,7 @@ certificate, page and API; `DomainsCard` renders these statuses separately.
 DNSHE/DuckDNS policy, renewal state and BIND are shared infrastructure and are
 not duplicated per station.
 
-## Deploy / rollback (2.1.3)
+## Deploy / rollback (2.1.4)
 
 ```bash
 # from the developer machine

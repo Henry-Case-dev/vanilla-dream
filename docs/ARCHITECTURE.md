@@ -90,7 +90,7 @@ hardcoding or automatic fallback target. The platform works with zero stations.
   records, idempotency keys and audit log. It never stores tracks or media. See
   [Platform](PLATFORM.md#platform-database).
 - **Station data** lives under `/srv/vanilla-dream-radio/stations/<station_id>/`:
-  `app.db` (station schema 6), `music/`, `covers/` (+ `playlists/`), `runtime/`,
+  `app.db` (station schema 8), `music/`, `covers/` (+ `playlists/`), `runtime/`,
   `exports/`, `logs/` and `station.json`. Each station has its own temporary
   directories, queue symlink directory/socket, locks, engine generation,
   history and settings. There is no shared music catalog or global audio
@@ -201,6 +201,32 @@ An unchanged confirmed signature is not sent to `set_queue` again regardless of
 elapsed time. Callback correlation records which position/version was handed to
 the engine, so a late event from another instance, order or file version cannot
 rewrite the current track or duplicate history.
+
+## Playback operations (2.1.4)
+
+Playback commands (`start`, `stop`, `retry`, playlist play/restart, `skip` and
+related lifecycle actions) are correlated by durable `playback_operations` rows
+in the station SQLite (additive schema v8): `operation_id`, optional
+`idempotency_key`, `kind`, phase (`accepted`, `executing`, `preparing_queue`,
+`recovering`, `confirmed`, `failed`, `unknown`), accepted/required-applied/result
+revisions, terminal outcome, sanitized terminal error (`code`/`message`/
+`retryable`/`error_id`/`correlation_id`), `superseded_by` and timestamps.
+Replays with the same `operation_id`/`Idempotency-Key` return the existing
+operation without repeating side effects; a new lifecycle command supersedes the
+previous active operation; unfinished rows reconcile as `recovering` after a
+station backend restart. Cold-start Liquidsoap socket pending, queue sync
+retries and grace windows remain `preparing_queue` (`application="pending"`, no
+terminal error), recovery is `recovering`, `confirmed` is written only from an
+observed fact (`on_air` with a real current track, stopped/off, or full ACK of
+the target source), proven lifecycle/engine failures become `failed`, and lost
+responses/timeouts become `unknown` with reconciliation instead of a false error
+or success. Confirming an operation clears only its own errors/toast/onboarding
+and engine error fields tied to it; unrelated current errors survive. Station
+`/station/state`, `/station/status`, SSE and mutation responses expose the
+operation view (`active_operation`/`last_operation`) with `sync` details beside
+`server_time`/`state_revision`/`applied_revision`. User-facing API/storage
+error strings pass through `error_text` sanitization; raw exceptions, tracebacks,
+systemctl output and paths stay in protected logs.
 
 ## Queue positions
 
@@ -589,7 +615,7 @@ and error codes.
   creation cleanup stays a hidden repairable `failed` row rather than exposing a
   partial station.
 
-## Deployment (2.1.3)
+## Deployment (2.1.4)
 
 Production targets native systemd on Ubuntu 24.04. `deploy/install.sh` performs
 an idempotent fresh install (gateway + root provisioning worker + shared
