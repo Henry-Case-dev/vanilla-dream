@@ -224,6 +224,39 @@ def operation_view(conn: sqlite3.Connection) -> dict:
     }
 
 
+TERMINAL_TECHNICAL_REASONS = (
+    "engine_sync_failed",
+    "engine_unavailable",
+    "playback_stalled",
+)
+
+
+def present_status(
+    state: str,
+    reason: str | None,
+    *,
+    desired: str,
+    active_operation: dict | None,
+) -> tuple[str, str | None]:
+    """Never present an active preparation/recovery as a final engine error.
+
+    The raw diagnostics stay on the operation/error fields; the displayed
+    station status remains non-terminal until the server marks the operation
+    ``failed``. Terminal failures (no active operation) keep the real error.
+    """
+
+    if desired != "playing" or not isinstance(active_operation, dict):
+        return state, reason
+    phase = str(active_operation.get("phase") or "")
+    if phase not in ACTIVE_PHASES:
+        return state, reason
+    if phase in ("recovering", "unknown") and state in ("starting", "error"):
+        return "starting", "recovering"
+    if state == "error" and reason in TERMINAL_TECHNICAL_REASONS:
+        return "starting", "engine_starting"
+    return state, reason
+
+
 def sync_snapshot(
     conn: sqlite3.Connection,
     now: datetime,

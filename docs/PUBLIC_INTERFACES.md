@@ -263,7 +263,15 @@ of different stations are never shared.
   with a real current track, stopped/off, or confirmed target source/ACK),
   `failed` (proven lifecycle/engine failure with safe `error_id`/
   `correlation_id`) and `unknown` (lost response/timeout/restart, reconciled
-  later). Config is centralized at
+  later). A healthy re-selection of the already active source answers
+  `status:"already_active"` with its own confirmed no-op operation whose
+  `operation_id` matches the request (`outcome:"already_active"`,
+  `engine_synced:false`, `application:"already_active"`), never a previous
+  operation's phase/error. Operation phase changes increment `state_revision`;
+  while `desired=playing` and an operation is `preparing_queue`/`recovering`/
+  `unknown`, station state/status/health and public now-playing present a
+  non-final state (`starting` with `recovering`/`engine_starting` reason)
+  instead of terminal `error` until the operation is `failed`. Config is centralized at
   `GET/PUT /api/admin/stations/<slug>/config` (metadata, visibility, logo,
   slug, nullable bitrate/timezone/transition overrides, ANU mode/key, optimistic
   `revision`); logos via `POST .../logo/random` and draft
@@ -382,9 +390,11 @@ of different stations are never shared.
   the current `state_revision` in the JSON body (for `DELETE` endpoints too)
   and return the factual sync outcome `engine_synced`, `application` (`saved`
   for stopped/intent-only, `applied` for a confirmed engine ACK, `pending`
-  when saved without a recorded sync error, `error` with sanitized
+  while an active playback operation is `preparing_queue`/`recovering` or when
+  saved without a recorded sync error, `error` with sanitized
   `error:"engine_sync_failed"` and `engine_synced:false` when the engine sync
-  failed), `state_revision` and `applied_revision`; `PUT .../settings` also
+  failed terminally or with no active playback operation), `state_revision` and
+  `applied_revision`; `PUT .../settings` also
   returns those sync/revision fields. `GET .../schedule` and `GET .../rotation`
   expose top-level `state_revision`/`applied_revision` (rotation also nests
   them in `rotation`) so the UI can send the real revision. Missing/null

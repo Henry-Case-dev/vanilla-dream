@@ -685,7 +685,7 @@ class SchedulerLoop:
             queue_engine.deactivate_expired_overrides(conn, now)
             queue_engine.apply_pending_if_due(conn, self.settings, now)
             stats = self.icecast.stats() if self.icecast is not None else {"available": False}
-            status = self.station.status(conn, now, stats)
+            status = self.station.status(conn, now, stats, raw=True)
             desired = status.get("desired")
             if desired == "playing" and (
                 not status.get("mount_present")

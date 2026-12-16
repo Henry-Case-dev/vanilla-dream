@@ -314,9 +314,11 @@ Programming mutations (`mode`, `override`, `schedule`, `rotation`, playlist
 play/restart and playlist edits) require the current `state_revision` from
 `GET .../station/state`, `GET .../schedule` or `GET .../rotation`; missing
 revision returns 422 `state_revision_required`, stale/other revision returns
-409 `stale_state` with the current state — refresh the form and retry. A
-recorded engine sync failure is reported as `application:"error"` with
-`error:"engine_sync_failed"`, not as pending.
+409 `stale_state` with the current state — refresh the form and retry. While a
+playback operation is active in `preparing_queue`/`recovering`, a recorded
+engine sync failure is reported as `application:"pending"` without a terminal
+`error`; `application:"error"` with `error:"engine_sync_failed"` is reserved for
+a terminal failed operation (or a proven failure with no active operation).
 
 ### Аккаунты, ошибки запуска и нижняя панель (2.1.4)
 
@@ -336,10 +338,20 @@ idempotency-ключи, сохраняя аудит и историю приня
 `recovering`/`confirmed`/`failed`/`unknown`, `active_operation`/`last_operation`/
 `sync` в `/station/state` и `/station/status`). Холодный старт с ещё не готовым
 сокетом Liquidsoap — `preparing_queue`, не окончательная ошибка; потерянный
-ответ/таймаут — `unknown` с последующей сверкой. При диагностике смотрите
-последнюю операцию в `/station/state` и `/station/status`; сырые stderr/пути/
-исключения остаются в journal-логах, а API/UI показывают короткую безопасную
-причину и `error_id`/`correlation_id`. Нижняя панель центрирует блок управления
+ответ/таймаут — `unknown` с последующей сверкой. Пока активная операция
+находится в `preparing_queue`/`recovering`/`unknown` и `desired=playing`,
+станция отдаёт неокончательное состояние (`starting` с причиной `recovering`
+или `engine_starting`), а не `error/engine_sync_failed|engine_unavailable|
+playback_stalled`; окончательный `error` появляется только после `failed`.
+Смена фазы операции инкрементирует `state_revision` (SSE/список станций видят
+переход без ожидания опроса). Повторный выбор уже активного исправного
+источника (`already_active`) возвращает собственную подтверждённую no-op
+операцию с `operation_id` этого запроса, исходом `already_active`,
+`engine_synced:false` и `application:"already_active"`, не подставляя фазу или
+ошибку прошлой операции. При диагностике смотрите последнюю операцию в
+`/station/state` и `/station/status`; сырые stderr/пути/исключения остаются в
+journal-логах, а API/UI показывают короткую безопасную причину и
+`error_id`/`correlation_id`. Нижняя панель центрирует блок управления
 независимо от роли/трека/статуса, owner-техблок виден только владельцу, а
 единственная кнопка «Публичный плеер» находится в заголовке «Обзора» и ведёт на
 канонический `/<slug>/` текущей станции.

@@ -144,6 +144,7 @@ def test_current_duration_snapshot_keeps_2min_instance_after_5min_replacement(en
     track = _upload(env, "dur-short2", 120.0, title="Duration2", artist="Artist")
     _mount(env)
     _start_current(env)
+    env.app.state.scheduler.tick()
     env.clock.advance(130)
 
     _replace(env, track["id"], "dur-long2", 300.0, "Duration2", "Artist")

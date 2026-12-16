@@ -224,9 +224,21 @@ or success. Confirming an operation clears only its own errors/toast/onboarding
 and engine error fields tied to it; unrelated current errors survive. Station
 `/station/state`, `/station/status`, SSE and mutation responses expose the
 operation view (`active_operation`/`last_operation`) with `sync` details beside
-`server_time`/`state_revision`/`applied_revision`. User-facing API/storage
-error strings pass through `error_text` sanitization; raw exceptions, tracebacks,
-systemctl output and paths stay in protected logs.
+`server_time`/`state_revision`/`applied_revision`. A phase change of the active
+operation increments `state_revision`, so SSE and other tabs see
+`preparing_queue` → `recovering`/`confirmed` without waiting for the next poll.
+While `desired=playing` and the operation is `preparing_queue`/`recovering`/
+`unknown`, status/health/public now-playing present a non-final state
+(`starting` with `recovering`/`engine_starting` reason) instead of terminal
+`error`; only a terminal `failed` (or a proven failure with no active
+operation) reports `error` with a safe message and diagnostic IDs. A healthy
+re-selection of the already active source (`already_active`) records and
+returns its own confirmed no-op operation with the request's `operation_id`
+(`outcome="already_active"`, `engine_synced=false`,
+`application="already_active"`) and never reuses a previous failed operation's
+phase/error. User-facing API/storage error strings pass through `error_text`
+sanitization; raw exceptions, tracebacks, systemctl output and paths stay in
+protected logs.
 
 ## Queue positions
 
@@ -265,8 +277,10 @@ value 409 `stale_state` with the current `detail.state`/`state_revision` (and
 `current` resource for schedule/rotation) before any mutation. Their responses
 always report the actual `engine_synced`/`application` (`saved`/`applied`/
 `pending`, or `error` with `error:"engine_sync_failed"` when a recorded engine
-sync failed), `state_revision` and `applied_revision`, so a saved-but-unconfirmed
-or failed change is never presented as an engine-confirmed application. A
+sync failure is terminal; an active playback operation in `preparing_queue`/
+`recovering` stays `pending` without a terminal error), `state_revision` and
+`applied_revision`, so a saved-but-unconfirmed or failed change is never
+presented as an engine-confirmed application. A
 server revision rollback/restore is accepted as new state: it does not stop the
 active public feed/polling/SSE/primary recheck, invalidates only in-flight admin
 control requests, and discards HTTP snapshots older than the rollback barrier

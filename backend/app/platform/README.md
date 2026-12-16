@@ -298,9 +298,13 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   `state_revision`/`applied_revision`, missing/null returns 422
   `state_revision_required`, invalid types 422 `invalid_revision`, any mismatch
   409 `stale_state` before side effects. `application` reports `error` with
-  sanitized `error:"engine_sync_failed"` when a sync failure is recorded,
-  `pending` only without a recorded error, `applied` after ACK, `saved` for
-  stopped/intent-only changes.
+  sanitized `error:"engine_sync_failed"` when a sync failure is terminal (or
+  proven with no active playback operation), `pending` while an active
+  playback operation is still `preparing_queue`/`recovering` or without a
+  recorded error, `applied` after ACK, `saved` for stopped/intent-only changes.
+  Operation phase changes increment `state_revision`, and an active
+  `preparing_queue`/`recovering`/`unknown` operation is presented as
+  non-final (`starting`) rather than terminal `error` until `failed`.
 - Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
   `.../station/start|stop`) call the root provisioning worker and synchronize
   platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (start

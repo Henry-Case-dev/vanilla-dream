@@ -292,8 +292,9 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   and manual overrides. Mode/override/schedule/rotation/playlist mutations
   require the current `state_revision` (missing/invalid 422, stale 409
   `stale_state` before side effects) and return factual `engine_synced`/
-  `application` (`error` with `engine_sync_failed` on a recorded sync failure)/
-  `state_revision`; settings, defaults, ANU and primary changes report
+  `application` (`pending` while an active playback operation is
+  preparing/recovering; `error` with `engine_sync_failed` only for terminal
+  failure)/`state_revision`; settings, defaults, ANU and primary changes report
   `runtime_apply`/`apply_results` honestly and can be retried without editing
   via assigned-admin `POST .../config/apply` (bitrate restart only that station;
   a stopped station never starts) or owner effective-settings apply, and

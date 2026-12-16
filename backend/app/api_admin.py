@@ -1871,7 +1871,7 @@ def play_playlist(
     # keep using the fields below; the playlist panel can tell a real recovery
     # from an idle "already active" answer.
     recovery: dict = {"attempted": False, "action": "none", "reason": None}
-    before = station.status(conn, now)
+    before = station.status(conn, now, raw=True)
     unit_active = bool(before.get("unit_active"))
     start_needed = mode == "now" and (
         station.desired(conn) != "playing" or not unit_active
@@ -2067,6 +2067,39 @@ def play_playlist(
                 sync_error = "engine_sync_failed"
         else:
             sync_application = "already_active"
+            if operation_id_used is None:
+                # A healthy re-selection is a confirmed no-op command of its
+                # own: correlate it to this request and never surface a
+                # previous failed/foreign operation as this command's result.
+                op_kind = "playlist_restart" if restart else "playlist_play"
+                op_row, created = playback_operations.create_operation(
+                    conn,
+                    now,
+                    op_kind,
+                    desired="playing",
+                    playlist_id=playlist_id,
+                    playlist_mode=mode,
+                    restart=restart,
+                    started_from_stopped=False,
+                    operation_id=operation_id,
+                    idempotency_key=idempotency_key,
+                    accepted_revision=queue_engine.state_revision(conn),
+                    station_id=getattr(settings, "station_id", "") or None,
+                    supersede=True,
+                    bump_revision=False,
+                )
+                operation_id_used = str(op_row["operation_id"])
+                if created:
+                    playback_operations.update_operation(
+                        conn,
+                        operation_id_used,
+                        now,
+                        phase="confirmed",
+                        outcome="already_active",
+                        result_revision=queue_engine.state_revision(conn),
+                        bump_revision=False,
+                    )
+                    conn.commit()
     if result.get("skip") and not started and station.desired(conn) == "playing":
         station.skip(conn)
     status = station.status(conn, now)
@@ -2143,23 +2176,20 @@ def _playlist_operation_fields(
     status: dict | None = None,
 ) -> dict:
     view = playback_operations.operation_view(conn)
-    op = (
-        playback_operations.serialize(
+    if operation_id:
+        op = playback_operations.serialize(
             playback_operations.get_operation(conn, operation_id)
         )
-        if operation_id
-        else None
-    )
-    if op is None:
+    else:
         op = view.get("active_operation") or view.get("last_operation")
     sync = playback_operations.sync_snapshot(
-        conn, now, phase=(op or {}).get("phase") or view.get("phase")
+        conn, now, phase=(op or {}).get("phase")
     )
     if isinstance(status, dict) and isinstance(status.get("sync"), dict):
         sync = status["sync"]
     return {
-        "operation_id": (op or {}).get("operation_id") or view.get("operation_id"),
-        "phase": (op or {}).get("phase") or view.get("phase"),
+        "operation_id": (op or {}).get("operation_id"),
+        "phase": (op or {}).get("phase"),
         "operation": op,
         "active_operation": view.get("active_operation"),
         "last_operation": view.get("last_operation"),
@@ -3229,7 +3259,6 @@ def station_skip(
         phase="confirmed",
         outcome="skip_accepted",
         result_revision=queue_engine.state_revision(conn),
-        bump_revision=False,
     )
     conn.commit()
     request.app.state.scheduler.wake()

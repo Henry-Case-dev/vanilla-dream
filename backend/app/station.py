@@ -702,7 +702,14 @@ class StationController:
         return None
 
     # -- status ------------------------------------------------------------
-    def status(self, conn, now: datetime, stats: dict | None = None) -> dict:
+    def status(
+        self,
+        conn,
+        now: datetime,
+        stats: dict | None = None,
+        *,
+        raw: bool = False,
+    ) -> dict:
         stats = stats if stats is not None else (
             self.icecast.stats() if self.icecast is not None else {"available": False, "mount_present": False}
         )
@@ -857,14 +864,27 @@ class StationController:
             # terminal result is reached without a status transition.
             bump_revision=False,
         )
+        # Any real phase change is a published operation fact, including
+        # non-terminal transitions (preparing_queue -> recovering). Status
+        # transitions already bump the same revision; avoid double-bumping in
+        # that single snapshot but never lose a phase-only change.
         if (
             operation_before is not None
             and reconciled is not None
             and reconciled.get("phase") != operation_before.get("phase")
-            and reconciled.get("phase") in ("confirmed", "failed")
             and not status_changed
         ):
             playback_operations.bump_state_revision(conn)
+        active_after = playback_operations.active_operation(conn)
+        presented_state = state
+        presented_reason = reason
+        if not raw:
+            presented_state, presented_reason = playback_operations.present_status(
+                state,
+                reason,
+                desired=desired,
+                active_operation=active_after,
+            )
         operation_view = playback_operations.operation_view(conn)
         sync_info = playback_operations.sync_snapshot(
             conn,
@@ -878,14 +898,19 @@ class StationController:
             conn,
             self.settings,
             now,
-            status={**status_observation, "sync": sync_info},
+            status={
+                **status_observation,
+                "state": presented_state,
+                "reason": presented_reason,
+                "sync": sync_info,
+            },
             engine_instance=self.engine_instance(),
         )
         return {
-            "state": state,
-            "status": state,
-            "label": STATE_LABELS.get(state, state),
-            "reason": reason,
+            "state": presented_state,
+            "status": presented_state,
+            "label": STATE_LABELS.get(presented_state, presented_state),
+            "reason": presented_reason,
             "desired": desired,
             "unit": self.settings.engine_unit,
             "api_unit": self.settings.api_unit,
@@ -1787,7 +1812,7 @@ class StationController:
             active_id = playback_operations.active_operation_id(conn)
             if active_id:
                 playback_operations.update_operation(
-                    conn, active_id, now, phase="recovering", bump_revision=False
+                    conn, active_id, now, phase="recovering"
                 )
                 conn.commit()
             self._reset_prepared(conn)
@@ -1819,6 +1844,11 @@ class StationController:
                 "mount_missing",
             }
         )
+        if status.get("state") == "starting" and reason == "engine_starting":
+            # Normal cold start inside the bounded starting window: scheduler
+            # sync/operation reconciliation owns confirmation, not restart
+            # recovery.
+            return False
         # An empty window is intentional only when it is explained by an
         # exhausted/empty source boundary. A proven engine fault with the same
         # empty window must still go through the bounded recovery path.
@@ -1862,7 +1892,7 @@ class StationController:
         active_id = playback_operations.active_operation_id(conn)
         if active_id:
             playback_operations.update_operation(
-                conn, active_id, now, phase="recovering", bump_revision=False
+                conn, active_id, now, phase="recovering"
             )
         suspect_since = parse_iso(db.get_setting(conn, "_engine_suspect_since"))
         if suspect_since is None:

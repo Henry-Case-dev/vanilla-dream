@@ -525,3 +525,161 @@ test('two tabs and station switch: stale operation responses are discarded and s
   await expect(page.locator('.toast--error')).toHaveCount(0);
   await second.close();
 });
+
+test('already_active after failed B: own confirmed no-op, info without stale error or foreign operation', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await mock(request, '/api/mock/station?desired=playing&status=on_air&reason=playing&bump=1');
+
+  // First make playlist B fail with a broadcast-scoped error (engine refusal).
+  await page.route('**/api/admin/stations/vanilla-dream/playlists/p3/play', (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        detail: {
+          code: 'engine_sync_failed',
+          message: 'Движок не принял подготовленную очередь.',
+          error_id: 'err_b_failed',
+          correlation_id: 'req_b_failed',
+        },
+      }),
+    }),
+  );
+  // Active source A (p1) is visibly retryable so the already-active playlist
+  // play action is reachable, while B's error stays in the same SPA session.
+  await mock(request, '/api/mock/station?status=no_music&reason=playback_stalled&bump=1');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p3');
+  const playB = page.locator('[data-testid="playlist-broadcast-main"]');
+  await expect(playB).toHaveText('Включить в эфир');
+  await playB.click();
+  const actionError = page.locator('.playlist-action-error');
+  await expect(actionError).toContainText('Движок не принял подготовленную очередь');
+  await expect(actionError).toContainText('err_b_failed');
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await page.unroute('**/api/admin/stations/vanilla-dream/playlists/p3/play');
+
+  let requestedOperationId = '';
+  let productionBody: Record<string, unknown> | null = null;
+  await page.route('**/api/admin/stations/vanilla-dream/playlists/p1/play', async (route) => {
+    const post = JSON.parse(route.request().postData() || '{}') as { operation_id?: string };
+    requestedOperationId = post.operation_id ?? '';
+    const response = await route.fetch();
+    productionBody = (await response.json()) as Record<string, unknown>;
+    // Simulate a legacy/misbehaving backend that still echoes failed B's
+    // operation fields on an already_active response. The response itself is
+    // the real mock production shape, kept for assertions below.
+    const stale = {
+      ...(productionBody.operation as Record<string, unknown>),
+      operation_id: 'op_failed_b',
+      phase: 'failed',
+      error: {
+        code: 'engine_sync_failed',
+        message: 'Движок не принял подготовленную очередь.',
+        retryable: true,
+        error_id: 'err_b_failed',
+        correlation_id: 'req_b_failed',
+      },
+    };
+    await route.fulfill({
+      response,
+      json: {
+        ...productionBody,
+        operation_id: 'op_failed_b',
+        phase: 'failed',
+        operation: stale,
+        last_operation: stale,
+      },
+    });
+  });
+
+  await page.getByRole('link', { name: 'Ночной сиреневый' }).first().click();
+  await expect(page).toHaveURL(/\/playlists\/p1$/);
+  const main = page.locator('[data-testid="playlist-broadcast-main"]');
+  await expect(main).toHaveText('Повторить запуск');
+  await expect(actionError).toContainText('err_b_failed');
+  await main.click();
+
+  await expect(page.locator('.toast--info').last()).toContainText(
+    'Плейлист уже является источником эфира',
+  );
+  // B's state/error is not mixed into the new already-active command.
+  await expect(page.locator('.playlist-action-error')).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(main).not.toContainText('Ошибка');
+
+  // Mock already_active matches production semantics for the request's own
+  // confirmed no-op operation.
+  expect(requestedOperationId).toMatch(/^op_/);
+  expect(productionBody).not.toBeNull();
+  expect(productionBody!.status).toBe('already_active');
+  expect(productionBody!.engine_synced).toBe(false);
+  expect(productionBody!.application).toBe('already_active');
+  expect(productionBody!.operation_id).toBe(requestedOperationId);
+  expect(productionBody!.phase).toBe('confirmed');
+  const productionOperation = productionBody!.operation as Record<string, unknown>;
+  expect(productionOperation.operation_id).toBe(requestedOperationId);
+  expect(productionOperation.phase).toBe('confirmed');
+  expect(productionOperation.outcome).toBe('already_active');
+  expect(productionOperation.error).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('raw error status with active recovering/preparing operation stays non-final on every surface', async ({
+  page,
+  request,
+}) => {
+  const errors = collectErrors(page);
+  await mock(request, '/api/mock/station?desired=playing&status=error&reason=engine_sync_failed&bump=1');
+  await mock(request, '/api/mock/operation?kind=start&phase=recovering&id=op_recover_view&bump=1');
+
+  await page.goto('/admin/stations/vanilla-dream');
+  await expect(page.locator('.page-header__status .status-pill')).toContainText(
+    'Эфир восстанавливается',
+  );
+  await expect(page.locator('.page-header__status')).not.toContainText('Ошибка эфира');
+  await expect(page.locator('[data-testid="broadcast-main-action"]')).toContainText(
+    'Восстанавливается',
+  );
+  await expect(page.locator('.broadcast-action__error')).toHaveCount(0);
+
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Эфир запускается');
+  await expect(page.locator('.playlist-error-marker')).toHaveCount(0);
+  await expect(page.locator('.playlist-action-error')).toHaveCount(0);
+  await expect(page.locator('.player-bar .pb-air__text')).toContainText('Восстановление');
+
+  await page.goto('/admin/all-stations');
+  const rowStatus = page.locator('.station-row__status').first();
+  await expect(rowStatus).toContainText('Восстановление');
+  await expect(rowStatus).not.toContainText('Ошибка');
+
+  await page.goto('/vanilla-dream/');
+  await expect(page.locator('.public')).toBeVisible();
+  await expect(page.locator('.public')).not.toContainText('Эфир временно недоступен');
+  await expect(page.locator('.public')).not.toContainText('op_recover_view');
+  await expect(page.locator('.public')).not.toContainText('engine_sync_failed');
+  await expect(page.locator('.public .status-pill')).toContainText('Эфир запускается');
+
+  // Same raw error with an active preparing_queue operation.
+  await mock(request, '/api/mock/operation?id=op_recover_view&phase=preparing_queue&bump=1');
+  await page.goto('/admin/stations/vanilla-dream');
+  await expect(page.locator('.page-header__status .status-pill')).toContainText(
+    'Эфир запускается',
+  );
+  await expect(page.locator('[data-testid="broadcast-main-action"]')).toContainText('Запускается');
+  await expect(page.locator('.page-header__status')).not.toContainText('Ошибка эфира');
+  await page.goto('/admin/all-stations');
+  await expect(page.locator('.station-row__status').first()).toContainText('Запуск');
+  await expect(page.locator('.station-row__status').first()).not.toContainText('Ошибка');
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await expect(page.locator('.playlist-awaiting-marker')).toContainText('Эфир запускается');
+  await expect(page.locator('.playlist-error-marker')).toHaveCount(0);
+  await expect(page.locator('.player-bar .pb-air__text')).toContainText('Запуск');
+  await page.goto('/vanilla-dream/');
+  await expect(page.locator('.public .status-pill')).toContainText('Эфир запускается');
+  await expect(page.locator('.public')).not.toContainText('Эфир временно недоступен');
+  expect(errors).toEqual([]);
+});

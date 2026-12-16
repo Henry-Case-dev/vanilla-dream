@@ -337,16 +337,26 @@ nullable columns; inheritance is computed by the gateway.
   any mismatch with 409 `stale_state` (with `detail.state`,
   `detail.state_revision`; schedule/rotation also `detail.current`) before side
   effects. `application` reports `error` with sanitized
-  `error:"engine_sync_failed"` and `engine_synced:false` when a recorded engine
-  sync failure exists, `pending` only when no error was recorded, `applied`
-  after a confirmed ACK, and `saved` for stopped/intent-only changes. Playback
-  commands (`start/stop/restart/skip`, playlist `play/restart`) also return
-  durable operation fields (`operation_id`, `phase`, `operation`,
-  `active_operation`, `last_operation`, `sync`, `server_time`); during a cold
-  start with a pending Liquidsoap socket/queue ACK `application` is `pending`,
-  not `error`. Errors returned by the API are sanitized user-facing messages
-  with optional safe `error_id`/`correlation_id`; raw exceptions, stderr and
-  paths never leave the backend.
+  `error:"engine_sync_failed"` and `engine_synced:false` when an engine sync
+  failure is terminal (or proven with no active playback operation), `pending`
+  while an active playback operation is still `preparing_queue`/`recovering` or
+  no error was recorded, `applied` after a confirmed ACK, and `saved` for
+  stopped/intent-only changes. Playback commands (`start/stop/restart/skip`,
+  playlist `play/restart`) also return durable operation fields (`operation_id`,
+  `phase`, `operation`, `active_operation`, `last_operation`, `sync`,
+  `server_time`); during a cold start with a pending Liquidsoap socket/queue ACK
+  `application` is `pending`, not `error`. A healthy re-selection of the already
+  active source answers `status:"already_active"` with its own confirmed no-op
+  operation (`operation_id` matching the request, `outcome:"already_active"`,
+  `engine_synced:false`, `application:"already_active"`), never a previous
+  operation's phase/error. Operation phase changes increment `state_revision`;
+  while `desired=playing` and an operation is `preparing_queue`/`recovering`/
+  `unknown`, station status/health and public now-playing present a non-final
+  state (`starting` with `recovering`/`engine_starting` reason) rather than a
+  terminal `error` until the operation becomes `failed`. Errors returned by the
+  API are sanitized user-facing messages with optional safe
+  `error_id`/`correlation_id`; raw exceptions, stderr and paths never leave the
+  backend.
 - Config `GET/PUT` includes the flat aliases the station panel reads; legacy
   station settings endpoints may exist in the station runtime for tests, but
   the gateway config API is authoritative.

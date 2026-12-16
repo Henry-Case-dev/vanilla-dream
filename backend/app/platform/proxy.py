@@ -770,6 +770,21 @@ def health_enrichment(station_row, health: dict | None) -> dict:
             raw_listeners = raw_listeners.get("count")
         if isinstance(raw_listeners, int) and not isinstance(raw_listeners, bool):
             listeners = max(0, raw_listeners)
+        if status is not None:
+            from app import playback_operations
+
+            detail = health.get("detail")
+            active = health.get("active_operation") or (
+                detail.get("active_operation") if isinstance(detail, dict) else None
+            )
+            status, presented_reason = playback_operations.present_status(
+                status,
+                status_reason,
+                desired=desired,
+                active_operation=active if isinstance(active, dict) else None,
+            )
+            if presented_reason != status_reason:
+                status_reason = presented_reason
     if maintenance["maintenance"]:
         # A technically stopped station never reports a false on-air state,
         # while its desired intent remains visible separately.

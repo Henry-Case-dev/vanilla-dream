@@ -1752,16 +1752,21 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       if (pendingRef.current?.operationId !== pendingOp.operationId) return false;
       if (!result) return true;
       recordRevision(result.stateRevision);
+      const foreignOperation =
+        typeof result.operationId === 'string' &&
+        result.operationId.length > 0 &&
+        result.operationId !== pendingOp.operationId;
       const op =
-        result.operation && isOperationKnown(result.operation)
+        !foreignOperation &&
+        result.operation &&
+        isOperationKnown(result.operation) &&
+        result.operation.operationId === pendingOp.operationId
           ? result.operation
-          : result.operationId && result.operationId === pendingOp.operationId
-            ? null
-            : null;
-      const phase = result.phase ?? op?.phase ?? null;
+          : null;
+      const phase = foreignOperation ? null : result.phase ?? op?.phase ?? null;
       if (phase === 'failed') {
         const failedOp: PlaybackOperation = op ?? {
-          operationId: result.operationId ?? pendingOp.operationId ?? newOperationId(),
+          operationId: pendingOp.operationId ?? result.operationId ?? newOperationId(),
           kind: pendingOp.kind,
           phase: 'failed',
           desired: pendingOp.kind === 'stop' ? 'stopped' : 'playing',
@@ -1802,7 +1807,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       if (phase === 'unknown') {
         updatePending({
           ...pendingOp,
-          operationId: result.operationId ?? pendingOp.operationId,
+          operationId: pendingOp.operationId ?? null,
           operationPhase: 'unknown',
           unknown: true,
           serverOperation: op ?? pendingOp.serverOperation ?? null,
@@ -1812,7 +1817,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       }
       updatePending({
         ...pendingOp,
-        operationId: result.operationId ?? pendingOp.operationId,
+        operationId: pendingOp.operationId ?? null,
         operationPhase: phase,
         unknown: false,
         serverOperation: op ?? pendingOp.serverOperation ?? null,
@@ -2065,17 +2070,33 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         if (!isCurrentTarget(targetSlug, targetId, generation)) return;
         if (pendingRef.current?.operationId !== operationId) return;
         recordRevision(result.stateRevision ?? result.appliedRevision);
-        const serverOp = isOperationKnown(result.operation)
-          ? result.operation
-          : isOperationKnown(result.activeOperation)
-            ? result.activeOperation
-            : isOperationKnown(result.lastOperation)
-              ? result.lastOperation
-              : null;
-        const phase = result.phase ?? serverOp?.phase ?? null;
+        // Never adopt an operation belonging to another command (for example
+        // a previous failed playlist_play) as the result of this request.
+        const foreignOperation =
+          typeof result.operationId === 'string' &&
+          result.operationId.length > 0 &&
+          result.operationId !== operationId;
+        const serverOp =
+          !foreignOperation &&
+          isOperationKnown(result.operation) &&
+          result.operation.operationId === operationId
+            ? result.operation
+            : !foreignOperation &&
+                isOperationKnown(result.activeOperation) &&
+                result.activeOperation.operationId === operationId
+              ? result.activeOperation
+              : !foreignOperation &&
+                  isOperationKnown(result.lastOperation) &&
+                  result.lastOperation.operationId === operationId
+                ? result.lastOperation
+                : null;
+        const phase = foreignOperation ? null : result.phase ?? serverOp?.phase ?? null;
+        const responseOperationId = foreignOperation
+          ? operationId
+          : result.operationId ?? operationId;
         updatePending({
           ...op,
-          operationId: result.operationId ?? operationId,
+          operationId: responseOperationId,
           operationPhase: phase,
           serverOperation: serverOp,
         });
@@ -2089,7 +2110,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
               retryable: true,
               actionLabel: 'Повторить',
               diagnosticIds: [],
-              operationId: result.operationId ?? operationId,
+              operationId: responseOperationId,
             };
             updatePending(null);
             updateError(mapped);
@@ -2102,9 +2123,15 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           reconcile(targetSlug, targetId);
           return;
         }
+        if (result.status === 'already_active' && !restart) {
+          toast.notify('info', 'Плейлист уже является источником эфира');
+          updatePending(null);
+          reconcile(targetSlug, targetId);
+          return;
+        }
         if (phase === 'failed') {
           const failedOp: PlaybackOperation = serverOp ?? {
-            operationId: result.operationId ?? operationId,
+            operationId: responseOperationId,
             kind: restart ? 'playlist_restart' : 'playlist_play',
             phase: 'failed',
             desired: 'playing',
@@ -2140,7 +2167,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         if (phase === 'unknown') {
           updatePending({
             ...op,
-            operationId: result.operationId ?? operationId,
+            operationId: responseOperationId,
             operationPhase: 'unknown',
             unknown: true,
             serverOperation: serverOp,
@@ -2161,16 +2188,10 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
             retryable: true,
             actionLabel: 'Повторить',
             diagnosticIds: [],
-            operationId: result.operationId ?? operationId,
+            operationId: responseOperationId,
           };
           updatePending(null);
           updateError(mapped);
-          reconcile(targetSlug, targetId);
-          return;
-        }
-        if (result.status === 'already_active' && !restart) {
-          toast.notify('info', 'Плейлист уже является источником эфира');
-          updatePending(null);
           reconcile(targetSlug, targetId);
           return;
         }
@@ -2180,7 +2201,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         if (expectedRevision != null) {
           updatePending({
             ...op,
-            operationId: result.operationId ?? operationId,
+            operationId: responseOperationId,
             operationPhase: phase,
             serverOperation: serverOp,
             expectedRevision,

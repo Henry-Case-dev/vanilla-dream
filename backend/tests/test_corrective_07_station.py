@@ -154,10 +154,14 @@ def test_stalled_engine_reselect_runs_bounded_recovery(env, admin):
     assert _cycle(env, playlist["id"]) == cycle_before
 
     # Boundary: a second click right after the restart still names the same
-    # reason but must obey the shared cooldown instead of hammering the unit.
+    # fault internally but must obey the shared cooldown instead of hammering
+    # the unit; the active recovery operation is presented as non-final.
     env.clock.advance(70)
     stalled_again = _status(env)
-    assert stalled_again["reason"] == "playback_stalled"
+    assert stalled_again["state"] == "starting"
+    assert stalled_again["reason"] == "recovering"
+    assert stalled_again["active_operation"] is not None
+    assert stalled_again["active_operation"]["phase"] in ("preparing_queue", "recovering")
     conn = db.open_db(env.settings)
     try:
         db.set_setting(conn, "_last_engine_recovery", to_iso(env.clock.now()))
@@ -268,11 +272,21 @@ def test_sync_failure_reselect_reconciles_without_restart(env, admin):
     env.engine.sync_ok = False
     started = _play(env, playlist["id"])
     assert started["engine_application"] == "pending"
+    # Exhaust the bounded recovery budget: only then is the sync failure a
+    # terminal operation failure and a final station error.
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_recovery_blocked", "1")
+        conn.commit()
+    finally:
+        conn.close()
     env.clock.advance(10.5)
     env.app.state.scheduler.tick()
     failed = _status(env)
     assert failed["state"] == "error"
     assert failed["reason"] == "engine_sync_failed"
+    assert failed["active_operation"] is None
+    assert failed["last_operation"]["phase"] == "failed"
 
     env.engine.sync_ok = True
     restarts = _unit_calls(env, "restart")
@@ -326,9 +340,11 @@ def test_status_transitions_bump_existing_state_revision(env, admin):
     reconnecting = _state(env)
     assert reconnecting["status"] == "reconnecting"
     assert reconnecting["reason"] == "mount_missing"
-    assert reconnecting["state_revision"] == baseline + 1
+    # One bump for the status transition and one for the real non-terminal
+    # operation phase change preparing_queue -> recovering.
+    assert reconnecting["state_revision"] == baseline + 2
     env.app.state.scheduler.tick()
-    assert _state(env)["state_revision"] == baseline + 1
+    assert _state(env)["state_revision"] == baseline + 2
 
     # reconnecting -> no_music once the mount is back but no instance has
     # started yet.
@@ -336,7 +352,7 @@ def test_status_transitions_bump_existing_state_revision(env, admin):
     env.app.state.scheduler.tick()
     silent = _state(env)
     assert silent["status"] == "no_music"
-    assert silent["state_revision"] == baseline + 2
+    assert silent["state_revision"] == reconnecting["state_revision"] + 1
 
     # no_music -> on_air when the engine really starts a track. The confirmed
     # track start is itself a state fact, so this step may add more than the

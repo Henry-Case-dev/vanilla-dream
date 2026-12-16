@@ -360,18 +360,24 @@ def build_now_playing(
     state = status.get("state", "off")
     public_reason = status.get("reason")
     active_operation = status.get("active_operation") or {}
+    active_phase = (
+        active_operation.get("phase") if isinstance(active_operation, dict) else None
+    )
     if (
         status.get("desired") == "playing"
         and state == "error"
-        and isinstance(active_operation, dict)
-        and active_operation.get("phase")
-        in ("accepted", "executing", "preparing_queue", "recovering")
+        and active_phase
+        in ("accepted", "executing", "preparing_queue", "recovering", "unknown")
     ):
         # While the server is still preparing/recovering an accepted playback
         # operation, the public player must not surface a technical error or
         # internal identifiers, nor claim on-air before confirmation.
         state = "starting"
-        public_reason = "engine_starting"
+        public_reason = (
+            "recovering"
+            if active_phase in ("recovering", "unknown")
+            else "engine_starting"
+        )
     state_block = queue_engine.station_state(
         conn, settings, now, status=status, public=True
     )

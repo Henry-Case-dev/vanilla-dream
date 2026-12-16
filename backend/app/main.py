@@ -272,7 +272,7 @@ async def lifespan(app: FastAPI):
             db.delete_setting(conn, "_last_auto_start")
             conn.commit()
             try:
-                status = app.state.station.status(conn, now)
+                status = app.state.station.status(conn, now, raw=True)
                 app.state.station.auto_start_if_needed(conn, now, status)
             except Exception:  # noqa: BLE001 - engine resume must not stop the API
                 LOGGER.exception("failed to resume desired state")

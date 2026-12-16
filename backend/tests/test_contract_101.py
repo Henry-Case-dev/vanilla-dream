@@ -820,7 +820,7 @@ def test_start_grace_hides_temporary_sync_error(env, admin):
     assert status["state"] == "on_air"
 
 
-def test_start_grace_expires_to_sync_error(env, admin):
+def test_start_grace_expires_to_non_final_preparation_not_error(env, admin):
     _upload(env, "grace-fail")
     env.engine.sync_ok = False
     assert env.client.post("/api/admin/station/start").json()["state"] == "starting"
@@ -829,12 +829,16 @@ def test_start_grace_expires_to_sync_error(env, admin):
     status = env.client.get("/api/admin/station/status").json()
     assert status["state"] == "starting"
     assert status["reason"] == "engine_starting"
+    assert status["active_operation"]["phase"] in ("preparing_queue", "recovering")
 
     env.clock.advance(0.2)
     env.app.state.scheduler.tick()
     status = env.client.get("/api/admin/station/status").json()
-    assert status["state"] == "error"
-    assert status["reason"] == "engine_sync_failed"
+    # Still an active operation after grace: no final error until failure.
+    assert status["active_operation"] is not None
+    assert status["active_operation"]["phase"] in ("preparing_queue", "recovering")
+    assert status["state"] == "starting"
+    assert status["reason"] in ("engine_starting", "recovering")
 
 
 def test_restart_resets_start_grace(env, admin):
@@ -843,7 +847,9 @@ def test_restart_resets_start_grace(env, admin):
     env.client.post("/api/admin/station/start")
     env.clock.advance(10.1)
     env.app.state.scheduler.tick()
-    assert env.client.get("/api/admin/station/status").json()["state"] == "error"
+    after_grace = env.client.get("/api/admin/station/status").json()
+    assert after_grace["active_operation"] is not None
+    assert after_grace["state"] == "starting"
     restarted = env.client.post("/api/admin/station/restart")
     assert restarted.status_code == 200
     assert restarted.json()["state"] == "starting"
@@ -937,5 +943,18 @@ def test_station_playback_stalled_reason(env, admin):
     }
     env.clock.advance(61)
     status = env.client.get("/api/admin/station/status").json()
-    assert status["state"] == "error"
-    assert status["reason"] == "playback_stalled"
+    assert status["active_operation"] is not None
+    assert status["state"] == "starting"
+    assert status["reason"] == "recovering"
+    # Only an exhausted recovery budget turns the stall into a terminal error.
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_recovery_blocked", "1")
+        conn.commit()
+    finally:
+        conn.close()
+    terminal = env.client.get("/api/admin/station/status").json()
+    assert terminal["state"] == "error"
+    assert terminal["reason"] == "playback_stalled"
+    assert terminal["active_operation"] is None
+    assert terminal["last_operation"]["phase"] == "failed"

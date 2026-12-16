@@ -1047,6 +1047,25 @@ function mockOperationPayload(op) {
   };
 }
 
+const TRANSIENT_OPERATION_PHASES = ['accepted', 'executing', 'preparing_queue', 'recovering', 'unknown'];
+const TERMINAL_TECHNICAL_REASONS = new Set(['engine_sync_failed', 'engine_unavailable', 'playback_stalled']);
+
+function presentedStationStatus(status, reason, desired) {
+  if (desired !== 'playing' || status !== 'error' || !TERMINAL_TECHNICAL_REASONS.has(reason)) {
+    return { status, reason };
+  }
+  const active = state.activeOperation;
+  if (!active || !TRANSIENT_OPERATION_PHASES.includes(active.phase)) {
+    return { status, reason };
+  }
+  return {
+    status: 'starting',
+    reason: active.phase === 'recovering' || active.phase === 'unknown'
+      ? 'recovering'
+      : 'engine_starting',
+  };
+}
+
 function mockOperationFields() {
   const active = state.activeOperation && ['accepted', 'executing', 'preparing_queue', 'recovering', 'unknown'].includes(state.activeOperation.phase)
     ? mockOperationPayload(state.activeOperation)
@@ -1223,6 +1242,7 @@ function nowPlaying(req) {
       : playing
         ? state.reason
         : 'stopped_by_owner';
+  const presented = presentedStationStatus(status, reason, desired);
   const effective = effectiveSourcePayload();
   const nextTrack = state.queue[0] ? byId.get(state.queue[0].trackId) : null;
   return {
@@ -1230,15 +1250,15 @@ function nowPlaying(req) {
       name: state.settings.station_name,
       public_origins: currentDemoOrigins(),
       description: state.settings.station_description,
-      status,
+      status: presented.status,
       status_label: maintenance
         ? 'Обслуживание'
-        : status === 'on_air'
+        : presented.status === 'on_air'
           ? 'В эфире'
-          : status === 'off'
+          : presented.status === 'off'
             ? 'Остановлено'
-            : status,
-      reason,
+            : presented.status,
+      reason: presented.reason,
       desired,
       stream_url: `${base}/radio.mp3`,
       m3u_url: `${base}/radio.m3u`,
@@ -1947,11 +1967,21 @@ function stationSummaryPayload(station, req = null) {
   const desired = primary ? state.desired : (station.desired || 'stopped');
   const record = stationServiceRecord(station);
   const maintenance = Boolean(record.maintenance || (primary && state.platformServicesGlobalMaintenance));
-  const status = maintenance
+  const rawStatus = maintenance
     ? 'off'
     : primary
       ? (desired === 'playing' ? state.status : 'off')
       : (station.status || 'off');
+  const rawReason = maintenance
+    ? 'maintenance'
+    : desired === 'stopped'
+      ? 'stopped_by_owner'
+      : primary
+        ? state.reason
+        : station.reason ?? null;
+  const presented = primary
+    ? presentedStationStatus(rawStatus, rawReason, desired)
+    : { status: rawStatus, reason: rawReason };
   const payload = {
     id: station.id,
     slug: station.slug,
@@ -1962,8 +1992,8 @@ function stationSummaryPayload(station, req = null) {
     icon: station.icon || 'Radio',
     color: station.color || '#B9A5E8',
     visible: station.visible !== false,
-    status,
-    reason: maintenance ? 'maintenance' : desired === 'stopped' ? 'stopped_by_owner' : null,
+    status: presented.status,
+    reason: presented.reason,
     desired,
     listeners: primary ? 3 : null,
     revision: station.revision,
@@ -6061,14 +6091,61 @@ const server = http.createServer(async (req, res) => {
         mode === 'now' &&
         state.desired === 'playing'
       ) {
+        // Healthy re-selection is a confirmed no-op operation of this request:
+        // never expose an older failed/foreign operation as its result, and do
+        // not bump state_revision for a command that changes nothing.
+        const noopOperation = {
+          operation_id: mockOperationId(requestedOperationId),
+          kind: restart ? 'playlist_restart' : 'playlist_play',
+          phase: 'confirmed',
+          desired: 'playing',
+          playlist_id: playlistId,
+          playlist_mode: mode,
+          restart: false,
+          started_from_stopped: false,
+          accepted_revision: state.revision,
+          required_applied_revision: state.revision,
+          result_revision: state.revision,
+          outcome: 'already_active',
+          created_at: nowIso(),
+          updated_at: nowIso(),
+          completed_at: nowIso(),
+          error: null,
+          superseded_by: null,
+        };
+        if (
+          state.activeOperation &&
+          state.activeOperation.phase !== 'confirmed' &&
+          state.activeOperation.phase !== 'failed'
+        ) {
+          state.activeOperation.superseded_by = noopOperation.operation_id;
+        }
+        state.activeOperation = null;
+        state.lastOperation = noopOperation;
+        const operationPayload = mockOperationPayload(noopOperation);
+        const opFields = mockOperationFields();
         return json(res, 200, {
           status: 'already_active',
           started: false,
-          engine_synced: true,
+          engine_synced: false,
+          engine_application: 'already_active',
+          application: 'already_active',
+          recovery: {
+            attempted: false,
+            action: 'none',
+            reason: state.reason ?? null,
+          },
+          operation_id: noopOperation.operation_id,
+          phase: noopOperation.phase,
+          operation: operationPayload,
+          active_operation: null,
+          last_operation: operationPayload,
+          sync: opFields.sync,
           station: stationStatePayload(),
           playlist: playlistPayload(playlistId),
           state_revision: state.revision,
           applied_revision: state.appliedRevision,
+          server_time: nowIso(),
         });
       }
       const wasStopped = state.desired === 'stopped';

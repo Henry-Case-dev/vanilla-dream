@@ -277,12 +277,14 @@ def test_delayed_ack_is_preparing_not_failed_and_recovers_automatically(
     recovering = _state(env)
     assert recovering["active_operation"] is not None
     assert recovering["active_operation"]["phase"] == "recovering"
-    assert recovering["status"] != "on_air"
+    assert recovering["status"] == "starting"
+    assert recovering["reason"] == "recovering"
+    assert _status(env)["state"] == "starting"
     public = env.client.get("/api/public/now-playing")
     assert public.status_code == 200, public.text
     public_station = public.json()["station"]
     assert public_station["status"] == "starting"
-    assert public_station["reason"] == "engine_starting"
+    assert public_station["reason"] == "recovering"
     assert "active_operation" not in public_station
     assert "operation_id" not in public_station
 
@@ -550,4 +552,252 @@ def test_confirmed_operation_clears_only_its_own_engine_error(env, admin):
         conn.commit()
     finally:
         conn.close()
+    _ = playlist
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: already_active correlation, non-final active status,
+# phase transitions on the revision/SSE channel
+# ---------------------------------------------------------------------------
+
+
+def test_already_active_after_failed_operation_returns_own_confirmed_noop(env, admin):
+    track = _upload(env, "already-active-user")
+    other_track = _upload(env, "failed-b-track")
+    playlist = make_playlist(
+        env.client, "Active A", [track["id"]], repeat_mode="all"
+    )
+    other = _playlist(env, "Failed B", [other_track["id"]])
+    _create_socket(env)
+    _mount(env, True)
+    first = _play(env, playlist["id"], operation_id="op_active_a")
+    assert first.status_code == 200, first.text
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    assert _state(env)["status"] == "on_air"
+
+    # B is a real failed playlist_play operation (engine refused the sync);
+    # A remains the effective playing source after the pending switch cancels.
+    env.engine.sync_ok = False
+    failed = _play(env, other["id"], mode="next", operation_id="op_failed_b")
+    assert failed.status_code == 502, failed.text
+    env.engine.sync_ok = True
+    env.app.state.scheduler.tick()
+    before = _state(env)
+    assert before["status"] == "on_air"
+    assert before["last_operation"]["operation_id"] == "op_failed_b"
+    assert before["last_operation"]["phase"] == "failed"
+    revision_before = before["state_revision"]
+
+    response = env.client.post(
+        f"/api/admin/playlists/{playlist['id']}/play",
+        json={
+            "mode": "now",
+            "state_revision": live_revision(env.client),
+            "operation_id": "op_already_a",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "already_active"
+    assert body["started"] is False
+    assert body["engine_synced"] is False
+    assert body["engine_application"] == "already_active"
+    assert body["application"] == "already_active"
+    assert "error" not in body
+    # The response is about this request's own confirmed no-op, never B's
+    # failed phase/error.
+    assert body["operation_id"] == "op_already_a"
+    assert body["phase"] == "confirmed"
+    assert body["operation"]["operation_id"] == "op_already_a"
+    assert body["operation"]["phase"] == "confirmed"
+    assert body["operation"]["outcome"] == "already_active"
+    assert body["operation"]["error"] is None
+    assert body["last_operation"]["operation_id"] == "op_already_a"
+    assert body["last_operation"]["phase"] == "confirmed"
+    assert body["state_revision"] == revision_before
+
+    after = _state(env)
+    assert after["state_revision"] == revision_before
+    assert after["status"] == "on_air"
+    assert after["last_operation"]["operation_id"] == "op_already_a"
+    assert after["last_operation"]["phase"] == "confirmed"
+    assert after["last_operation"]["error"] is None
+
+
+def test_transient_active_operation_is_not_final_error_until_failed(
+    env, admin, monkeypatch
+):
+    from dataclasses import replace
+
+    from app.platform import proxy
+
+    track = _upload(env, "transient-status")
+    playlist = _playlist(env, "Transient", [track["id"]])
+    env.settings.engine_socket.unlink(missing_ok=True)
+    _mount(env, True)
+    ok = {"value": False}
+    _socket_engine(env, monkeypatch, ok=lambda: ok["value"])
+
+    response = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_transient"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["phase"] == "preparing_queue"
+
+    # Past the start grace, a still-active preparing/recovering operation must
+    # not surface a final engine error anywhere.
+    env.clock.advance(11)
+    env.app.state.scheduler.tick()
+    state = _state(env)
+    assert state["active_operation"] is not None
+    assert state["active_operation"]["phase"] in ("preparing_queue", "recovering")
+    assert state["status"] == "starting"
+    assert state["reason"] in ("engine_starting", "recovering")
+    assert state["sync"]["pending"] is True
+    status = _status(env)
+    assert status["state"] == state["status"]
+    assert status["reason"] == state["reason"]
+    assert status["last_error"] in (None, "")
+
+    env.app.state.settings = replace(
+        env.app.state.settings, platform_internal_token="platform-state-token"
+    )
+    health = env.client.get(
+        "/api/internal/platform/health",
+        headers={"X-VD-Platform-Token": "platform-state-token"},
+    )
+    assert health.status_code == 200, health.text
+    health_body = health.json()
+    assert health_body["state"] == state["status"]
+    assert health_body["reason"] == state["reason"]
+    assert health_body["station"]["state"] == state["status"]
+
+    enriched = proxy.health_enrichment(
+        {
+            "desired_state": "playing",
+            "maintenance": False,
+        },
+        {
+            "state": "error",
+            "desired": "playing",
+            "reason": "engine_sync_failed",
+            "detail": status,
+        },
+    )
+    assert enriched["status"] == "starting"
+    assert enriched["reason"] in ("engine_starting", "recovering")
+
+    public = env.client.get("/api/public/now-playing").json()["station"]
+    assert public["status"] == "starting"
+    assert public["reason"] == state["reason"]
+
+    # Exhausting the bounded recovery budget turns the operation terminal and
+    # the real error reappears with the operation failure and safe message.
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_recovery_blocked", "1")
+        conn.commit()
+    finally:
+        conn.close()
+    terminal = _state(env)
+    assert terminal["status"] == "error"
+    assert terminal["reason"] == "engine_sync_failed"
+    assert terminal["active_operation"] is None
+    assert terminal["last_operation"]["operation_id"] == "op_transient"
+    assert terminal["last_operation"]["phase"] == "failed"
+    assert terminal["last_operation"]["error"]["code"] == "engine_sync_failed"
+    assert terminal["last_operation"]["error"]["message"]
+    assert "boom" not in terminal["last_operation"]["error"]["message"]
+    assert _status(env)["state"] == "error"
+    terminal_health = env.client.get(
+        "/api/internal/platform/health",
+        headers={"X-VD-Platform-Token": "platform-state-token"},
+    ).json()
+    assert terminal_health["state"] == "error"
+    assert terminal_health["reason"] == "engine_sync_failed"
+    terminal_public = env.client.get("/api/public/now-playing").json()["station"]
+    assert terminal_public["status"] == "error"
+    assert terminal_public["reason"] == "engine_sync_failed"
+
+
+def test_operation_phase_change_bumps_revision_and_converges_with_sse_snapshot(
+    env, admin, monkeypatch
+):
+    from app import api_public
+    from app.util import to_iso
+
+    track = _upload(env, "revision-phase")
+    playlist = _playlist(env, "Revision phase", [track["id"]])
+    env.settings.engine_socket.unlink(missing_ok=True)
+    _mount(env, True)
+    ok = {"value": False}
+    _socket_engine(env, monkeypatch, ok=lambda: ok["value"])
+
+    response = env.client.post(
+        "/api/admin/station/start", json={"operation_id": "op_phase_rev"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["phase"] == "preparing_queue"
+    env.clock.advance(1)
+    prepared = _state(env)
+    assert prepared["status"] == "starting"
+    assert prepared["reason"] == "engine_starting"
+    assert prepared["active_operation"]["phase"] == "preparing_queue"
+    revision_prepared = prepared["state_revision"]
+    sse_before = api_public._read_revisions(env.app)
+    assert sse_before is not None
+    assert sse_before[1] == revision_prepared
+
+    # Repeated reads/tick without a phase/status change keep the revision.
+    assert _state(env)["state_revision"] == revision_prepared
+    env.app.state.scheduler.tick()
+    assert _state(env)["state_revision"] == revision_prepared
+
+    # Phase-only transition preparing_queue -> recovering (raw display still
+    # "starting") must publish a new revision instead of waiting 15 s.
+    conn = db.open_db(env.settings)
+    try:
+        db.set_setting(conn, "_engine_suspect_since", to_iso(env.clock.now()))
+        conn.commit()
+    finally:
+        conn.close()
+    recovering = _state(env)
+    assert recovering["active_operation"]["phase"] == "recovering"
+    assert recovering["status"] == "starting"
+    assert recovering["reason"] == "recovering"
+    assert recovering["state_revision"] == revision_prepared + 1
+    assert _state(env)["state_revision"] == revision_prepared + 1
+    sse_after = api_public._read_revisions(env.app)
+    assert sse_after is not None
+    assert sse_after[1] == recovering["state_revision"]
+    assert sse_after[1] != sse_before[1]
+    public = env.client.get("/api/public/now-playing").json()
+    assert public["station"]["state_revision"] == recovering["state_revision"]
+    assert public["station"]["status"] == "starting"
+    assert public["station"]["reason"] == "recovering"
+    status = _status(env)
+    assert status["state"] == recovering["status"]
+    assert status["reason"] == recovering["reason"]
+
+    # Confirmation is another real phase change and is visible in every
+    # snapshot/SSE revision signal.
+    _create_socket(env)
+    ok["value"] = True
+    env.app.state.scheduler.tick()
+    play_next(env)
+    env.app.state.scheduler.tick()
+    confirmed = _state(env)
+    assert confirmed["status"] == "on_air"
+    assert confirmed["active_operation"] is None
+    assert confirmed["last_operation"]["operation_id"] == "op_phase_rev"
+    assert confirmed["last_operation"]["phase"] == "confirmed"
+    assert confirmed["state_revision"] > recovering["state_revision"]
+    sse_confirmed = api_public._read_revisions(env.app)
+    assert sse_confirmed is not None
+    assert sse_confirmed[1] == confirmed["state_revision"]
+    public_confirmed = env.client.get("/api/public/now-playing").json()
+    assert public_confirmed["station"]["state_revision"] == confirmed["state_revision"]
+    assert public_confirmed["station"]["status"] == "on_air"
     _ = playlist
