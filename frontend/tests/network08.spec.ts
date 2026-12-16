@@ -1123,7 +1123,7 @@ test('owner invites, revokes and sees invitation states; non-owner loses owner-o
 
   await page.goto(`/invite/${token}`);
   await expect(page.getByRole('heading', { name: 'Приглашение недействительно' })).toBeVisible();
-  await expect(page.getByText(/Приглашение было отозвано/)).toBeVisible();
+  await expect(page.getByText(/Приглашение отозвано/)).toBeVisible();
 
   // Администратор без owner-прав не получает управление платформой.
   await request.get(`${BASE}/api/mock/set-user?username=admin&role=admin&can_create=0`);
@@ -1211,8 +1211,8 @@ test('invitation acceptance creates an account once, reset link works once, owne
   await context.clearCookies();
   await page.goto(`/invite/${token}`);
   await expect(page.getByRole('heading', { name: 'Приглашение в Vanilla Dream Radio' })).toBeVisible();
-  await expect(page.getByText(/Доступ к станциям: Vanilla Dream Radio/)).toBeVisible();
-  await expect(page.getByText('Можно создавать собственные радиостанции')).toBeVisible();
+  await expect(page.getByText(/Доступные станции: Vanilla Dream Radio/)).toBeVisible();
+  await expect(page.getByText('Можно создавать свои радиостанции')).toBeVisible();
   const username = page.getByLabel('Логин');
   const password = page.getByLabel('Пароль', { exact: true });
   const confirm = page.getByLabel('Подтверждение пароля');
@@ -1224,7 +1224,7 @@ test('invitation acceptance creates an account once, reset link works once, owne
   await username.fill('friend');
   await confirm.fill('other-pass-1');
   await page.getByRole('button', { name: 'Создать аккаунт' }).click();
-  await expect(page.getByText('Пароль и подтверждение не совпадают')).toBeVisible();
+  await expect(page.getByText('Пароли не совпадают')).toBeVisible();
   await confirm.fill('secret-pass-1');
   await page.getByRole('button', { name: 'Создать аккаунт' }).click();
   await expect(page).toHaveURL(/\/admin\/stations\/vanilla-dream$/, { timeout: 10_000 });
@@ -1276,7 +1276,7 @@ test('invitation acceptance creates an account once, reset link works once, owne
   await resetPage.getByLabel('Новый пароль', { exact: true }).fill('new-pass-123');
   await resetPage.getByLabel('Повторите новый пароль').fill('mismatch');
   await resetPage.getByRole('button', { name: 'Сохранить пароль' }).click();
-  await expect(resetPage.getByText('Пароль и подтверждение не совпадают')).toBeVisible();
+  await expect(resetPage.getByText('Пароли не совпадают')).toBeVisible();
   await resetPage.getByLabel('Повторите новый пароль').fill('new-pass-123');
   await resetPage.getByRole('button', { name: 'Сохранить пароль' }).click();
   await expect(resetPage.getByRole('heading', { name: 'Пароль изменён' })).toBeVisible();

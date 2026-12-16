@@ -157,6 +157,7 @@ import {
   parseOriginPoolPayload,
   updateOriginPoolFromPayload,
 } from './origins';
+import { safeErrorText } from './error-text';
 
 /* ------------------------------------------------------------------ */
 /* Типы-помощники для разбора ответов                                  */
@@ -397,8 +398,16 @@ export function errorMessage(error: unknown): string {
   }
   if (error instanceof DOMException && error.name === 'AbortError') return 'Запрос отменён';
   if (error instanceof TypeError) return 'Нет связи с сервером. Проверьте подключение и повторите попытку.';
-  if (error instanceof Error && error.message) return error.message;
-  return 'Не удалось выполнить действие';
+  if (error instanceof PayloadError) return 'Неизвестная ошибка';
+  // Never expose arbitrary exception messages/traces in the UI; keep the raw
+  // error in the console for diagnostics.
+  if (error instanceof Error) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('Unexpected UI error', error);
+    }
+    return 'Неизвестная ошибка';
+  }
+  return 'Неизвестная ошибка';
 }
 
 function statusFallback(status: number): string {
@@ -441,10 +450,15 @@ async function toApiError(response: Response): Promise<ApiError> {
     const data: unknown = await response.json();
     if (isObject(data)) {
       const detailRaw = isObject(data.detail) ? data.detail : null;
+      const applyServerMessage = (raw: string) => {
+        if (!raw || !raw.trim()) return;
+        const safe = safeErrorText(raw);
+        message = safe && safe !== 'Неизвестная ошибка' ? safe : 'Неизвестная ошибка';
+      };
       if (detailRaw) {
         detail = detailRaw;
         if (typeof detailRaw.message === 'string' && detailRaw.message.trim()) {
-          message = detailRaw.message;
+          applyServerMessage(detailRaw.message);
         }
         if (typeof detailRaw.code === 'string' && detailRaw.code) code = detailRaw.code;
         errorId = asStringOrNull(detailRaw.error_id ?? detailRaw.errorId) ?? errorId;
@@ -462,7 +476,7 @@ async function toApiError(response: Response): Promise<ApiError> {
           if (entries.length > 0) fields = Object.fromEntries(entries);
         }
       } else if (typeof data.detail === 'string') {
-        message = data.detail;
+        applyServerMessage(data.detail);
       }
       errorId = asStringOrNull(data.error_id ?? data.errorId) ?? errorId;
       correlationId = asStringOrNull(data.correlation_id ?? data.correlationId) ?? correlationId;
@@ -784,7 +798,9 @@ export function normalizeStationRuntimeStatus(raw: unknown): StationRuntimeStatu
   const nestedStatus = isObject(data.status) ? data.status : isObject(data.station_status) ? data.station_status : null;
   const state = normalizeStatus(data.state ?? (isObject(data.status) ? data.status.state : data.status));
   const normalizedState: StationStatus = state === 'unknown' ? 'unknown' : state;
-  const lastError = asStringOrNull(data.last_error) ?? asStringOrNull(data.engine_last_error);
+  const lastError =
+    safeErrorText(asStringOrNull(data.last_error)) ??
+    safeErrorText(asStringOrNull(data.engine_last_error));
   const lastErrorId =
     diagnosticIdFrom(data, 'last_error_id', 'engine_last_error_id', 'lastErrorId') ??
     (nestedStatus
@@ -1975,7 +1991,8 @@ function normalizeService(
     stateLabel,
     detail: asStringOrNull(data.detail),
     lastStart: asStringOrNull(data.last_start) ?? (engineFallback ? fallbackStart : null),
-    lastError: asStringOrNull(data.last_error) ?? (engineFallback ? fallbackError : null),
+    lastError: safeErrorText(asStringOrNull(data.last_error)) ??
+      (engineFallback ? safeErrorText(fallbackError) : null),
     lastErrorId:
       diagnosticIdFrom(data, 'last_error_id', 'lastErrorId', 'engine_last_error_id') ??
       (engineFallback ? fallbackErrorId : null),
@@ -1993,7 +2010,7 @@ export function normalizeServices(raw: unknown): ServiceInfo[] {
   const data = requireObject(raw, 'службы');
   const list = requireArray(data.services, 'services');
   const fallbackStart = asStringOrNull(data.last_start);
-  const fallbackError = asStringOrNull(data.last_error);
+  const fallbackError = safeErrorText(asStringOrNull(data.last_error));
   const fallbackErrorId = diagnosticIdFrom(data, 'last_error_id', 'engine_last_error_id');
   const fallbackErrorCorrelationId = diagnosticIdFrom(
     data,
@@ -2328,7 +2345,7 @@ export function normalizeSettings(raw: unknown): Settings {
     playbackMode: normalizePlaybackMode(data.playback_mode),
     selectedPlaylistId: asStringOrNull(data.selected_playlist_id),
     engineLastStart: asString(data.engine_last_start, ''),
-    engineLastError: asString(data.engine_last_error, ''),
+    engineLastError: safeErrorText(asString(data.engine_last_error, '')) ?? '',
     engineLastErrorId: asString(
       pickField(data, 'engine_last_error_id', 'last_error_id'),
       '',

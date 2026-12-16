@@ -83,6 +83,8 @@ describe('ApiError diagnostic metadata', () => {
     expect(plain.correlationId).toBeNull();
     expect(plain.diagnosticId).toBeNull();
     expect(errorMessage(plain)).toBe('Ошибка');
+    expect(errorMessage(new Error('Traceback: /etc/secret stderr boom'))).toBe('Неизвестная ошибка');
+    expect(errorMessage(new Error('request failed'))).toBe('Неизвестная ошибка');
 
     const withId = new ApiError(500, 'Ошибка', 'http_500', {
       errorId: ' err_test_1 ',

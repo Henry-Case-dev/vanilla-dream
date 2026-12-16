@@ -14,6 +14,7 @@ import sqlite3
 from datetime import datetime
 
 from . import db
+from .error_text import DEFAULT_OPERATION_ERROR, sanitize_user_error
 from .util import to_iso
 
 PHASES = (
@@ -94,11 +95,12 @@ def _diagnostic_id(value: object) -> str | None:
 
 
 def safe_message(code: str | None, fallback: str | None = None) -> str:
-    if fallback and len(fallback.strip()) > 0:
-        return fallback.strip()[:300]
+    safe_fallback = sanitize_user_error(fallback)
+    if safe_fallback:
+        return safe_fallback[:300]
     if code and code in SAFE_MESSAGES:
         return SAFE_MESSAGES[code]
-    return "Не удалось выполнить операцию эфира."
+    return DEFAULT_OPERATION_ERROR
 
 
 def state_revision(conn: sqlite3.Connection) -> int:
@@ -126,9 +128,10 @@ def serialize(row: sqlite3.Row | dict | None) -> dict | None:
     data = dict(row)
     error = None
     if data.get("error_code") or data.get("error_message"):
+        code = data.get("error_code") or "engine_error"
         error = {
-            "code": data.get("error_code") or "engine_error",
-            "message": data.get("error_message") or safe_message(data.get("error_code")),
+            "code": code,
+            "message": safe_message(code, data.get("error_message")),
             "retryable": bool(data.get("error_retryable")),
             "error_id": data.get("error_id") or None,
             "correlation_id": data.get("error_correlation_id") or None,

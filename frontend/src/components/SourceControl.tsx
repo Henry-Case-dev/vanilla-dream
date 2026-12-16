@@ -95,6 +95,14 @@ export function TemporarySwitchDialog({
         {error && (
           <p className="form-error" role="alert">
             {error.message}
+            {error.diagnosticIds.length > 0 && (
+              <>
+                {' '}
+                <span className="source-control__error-id">
+                  ID: {Array.from(new Set(error.diagnosticIds)).join(' / ')}
+                </span>
+              </>
+            )}
           </p>
         )}
       </div>
@@ -228,6 +236,11 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
       {sourceError && (
         <div className="source-control__error" role="alert">
           <span>{sourceError.message}</span>
+          {sourceError.diagnosticIds.length > 0 && (
+            <span className="source-control__error-id">
+              ID: {Array.from(new Set(sourceError.diagnosticIds)).join(' / ')}
+            </span>
+          )}
           <Button
             variant="ghost"
             size="sm"

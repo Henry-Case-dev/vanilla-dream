@@ -49,7 +49,7 @@ import { playlistAirMarker, playlistAirState } from '../lib/playlist-air';
 import { usePlaylistSettings } from '../lib/playlist-settings';
 import { useDataChanged, notifyDataChanged } from '../lib/refresh';
 import { describeStationStatus } from '../lib/status';
-import { api, errorMessage } from '../lib/api';
+import { api, ApiError, errorMessage } from '../lib/api';
 import { isStaleStateError } from '../lib/apply-result';
 import { formatDuration, formatLongDuration, repeatLabel, tracksLabel } from '../lib/format';
 import { useStationPath } from '../lib/routes';
@@ -72,7 +72,7 @@ export function PlaylistDetailPage() {
   const settingsStore = usePlaylistSettings();
 
   const detail = useResource(
-    () => (id ? api.admin.playlists.get(id) : Promise.reject(new Error('Плейлист не выбран'))),
+    () => (id ? api.admin.playlists.get(id) : Promise.reject(new ApiError(0, 'no_playlist', 'Плейлист не выбран'))),
     [id],
   );
   useDataChanged(() => void detail.reload(true));
@@ -546,7 +546,7 @@ export function PlaylistDetailPage() {
     mainTone = 'neutral';
     mainDisabled = true;
     showRefresh = true;
-    hint = 'Состояние эфира не получено. Обновите данные. Действие появится после подтверждения сервера.';
+    hint = 'Состояние эфира уточняется. Обновите данные.';
     hintKind = 'unknown';
   } else if (maintenance) {
     mainLabel = 'Обслуживание';
@@ -558,8 +558,8 @@ export function PlaylistDetailPage() {
     stopSecondaryLabel = 'Остановить эфир';
     hint =
       state?.desired === 'playing'
-        ? 'Службы станции временно остановлены владельцем. Эфир не вещает; намерение вещать сохранено. Остановить эфир можно этой кнопкой.'
-        : 'Службы станции временно остановлены владельцем. Управление эфиром вернётся после восстановления.';
+        ? 'Станция на обслуживании. Эфир не вещает, намерение сохранено.'
+        : 'Станция на обслуживании. Управление вернётся после восстановления.';
     hintKind = 'maintenance';
   } else if (stopping) {
     mainLabel = 'Останавливается…';
@@ -606,11 +606,11 @@ export function PlaylistDetailPage() {
       mainTone = 'start';
       mainDisabled = lifecycle.pending?.kind === 'stop';
       mainLoading = switchPending;
-      mainTitle = 'Повторить запуск этого плейлиста (продуктовая операция)';
+      mainTitle = 'Повторить запуск';
       mainAction = () => void startPlaylistAction('now');
       showStopSecondary = true;
       stopSecondaryLabel = 'Остановить эфир';
-      hint = 'Станция должна вещать, но сервер сообщает о неисправности. Можно повторить запуск или остановить эфир.';
+      hint = 'Сервер сообщает об ошибке эфира. Повторите запуск или остановите эфир.';
       hintKind = 'fault';
     } else {
       mainLabel = 'Остановить эфир';
@@ -767,7 +767,7 @@ export function PlaylistDetailPage() {
                 onClick={() => void lifecycle.stopBroadcast()}
                 loading={lifecycle.pending?.kind === 'stop'}
                 disabled={blocked || lifecycle.pending?.kind === 'stop'}
-                title="Остановить эфир всей выбранной станции"
+                title="Остановить эфир"
               >
                 {stopSecondaryLabel}
               </Button>
@@ -781,7 +781,7 @@ export function PlaylistDetailPage() {
                 onClick={() => void startPlaylistAction('next')}
                 loading={switchPending && pendingTarget.mode === 'next'}
                 disabled={blocked || lifecycle.pending !== null}
-                title="Переключить на этот плейлист после текущего трека, не прерывая эфир"
+                title="Играть следующим"
               >
                 После текущего трека
               </Button>
@@ -823,7 +823,7 @@ export function PlaylistDetailPage() {
               icon={Download}
               onClick={openPlaylistExport}
               disabled={isEmpty}
-              title={isEmpty ? 'В плейлисте пока нет треков' : 'Скачать плейлист'}
+              title={isEmpty ? 'В плейлисте нет треков' : 'Скачать плейлист'}
             >
               Скачать
             </Button>
@@ -832,7 +832,7 @@ export function PlaylistDetailPage() {
               icon={Shuffle}
               onClick={() => void toggleShuffle()}
               className={shuffle ? 'is-selected' : ''}
-              title="Изменяет порядок оставшихся треков текущего прохода"
+              title="Перемешать остаток"
             >
               {shuffle ? 'Перемешивание вкл.' : 'Перемешивание выкл.'}
             </Button>
@@ -841,7 +841,7 @@ export function PlaylistDetailPage() {
               icon={repeatMode === 'one' ? Repeat1 : Repeat}
               onClick={() => void cycleRepeat()}
               className={repeatMode !== 'none' ? 'is-selected' : ''}
-              title="Нажмите, чтобы сменить режим повтора"
+              title="Сменить повтор"
             >
               {repeatLabel(repeatMode)}
             </Button>

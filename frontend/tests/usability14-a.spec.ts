@@ -704,11 +704,12 @@ test('owner global radio restart waits for durable operation and services, handl
   await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
   const dialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('Все радиостанции');
+  await expect(dialog).toContainText('Затрагивает все радиостанции');
   await expect(dialog).toContainText('Vanilla Dream Radio');
   await expect(dialog).toContainText('Второе радио');
-  await expect(dialog).toContainText('Adminbot');
-  await expect(dialog).toContainText('возможен перерыв');
+  await expect(dialog).toContainText('Другие службы сервера не затрагиваются.');
+  await expect(dialog).not.toContainText('Adminbot');
+  await expect(dialog).toContainText('перерыв вещания');
 
   let failOperationOnce = true;
   await page.route('**/api/platform/services/operations/**', async (route) => {
@@ -735,7 +736,7 @@ test('owner global radio restart waits for durable operation and services, handl
   await dialog.getByRole('button', { name: 'Перезапустить всю радиоплатформу' }).click();
   const status = dialog.locator('[data-testid="radio-restart-status"]');
   await expect(status).toBeVisible({ timeout: 8000 });
-  await expect(status).toContainText('Переподключение к gateway', { timeout: 8000 });
+  await expect(status).toContainText('Переподключение', { timeout: 8000 });
   await expect(status).toContainText('ID операции: op_restart_', { timeout: 8000 });
   await expect(status).toContainText('выполняется', { timeout: 8000 });
   await expect(dialog.locator('.toast--success')).toHaveCount(0);

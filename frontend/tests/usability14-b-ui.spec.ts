@@ -515,7 +515,8 @@ test('track unlink error shows diagnostic and retries without stuck busy state',
   await dialog.getByRole('button', { name: 'Удалить' }).click();
   const error = dialog.locator('.delete-error');
   await expect(error).toContainText('Не удалось удалить трек');
-  await expect(error).toContainText('Не удалось удалить файл с диска: permission denied');
+  await expect(error).toContainText('Неизвестная ошибка');
+  await expect(error).not.toContainText('permission denied');
   await expect(error).toContainText('err_unlink_1');
   await expect(error).toContainText('req_unlink_1');
   await expect(error).toContainText('Намерение удаления сохранено');
@@ -622,7 +623,8 @@ test('bulk delete error keeps selection and retries cleanly', async ({ page }) =
   await dialog.getByRole('radio', { name: /Сейчас/ }).click();
   await dialog.getByRole('button', { name: 'Удалить (1)' }).click();
   const error = dialog.locator('.delete-error');
-  await expect(error).toContainText('Не удалось удалить файл с диска: permission denied');
+  await expect(error).toContainText('Неизвестная ошибка');
+  await expect(error).not.toContainText('permission denied');
   await expect(error).toContainText('err_bulk_1');
   await expect(error).toContainText('повторите попытку');
   await expect(dialog).toBeVisible();

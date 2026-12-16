@@ -18,6 +18,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from . import db, media, playback_operations, queue_engine
 from .config import UNIT_ICECAST, Settings
+from .error_text import (
+    DEFAULT_ENGINE_ERROR,
+    sanitize_log_detail,
+    sanitize_user_error,
+)
 from .engine_lifecycle import (
     ENGINE_LIFECYCLE_ACTIONS,
     EngineLifecycleResult,
@@ -374,13 +379,19 @@ class StationController:
         message = LIFECYCLE_MESSAGES.get(
             result.action, "Не удалось выполнить действие с движком"
         )
-        if result.remote:
-            text = message
-        else:
-            text = result.detail or message
+        # Raw systemctl stdout/stderr and exception strings stay in the
+        # protected service log; the persisted/API message is always the safe
+        # short Russian reason plus the diagnostic ids below.
+        if result.detail:
+            LOGGER.warning(
+                "engine lifecycle failure action=%s code=%s detail=%s",
+                result.action,
+                result.code or "engine_lifecycle_failed",
+                sanitize_log_detail(result.detail),
+            )
         failures = self._failures(conn, now) + [to_iso(now) or ""]
         db.set_json_setting(conn, "_engine_failures", failures)
-        db.set_setting(conn, "engine_last_error", text[:500])
+        db.set_setting(conn, "engine_last_error", message[:500])
         db.set_setting(
             conn,
             "_engine_last_error_id",
@@ -421,16 +432,13 @@ class StationController:
         extra: dict | None = None,
     ) -> None:
         detail: dict = dict(extra or {})
-        if result.remote:
-            detail.update(
-                {
-                    "code": result.code or "engine_lifecycle_failed",
-                    "error_id": result.error_id or None,
-                    "correlation_id": result.correlation_id or None,
-                }
-            )
-        else:
-            detail["output"] = result.detail
+        detail.update(
+            {
+                "code": result.code or "engine_lifecycle_failed",
+                "error_id": result.error_id or None,
+                "correlation_id": result.correlation_id or None,
+            }
+        )
         db.log_event(
             conn,
             "error",
@@ -643,7 +651,8 @@ class StationController:
     def _record_failure(self, conn, now: datetime, message: str) -> int:
         failures = self._failures(conn, now) + [to_iso(now) or ""]
         db.set_json_setting(conn, "_engine_failures", failures)
-        db.set_setting(conn, "engine_last_error", message[:500])
+        safe = sanitize_user_error(message, fallback=DEFAULT_ENGINE_ERROR)
+        db.set_setting(conn, "engine_last_error", (safe or DEFAULT_ENGINE_ERROR)[:500])
         return len(failures)
 
     def _clear_failures(self, conn) -> None:
@@ -896,7 +905,10 @@ class StationController:
             "recovery_blocked": db.get_setting(conn, "_engine_recovery_blocked") == "1",
             "since": to_iso(active_since),
             "last_start": db.get_setting(conn, "engine_last_start") or None,
-            "last_error": db.get_setting(conn, "engine_last_error") or None,
+            "last_error": sanitize_user_error(
+                db.get_setting(conn, "engine_last_error"),
+                fallback=DEFAULT_ENGINE_ERROR,
+            ),
             "last_error_id": db.get_setting(conn, "_engine_last_error_id") or None,
             "last_error_correlation_id": (
                 db.get_setting(conn, "_engine_last_error_correlation_id") or None
@@ -1919,7 +1931,10 @@ class StationController:
             "failed": "Ошибка",
             "unknown": "Неизвестно",
         }
-        last_error = db.get_setting(conn, "engine_last_error") or None
+        last_error = sanitize_user_error(
+            db.get_setting(conn, "engine_last_error"),
+            fallback=DEFAULT_ENGINE_ERROR,
+        )
         last_error_id = db.get_setting(conn, "_engine_last_error_id") or None
         last_error_correlation_id = (
             db.get_setting(conn, "_engine_last_error_correlation_id") or None
@@ -1932,7 +1947,7 @@ class StationController:
                 last_start = None
             else:
                 state = self.unit_state_of(unit)
-                detail = "systemctl is-active"
+                detail = "Состояние службы"
                 last_start = self.unit_last_start(unit)
             result.append(
                 {

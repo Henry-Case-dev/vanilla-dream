@@ -44,6 +44,7 @@ from .public_origins import (
     safe_public_base,
 )
 from .api_public import public_base, request_public_base
+from .error_text import sanitize_user_error
 from .util import ApiError, escape_liq_string, is_relative_to, parse_iso, to_iso, write_existing_text_in_place
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_session)])
@@ -3548,6 +3549,11 @@ def _validate_settings(conn, body: dict, now: datetime, public_origins: tuple[st
 @router.get("/settings")
 def get_settings(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     settings_map = db.all_settings(conn)
+    if settings_map.get("engine_last_error"):
+        settings_map["engine_last_error"] = sanitize_user_error(
+            settings_map["engine_last_error"],
+            fallback="Не удалось выполнить действие с движком. Проверьте службу и журнал.",
+        ) or ""
     settings_map["public_base_url"] = safe_public_base(
         settings_map.get("public_base_url") or _settings(request).public_base_url,
         _settings(request).public_base_url,
@@ -3638,6 +3644,11 @@ def put_settings(
         status = state.station.status(conn, now)
         state.station_status = status
     settings_map = db.all_settings(conn)
+    if settings_map.get("engine_last_error"):
+        settings_map["engine_last_error"] = sanitize_user_error(
+            settings_map["engine_last_error"],
+            fallback="Не удалось выполнить действие с движком. Проверьте службу и журнал.",
+        ) or ""
     settings_map["public_base_url"] = safe_public_base(
         settings_map.get("public_base_url") or request.app.state.settings.public_base_url,
         request.app.state.settings.public_base_url,

@@ -19,6 +19,7 @@ import {
   errorMessage,
 } from './api';
 import { notifyDataChanged, useDataChanged } from './refresh';
+import { safeErrorText } from './error-text';
 import { isFailedSync, isPendingSync } from './apply-result';
 import { describeStationStatus } from './status';
 import type { StatusPresentation } from './status';
@@ -309,8 +310,8 @@ export function deriveBroadcastControl(input: BroadcastControlInput): BroadcastC
       secondaryStopLabel: 'Остановить эфир',
       showRefresh: true,
       hint: desiredPlaying
-        ? 'Службы станции временно остановлены владельцем. Эфир не вещает; намерение вещать сохранено. Остановить эфир можно этой кнопкой.'
-        : 'Службы станции временно остановлены владельцем. Управление эфиром вернётся после восстановления.',
+        ? 'Станция на обслуживании. Эфир не вещает, намерение сохранено.'
+        : 'Станция на обслуживании. Управление вернётся после восстановления.',
       hintKind: 'maintenance',
       showSourceLinks: false,
     };
@@ -602,7 +603,7 @@ function mapOperationFailure(
 ): LifecycleError {
   const code = operation.error?.code ?? 'engine_error';
   const message =
-    operation.error?.message ||
+    safeErrorText(operation.error?.message) ||
     OPERATION_ERROR_FALLBACKS[code] ||
     'Не удалось выполнить операцию эфира.';
   const diagnosticIds = [
@@ -735,7 +736,7 @@ function mapLifecycleError(
     if (caught.status === 403) {
       return {
         message:
-          'Доступ к станции отозван или действие запрещено. Контролы отключены, проверьте доступные станции.',
+          'Доступ к станции отозван.',
         scope,
         kind: 'forbidden',
         retryable: false,
@@ -1280,8 +1281,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
 
   const errorLastError =
     displayStatus === 'error'
-      ? runtime?.lastError ??
-        (runtimeError ? runtimeError : null)
+      ? safeErrorText(runtime?.lastError) ?? safeErrorText(runtimeError)
       : null;
 
   const errorIds = useMemo(() => {
@@ -1547,7 +1547,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         (state?.reason === 'engine_unavailable' || state?.reason === 'engine_sync_failed')
       ) {
         const message =
-          runtime?.lastError ||
+          safeErrorText(runtime?.lastError) ||
           'Сервер сообщил об ошибке запуска эфира. Проверьте статус и повторите запуск.';
         const mapped: LifecycleError = {
           message,
@@ -1618,7 +1618,7 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         (state?.reason === 'engine_unavailable' || state?.reason === 'engine_sync_failed')
       ) {
         const message =
-          runtime?.lastError ||
+          safeErrorText(runtime?.lastError) ||
           'Плейлист не удалось подтвердить в эфире: сервер сообщает об ошибке. Повторите запуск.';
         const mapped: LifecycleError = {
           message,

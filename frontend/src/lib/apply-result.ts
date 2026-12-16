@@ -10,6 +10,7 @@ import type {
   StationSyncInfo,
   SyncMutationResult,
 } from './types';
+import { safeErrorText } from './error-text';
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -193,7 +194,7 @@ function normalizeOperationError(raw: unknown): PlaybackOperationError | null {
   if (!code) return null;
   return {
     code,
-    message: text(data.message) ?? 'Не удалось выполнить операцию эфира.',
+    message: safeErrorText(text(data.message)) ?? 'Не удалось выполнить операцию эфира.',
     retryable: data.retryable === true,
     errorId: text(data.error_id ?? data.errorId),
     correlationId: text(data.correlation_id ?? data.correlationId),

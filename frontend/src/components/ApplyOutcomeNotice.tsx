@@ -1,5 +1,6 @@
 import { AlertTriangle, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from './ui';
+import { safeErrorText } from '../lib/error-text';
 import type { ApplyResultItem, ApplyResultsSummary, RuntimeApplyResult } from '../lib/types';
 
 const ERROR_TEXT: Record<string, string> = {
@@ -20,7 +21,13 @@ const ERROR_TEXT: Record<string, string> = {
 export function applyErrorText(code: string | null | undefined): string {
   const value = (code ?? '').trim();
   if (!value) return 'причина не указана';
-  return ERROR_TEXT[value] ?? value;
+  const mapped = ERROR_TEXT[value.toLowerCase()];
+  if (mapped) return mapped;
+  // A caught ApiError carries a short human message; keep it only when it is
+  // safe. Unknown codes/raw technical strings get the generic cause + separate ID.
+  const safe = safeErrorText(value);
+  if (safe && safe !== 'Неизвестная ошибка') return safe;
+  return 'Не удалось применить настройки';
 }
 
 function itemName(item: ApplyResultItem): string {
@@ -129,13 +136,10 @@ export function ApplyOutcomeNotice({
           <div>
             <strong>
               {bitrateChanged
-                ? 'Битрейт сохранён в платформе, но не применён на станции'
-                : 'Настройки сохранены в платформе, но не применены на станции'}
+                ? 'Битрейт сохранён, но не применён на станции'
+                : 'Сохранено, но не применено на станции'}
             </strong>
-            <p>
-              {applyErrorText(runtimeApply.error)}. Эфир и метаданные могут оставаться старыми.
-              Повторите применение после восстановления связи со станцией.
-            </p>
+            <p>{applyErrorText(runtimeApply.error)}. Повторите применение.</p>
             {errorIdLine}
             {retryFailure}
             {retryAction}
@@ -185,12 +189,14 @@ export function ApplyOutcomeNotice({
       <div>
         <strong>
           {partial
-            ? 'Сохранено, но не применено на всех станциях'
-            : 'Сохранено в платформе, но ни одна станция не получила изменения'}
+            ? `Настройки применены не на всех станциях (${summary.appliedCount} из ${summary.total})`
+            : 'Настройки не применены: ни одна станция не получила изменения'}
         </strong>
-        <p>
-          Применено: {summary.appliedCount} из {summary.total}.
-        </p>
+        {!partial && (
+          <p>
+            Применено: {summary.appliedCount} из {summary.total}.
+          </p>
+        )}
         {lines.length > 0 && (
           <ul className="banner__list">
             {lines.map((line) => (
@@ -198,9 +204,7 @@ export function ApplyOutcomeNotice({
             ))}
           </ul>
         )}
-        <p>
-          Повторите применение после восстановления связи с указанными станциями.
-        </p>
+        <p>Повторите применение после восстановления связи.</p>
         {retryFailure}
         {retryAction}
       </div>

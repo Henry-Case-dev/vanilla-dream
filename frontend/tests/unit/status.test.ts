@@ -12,8 +12,21 @@ describe('station status copy', () => {
 
   it('keeps the operator instruction on the admin surface', () => {
     const operator = describeStationStatus('off', 'stopped_by_owner', 'admin');
-    expect(operator.detail).toContain(
-      'Запустите эфир кнопкой на странице обзора или выбранного плейлиста',
+    expect(operator.detail).toBe('Эфир остановлен. Запустите его, когда будете готовы.');
+    expect(describeStationStatus('error', 'engine_unavailable', 'admin').detail).toBe(
+      'Движок не отвечает. Проверьте службу.',
+    );
+    expect(describeStationStatus('error', 'engine_sync_failed', 'admin').detail).toBe(
+      'Движок не принял очередь.',
+    );
+    expect(describeStationStatus('error', 'playback_stalled', 'admin').detail).toBe(
+      'Эфир не подтвердил запуск трека.',
+    );
+    expect(describeStationStatus('no_music', 'no_source', 'admin').detail).toBe(
+      'Нет доступной музыки для эфира.',
+    );
+    expect(describeStationStatus('on_air', 'stats_unavailable', 'admin').detail).toBe(
+      'Нет данных о слушателях.',
     );
   });
 });

@@ -23,6 +23,7 @@ import { applyErrorText } from '../components/ApplyOutcomeNotice';
 import { notifyDataChanged } from '../lib/refresh';
 import { useUnsavedChanges } from '../lib/unsaved';
 import { api, ApiError, errorMessage, normalizePlatformDiskInfo } from '../lib/api';
+import { safeErrorText } from '../lib/error-text';
 import { useResource } from '../lib/hooks';
 import { formatBytes, formatDateTime } from '../lib/format';
 import type {
@@ -475,7 +476,6 @@ export function BackupsCard({
       const message = errorMessage(caught);
       setActionError(message);
       setDeleteTarget(null);
-      toast.notify('error', message);
     } finally {
       if (mounted.current) setDeleteBusy(false);
     }
@@ -503,15 +503,13 @@ export function BackupsCard({
         );
       }
       if (failures.length > 0) {
-        const text = `Данные станции восстановлены из копии, но ${failures.join('; ')}. Эфир может оставаться остановленным, а настройки — старыми; проверьте службы станции и повторите восстановление/сохранение настроек.`;
+        const text = `Данные станции восстановлены из копии, но ${failures.join('; ')}. Проверьте службы станции и повторите восстановление.`;
         setActionNotice({ tone: 'warning', text });
-        toast.notify('error', 'Станция восстановлена из копии, но не все изменения применены');
       } else if (result.runtime?.restartRequired === true) {
         setActionNotice({
           tone: 'warning',
           text: 'Станция восстановлена из копии, но для применения настроек требуется перезапуск движка станции.',
         });
-        toast.notify('info', 'Станция восстановлена; требуется перезапуск движка');
       } else {
         toast.notify('success', 'Станция восстановлена из копии');
       }
@@ -522,7 +520,6 @@ export function BackupsCard({
     } catch (caught) {
       if (!mounted.current) return;
       const message = errorMessage(caught);
-      toast.notify('error', message);
       setActionError(message);
     } finally {
       if (mounted.current) setRestoreBusy(false);
@@ -542,7 +539,8 @@ export function BackupsCard({
       }
       await backups.reload(true);
     } catch (caught) {
-      toast.notify('error', errorMessage(caught));
+      if (!mounted.current) return;
+      setActionError(errorMessage(caught));
     }
   };
 
@@ -598,7 +596,6 @@ export function BackupsCard({
               return next;
             });
             setActionError(message);
-            toast.notify('error', message);
           } finally {
             deleteRetryRef.current.delete(id);
           }
@@ -909,7 +906,11 @@ export function BackupsCard({
                       {item.status === 'running' && item.progress !== null && (
                         <ProgressBar value={item.progress} label="Прогресс создания копии" />
                       )}
-                      {item.error && <span className="service-row__error">Ошибка: {item.error}</span>}
+                      {item.error && (
+                        <span className="service-row__error">
+                          Ошибка: {safeErrorText(item.error) ?? 'Неизвестная ошибка'}
+                        </span>
+                      )}
                     </div>
                     <div className="backup-row__actions">
                       {item.downloadAvailable && (

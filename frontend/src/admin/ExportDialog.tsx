@@ -112,8 +112,7 @@ export function ExportStatusBody({
       </div>
       <ProgressBar value={progress} label="Подготовка архива" />
       <p className="export-progress__note">
-        Архив собирается на сервере. Можно закрыть диалог и вернуться к нему из индикатора в
-        верхней части панели.
+        Можно закрыть диалог — экспорт продолжится.
       </p>
       <Button variant="ghost" size="sm" icon={X} onClick={onCancel}>
         Отменить подготовку
@@ -223,9 +222,7 @@ export function ExportDialog({ open, composition, onClose }: ExportDialogProps) 
       onClose={close}
       title={exportTitle(composition)}
       description={
-        jobView
-          ? 'Задание выполняется на сервере. Закрытие диалога его не отменяет.'
-          : 'Архив готовится на сервере; браузер не держит файлы в памяти.'
+        jobView ? 'Закрытие диалога не отменяет экспорт.' : 'Архив готовится на сервере.'
       }
       footer={
         jobView ? (
@@ -298,8 +295,7 @@ export function ExportDialog({ open, composition, onClose }: ExportDialogProps) 
             ))}
           </ul>
           <p className="export-files__note">
-            Если браузер спросит разрешение на несколько загрузок, разрешите их для этого сайта.
-            Файлы не скачиваются автоматически — только по кнопке.
+            Файлы скачиваются только по кнопке. При запросе разрешите несколько загрузок.
           </p>
         </div>
       ) : (

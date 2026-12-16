@@ -10,7 +10,7 @@ const VIEWPORTS = [
 const STOPPED_LISTENER_DETAIL =
   'Вещание приостановлено. Эфир вернётся после запуска станцией.';
 const OPERATOR_INSTRUCTION =
-  'Станция не вещает. Запустите эфир кнопкой на странице обзора или выбранного плейлиста.';
+  'Эфир остановлен. Запустите его, когда будете готовы.';
 const shots = process.env.VD_WEB_SHOTS;
 
 function collectErrors(page: Page): string[] {

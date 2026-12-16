@@ -277,7 +277,7 @@ function InviteDialog({
       description={
         created
           ? 'Ссылка одноразовая. Передайте её администратору — она не отображается повторно.'
-          : 'Одноразовая ссылка для входа и создания личного аккаунта.'
+          : 'Одноразовая ссылка для входа.'
       }
       size="md"
       footer={
@@ -324,7 +324,7 @@ function InviteDialog({
             checked={canCreate}
             onChange={setCanCreate}
             label="Может создавать радио"
-            description="Сможет создать свои радиостанции и получит к ним доступ"
+            description="Сможет создавать свои радиостанции"
             disabled={busy}
           />
           <SelectField
@@ -709,7 +709,7 @@ export function AdminsPage() {
   return (
     <SettingsLayout
       activeTab="admins"
-      subtitle="Доступы, приглашения и сброс паролей"
+      subtitle="Администраторы, приглашения и сброс паролей"
       actions={
         <Button variant="primary" icon={Plus} onClick={() => setInviteOpen(true)}>
           Пригласить
@@ -1024,8 +1024,8 @@ export function AdminsPage() {
         title="Сбросить пароль администратора?"
         description={
           resetLinks
-            ? 'Одноразовая ссылка действует 1 час. Текущий пароль нигде не показывается.'
-            : `Будет создана одноразовая ссылка для смены пароля ${resetTarget?.username ?? ''}. Старый пароль не показывается.`
+            ? 'Ссылка действует 1 час. Старый пароль перестанет работать.'
+            : `Ссылка для смены пароля ${resetTarget?.username ?? ''}. Старый пароль перестанет работать.`
         }
         size="md"
         footer={
@@ -1054,10 +1054,7 @@ export function AdminsPage() {
           </div>
         ) : (
           <div className="form-grid">
-            <p className="panel-note">
-              Пользователь получит одноразовую ссылку для установки нового пароля. Существующие
-              сессии будут инвалидированы после смены пароля.
-            </p>
+            <p className="panel-note">После смены пароля все сессии будут завершены.</p>
             {resetError && (
               <p className="form-error" role="alert">
                 {resetError}
@@ -1097,8 +1094,8 @@ export function AdminsPage() {
           {actionTarget?.action === 'unblock' ? (
             <p className="confirm-text">
               Пользователь <strong>{actionTarget.account.username}</strong> снова сможет войти.
-              Старые сессии и ссылки сброса пароля не восстановятся, сохранённые назначения
-              продолжат действовать. Станции, музыка и эфир не изменятся.
+              Старые сессии и ссылки сброса пароля не восстановятся, назначения продолжат
+              действовать. Станции, музыка и эфир не изменятся.
             </p>
           ) : actionTarget ? (
             <p className="confirm-text">
@@ -1140,9 +1137,9 @@ export function AdminsPage() {
           <div className="form-grid">
             <p className="confirm-text">
               Аккаунт <strong>{actionTarget.account.username}</strong> будет удалён навсегда:
-              логин освободится для нового приглашения, учётные данные, сессии, reset-токены и
-              назначения удалятся. Технический аудит сохранится. Станции, музыка и эфир не
-              изменятся.
+              логин освободится для нового приглашения, учётные данные, сессии, ссылки сброса
+              пароля и назначения удалятся. Технический аудит сохранится. Станции, музыка и эфир
+              не изменятся.
             </p>
             <label className="field">
               <span className="field__label">Логин для подтверждения</span>

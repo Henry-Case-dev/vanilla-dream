@@ -256,7 +256,7 @@ test('library and playlist downloads open the export dialog, archives poll to re
   await filesDialog.getByRole('button', { name: 'Скачать файлы' }).click();
   await expect(filesDialog.getByRole('button', { name: 'Скачать все файлы' })).toBeVisible();
   await expect(filesDialog.locator('.export-files__list li').first()).toBeVisible();
-  await expect(filesDialog.getByText(/разрешение на несколько загрузок/)).toBeVisible();
+  await expect(filesDialog.getByText(/разрешите несколько загрузок/)).toBeVisible();
   await filesDialog.locator('.modal__footer').getByRole('button', { name: 'Закрыть' }).click();
 
   // Выделение: скачивание работает по выбранным id.
@@ -274,7 +274,7 @@ test('library and playlist downloads open the export dialog, archives poll to re
     .locator('.playlist-head__actions')
     .getByRole('button', { name: 'Скачать' });
   await expect(emptyDownload).toBeDisabled();
-  await expect(emptyDownload).toHaveAttribute('title', 'В плейлисте пока нет треков');
+  await expect(emptyDownload).toHaveAttribute('title', 'В плейлисте нет треков');
 
   await page.goto('/admin/stations/vanilla-dream/playlists/p1');
   await expect(page.locator('.playlist-row .dup-badge').first()).toBeVisible();

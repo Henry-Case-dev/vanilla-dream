@@ -89,7 +89,7 @@ export function LoginPage() {
         </form>
 
         <p className="login__hint">
-          Нет аккаунта? Владелец может прислать одноразовую ссылку-приглашение.
+          Нет аккаунта? Попросите у владельца ссылку-приглашение.
         </p>
 
         <Link to="/" className="login__back">

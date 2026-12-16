@@ -567,7 +567,7 @@ test('invitation session verification failure is shown honestly without onboardi
 
   await acceptInvitation(page, token, 'retryhost');
   await expect(page.getByRole('heading', { name: 'Не удалось открыть панель' })).toBeVisible();
-  await expect(page.getByText(/не удалось подтвердить сессию из-за сбоя связи/)).toBeVisible();
+  await expect(page.getByText('Аккаунт создан. Не удалось проверить сессию — проверьте подключение.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Повторить проверку' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Войти' })).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/invite/${token}$`));
@@ -612,7 +612,7 @@ test('invitation accepted without an established session offers real login inste
 
   await acceptInvitation(page, token, 'nosessionhost');
   await expect(page.getByRole('heading', { name: 'Не удалось открыть панель' })).toBeVisible();
-  await expect(page.getByText(/Аккаунт создан, но сессия не установлена или истекла/)).toBeVisible();
+  await expect(page.getByText('Аккаунт создан, но сессия не открылась. Войдите с новым логином.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Повторить проверку' })).toHaveCount(0);
   const loginLink = page.getByRole('link', { name: 'Войти' });
   await expect(loginLink).toBeVisible();

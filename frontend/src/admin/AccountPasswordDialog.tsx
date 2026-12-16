@@ -38,11 +38,11 @@ export function AccountPasswordDialog({
       return;
     }
     if (next.length < 8) {
-      setError('Новый пароль должен содержать минимум 8 символов');
+      setError('Минимум 8 символов');
       return;
     }
     if (next !== confirm) {
-      setError('Новый пароль и подтверждение не совпадают');
+      setError('Пароли не совпадают');
       return;
     }
     busyRef.current = true;
@@ -64,7 +64,7 @@ export function AccountPasswordDialog({
       open={open}
       onClose={() => (busy ? undefined : onClose())}
       title="Смена пароля"
-      description="Минимум 8 символов. Пароль хранится только в виде хеша на сервере."
+      description="Минимум 8 символов."
       size="sm"
       footer={
         <>

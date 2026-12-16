@@ -138,7 +138,10 @@ def test_failed_start_is_reported_and_not_faked(env, admin):
     assert response.json()["detail"]["code"] == "engine_start_failed"
     conn = db.open_db(env.settings)
     try:
-        assert "boom" in db.get_setting(conn, "engine_last_error")
+        last_error = db.get_setting(conn, "engine_last_error")
+        assert last_error == "Не удалось запустить движок. Проверьте службу и журнал."
+        assert "boom" not in last_error
+        assert db.get_setting(conn, "_engine_last_error_id").startswith("err_")
         # Failed start restores the previous stopped intent instead of
         # leaving a stale desired=playing behind.
         assert db.get_setting(conn, "desired_state") == "stopped"

@@ -246,12 +246,12 @@ test('C-2 station settings show runtime_apply failure and retry until recovery w
     .getByRole('button', { name: 'Сохранить', exact: true }).click();
 
   const about = page.locator('.settings-panel').filter({ has: page.getByRole('heading', { name: 'О станции' }) });
-  await expect(about.locator('.save-state--warning')).toContainText('Сохранено в платформе, но не применено на станции');
-  await expect(about.getByRole('alert')).toContainText('Настройки сохранены в платформе, но не применены на станции');
+  await expect(about.locator('.save-state--warning')).toContainText('Сохранено, но не применено на станции');
+  await expect(about.getByRole('alert')).toContainText('Сохранено, но не применено на станции');
   await expect(about.getByRole('alert')).toContainText('служба станции недоступна');
   await expect(page.locator('.toast--success').filter({ hasText: 'Изменения сохранены' })).toHaveCount(0);
-  const errorToast = page.locator('.toast--error').filter({ hasText: 'станция их не получила' });
-  await expect(errorToast).toBeVisible();
+  // The persistent cause lives in the ApplyOutcomeNotice; it is not duplicated by an error toast.
+  await expect(page.locator('.toast--error')).toHaveCount(0);
   expect((await (await request.get(`${BASE}${STATION}/config`, { headers: COOKIE })).json()).name).toBe('Новое имя без применения');
 
   const applyRequests: string[] = [];
@@ -442,7 +442,7 @@ test('C-2 station ANU save surfaces runtime_apply failure and retries without re
   await card.getByRole('button', { name: 'Подключить свой ключ', exact: true }).click();
   await card.getByLabel('API-ключ', { exact: true }).fill('anu-valid-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
-  await expect(card.getByRole('alert')).toContainText('Настройки сохранены в платформе, но не применены на станции');
+  await expect(card.getByRole('alert')).toContainText('Сохранено, но не применено на станции');
   await expect(card.getByText('Ключ проверен', { exact: true })).toHaveCount(0);
   const retry = card.getByRole('button', { name: 'Повторить применение' });
   await expect(retry).toBeEnabled();
@@ -474,8 +474,7 @@ test('C-2 platform defaults and global ANU show partial/restart apply_results an
   await defaults.getByLabel('Битрейт по умолчанию').selectOption('160');
   await defaults.getByRole('button', { name: 'Сохранить', exact: true }).click();
   const defaultsAlert = defaults.getByRole('alert');
-  await expect(defaultsAlert).toContainText('Сохранено, но не применено на всех станциях');
-  await expect(defaultsAlert).toContainText('Применено: 1 из 2');
+  await expect(defaultsAlert).toContainText('Настройки применены не на всех станциях (1 из 2)');
   await expect(defaultsAlert).toContainText('Второе радио');
   await expect(defaultsAlert).toContainText('служба станции недоступна');
   await expect(page.locator('.toast--success').filter({ hasText: 'Настройки по умолчанию сохранены' })).toHaveCount(0);
@@ -513,7 +512,7 @@ test('C-2 platform defaults and global ANU show partial/restart apply_results an
   });
   await anu.getByLabel('API-ключ', { exact: true }).fill('platform-key');
   await anu.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
-  await expect(anu.getByRole('alert')).toContainText('Сохранено, но не применено на всех станциях');
+  await expect(anu.getByRole('alert')).toContainText('Настройки применены не на всех станциях (1 из 2)');
   await expect(anu.getByRole('alert')).toContainText('Второе радио');
   await expect(page.locator('.toast--success').filter({ hasText: 'Общий ключ ANU сохранён' })).toHaveCount(0);
   const keyRequestsBeforeRetry = ((await (await request.get(`${BASE}/api/mock/randomness-log`)).json()) as {
@@ -905,7 +904,7 @@ test('C-4 source mode, temporary override and schedule send revisions, reconcile
   await staleDialog.getByLabel('Название').fill('Повтор после конфликта');
   await staleDialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await expect(
-    page.locator('.toast--error').filter({ hasText: 'Состояние расписания обновлено — повторите действие' }),
+    page.locator('.toast--error').filter({ hasText: 'Состояние устарело. Обновлено — повторите действие.' }),
   ).toBeVisible();
   await expect(staleDialog).toBeVisible();
   await expect(page.locator('.rules-table').getByText('Повтор после конфликта')).toHaveCount(0);
@@ -1701,7 +1700,7 @@ test('C UI notices fit desktop and narrow viewports without horizontal overflow 
       has: page.getByRole('heading', { name: 'О станции' }),
     });
     await about.getByRole('button', { name: 'Сохранить', exact: true }).click();
-    await expect(about.getByRole('alert')).toContainText('не применены на станции');
+    await expect(about.getByRole('alert')).toContainText('не применено на станции');
     await noOverflow('settings runtime_apply notice');
 
     expect(
