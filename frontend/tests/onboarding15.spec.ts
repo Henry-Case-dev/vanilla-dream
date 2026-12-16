@@ -290,7 +290,10 @@ test('closing onboarding at create stage gives ordinary panel and stops automati
   await expect(dialog).toBeHidden();
   await expect(page.locator('.first-broadcast')).toHaveCount(0);
   await expect(page.getByText('Нет доступных станций')).toBeVisible();
-  await expect(page.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toBeVisible();
+  await expect(page.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toHaveCount(0);
+  await expect(
+    page.locator('.first-broadcast__empty-actions').getByRole('button', { name: 'Создать радио' }),
+  ).toBeVisible();
 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
@@ -299,7 +302,10 @@ test('closing onboarding at create stage gives ordinary panel and stops automati
 
   // Ручное создание после сознательного выхода ведёт в обычную панель без
   // принудительного окна загрузки.
-  await page.locator('.page-header').getByRole('button', { name: 'Создать радио' }).click();
+  await page
+    .locator('.first-broadcast__empty-actions')
+    .getByRole('button', { name: 'Создать радио' })
+    .click();
   const manualDialog = page.getByRole('dialog', { name: 'Создать радио' });
   await submitCreateStation(manualDialog, 'Ручное радио', 'manual-radio');
   await expect(page).toHaveURL(/\/admin\/stations\/manual-radio$/, { timeout: 10_000 });
@@ -389,7 +395,9 @@ test('invitation session verification failure is shown honestly without onboardi
 
   await acceptInvitation(page, token, 'retryhost');
   await expect(page.getByRole('heading', { name: 'Не удалось открыть панель' })).toBeVisible();
-  await expect(page.getByText(/не удалось подтвердить сессию/)).toBeVisible();
+  await expect(page.getByText(/не удалось подтвердить сессию из-за сбоя связи/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Повторить проверку' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Войти' })).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/invite/${token}$`));
   await expect(page.locator('.first-broadcast')).toHaveCount(0);
   await expect(page.getByRole('dialog', { name: 'Создать радио' })).toHaveCount(0);
@@ -398,6 +406,58 @@ test('invitation session verification failure is shown honestly without onboardi
   await expect(page).toHaveURL(/\/admin\/all-stations$/, { timeout: 10_000 });
   await expect(page.locator('.first-broadcast')).toContainText('Создайте своё радио');
   await expect(page.getByRole('dialog', { name: 'Создать радио' })).toBeVisible();
+});
+
+test('invitation accepted without an established session offers real login instead of retry loop', async ({
+  page,
+  request,
+}) => {
+  const token = await createInvitation(request, { canCreate: true });
+  let accepted = false;
+  let meRequests = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith(`/invitations/${token}/accept`)) {
+      accepted = true;
+    }
+    if (req.method() === 'GET' && req.url().includes('/api/auth/me')) meRequests += 1;
+  });
+  await page.route('**/api/auth/me', async (route) => {
+    if (accepted) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: false,
+          csrf_token: null,
+          user: null,
+          stations: [],
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await acceptInvitation(page, token, 'nosessionhost');
+  await expect(page.getByRole('heading', { name: 'Не удалось открыть панель' })).toBeVisible();
+  await expect(page.getByText(/Аккаунт создан, но сессия не установлена или истекла/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Повторить проверку' })).toHaveCount(0);
+  const loginLink = page.getByRole('link', { name: 'Войти' });
+  await expect(loginLink).toBeVisible();
+  await expect(loginLink).toHaveAttribute('href', '/admin/login');
+  await expect(page).toHaveURL(new RegExp(`/invite/${token}$`));
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Создать радио' })).toHaveCount(0);
+
+  // Нет зацикленного retry-запроса сессии.
+  const requestsAfterFailure = meRequests;
+  await page.waitForTimeout(400);
+  expect(meRequests).toBe(requestsAfterFailure);
+
+  await loginLink.click();
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page.getByRole('heading', { name: 'Панель управления' })).toBeVisible();
+  await expect(page.getByLabel('Логин', { exact: true })).toBeVisible();
 });
 
 test('station create keeps draft on provisioning error and idempotent retry creates no duplicate', async ({
@@ -595,7 +655,7 @@ test('upload 507, duplicate pending, bad file and partial batch keep user in lib
   await expect(block.getByRole('link', { name: 'Перейти к запуску эфира' })).toBeVisible();
 });
 
-test('cancelling active upload keeps library empty and onboarding at step two', async ({
+test('cancelling active upload shows no optimistic success and refresh reveals backend import outcome', async ({
   page,
   request,
 }) => {
@@ -607,15 +667,41 @@ test('cancelling active upload keeps library empty and onboarding at step two', 
   await request.get(`${BASE}/api/mock/disk?reset=1&upload_delay_ms=1500`);
   await uploadAudio(dialog, 'slow.mp3', 'slow');
   await expect(dialog.locator('.upload-item--uploading')).toContainText('slow.mp3');
+
+  // Ждём, пока сервер получил полное multipart-тело: как и реальный backend,
+  // он уже обрабатывает файл и завершит импорт даже при обрыве клиента.
+  await expect
+    .poll(
+      async () => {
+        const body = (await (
+          await request.get(`${BASE}/api/mock/upload-attempts`)
+        ).json()) as { attempts: Array<{ body_complete?: boolean }> };
+        return body.attempts[0]?.body_complete === true;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+
   await dialog.getByRole('button', { name: 'Отменить' }).click();
   await expect(dialog.locator('.upload-item--error')).toContainText('Загрузка отменена');
-  expect(await tracksTotal(page, slug)).toBe(0);
+  // UI не рисует оптимистичный успех и не двигает шаг онбординга.
+  await expect(dialog.getByText('Добавлено: 0')).toBeVisible();
+  await expect(page.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
   await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
-  await page.waitForTimeout(1700);
-  expect(await tracksTotal(page, slug)).toBe(0);
+  await expect(page.locator('.first-broadcast')).not.toContainText('Музыка добавлена');
+
+  // Серверная истина: импорт всё же завершился после полного тела.
+  await expect.poll(async () => tracksTotal(page, slug), { timeout: 10_000 }).toBe(1);
+  // До обновления данных UI по-прежнему не показывает ложный успех.
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await expect(page.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
+
+  // После refresh показывается фактическое состояние медиатеки.
+  await page.reload();
+  await expect(page.locator('.track-table tbody tr').first()).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 3 из 3');
+  await expect(page.locator('.first-broadcast')).toContainText('Музыка добавлена');
   await request.get(`${BASE}/api/mock/disk?upload_delay_ms=0`);
-  await closeUploadDialog(page);
-  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
 });
 
 test('explicit start failure, source action, pending close keeps accepted start and final is server-confirmed', async ({
@@ -890,6 +976,311 @@ test('onboarding create surface fits desktop and mobile without horizontal overf
     expect(errors).toEqual([]);
     await context.close();
   }
+});
+
+test('all stations shows one primary create action across onboarding, empty and station-list states', async ({
+  browser,
+  request,
+}) => {
+  const token = await createInvitation(request, { canCreate: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await acceptInvitation(page, token, 'primaryhost');
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(dialog).toBeVisible();
+  await expect(
+    page.locator('.page--all-stations .btn--primary').filter({ hasText: 'Создать радио' }),
+  ).toHaveCount(1);
+  await expect(page.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await expect(
+    page.locator('.first-broadcast__empty-actions').getByRole('button', { name: 'Создать радио' }),
+  ).toBeVisible();
+  await expect(
+    page.locator('.page--all-stations .btn--primary').filter({ hasText: 'Создать радио' }),
+  ).toHaveCount(1);
+  await expect(page.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Первый запуск' })).toBeVisible();
+  await context.close();
+
+  await request.get(`${BASE}/api/mock/set-user?username=owner&role=owner`);
+  const ownerContext = await browser.newContext();
+  await ownerContext.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const ownerPage = await ownerContext.newPage();
+  await ownerPage.goto('/admin/all-stations');
+  await expect(ownerPage.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(ownerPage.locator('.station-list .station-row').first()).toBeVisible();
+  await expect(ownerPage.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toHaveCount(1);
+  await expect(
+    ownerPage.locator('.page--all-stations .btn--primary').filter({ hasText: 'Создать радио' }),
+  ).toHaveCount(1);
+  await expect(ownerPage.locator('.first-broadcast')).toHaveCount(0);
+  await ownerContext.close();
+});
+
+test('voluntary first launch resumes a skipped account from Library and empty AllStations through new station', async ({
+  page,
+  request,
+}) => {
+  const token = await createInvitation(request, { canCreate: true });
+  await acceptInvitation(page, token, 'skippedresume');
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  const accountKey = await page.evaluate(() =>
+    Object.keys(localStorage).find((key) => key.startsWith('vd.onboarding.v1:account:')),
+  );
+  expect(accountKey).toBeTruthy();
+  expect(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '{}').status, accountKey!),
+  ).toBe('skipped');
+
+  // Ручное создание после skip по-прежнему ведёт в обычный Обзор без ?upload=1.
+  await page
+    .locator('.first-broadcast__empty-actions')
+    .getByRole('button', { name: 'Создать радио' })
+    .click();
+  const manualDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await submitCreateStation(manualDialog, 'Пропущенное радио', 'skipped-radio');
+  await expect(page).toHaveURL(/\/admin\/stations\/skipped-radio$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toHaveCount(0);
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+
+  // Library resume реактивирует блок для skipped аккаунта и станции.
+  await page.goto('/admin/stations/skipped-radio/library');
+  await expect(page.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await page.reload();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await page
+    .locator('.first-broadcast')
+    .getByRole('button', { name: 'Закрыть подсказку «Первый эфир»' })
+    .click();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Первый запуск' })).toBeVisible();
+
+  // Пустой AllStations: добровольный запуск, повторный крестик снова пишет skip.
+  await request.get(`${BASE}/api/mock/empty-stations`);
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  const resumeDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(resumeDialog).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 1 из 3');
+  await resumeDialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(resumeDialog).toBeHidden();
+  await expect(page.locator('.first-broadcast')).toContainText('Создайте своё радио');
+  await page
+    .locator('.first-broadcast')
+    .getByRole('button', { name: 'Закрыть подсказку «Первый эфир»' })
+    .click();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Первый запуск' })).toBeVisible();
+  expect(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '{}').status, accountKey!),
+  ).toBe('skipped');
+
+  // Повторный добровольный запуск → создание → library?upload=1 + активный блок.
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  const createDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(createDialog).toBeVisible();
+  await submitCreateStation(createDialog, 'Возобновлённое радио', 'resumed-radio');
+  await expect(page).toHaveURL(/\/admin\/stations\/resumed-radio\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  expect(new URL(page.url()).search).toBe('');
+  await closeUploadDialog(page);
+  await page.reload();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await expect(uploadDialog(page)).toHaveCount(0);
+});
+
+test('completed account resumes voluntarily from Library and empty AllStations; next station gets no repeat course', async ({
+  page,
+  request,
+}) => {
+  const token = await createInvitation(request, { canCreate: true });
+  await acceptInvitation(page, token, 'completedresume');
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(dialog).toBeVisible();
+  await submitCreateStation(dialog, 'Завершённое радио', 'complete-radio');
+  await expect(page).toHaveURL(/\/admin\/stations\/complete-radio\/library$/, { timeout: 10_000 });
+  const upload = uploadDialog(page);
+  await expect(upload).toBeVisible();
+  await uploadAudio(upload, 'first.mp3');
+  await expect(upload.getByText('Добавлено: 1')).toBeVisible({ timeout: 20_000 });
+  await closeUploadDialog(page);
+  const block = page.locator('.first-broadcast');
+  await expect(block).toContainText('Шаг 3 из 3');
+  await block.getByRole('link', { name: 'Перейти к запуску эфира' }).click();
+  await expect(page).toHaveURL(/\/admin\/stations\/complete-radio$/);
+  await page.locator('[data-testid="broadcast-main-action"]').click();
+  await expect(block).toContainText('Ваше радио в эфире', { timeout: 10_000 });
+  await block.getByRole('button', { name: 'Готово' }).click();
+  await expect(block).toHaveCount(0);
+  const accountKey = await page.evaluate(() =>
+    Object.keys(localStorage).find((key) => key.startsWith('vd.onboarding.v1:account:')),
+  );
+  expect(accountKey).toBeTruthy();
+  expect(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '{}').status, accountKey!),
+  ).toBe('completed');
+
+  // Новая станция после завершённого onboarding: library?upload=1, но без курса.
+  await page.getByRole('button', { name: 'Текущая станция: Завершённое радио' }).click();
+  const menu = page.getByRole('dialog', { name: 'Выбор радиостанции' });
+  await menu.getByRole('button', { name: 'Создать радио' }).click();
+  const secondDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await submitCreateStation(secondDialog, 'Пустое второе', 'empty-second');
+  await expect(page).toHaveURL(/\/admin\/stations\/empty-second\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await closeUploadDialog(page);
+  await expect(page.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
+
+  // Library resume для completed аккаунта.
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await page.reload();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await page
+    .locator('.first-broadcast')
+    .getByRole('button', { name: 'Закрыть подсказку «Первый эфир»' })
+    .click();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+
+  // Пустой AllStations: добровольный запуск completed аккаунта → создание → upload + блок.
+  await request.get(`${BASE}/api/mock/empty-stations`);
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  const resumeDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(resumeDialog).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 1 из 3');
+  await submitCreateStation(resumeDialog, 'После завершения', 'after-complete');
+  await expect(page).toHaveURL(/\/admin\/stations\/after-complete\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  await closeUploadDialog(page);
+  await page.reload();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+});
+
+test('owner with zero stations and primed admin with assigned station get no automatic guide or block', async ({
+  browser,
+  request,
+}) => {
+  await request.get(`${BASE}/api/mock/set-user?username=ops&role=admin&can_create=1&stations=vanilla-dream`);
+  const adminContext = await browser.newContext();
+  await adminContext.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const adminPage = await adminContext.newPage();
+  await adminPage.goto('/');
+  await adminPage.evaluate(() => {
+    localStorage.setItem('vd.onboarding.v1:account:acc_admin', JSON.stringify({ status: 'active' }));
+  });
+  await adminPage.goto('/admin/stations/vanilla-dream');
+  await expect(adminPage.getByRole('heading', { name: 'Vanilla Dream Radio' })).toBeVisible();
+  await expect(adminPage.locator('.first-broadcast')).toHaveCount(0);
+  await adminPage.goto('/admin/stations/vanilla-dream/library');
+  await expect(adminPage.locator('.track-table tbody tr').first()).toBeVisible();
+  await expect(adminPage.locator('.first-broadcast')).toHaveCount(0);
+  await adminContext.close();
+
+  await request.get(`${BASE}/api/mock/reset`);
+  await request.get(`${BASE}/api/mock/empty-stations`);
+  const ownerContext = await browser.newContext();
+  const ownerPage = await ownerContext.newPage();
+  await ownerPage.goto('/admin/login');
+  await ownerPage.getByLabel('Логин', { exact: true }).fill('owner');
+  await ownerPage.getByLabel('Пароль', { exact: true }).fill('e2e-owner-password');
+  await ownerPage.getByRole('button', { name: 'Войти' }).click();
+  await expect(ownerPage).toHaveURL(/\/admin\/all-stations$/);
+  await expect(ownerPage.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(ownerPage.getByRole('dialog', { name: 'Создать радио' })).toHaveCount(0);
+  await expect(ownerPage.locator('.first-broadcast')).toHaveCount(0);
+  await expect(ownerPage.getByText('Нет доступных станций')).toBeVisible();
+  await expect(ownerPage.getByRole('button', { name: 'Первый запуск' })).toBeVisible();
+  await expect(ownerPage.locator('.page-header').getByRole('button', { name: 'Создать радио' })).toHaveCount(0);
+  await ownerPage
+    .locator('.first-broadcast__empty-actions')
+    .getByRole('button', { name: 'Создать радио' })
+    .click();
+  const ownerDialog = ownerPage.getByRole('dialog', { name: 'Создать радио' });
+  await submitCreateStation(ownerDialog, 'Радио владельца', 'owner-empty');
+  await expect(ownerPage).toHaveURL(/\/admin\/stations\/owner-empty\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(ownerPage)).toBeVisible();
+  await expect(ownerPage.locator('.first-broadcast')).toHaveCount(0);
+  await closeUploadDialog(ownerPage);
+  await expect(ownerPage.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
+  await expect(ownerPage.locator('.first-broadcast')).toHaveCount(0);
+  await ownerContext.close();
+});
+
+test('deleting station from Settings clears scoped onboarding state and later onboarding works', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  await request.get(`${BASE}/api/mock/empty-stations`);
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(dialog).toBeVisible();
+  await submitCreateStation(dialog, 'Настройки удаления', 'settings-delete');
+  await expect(page).toHaveURL(/\/admin\/stations\/settings-delete\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toBeVisible();
+  await closeUploadDialog(page);
+
+  const stations = await getJson<{ stations: Array<{ id: string; slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  const created = stations.stations.find((station) => station.slug === 'settings-delete');
+  expect(created?.id).toBeTruthy();
+  const keysBefore = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('vd.onboarding.v1')),
+  );
+  expect(keysBefore.some((key) => key.includes(created!.id))).toBe(true);
+
+  await page.goto('/admin/stations/settings-delete/settings');
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const deleteDialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(deleteDialog).toBeVisible();
+  await deleteDialog.getByLabel('Название станции для подтверждения').fill('Настройки удаления');
+  await deleteDialog.getByRole('button', { name: 'Удалить навсегда' }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+
+  const keysAfter = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('vd.onboarding.v1')),
+  );
+  expect(keysAfter.some((key) => key.includes(created!.id))).toBe(false);
+  expect(keysAfter.some((key) => key.includes('settings-delete'))).toBe(false);
+
+  // Новая станция после удаления снова проходит через добровольный запуск.
+  await expect(page.locator('.first-broadcast')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Первый запуск' }).click();
+  const nextDialog = page.getByRole('dialog', { name: 'Создать радио' });
+  await expect(nextDialog).toBeVisible();
+  await submitCreateStation(nextDialog, 'После удаления', 'after-delete');
+  await expect(page).toHaveURL(/\/admin\/stations\/after-delete\/library$/, { timeout: 10_000 });
+  await expect(uploadDialog(page)).toBeVisible();
+  await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
+  expect(errors).toEqual([]);
 });
 
 test('revoked station ACL removes onboarding and shows honest unavailable state', async ({

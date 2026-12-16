@@ -144,7 +144,8 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   browser-local UI preference scoped by account and immutable station ID (not
   synchronized across devices and never a source of rights or broadcast state).
   Existing working stations and admins get no automatic onboarding; a compact
-  voluntary «Первый запуск» link remains in empty states.
+  voluntary «Первый запуск» link remains in empty states and explicitly resumes
+  the guided path even after a skip, completion or station deletion.
 - **Calm admin ergonomics.** The working panel uses calmer surfaces and clearer
   hierarchy without changing the dark palette, purple accent, large artwork or
   section structure. The Overview cover stays 288×288 on desktop with a square

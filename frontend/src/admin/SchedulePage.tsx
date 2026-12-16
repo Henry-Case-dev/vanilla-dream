@@ -490,7 +490,7 @@ export function SchedulePage() {
                 void rotation.reload();
               }}
             />
-            {(!scheduleEnabled || rules.length > 0) && (
+            {scheduleEnabled && rules.length > 0 && (
               <Button variant="primary" icon={Plus} onClick={openCreate}>
                 Новое правило
               </Button>
@@ -547,7 +547,7 @@ export function SchedulePage() {
             }
             action={
               <Button
-                variant="secondary"
+                variant="primary"
                 size="sm"
                 loading={scheduleToggleBusy}
                 onClick={() => void toggleSchedule(true)}
@@ -574,9 +574,7 @@ export function SchedulePage() {
         </div>
       )}
 
-      {scheduleEnabled && (
-        <>
-      {rules.length > 0 && (
+      {scheduleEnabled && rules.length > 0 && (
       <Panel className="week-panel">
         <div className="panel-head">
           <div>
@@ -646,7 +644,7 @@ export function SchedulePage() {
       </Panel>
       )}
 
-      {rules.length > 0 && (
+      {scheduleEnabled && rules.length > 0 && (
       <Panel className="day-panel">
         <div className="panel-head">
           <div>
@@ -707,11 +705,16 @@ export function SchedulePage() {
       </Panel>
       )}
 
+      {(scheduleEnabled || rules.length > 0) && (
       <Panel className="rules-panel">
         <div className="panel-head">
           <div>
             <h2 className="panel-title">Правила расписания</h2>
-            <p className="panel-subtitle">Приоритет, дни и переходы</p>
+            <p className="panel-subtitle">
+              {scheduleEnabled
+                ? 'Приоритет, дни и переходы'
+                : 'Сохранённые правила не применяются, пока расписание выключено'}
+            </p>
           </div>
           <Button variant="secondary" size="sm" icon={Plus} onClick={openCreate}>
             Добавить
@@ -795,7 +798,6 @@ export function SchedulePage() {
           </div>
         )}
       </Panel>
-        </>
       )}
 
       <Modal

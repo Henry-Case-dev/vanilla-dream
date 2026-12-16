@@ -43,7 +43,12 @@ export function useStationCreationFlow(): {
       const skippedGuided = account?.status === 'skipped';
       if (accountId) {
         clearAccountAutoOpen(accountId);
-        activateCreatedStationOnboarding(accountId, station.id);
+        const canActivate =
+          account?.status === 'active' &&
+          (auth.user?.role !== 'owner' || account.resumed === true);
+        if (canActivate) {
+          activateCreatedStationOnboarding(accountId, station.id);
+        }
       }
       toast.notify('success', 'Радио создано');
       void auth.refreshStations();

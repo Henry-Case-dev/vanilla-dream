@@ -13,6 +13,8 @@ export type OnboardingStatus = 'active' | 'skipped' | 'completed';
 
 export interface OnboardingRecord {
   status: OnboardingStatus;
+  /** Явное добровольное возобновление guided-пути после skip/completed. */
+  resumed?: boolean;
 }
 
 const PREFIX = 'vd.onboarding.v1';
@@ -54,9 +56,12 @@ function emitChange(): void {
 function parseRecord(raw: string | null): OnboardingRecord | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as { status?: unknown };
+    const parsed = JSON.parse(raw) as { status?: unknown; resumed?: unknown };
     if (parsed?.status === 'active' || parsed?.status === 'skipped' || parsed?.status === 'completed') {
-      return { status: parsed.status };
+      return {
+        status: parsed.status,
+        ...(parsed.status === 'active' && parsed.resumed === true ? { resumed: true } : {}),
+      };
     }
   } catch {
     /* повреждённое значение игнорируем */
@@ -64,11 +69,14 @@ function parseRecord(raw: string | null): OnboardingRecord | null {
   return null;
 }
 
-function writeRecord(key: string, status: OnboardingStatus): void {
+function writeRecord(key: string, status: OnboardingStatus, resumed = false): void {
   const storage = readStorage();
   if (!storage) return;
   try {
-    storage.setItem(key, JSON.stringify({ status }));
+    storage.setItem(
+      key,
+      JSON.stringify(status === 'active' && resumed ? { status, resumed: true } : { status }),
+    );
   } catch {
     /* приватный режим или переполнение */
   }
@@ -150,6 +158,17 @@ export function primeAccountOnboarding(accountId: string | null | undefined): bo
   return true;
 }
 
+/**
+ * Явное добровольное возобновление шага создания после skip/completed.
+ * Состояние сохраняется за аккаунтом и разрешает активировать новую станцию
+ * даже при наличии старых записей; закрытие подсказки снова пишет skipped.
+ */
+export function resumeAccountOnboarding(accountId: string | null | undefined): boolean {
+  if (!accountId) return false;
+  writeRecord(accountKey(accountId), 'active', true);
+  return true;
+}
+
 /** Однократное автоматическое открытие диалога создания для входа/приглашения. */
 export function consumeAccountAutoOpen(accountId: string | null | undefined): boolean {
   if (!accountId) return false;
@@ -216,34 +235,50 @@ export function completeStationOnboarding(
 }
 
 /**
- * Показывать ли сопровождающий блок для конкретной станции. Явный активный
- * выбор станции (в т.ч. добровольный «Первый запуск») имеет приоритет; иначе
- * блок появляется только у нового активного аккаунта до первого завершения.
+ * Показывать ли сопровождающий блок для конкретной станции. Блок появляется
+ * только у станции, явно активированной guided-созданием или добровольным
+ * «Первый запуск». Аккаунт-prime сам по себе не навязывает курс существующим
+ * назначенным станциям.
  */
 export function shouldShowStationOnboarding(
   accountId: string | null | undefined,
   stationId: string | null | undefined,
 ): boolean {
   if (!accountId || !stationId) return false;
-  const station = getStationOnboarding(accountId, stationId);
-  if (station) return station.status === 'active';
-  const account = getAccountOnboarding(accountId);
-  if (account?.status !== 'active') return false;
-  return !hasStationOnboardingRecords(accountId);
+  return getStationOnboarding(accountId, stationId)?.status === 'active';
 }
 
 /**
- * Активировать onboarding созданной станции только для нового аккаунта,
- * который ещё не проходил путь ни по одной станции.
+ * Явно возобновить сопровождающий блок для уже существующей станции
+ * (добровольный «Первый запуск» в пустой медиатеке).
+ */
+export function resumeStationOnboarding(
+  accountId: string | null | undefined,
+  stationId: string | null | undefined,
+): boolean {
+  return activateStationOnboarding(accountId, stationId);
+}
+
+/**
+ * Активировать onboarding созданной станции для нового аккаунта, который ещё
+ * не проходил путь, либо после явного добровольного возобновления. Обычное
+ * создание следующей станции (в т.ч. опытным админом/владельцем) курс не
+ * запускает повторно.
  */
 export function activateCreatedStationOnboarding(
   accountId: string | null | undefined,
   stationId: string | null | undefined,
 ): boolean {
   if (!accountId || !stationId) return false;
-  if (getAccountOnboarding(accountId)?.status !== 'active') return false;
-  if (hasStationOnboardingRecords(accountId)) return false;
-  return activateStationOnboarding(accountId, stationId);
+  const account = getAccountOnboarding(accountId);
+  if (account?.status !== 'active') return false;
+  if (!account.resumed && hasStationOnboardingRecords(accountId)) return false;
+  const activated = activateStationOnboarding(accountId, stationId);
+  if (activated && account.resumed) {
+    // Добровольный запуск относится к конкретному созданию, не к следующим станциям.
+    writeRecord(accountKey(accountId), 'active');
+  }
+  return activated;
 }
 
 /** Удаление станции очищает её scoped-состояние для всех аккаунтов браузера. */

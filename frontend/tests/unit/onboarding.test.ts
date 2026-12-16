@@ -10,6 +10,8 @@ import {
   getStationOnboarding,
   isLatestStationCreateAttempt,
   primeAccountOnboarding,
+  resumeAccountOnboarding,
+  resumeStationOnboarding,
   shouldShowStationOnboarding,
   skipAccountOnboarding,
   skipStationOnboarding,
@@ -104,6 +106,51 @@ describe('onboarding UI preference store', () => {
     expect(local.keys().filter((key) => key.includes('st_1'))).toEqual([]);
     expect(getStationOnboarding('acc_1', 'st_2')?.status).toBe('active');
     expect(getStationOnboarding('acc_2', 'st_2')?.status).toBe('active');
+  });
+
+
+  it('does not show the guide for an assigned existing station merely because the account was primed', () => {
+    expect(primeAccountOnboarding('acc_1')).toBe(true);
+    expect(shouldShowStationOnboarding('acc_1', 'st_existing')).toBe(false);
+    expect(getStationOnboarding('acc_1', 'st_existing')).toBeNull();
+  });
+
+  it('voluntary resume forces the guided path for skipped and completed accounts', () => {
+    expect(primeAccountOnboarding('acc_1')).toBe(true);
+    expect(activateCreatedStationOnboarding('acc_1', 'st_old')).toBe(true);
+    completeStationOnboarding('acc_1', 'st_old');
+    expect(shouldShowStationOnboarding('acc_1', 'st_old')).toBe(false);
+    expect(activateCreatedStationOnboarding('acc_1', 'st_new')).toBe(false);
+
+    expect(resumeAccountOnboarding('acc_1')).toBe(true);
+    expect(getAccountOnboarding('acc_1')).toEqual({ status: 'active', resumed: true });
+    expect(activateCreatedStationOnboarding('acc_1', 'st_new')).toBe(true);
+    expect(shouldShowStationOnboarding('acc_1', 'st_new')).toBe(true);
+    // Добровольный resume относится к одному созданию и не повторяется сам.
+    expect(getAccountOnboarding('acc_1')).toEqual({ status: 'active' });
+    expect(activateCreatedStationOnboarding('acc_1', 'st_third')).toBe(false);
+
+    skipAccountOnboarding('acc_1');
+    expect(resumeAccountOnboarding('acc_1')).toBe(true);
+    expect(activateCreatedStationOnboarding('acc_1', 'st_skipped')).toBe(true);
+    expect(shouldShowStationOnboarding('acc_1', 'st_skipped')).toBe(true);
+  });
+
+  it('voluntary station resume reopens a skipped or completed station and skip closes it again', () => {
+    primeAccountOnboarding('acc_1');
+    activateStationOnboarding('acc_1', 'st_1');
+    completeStationOnboarding('acc_1', 'st_1');
+    expect(shouldShowStationOnboarding('acc_1', 'st_1')).toBe(false);
+    expect(resumeStationOnboarding('acc_1', 'st_1')).toBe(true);
+    expect(shouldShowStationOnboarding('acc_1', 'st_1')).toBe(true);
+    skipStationOnboarding('acc_1', 'st_1');
+    expect(shouldShowStationOnboarding('acc_1', 'st_1')).toBe(false);
+
+    activateStationOnboarding('acc_2', 'st_2');
+    skipStationOnboarding('acc_2', 'st_2');
+    expect(shouldShowStationOnboarding('acc_2', 'st_2')).toBe(false);
+    expect(resumeStationOnboarding('acc_2', 'st_2')).toBe(true);
+    expect(shouldShowStationOnboarding('acc_2', 'st_2')).toBe(true);
   });
 
   it('keeps only the latest station creation attempt relevant', () => {

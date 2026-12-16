@@ -40,7 +40,7 @@ import { useAuth } from '../lib/auth';
 import { useLive } from '../lib/live';
 import { stationUrl } from '../lib/routes';
 import {
-  activateStationOnboarding,
+  resumeStationOnboarding,
   shouldShowStationOnboarding,
   skipStationOnboarding,
   useOnboardingRevision,
@@ -517,7 +517,7 @@ export function LibraryPage() {
     if (accountId && stationId) skipStationOnboarding(accountId, stationId);
   };
   const resumeOnboarding = () => {
-    if (accountId && stationId) activateStationOnboarding(accountId, stationId);
+    if (accountId && stationId) resumeStationOnboarding(accountId, stationId);
   };
 
   return (

@@ -8,6 +8,11 @@ import { api, ApiError, errorMessage } from '../lib/api';
 import { primeAccountOnboarding } from '../lib/onboarding';
 import type { InviteDetails } from '../lib/types';
 
+interface SessionFailure {
+  kind: 'network' | 'unauthenticated';
+  message: string;
+}
+
 function invalidReason(code: string, status: number): string {
   const normalized = code.toLowerCase();
   if (normalized.includes('expired') || normalized === 'expired') {
@@ -42,7 +47,7 @@ export function InviteAcceptPage() {
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<SessionFailure | null>(null);
   const busyRef = useRef(false);
   const [loadSeq, setLoadSeq] = useState(0);
 
@@ -96,15 +101,31 @@ export function InviteAcceptPage() {
 
   const confirmVerifiedSession = async (): Promise<boolean> => {
     setSessionError(null);
-    const verified = await auth.refresh();
+    let verified: Awaited<ReturnType<typeof auth.refresh>> = null;
+    let transportFailed = false;
+    try {
+      verified = await auth.refresh();
+    } catch {
+      transportFailed = true;
+    }
     if (!mounted.current) return false;
-    if (!verified?.authenticated || !verified.user) {
-      setSessionError(
-        'Аккаунт создан, но не удалось подтвердить сессию. Проверьте подключение и повторите проверку.',
-      );
+    if (transportFailed || !verified) {
+      setSessionError({
+        kind: 'network',
+        message:
+          'Аккаунт создан, но не удалось подтвердить сессию из-за сбоя связи. Проверьте подключение и повторите проверку.',
+      });
       return false;
     }
-    const canCreate = verified.user.role === 'owner' || verified.user.canCreate;
+    if (!verified.authenticated || !verified.user) {
+      setSessionError({
+        kind: 'unauthenticated',
+        message:
+          'Аккаунт создан, но сессия не установлена или истекла. Войдите с созданным логином, чтобы открыть панель.',
+      });
+      return false;
+    }
+    const canCreate = verified.user.role !== 'owner' && verified.user.canCreate;
     if (verified.stations.length === 0 && canCreate) {
       primeAccountOnboarding(verified.user.id);
     }
@@ -243,10 +264,16 @@ export function InviteAcceptPage() {
       <>
         <h1 className="login__title">Не удалось открыть панель</h1>
         <div className="login__boot-error" role="alert">
-          <p>{sessionError}</p>
-          <Button variant="secondary" size="sm" loading={busy} onClick={() => void retrySession()}>
-            Повторить проверку
-          </Button>
+          <p>{sessionError.message}</p>
+          {sessionError.kind === 'network' ? (
+            <Button variant="secondary" size="sm" loading={busy} onClick={() => void retrySession()}>
+              Повторить проверку
+            </Button>
+          ) : (
+            <Link to="/admin/login" className="btn btn--primary btn--sm">
+              <span className="btn__label">Войти</span>
+            </Link>
+          )}
         </div>
         <Link to="/" className="login__back">
           ← Публичный плеер

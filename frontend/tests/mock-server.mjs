@@ -722,6 +722,40 @@ function readRaw(req) {
   });
 }
 
+/**
+ * Читает тело multipart-запроса и различает полное получение и обрыв.
+ * Реальный backend импортирует файл синхронно после получения тела, поэтому
+ * обрыв клиента после полного тела не должен отменять уже принятый импорт.
+ */
+function readRawComplete(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let settled = false;
+    const finish = (complete) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('aborted', onAborted);
+      req.off('error', onError);
+      req.off('close', onClose);
+      resolve({ buffer: complete ? Buffer.concat(chunks) : Buffer.alloc(0), complete });
+    };
+    const onData = (chunk) => chunks.push(chunk);
+    const onEnd = () => finish(true);
+    const onAborted = () => finish(false);
+    const onError = () => finish(false);
+    const onClose = () => {
+      if (!req.complete) finish(false);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('aborted', onAborted);
+    req.on('error', onError);
+    req.on('close', onClose);
+  });
+}
+
 function multipartField(buffer, name) {
   const text = buffer.toString('latin1');
   const match = text.match(new RegExp(`name="${name}"\\r?\\n\\r?\\n([^\\r]*)`));
@@ -4327,30 +4361,38 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/admin/tracks/upload' && req.method === 'POST') {
       const uploadStation =
         req._station && !isPrimaryStation(req._station) ? ensureStationRuntime(req._station, req._station.desired || 'stopped') : null;
-      const attempt = { filename: null, batch_id: null, started_at: nowIso() };
+      const attempt = {
+        filename: null,
+        batch_id: null,
+        started_at: nowIso(),
+        body_complete: false,
+        received_at: null,
+      };
       stateMedia.uploadAttempts.push(attempt);
-      let uploadAborted = false;
-      const onUploadAborted = () => {
-        uploadAborted = true;
-      };
-      const onResponseClose = () => {
-        if (!res.writableEnded) uploadAborted = true;
-      };
-      req.on('aborted', onUploadAborted);
-      res.on('close', onResponseClose);
-      const buffer = await readRaw(req);
+      const body = await readRawComplete(req);
+      attempt.body_complete = body.complete;
+      attempt.received_at = nowIso();
+      if (!body.complete) {
+        // Тело не получено полностью: импорт ещё не начался, как и в backend.
+        return;
+      }
+      const buffer = body.buffer;
       const filename = multipartFilename(buffer);
       const requestedBatch = multipartField(buffer, 'batch_id');
       attempt.filename = filename;
       attempt.batch_id = requestedBatch || null;
+      // Реальный backend обрабатывает полученное тело синхронно; обрыв
+      // клиента во время обработки не отменяет импорт, просто ответ не дойдёт.
+      const respond = (code, payload) => {
+        if (res.destroyed || res.writableEnded) return undefined;
+        try {
+          return json(res, code, payload);
+        } catch {
+          return undefined;
+        }
+      };
       if (stateMedia.disk.uploadDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, stateMedia.disk.uploadDelayMs));
-      }
-      req.off('aborted', onUploadAborted);
-      res.off('close', onResponseClose);
-      if (uploadAborted || res.destroyed) {
-        // Клиент отменил загрузку; не создаём трек и пакет после разрыва.
-        return;
       }
       const lower = filename.toLowerCase();
       const base = filename.replace(/\.[^.]+$/, '');
@@ -4384,7 +4426,7 @@ const server = http.createServer(async (req, res) => {
         // Like UploadSpaceMiddleware: reject before the route runs, so no
         // batch is created and no error item is recorded in it.
         const denial = spaceDenial();
-        return json(res, 507, { detail: denial.detail });
+        return respond(507, { detail: denial.detail });
       }
       let batch = requestedBatch ? stateMedia.batches.get(requestedBatch) : null;
       if (!batch) {
@@ -4408,7 +4450,7 @@ const server = http.createServer(async (req, res) => {
           decision: null,
           error: denial.message,
         });
-        return json(res, 507, { detail: denial.detail });
+        return respond(507, { detail: denial.detail });
       }
       if (lower.includes('bad')) {
         const item = {
@@ -4423,7 +4465,7 @@ const server = http.createServer(async (req, res) => {
           error: 'Файл повреждён или не читается',
         };
         batch.items.push(item);
-        return json(res, 422, {
+        return respond(422, {
           detail: { code: 'invalid_audio', message: 'Файл повреждён или не читается' },
         });
       }
@@ -4468,7 +4510,7 @@ const server = http.createServer(async (req, res) => {
           item.can_replace = false;
         }
         batch.items.push(item);
-        return json(res, 202, {
+        return respond(202, {
           status: 'pending',
           pending: {
             id: item.id,
@@ -4545,7 +4587,7 @@ const server = http.createServer(async (req, res) => {
           ? 'pending'
           : 'applied'
         : 'saved';
-      return json(res, 201, {
+      return respond(201, {
         status: 'added',
         track,
         batch_id: batch.id,

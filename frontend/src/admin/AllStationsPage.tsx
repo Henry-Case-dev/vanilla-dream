@@ -30,7 +30,7 @@ import {
   consumeAccountAutoOpen,
   getAccountOnboarding,
   hasStationOnboardingRecords,
-  primeAccountOnboarding,
+  resumeAccountOnboarding,
   skipAccountOnboarding,
   useOnboardingRevision,
 } from '../lib/onboarding';
@@ -68,7 +68,9 @@ export function AllStationsPage() {
   const stations = auth.stations;
   const stationKeys = stations.map((station) => station.slug).join('|');
   const accountId = auth.user?.id ?? null;
+  const isOwner = auth.user?.role === 'owner';
   const accountOnboarding = accountId ? getAccountOnboarding(accountId) : null;
+  const guidedResumed = accountOnboarding?.resumed === true;
   const showCreateOnboarding = Boolean(
     accountId &&
       auth.state === 'authenticated' &&
@@ -76,17 +78,18 @@ export function AllStationsPage() {
       !auth.stationsLoading &&
       stations.length === 0 &&
       accountOnboarding?.status === 'active' &&
-      !hasStationOnboardingRecords(accountId),
+      (!isOwner || guidedResumed) &&
+      (guidedResumed || !hasStationOnboardingRecords(accountId)),
   );
 
   useEffect(() => {
     if (autoOpenConsumed.current) return;
-    if (!accountId || !auth.canCreate || auth.stationsLoading || stations.length > 0) return;
+    if (!accountId || isOwner || !auth.canCreate || auth.stationsLoading || stations.length > 0) return;
     if (!consumeAccountAutoOpen(accountId)) return;
     autoOpenConsumed.current = true;
     setCreateAutoOpened(true);
     setCreateOpen(true);
-  }, [accountId, auth.canCreate, auth.stationsLoading, stations.length]);
+  }, [accountId, isOwner, auth.canCreate, auth.stationsLoading, stations.length]);
 
   const closeCreateDialog = () => {
     setCreateOpen(false);
@@ -104,7 +107,7 @@ export function AllStationsPage() {
 
   const resumeOnboardingVoluntarily = () => {
     if (!accountId) return;
-    primeAccountOnboarding(accountId);
+    resumeAccountOnboarding(accountId);
     clearAccountAutoOpen(accountId);
     setCreateAutoOpened(false);
     setCreateOpen(true);
@@ -226,7 +229,7 @@ export function AllStationsPage() {
         title="Все станции"
         subtitle="Радиостанции, доступные для управления"
         actions={
-          auth.canCreate ? (
+          auth.canCreate && stations.length > 0 ? (
             <Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)}>
               Создать радио
             </Button>

@@ -387,7 +387,7 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   await expect(page.locator('.library-empty .btn--primary')).toHaveCount(1);
   await page.unroute('**/api/admin/stations/vanilla-dream/tracks?*');
 
-  // Schedule disabled is a calm state, not a warning.
+  // Schedule disabled without rules: one primary enable action, calm state.
   const disabled = await page.request.put(
     `${BASE}/api/admin/stations/vanilla-dream/schedule-enabled`,
     { headers: COOKIE, data: { schedule_enabled: false } },
@@ -395,11 +395,16 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   expect(disabled.ok()).toBe(true);
   await page.goto('/admin/stations/vanilla-dream/schedule');
   await expect(page.locator('.schedule-off-state')).toContainText('Расписание выключено');
+  await expect(page.locator('.schedule-off-state')).toContainText('Правил пока нет');
   await expect(page.locator('.schedule-off-state .banner--warning')).toHaveCount(0);
   await expect(page.locator('.schedule-off-state').getByRole('button', { name: 'Включить расписание' })).toBeVisible();
   await expect(page.locator('.week-panel')).toHaveCount(0);
+  await expect(page.locator('.rules-panel')).toHaveCount(0);
+  await expect(page.locator('.page--schedule .btn--primary')).toHaveCount(1);
+  await expect(page.locator('.page--schedule .btn--primary')).toContainText('Включить расписание');
+  await expect(page.locator('.page-header').getByRole('button', { name: 'Новое правило' })).toHaveCount(0);
 
-  // Enabled without rules is a separate normal empty state with a create action.
+  // Enabled without rules is a separate normal empty state with one create action.
   const enabled = await page.request.put(
     `${BASE}/api/admin/stations/vanilla-dream/schedule-enabled`,
     { headers: COOKIE, data: { schedule_enabled: true } },
@@ -410,6 +415,59 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   await expect(page.locator('.rules-panel .state__title')).toHaveText('Нет правил');
   await expect(page.locator('.week-panel')).toHaveCount(0);
   await expect(page.locator('.page').getByRole('button', { name: 'Новое правило' })).toHaveCount(1);
+  await expect(page.locator('.page--schedule .btn--primary')).toHaveCount(1);
+
+  // Enabled with a rule: week grid + editable rule table + one primary create.
+  const scheduleInfo = (await (
+    await page.request.get(`${BASE}/api/admin/stations/vanilla-dream/schedule`, { headers: COOKIE })
+  ).json()) as { state_revision: number };
+  const createdRule = await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/schedule`, {
+    headers: COOKIE,
+    data: {
+      name: 'Утренний эфир',
+      playlist_id: null,
+      use_rotation: true,
+      days: [1, 2, 3, 4, 5],
+      start: '08:00',
+      end: '09:00',
+      enabled: true,
+      priority: 0,
+      transition: 'after_track',
+      state_revision: scheduleInfo.state_revision,
+    },
+  });
+  expect(createdRule.ok()).toBe(true);
+  await page.goto('/admin/stations/vanilla-dream/schedule');
+  await expect(page.locator('.week-panel')).toBeVisible();
+  await expect(page.locator('.rules-table')).toContainText('Утренний эфир');
+  await expect(page.locator('.page').getByRole('button', { name: 'Новое правило' })).toHaveCount(1);
+  await expect(page.locator('.page--schedule .btn--primary')).toHaveCount(1);
+  await expect(page.locator('.rules-panel').getByRole('button', { name: 'Добавить' })).toBeVisible();
+
+  // Disabled with saved rules: list stays visible, one primary enable action.
+  const disabledWithRules = await page.request.put(
+    `${BASE}/api/admin/stations/vanilla-dream/schedule-enabled`,
+    { headers: COOKIE, data: { schedule_enabled: false } },
+  );
+  expect(disabledWithRules.ok()).toBe(true);
+  await page.goto('/admin/stations/vanilla-dream/schedule');
+  await expect(page.locator('.schedule-off-state')).toContainText('Сохранённые правила не применяются');
+  await expect(page.locator('.schedule-off-state')).not.toContainText('Правил пока нет');
+  await expect(page.locator('.week-panel')).toHaveCount(0);
+  await expect(page.locator('.rules-panel')).toBeVisible();
+  await expect(page.locator('.rules-panel .panel-subtitle')).toContainText('не применяются');
+  await expect(page.locator('.rules-table')).toContainText('Утренний эфир');
+  await expect(page.locator('.rules-table').getByRole('button', { name: 'Изменить правило' })).toBeVisible();
+  await expect(page.locator('.rules-table').getByRole('button', { name: 'Удалить правило' })).toBeVisible();
+  await expect(page.locator('.page-header').getByRole('button', { name: 'Новое правило' })).toHaveCount(0);
+  await expect(page.locator('.page--schedule .btn--primary')).toHaveCount(1);
+  await expect(page.locator('.page--schedule .btn--primary')).toContainText('Включить расписание');
+  await expect(page.locator('.rules-panel').getByRole('button', { name: 'Добавить' })).toBeVisible();
+  await page.locator('.rules-table').getByRole('button', { name: 'Изменить правило' }).click();
+  const editDialog = page.getByRole('dialog', { name: 'Изменить правило' });
+  await expect(editDialog).toBeVisible();
+  await editDialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(editDialog).toBeHidden();
 
   // Owner engine controls stay in the dock only for the owner; admin has status only.
   await reset(page);
@@ -425,4 +483,52 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   await expect(page.locator('.pb-air')).toContainText(/В эфире/i);
   await expect(page.locator('.pb-air button')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+
+test('first launch link meets 24px desktop and 44px coarse touch target in Library and AllStations', async ({
+  browser,
+  request,
+}) => {
+  const checkContext = async (
+    options: { viewport: { width: number; height: number }; hasTouch: boolean; isMobile?: boolean },
+    minSize: number,
+    slug: string,
+  ) => {
+    await request.get(`${BASE}/api/mock/reset`, { headers: COOKIE });
+    await request.get(`${BASE}/api/mock/empty-stations`, { headers: COOKIE });
+    const stationList = await request.get(`${BASE}/api/admin/stations`, { headers: COOKIE });
+    expect(await stationList.json()).toEqual({ stations: [] });
+    const context = await browser.newContext(options);
+    await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+    const page = await context.newPage();
+    const checkLink = async (expectedUrl: RegExp) => {
+      await expect(page).toHaveURL(expectedUrl);
+      const link = page.getByRole('button', { name: 'Первый запуск' });
+      await expect(link).toBeVisible();
+      const box = await link.boundingBox();
+      expect(box, `${expectedUrl} link box`).not.toBeNull();
+      expect(box?.width ?? 0, `${expectedUrl} width`).toBeGreaterThanOrEqual(minSize);
+      expect(box?.height ?? 0, `${expectedUrl} height`).toBeGreaterThanOrEqual(minSize);
+    };
+
+    await page.goto('/admin/all-stations');
+    await checkLink(/\/admin\/all-stations$/);
+    const created = await request.post(`${BASE}/api/admin/stations`, {
+      headers: COOKIE,
+      data: { name: 'Пустая ссылка', slug },
+    });
+    expect(created.ok()).toBe(true);
+    await page.goto(`/admin/stations/${slug}/library`);
+    await expect(page.locator('.library-empty .state__title')).toHaveText('Добавьте музыку');
+    await checkLink(new RegExp(`/admin/stations/${slug}/library$`));
+    await context.close();
+  };
+
+  await checkContext({ viewport: { width: 1366, height: 768 }, hasTouch: false }, 24, 'empty-link-a');
+  await checkContext(
+    { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+    44,
+    'empty-link-b',
+  );
 });

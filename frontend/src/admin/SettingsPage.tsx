@@ -42,6 +42,7 @@ import {
   transitionLabel,
 } from '../lib/format';
 import { validateSlug } from '../lib/slugs';
+import { clearStationOnboardingState } from '../lib/onboarding';
 import type { RuntimeApplyResult, StationConfig } from '../lib/types';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
@@ -1553,7 +1554,14 @@ export function SettingsPage() {
         slug={slug}
         name={config.name}
         onClose={() => setDeleteOpen(false)}
-        onDeleted={() => {
+        onDeleted={(deletedSlug, stationId) => {
+          const resolvedStationId =
+            stationId ??
+            auth.stations.find((station) => station.slug === deletedSlug)?.id ??
+            now?.station.id ??
+            stationInfo?.id ??
+            null;
+          clearStationOnboardingState(resolvedStationId);
           setDeleteOpen(false);
           toast.notify('success', 'Радио удалено');
           void auth.refreshStations();

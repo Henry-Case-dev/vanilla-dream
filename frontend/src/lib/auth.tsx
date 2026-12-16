@@ -147,8 +147,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // /api/admin/stations, а не из кратких ссылок ответа входа.
       void refreshStations();
       if (result.user) {
-        const canCreate = result.user.role === 'owner' || result.user.canCreate;
-        if (result.stations.length === 0 && canCreate) {
+        // Шаг создания для нового приглашённого администратора; владельцу и
+        // опытным админам курс автоматически не навязываем.
+        const invitedAdmin = result.user.role !== 'owner' && result.user.canCreate;
+        if (result.stations.length === 0 && invitedAdmin) {
           primeAccountOnboarding(result.user.id);
         } else {
           clearAccountAutoOpen(result.user.id);

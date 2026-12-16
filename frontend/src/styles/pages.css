@@ -4684,14 +4684,28 @@
 }
 
 .first-broadcast__link {
-  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1.2;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .first-broadcast__link {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px 8px;
+  }
 }
 
 .first-broadcast__link:hover {
