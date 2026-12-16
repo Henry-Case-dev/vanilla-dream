@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Download, Radio, RefreshCw } from 'lucide-react';
 import { Button, IconButton, TextField } from '../components/ui';
 import { Modal } from '../components/Modal';
 import { ErrorState, LoadingState, InlineError } from '../components/States';
 import { CopyButton } from '../components/CopyButton';
 import { ApiError, api, errorMessage } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { useStationDeletion } from '../lib/station-deletion';
+import {
+  pinStationDeletion,
+  updateStationDeletionPin,
+} from '../lib/station-deletion-state';
 import { stationUrl } from '../lib/routes';
 import { useDataChanged } from '../lib/refresh';
 import { formatBytes, tracksLabel } from '../lib/format';
@@ -20,6 +26,8 @@ interface DeleteStationDialogProps {
 }
 
 const UNKNOWN = 'Неизвестно';
+const STATION_GONE_HINT =
+  'Станция не найдена или уже удалена. Закройте окно, чтобы вернуться к списку станций.';
 
 /** Необратимое удаление станции: только владелец, подтверждение названием. */
 export function DeleteStationDialog({
@@ -30,6 +38,9 @@ export function DeleteStationDialog({
   onDeleted,
 }: DeleteStationDialogProps) {
   const deletion = useStationDeletion();
+  const auth = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [preview, setPreview] = useState<StationDeletePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -37,6 +48,8 @@ export function DeleteStationDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorHint, setErrorHint] = useState<string | null>(null);
+  const [stationGone, setStationGone] = useState(false);
+  const [stationMayBeGone, setStationMayBeGone] = useState(false);
   const busyRef = useRef(false);
   const requestSeq = useRef(0);
   const deleteSeq = useRef(0);
@@ -59,10 +72,16 @@ export function DeleteStationDialog({
       const data = await api.stations.deletePreview(targetSlug);
       if (!mounted.current || seq !== requestSeq.current || activeSlug.current !== targetSlug) return;
       setPreview(data);
+      setStationGone(false);
     } catch (caught) {
       if (!mounted.current || seq !== requestSeq.current || activeSlug.current !== targetSlug) return;
       if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) {
         setPreview(null);
+        if (caught.status === 404) {
+          setStationGone(true);
+          setStationMayBeGone(true);
+          setConfirmName('');
+        }
       }
       setLoadError(errorMessage(caught));
     } finally {
@@ -84,6 +103,8 @@ export function DeleteStationDialog({
       setError(null);
       setErrorHint(null);
       setBusy(false);
+      setStationGone(false);
+      setStationMayBeGone(false);
       busyRef.current = false;
       return;
     }
@@ -94,10 +115,32 @@ export function DeleteStationDialog({
     setError(null);
     setErrorHint(null);
     setBusy(false);
+    setStationGone(false);
+    setStationMayBeGone(false);
     busyRef.current = false;
     void loadPreview(slug);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, slug]);
+
+  // Пока диалог открыт (включая состояние ошибки/tombstone/retry), удерживаем
+  // контекст удаляемой станции: SettingsPage и диалог не размонтируются, даже
+  // если backend уже скрыл станцию из auth.stations и фоновые запросы дают 404.
+  useEffect(() => {
+    if (!open) return undefined;
+    const release = pinStationDeletion({ slug, name });
+    return () => {
+      release();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, slug]);
+
+  useEffect(() => {
+    if (!open) return;
+    updateStationDeletionPin(slug, {
+      name: preview?.name ?? name ?? null,
+      stationId: preview?.stationId ?? null,
+    });
+  }, [open, slug, name, preview?.name, preview?.stationId]);
 
   useDataChanged(() => {
     if (!open || busyRef.current) return;
@@ -109,6 +152,24 @@ export function DeleteStationDialog({
   const previewFresh = Boolean(preview) && !loading && !loadError;
   const canConfirm = matches && previewFresh && !busy;
 
+  const closeDialog = () => {
+    if (busyRef.current || busy) return;
+    const routeMatch = /^\/admin\/stations\/([^/]+)(?:\/|$)/.exec(location.pathname);
+    const routeSlug = routeMatch ? decodeURIComponent(routeMatch[1] ?? '') : null;
+    const listed = auth.stations.some(
+      (station) =>
+        station.slug === slug ||
+        (Boolean(preview?.stationId) && station.id === preview?.stationId),
+    );
+    const missingFromList = !auth.stationsLoading && !listed;
+    const shouldLeaveMissingStation =
+      routeSlug === slug && (stationMayBeGone || stationGone || missingFromList);
+    onClose();
+    if (shouldLeaveMissingStation) {
+      navigate('/admin/all-stations', { replace: true });
+    }
+  };
+
   const remove = async () => {
     if (!canConfirm || busyRef.current || busy) return;
     const targetSlug = slug;
@@ -119,6 +180,12 @@ export function DeleteStationDialog({
     setBusy(true);
     setError(null);
     setErrorHint(null);
+    updateStationDeletionPin(targetSlug, {
+      phase: 'deleting',
+      error: null,
+      stationId: targetStationId,
+      name: preview?.name ?? targetName,
+    });
     const attempt = ++deleteSeq.current;
     let completed = false;
     try {
@@ -146,30 +213,64 @@ export function DeleteStationDialog({
         return;
       }
       setError(errorMessage(caught));
+      updateStationDeletionPin(targetSlug, {
+        phase: 'error',
+        error: errorMessage(caught),
+      });
       if (caught instanceof ApiError) {
-        const retryableDetail =
-          caught.code === 'delete_incomplete' ||
-          caught.detail?.repairable === true ||
-          caught.status >= 500;
-        if (caught.code === 'delete_incomplete' || caught.detail?.repairable === true) {
-          setErrorHint('Станция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.');
+        const incomplete =
+          caught.code === 'delete_incomplete' || caught.detail?.repairable === true;
+        if (incomplete) {
+          setStationMayBeGone(true);
+          setErrorHint(
+            'Станция не удалена полностью. Повторите удаление: сервер продолжит очистку именно этой станции.',
+          );
+          if (caught.status === 409 || caught.status === 400 || caught.status === 422) {
+            setConfirmName('');
+          }
+          // После начала очистки backend уже увеличил revision (tombstone),
+          // поэтому берём свежий preview перед повтором.
+          void loadPreview(targetSlug);
         } else if (caught.status === 403) {
           setErrorHint('Действие отклонено сервером; удаление не выполнено.');
         } else if (caught.status === 404) {
-          setErrorHint('Станция не найдена или уже удалена. Обновите список станций.');
-        } else if (caught.status === 409 || caught.status === 400 || caught.status === 422) {
-          setErrorHint('Состояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.');
-        } else if (retryableDetail) {
-          setErrorHint('Удаление не завершено. Проверьте диагностику и повторите попытку.');
-        }
-        if (caught.status === 404) {
+          setStationMayBeGone(true);
+          setStationGone(true);
+          setErrorHint(STATION_GONE_HINT);
           setPreview(null);
           setConfirmName('');
         } else if (caught.status === 409 || caught.status === 400 || caught.status === 422) {
+          setErrorHint(
+            'Состояние станции изменилось. Проверьте обновлённые данные и повторите подтверждение.',
+          );
           // Сервер повторно проверил актуальное состояние — показываем свежие данные.
           setConfirmName('');
           void loadPreview(targetSlug);
+        } else if (caught.code === 'delete_timeout') {
+          setStationMayBeGone(true);
+          setErrorHint(
+            'Сервер мог ещё завершать удаление. Проверьте данные станции и повторите попытку или закройте окно.',
+          );
+          // Сервер мог продолжить/завершить очистку после обрыва клиента:
+          // обновляем preview, чтобы увидеть tombstone, 404 или свежую revision.
+          void loadPreview(targetSlug);
+        } else if (caught.status >= 500) {
+          setStationMayBeGone(true);
+          setErrorHint('Удаление не завершено. Проверьте диагностику и повторите попытку.');
+          void loadPreview(targetSlug);
+        } else if (caught.code === 'network' || caught.status === 0) {
+          setStationMayBeGone(true);
+          setErrorHint('Нет связи с сервером. Проверьте состояние станции и повторите попытку.');
+          void loadPreview(targetSlug);
+        } else {
+          setStationMayBeGone(true);
+          setErrorHint('Проверьте состояние станции и повторите попытку.');
+          void loadPreview(targetSlug);
         }
+      } else {
+        setStationMayBeGone(true);
+        setErrorHint('Проверьте состояние станции и повторите попытку.');
+        void loadPreview(targetSlug);
       }
     } finally {
       if (!completed && mounted.current && attempt === deleteSeq.current) {
@@ -192,13 +293,13 @@ export function DeleteStationDialog({
   return (
     <Modal
       open={open}
-      onClose={() => (busy ? undefined : onClose())}
+      onClose={() => (busy ? undefined : closeDialog())}
       title="Удалить радио?"
       description="Действие необратимо. Будут удалены медиатека, плейлисты, история и данные только этой станции."
       size="md"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
+          <Button variant="ghost" onClick={closeDialog} disabled={busy}>
             Отмена
           </Button>
           <Button
@@ -378,7 +479,15 @@ export function DeleteStationDialog({
           <div className="delete-preview__delete-error">
             <InlineError message={error} />
             {errorHint && <p className="delete-preview__hint">{errorHint}</p>}
+            {stationGone && !errorHint?.includes('Станция не найдена или уже удалена') && (
+              <p className="delete-preview__hint">{STATION_GONE_HINT}</p>
+            )}
           </div>
+        )}
+        {!error && stationGone && (
+          <p className="delete-preview__hint" role="status">
+            {STATION_GONE_HINT}
+          </p>
         )}
       </div>
     </Modal>

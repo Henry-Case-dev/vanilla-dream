@@ -1539,8 +1539,89 @@ function findStation(slug) {
   return allStations().find((station) => station.slug === slug) || null;
 }
 
+/**
+ * Поиск станции для owner-операций удаления: видимая станция либо tombstone
+ * (`deleting=1`, уже скрытый из списка/обычных endpoints). Полностью удалённая
+ * станция не находится.
+ */
+function findStationForDeletion(slug) {
+  const visible = allStations().find((station) => station.slug === slug);
+  if (visible) return visible;
+  return (
+    [state.station, ...(state.extraStations || [])].find(
+      (station) =>
+        station.slug === slug &&
+        !(state.deletedStationIds || []).includes(station.id) &&
+        Boolean(state.deletingStations && state.deletingStations.has(station.id)),
+    ) || null
+  );
+}
+
 function findStationById(id) {
   return allStations().find((station) => station.id === id) || null;
+}
+
+function markStationDeleting(station) {
+  station.revision = (Number(station.revision) || 1) + 1;
+  const existing = state.deletingStations.get(station.id) || {};
+  state.deletingStations.set(station.id, {
+    slug: station.slug,
+    startedAt: existing.startedAt || nowIso(),
+    errorId: null,
+    errorCode: null,
+    stage: null,
+  });
+}
+
+function markStationDeletionFailed(station, info = {}) {
+  // Backend фиксирует неуспешную очистку tombstone (deleting=1), увеличивает
+  // revision и сохраняет error_id; станция остаётся скрытой из обычных списков.
+  station.revision = (Number(station.revision) || 1) + 1;
+  const existing = state.deletingStations.get(station.id) || {
+    slug: station.slug,
+    startedAt: nowIso(),
+  };
+  state.deletingStations.set(station.id, {
+    ...existing,
+    slug: station.slug,
+    errorId: info.errorId ?? null,
+    errorCode: info.code ?? null,
+    stage: info.stage ?? null,
+  });
+}
+
+function completeStationDeletion(station) {
+  if (!(state.deletedStationIds || []).includes(station.id)) {
+    state.deletedStationIds.push(station.id);
+  }
+  state.deletingStations.delete(station.id);
+  state.extraStations = (state.extraStations || []).filter((item) => item.id !== station.id);
+}
+
+function waitForRequestAbort(req, res) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(safety);
+      req.off('aborted', done);
+      res.off('close', done);
+      resolve();
+    };
+    const safety = setTimeout(done, 300_000);
+    if (typeof safety.unref === 'function') safety.unref();
+    req.on('aborted', done);
+    res.on('close', done);
+  });
+}
+
+function waitDelay(ms) {
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
 }
 
 function isPrimaryStation(station) {
@@ -2451,7 +2532,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (params.has('station_delete_mode')) {
       const mode = params.get('station_delete_mode');
-      state.stationDeleteMode = ['ok', 'incomplete', 'tombstone', 'error', 'conflict'].includes(mode)
+      state.stationDeleteMode = [
+        'ok',
+        'incomplete',
+        'tombstone',
+        'error',
+        'conflict',
+        'timeout',
+        'timeout_finish',
+      ].includes(mode)
         ? mode
         : 'ok';
     }
@@ -3863,7 +3952,12 @@ const server = http.createServer(async (req, res) => {
     }
     const stationSlug = decodeURIComponent(stationMatch[1]);
     const restPath = stationMatch[2] || '';
-    const station = findStation(stationSlug);
+    const deletionLookup =
+      (restPath === '' && req.method === 'DELETE') ||
+      (restPath === '/delete-preview' && req.method === 'GET');
+    const station = deletionLookup
+      ? findStationForDeletion(stationSlug)
+      : findStation(stationSlug);
     if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Станция не найдена' } });
     if (
       state.mockUser.role !== 'owner' &&
@@ -3972,59 +4066,83 @@ const server = http.createServer(async (req, res) => {
           },
         });
       }
-      // Во время DELETE backend уже остановил станцию и удаляет её данные:
-      // фоновые запросы этой станции получают 404, а список станций временно
-      // её не содержит. После задержки DELETE фиксирует исход.
-      state.deletingStations.set(station.id, { slug: station.slug, startedAt: nowIso() });
+      // Backend помечает станцию deleting=1 и увеличивает revision до очистки:
+      // во время и после неуспешного DELETE она скрыта из /api/admin/stations
+      // и обычных endpoints (404 station_not_found), а delete-preview/повторный
+      // DELETE находят tombstone по slug. revision растёт на каждом начале и
+      // при фиксации ошибки, поэтому клиент обязан перечитать preview.
+      markStationDeleting(station);
       const delayMs = Math.max(0, Number(state.stationDeleteDelayMs) || 0);
-      try {
-        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (deleteMode === 'incomplete') {
-          return json(res, 500, {
-            detail: {
-              code: 'delete_incomplete',
-              message: 'Не удалось полностью удалить станцию. Повторите попытку.',
-              error_id: 'err_mock_delete_incomplete',
-              correlation_id: 'req_mock_delete_incomplete',
-              stage: 'files',
-              repairable: true,
-            },
-          });
+      if (deleteMode === 'timeout' || deleteMode === 'timeout_finish') {
+        // Зависший DELETE: клиент ограничивает ожидание таймаутом и обрывает
+        // запрос. Для timeout_finish сервер после обрыва клиента всё же
+        // завершает очистку (имитация уже принятого серверного удаления).
+        await waitForRequestAbort(req, res);
+        if (deleteMode === 'timeout_finish') {
+          await waitDelay(delayMs || 300);
+          completeStationDeletion(station);
         }
-        if (deleteMode === 'tombstone') {
-          return json(res, 200, {
-            ok: false,
-            incomplete: true,
-            tombstone: true,
-            deleted_station_id: station.id,
-            slug: station.slug,
-            message: 'Станция ожидает повторного удаления.',
-            error_id: 'err_mock_delete_tombstone',
-            correlation_id: 'req_mock_delete_tombstone',
-          });
-        }
-        if (deleteMode === 'error') {
-          return json(res, 503, {
-            detail: {
-              code: 'delete_failed',
-              message: 'Не удалось удалить станцию. Повторите попытку.',
-              error_id: 'err_mock_delete_failed',
-              correlation_id: 'req_mock_delete_failed',
-            },
-          });
-        }
-        state.deletedStationIds.push(station.id);
-        return json(res, 200, {
-          ok: true,
-          deleted_station_id: station.id,
-          station_id: station.id,
-          slug: station.slug,
-          station_dir_removed: true,
-          correlation_id: 'req_mock_delete',
-        });
-      } finally {
-        state.deletingStations.delete(station.id);
+        return;
       }
+      await waitDelay(delayMs);
+      if (deleteMode === 'incomplete') {
+        markStationDeletionFailed(station, {
+          errorId: 'err_mock_delete_incomplete',
+          code: 'delete_incomplete',
+          stage: 'files',
+        });
+        return json(res, 500, {
+          detail: {
+            code: 'delete_incomplete',
+            message: 'Не удалось полностью удалить станцию. Повторите попытку.',
+            error_id: 'err_mock_delete_incomplete',
+            correlation_id: 'req_mock_delete_incomplete',
+            stage: 'files',
+            repairable: true,
+          },
+        });
+      }
+      if (deleteMode === 'tombstone') {
+        markStationDeletionFailed(station, {
+          errorId: 'err_mock_delete_tombstone',
+          code: 'delete_tombstone',
+          stage: 'files',
+        });
+        return json(res, 200, {
+          ok: false,
+          incomplete: true,
+          tombstone: true,
+          deleted_station_id: station.id,
+          slug: station.slug,
+          message: 'Станция ожидает повторного удаления.',
+          error_id: 'err_mock_delete_tombstone',
+          correlation_id: 'req_mock_delete_tombstone',
+        });
+      }
+      if (deleteMode === 'error') {
+        markStationDeletionFailed(station, {
+          errorId: 'err_mock_delete_failed',
+          code: 'delete_failed',
+          stage: 'cleanup',
+        });
+        return json(res, 503, {
+          detail: {
+            code: 'delete_failed',
+            message: 'Не удалось удалить станцию. Повторите попытку.',
+            error_id: 'err_mock_delete_failed',
+            correlation_id: 'req_mock_delete_failed',
+          },
+        });
+      }
+      completeStationDeletion(station);
+      return json(res, 200, {
+        ok: true,
+        deleted_station_id: station.id,
+        station_id: station.id,
+        slug: station.slug,
+        station_dir_removed: true,
+        correlation_id: 'req_mock_delete',
+      });
     }
     if (restPath === '/config' && req.method === 'GET') {
       return json(res, 200, stationConfigPayload(station));

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, BrowserContext, Locator, Page } from '@playwright/test';
+import { STATION_DELETE_TIMEOUT_MS } from '../src/lib/api';
 
 const BASE = 'http://127.0.0.1:4199';
 const COOKIE = { cookie: 'mock_session=1' };
@@ -1604,18 +1605,32 @@ test('delete failure, 409 and incomplete keep dialog, onboarding state and URL, 
       message: 'Не удалось полностью удалить станцию. Повторите попытку.',
       hint: 'Станция не удалена полностью',
       delayMs: 2200,
+      hidden: true,
+      clearsConfirm: false,
+    },
+    {
+      mode: 'tombstone',
+      message: 'Станция ожидает повторного удаления.',
+      hint: 'Станция не удалена полностью',
+      delayMs: 2200,
+      hidden: true,
+      clearsConfirm: true,
     },
     {
       mode: 'error',
       message: 'Не удалось удалить станцию. Повторите попытку.',
       hint: 'Удаление не завершено',
       delayMs: 2200,
+      hidden: true,
+      clearsConfirm: false,
     },
     {
       mode: 'conflict',
       message: 'Данные станции изменились. Обновите подтверждение и повторите удаление.',
       hint: 'Состояние станции изменилось',
       delayMs: 0,
+      hidden: false,
+      clearsConfirm: true,
     },
   ] as const;
 
@@ -1668,6 +1683,7 @@ test('delete failure, 409 and incomplete keep dialog, onboarding state and URL, 
     await expect(errorBlock).toContainText(entry.message);
     await expect(errorBlock).toContainText(entry.hint);
     await expect(dialog).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
     await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
     await expect(page.locator('.toast--success')).toHaveCount(0);
@@ -1676,15 +1692,16 @@ test('delete failure, 409 and incomplete keep dialog, onboarding state and URL, 
       request,
       '/api/admin/stations',
     );
-    expect(listAfterFailure.stations.some((item) => item.slug === slug)).toBe(true);
+    // incomplete/tombstone/error оставляют tombstone deleting=1: станция скрыта
+    // из списка и auth, но delete-preview и повторный DELETE по slug доступны.
+    expect(listAfterFailure.stations.some((item) => item.slug === slug)).toBe(!entry.hidden);
 
-    if (entry.mode === 'conflict') {
-      await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+    await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+    if (entry.clearsConfirm) {
       await expect(confirm).toHaveValue('');
       await confirm.fill(name);
     } else {
       await expect(confirm).toHaveValue(name);
-      await expect(deleteButton).toBeEnabled();
     }
     await request.get(`${BASE}/api/mock/c?station_delete_mode=ok&station_delete_delay_ms=200`);
     await expect(deleteButton).toBeEnabled();
@@ -1693,6 +1710,410 @@ test('delete failure, 409 and incomplete keep dialog, onboarding state and URL, 
     await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
     await expectScopedOnboardingStateCleared(page, station.id, slug);
   }
+});
+
+test('Settings delete_incomplete over hidden tombstone keeps dialog and retries with fresh preview', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const slug = 'incomplete-tracked';
+  const name = 'Неполное удаление с треком';
+  const station = await createOwnerStation(request, { name, slug, withTrack: true });
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, slug);
+  await page.goto(`/admin/stations/${slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  await request.get(`${BASE}/api/mock/c?station_delete_mode=incomplete&station_delete_delay_ms=1800`);
+  const activity = observeStationDeletion(page, slug);
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog.locator('.delete-preview__facts')).toContainText('1 трек');
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  await confirm.fill(name);
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+
+  await expect.poll(() => activity.background404.length, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => activity.listWithoutStation, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => activity.deleteStatus, { timeout: 5000 }).toBe(500);
+  const errorBlock = dialog.locator('.delete-preview__delete-error');
+  await expect(errorBlock).toContainText('Не удалось полностью удалить станцию. Повторите попытку.');
+  await expect(errorBlock).toContainText('err_mock_delete_incomplete');
+  await expect(errorBlock).toContainText('Станция не удалена полностью');
+  // Станция уже tombstone (deleting=1): её нет в списке и auth, но Settings и
+  // диалог остаются смонтированы, busy сброшен, preview обновлён по tombstone.
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(confirm).toHaveValue(name);
+  await expect(deleteButton).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeEnabled();
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+  const listAfterFailure = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(listAfterFailure.stations.some((item) => item.slug === slug)).toBe(false);
+  const meAfterFailure = await getJson<{
+    authenticated: boolean;
+    user: { role: string };
+    stations: Array<{ slug: string }>;
+  }>(request, '/api/auth/me');
+  expect(meAfterFailure.authenticated).toBe(true);
+  expect(meAfterFailure.user.role).toBe('owner');
+  expect(meAfterFailure.stations.some((item) => item.slug === slug)).toBe(false);
+  expect(
+    (await request.get(`${BASE}/api/admin/stations/${slug}/delete-preview`, { headers: COOKIE })).ok(),
+  ).toBe(true);
+
+  await request.get(`${BASE}/api/mock/c?station_delete_mode=ok&station_delete_delay_ms=200`);
+  await deleteButton.click();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  await expect(page.locator('.station-row').filter({ hasText: name })).toHaveCount(0);
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expectScopedOnboardingStateCleared(page, station.id, slug);
+  const after = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(after.stations.some((item) => item.slug === slug)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('Settings delete 404 for station removed in parallel keeps dialog honest and exits cleanly', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const slug = 'parallel-delete';
+  const name = 'Параллельно удаляемое радио';
+  const station = await createOwnerStation(request, { name, slug, withTrack: true });
+  const keep = await createOwnerStation(request, { name: 'Остающееся радио', slug: 'keep-radio' });
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, slug);
+  await page.goto(`/admin/stations/${slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+
+  const background404: string[] = [];
+  page.on('response', (res) => {
+    const path = new URL(res.url()).pathname;
+    if (
+      res.status() === 404 &&
+      (path.startsWith(`/api/admin/stations/${slug}`) ||
+        path.startsWith(`/api/public/stations/${slug}`))
+    ) {
+      background404.push(path);
+    }
+  });
+  // Параллельная вкладка/другой владелец удаляет станцию целиком.
+  const removed = await request.delete(`${BASE}/api/admin/stations/${slug}`, {
+    headers: COOKIE,
+    data: { confirm_name: name },
+  });
+  expect(removed.ok()).toBe(true);
+  await expect
+    .poll(async () => background404.length, { timeout: 6000 })
+    .toBeGreaterThan(0);
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  await confirm.fill(name);
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+
+  const errorBlock = dialog.locator('.delete-preview__delete-error');
+  await expect(errorBlock).toContainText('Станция не найдена');
+  await expect(errorBlock).toContainText('Станция не найдена или уже удалена');
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(dialog.locator('.delete-preview__facts')).toHaveCount(0);
+  await expect(confirm).toBeDisabled();
+  await expect(deleteButton).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeEnabled();
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  // Другой владелец/станция и ACL не затронуты.
+  const me = await getJson<{
+    authenticated: boolean;
+    user: { role: string };
+    stations: Array<{ slug: string }>;
+  }>(request, '/api/auth/me');
+  expect(me.authenticated).toBe(true);
+  expect(me.user.role).toBe('owner');
+  expect(me.stations.some((item) => item.slug === keep.slug)).toBe(true);
+  expect(me.stations.some((item) => item.slug === slug)).toBe(false);
+
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(page.locator('.station-row').filter({ hasText: keep.name })).toHaveCount(1);
+  await expect(page.locator('.station-row').filter({ hasText: name })).toHaveCount(0);
+  // Закрытие после 404 не выдаёт ложную очистку onboarding/session.
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+  expect(errors).toEqual([]);
+});
+
+test('hung station DELETE times out with honest error, clears busy and retries successfully', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const slug = 'timeout-delete';
+  const name = 'Зависшее удаление';
+  const station = await createOwnerStation(request, { name, slug, withTrack: true });
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, slug);
+  await page.goto(`/admin/stations/${slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await request.get(`${BASE}/api/mock/c?station_delete_mode=timeout`);
+
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog.locator('.delete-preview__facts')).toContainText('1 трек');
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  await confirm.fill(name);
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  await expect(deleteButton).toBeEnabled();
+
+  await page.clock.install();
+  const deleteRequest = page.waitForRequest(
+    (req) => req.method() === 'DELETE' && new URL(req.url()).pathname === `/api/admin/stations/${slug}`,
+  );
+  await deleteButton.click();
+  await deleteRequest;
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeDisabled();
+  await page.clock.fastForward(STATION_DELETE_TIMEOUT_MS + 1000);
+
+  const errorBlock = dialog.locator('.delete-preview__delete-error');
+  await expect(errorBlock).toContainText(
+    'Превышено время ожидания удаления. Проверьте состояние станции и повторите.',
+  );
+  await expect(errorBlock).toContainText('Сервер мог ещё завершать удаление');
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+  // Preview перечитан по tombstone, busy сброшен, повтор доступен.
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeEnabled();
+  await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+  await expect(confirm).toHaveValue(name);
+  await expect(deleteButton).toBeEnabled();
+  const tombstoneList = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(tombstoneList.stations.some((item) => item.slug === slug)).toBe(false);
+
+  await request.get(`${BASE}/api/mock/c?station_delete_mode=ok&station_delete_delay_ms=200`);
+  await deleteButton.click();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expectScopedOnboardingStateCleared(page, station.id, slug);
+  expect(errors).toEqual([]);
+});
+
+test('timeout then server finishes deletion: retry reports honest 404 without success or stuck state', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const slug = 'timeout-finish';
+  const name = 'Удаление после таймаута';
+  const station = await createOwnerStation(request, { name, slug, withTrack: true });
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, slug);
+  await page.goto(`/admin/stations/${slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await request.get(`${BASE}/api/mock/c?station_delete_mode=timeout_finish&station_delete_delay_ms=1500`);
+
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  await confirm.fill(name);
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  await expect(deleteButton).toBeEnabled();
+
+  await page.clock.install();
+  const deleteRequest = page.waitForRequest(
+    (req) => req.method() === 'DELETE' && new URL(req.url()).pathname === `/api/admin/stations/${slug}`,
+  );
+  await deleteButton.click();
+  await deleteRequest;
+  await page.clock.fastForward(STATION_DELETE_TIMEOUT_MS + 1000);
+  const errorBlock = dialog.locator('.delete-preview__delete-error');
+  await expect(errorBlock).toContainText(
+    'Превышено время ожидания удаления. Проверьте состояние станции и повторите.',
+  );
+  // Preview ещё tombstone до завершения серверной очистки после abort.
+  await expect(deleteButton).toBeEnabled();
+  await expect
+    .poll(
+      async () => {
+        const preview = await request.get(
+          `${BASE}/api/admin/stations/${slug}/delete-preview`,
+          { headers: COOKIE },
+        );
+        return preview.status();
+      },
+      { timeout: 6000 },
+    )
+    .toBe(404);
+
+  await deleteButton.click();
+  await expect(errorBlock).toContainText('Станция не найдена');
+  await expect(errorBlock).toContainText('Станция не найдена или уже удалена');
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expect(deleteButton).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeEnabled();
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+  expect(errors).toEqual([]);
+});
+
+test('Settings delete 400, 422 and network errors keep dialog, state and URL, then succeed', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const slug = 'error-modes-delete';
+  const name = 'Ошибочное удаление';
+  const station = await createOwnerStation(request, { name, slug });
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, slug);
+  await page.goto(`/admin/stations/${slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+
+  let attempts = 0;
+  await page.route(`**/api/admin/stations/${slug}`, async (route) => {
+    if (route.request().method() !== 'DELETE') {
+      await route.continue();
+      return;
+    }
+    attempts += 1;
+    if (attempts === 1) {
+      await route.fulfill({
+        status: 422,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: { code: 'invalid_body', message: 'Данные не прошли проверку.' },
+        }),
+      });
+      return;
+    }
+    if (attempts === 2) {
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: { code: 'invalid_body', message: 'Некорректный запрос.' },
+        }),
+      });
+      return;
+    }
+    if (attempts === 3) {
+      await route.abort('failed');
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+  const confirm = dialog.getByLabel('Название станции для подтверждения');
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  const errorBlock = dialog.locator('.delete-preview__delete-error');
+
+  await confirm.fill(name);
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+  await expect(errorBlock).toContainText('Данные не прошли проверку.');
+  await expect(errorBlock).toContainText('Состояние станции изменилось');
+  await expect(confirm).toHaveValue('');
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  await confirm.fill(name);
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+  await expect(errorBlock).toContainText('Некорректный запрос.');
+  await expect(errorBlock).toContainText('Состояние станции изменилось');
+  await expect(confirm).toHaveValue('');
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+  await confirm.fill(name);
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+  await expect(errorBlock).toContainText('Нет связи с сервером');
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+  await expect(page.locator('.toast--success')).toHaveCount(0);
+  await expectScopedOnboardingStatePresent(page, station.id, slug);
+  await expect(confirm).toHaveValue(name);
+  await expect(deleteButton).toBeEnabled();
+  const listAfterErrors = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(listAfterErrors.stations.some((item) => item.slug === slug)).toBe(true);
+
+  await deleteButton.click();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  await expectScopedOnboardingStateCleared(page, station.id, slug);
+  expect(attempts).toBe(4);
+  expect(errors).toEqual([]);
 });
 
 test('revoked station ACL removes onboarding and shows honest unavailable state', async ({

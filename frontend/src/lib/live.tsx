@@ -13,7 +13,7 @@ import {
 } from './api';
 import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
-import { isStationDeleting, useStationDeleting } from './station-deletion-state';
+import { isStationDeletionPinned, useStationDeletionPinned } from './station-deletion-state';
 import type { HistoryEntry, NowPlaying, NowStation, StationState, StationSummary } from './types';
 import { LAST_ADMIN_STATION_KEY } from './auth';
 import {
@@ -513,7 +513,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   let routeSlug: string | null = null;
   let slug: string | null = null;
   const storedAdminSlug: string | null = isAdminGlobal ? readStoredAdminSlug() : null;
-  const storedAdminDeleting = useStationDeleting(storedAdminSlug);
+  const storedAdminPinned = useStationDeletionPinned(storedAdminSlug);
 
   if (adminStationMatch) {
     mode = 'admin-station';
@@ -525,7 +525,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       authState === 'authenticated' &&
       storedAdminSlug &&
       (authStations.some((station) => station.slug === storedAdminSlug) ||
-        storedAdminDeleting)
+        storedAdminPinned)
     ) {
       slug = storedAdminSlug;
     }
@@ -756,11 +756,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const markTerminal = useCallback(
     (forSlug: string, reason: 'forbidden' | 'not_found', message: string) => {
       if (activeSlugRef.current !== forSlug) return;
-      // Пока идёт подтверждённое пользователем удаление, промежуточный 404
-      // фоновых запросов (SSE/polling/state) не закрывает страницу до исхода
-      // DELETE. После ошибки состояние «удаляется» снимается, и обычная
-      // обработка 404 снова действует.
-      if (reason === 'not_found' && isStationDeleting(forSlug)) return;
+      // Пока идёт подтверждённое пользователем удаление или открыт его
+      // error/retry-диалог (pin контекста), промежуточный 404 фоновых запросов
+      // (SSE/polling/state) не закрывает страницу до исхода сценария.
+      if (reason === 'not_found' && isStationDeletionPinned(forSlug)) return;
       generationRef.current += 1;
       revisionRef.current = 0;
       serverTimeRef.current = null;

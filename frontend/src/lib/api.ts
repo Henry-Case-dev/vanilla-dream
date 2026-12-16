@@ -3673,6 +3673,21 @@ export interface StationDeleteResult {
   slug: string | null;
 }
 
+/**
+ * Клиентский предел ожидания DELETE станции. Реальная очистка файлов/БД
+ * выполняется на сервере синхронно и для большой станции может занимать
+ * заметное время; по истечении предела клиент прекращает ждать и показывает
+ * честную ошибку с возможностью проверить состояние и повторить удаление.
+ */
+export const STATION_DELETE_TIMEOUT_MS = 120_000;
+
+export const STATION_DELETE_TIMEOUT_MESSAGE =
+  'Превышено время ожидания удаления. Проверьте состояние станции и повторите.';
+
+function stationDeleteTimeoutError(): ApiError {
+  return new ApiError(0, STATION_DELETE_TIMEOUT_MESSAGE, 'delete_timeout');
+}
+
 async function stationDelete(
   slug: string,
   confirmName: string,
@@ -3683,10 +3698,29 @@ async function stationDelete(
   if (typeof options.revision === 'number' && Number.isFinite(options.revision)) {
     body.revision = options.revision;
   }
-  const raw = await request<unknown>(stationAdminPath('', slug), {
-    method: 'DELETE',
-    body,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, STATION_DELETE_TIMEOUT_MS);
+  let raw: unknown;
+  try {
+    raw = await request<unknown>(stationAdminPath('', slug), {
+      method: 'DELETE',
+      body,
+      signal: controller.signal,
+    });
+    if (timedOut) throw stationDeleteTimeoutError();
+  } catch (caught) {
+    if (timedOut) throw stationDeleteTimeoutError();
+    if (caught instanceof DOMException && caught.name === 'AbortError') {
+      throw stationDeleteTimeoutError();
+    }
+    throw caught;
+  } finally {
+    clearTimeout(timer);
+  }
   const outcome = stationDeleteOutcome(raw);
   if (!outcome.complete) {
     throw new ApiError(

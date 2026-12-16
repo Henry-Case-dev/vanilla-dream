@@ -1,11 +1,16 @@
 import { createContext, useCallback, useContext, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from './api';
+import { api, errorMessage } from './api';
 import { LAST_ADMIN_STATION_KEY, useAuth } from './auth';
 import { useToast } from '../components/Toasts';
 import { clearStationOnboardingState } from './onboarding';
-import { beginStationDeleting, endStationDeleting } from './station-deletion-state';
+import {
+  beginStationDeleting,
+  endStationDeleting,
+  getStationDeletionPin,
+  updateStationDeletionPin,
+} from './station-deletion-state';
 
 export interface StationDeletionRequest {
   slug: string;
@@ -19,7 +24,8 @@ interface StationDeletionContextValue {
    * Удаляет станцию и при подтверждённом успехе централизованно завершает
    * сценарий: очищает onboarding/session, обновляет список станций, показывает
    * уведомление и переходит на `/admin/all-stations`. Ошибка пробрасывается
-   * вызывающему диалогу без очистки и навигации.
+   * вызывающему диалогу без очистки и навигации; pin контекста диалога
+   * удерживает страницу смонтированной, пока пользователь видит ошибку/повтор.
    */
   removeStation: (request: StationDeletionRequest) => Promise<void>;
 }
@@ -40,38 +46,47 @@ export function StationDeletionProvider({ children }: { children: ReactNode }) {
   const removeStation = useCallback(async (request: StationDeletionRequest) => {
     const { slug, confirmName, stationId, revision } = request;
     const currentAuth = authRef.current;
+    const pinned = getStationDeletionPin(slug);
     const knownStation =
       currentAuth.stations.find(
         (station) =>
           station.slug === slug || (Boolean(stationId) && station.id === stationId),
       ) ?? null;
+    const knownId = stationId ?? knownStation?.id ?? pinned?.stationId ?? null;
+    const knownName = pinned?.name ?? knownStation?.name ?? null;
     beginStationDeleting(slug);
-    let deletedId: string | null = stationId ?? null;
+    updateStationDeletionPin(slug, {
+      phase: 'deleting',
+      error: null,
+      stationId: knownId,
+      name: knownName,
+    });
+    let deletedId: string | null = knownId;
     try {
-      const result = await api.stations.remove(slug, confirmName, {
-        stationId,
-        revision,
-      });
-      deletedId = result.stationId ?? deletedId ?? knownStation?.id ?? null;
-    } catch (caught) {
-      // Пока станция ещё в состоянии «удаляется», восстанавливаем список
-      // станций сервера: после ошибки станция обычно доступна снова, и
-      // SettingsPage/диалог не должны размонтироваться из-за промежуточного
-      // списка без неё. Терминальное состояние не включается.
+      let result: Awaited<ReturnType<typeof api.stations.remove>>;
       try {
-        await authRef.current.refreshStations();
-      } finally {
-        endStationDeleting(slug);
+        result = await api.stations.remove(slug, confirmName, {
+          stationId,
+          revision,
+        });
+      } catch (caught) {
+        updateStationDeletionPin(slug, {
+          phase: 'error',
+          error: errorMessage(caught),
+        });
+        // Не блокируем сброс busy/показ ошибки фоновым обновлением списка:
+        // при зависшем/оборванном соединении GET списка тоже может не ответить.
+        // Pin контекста диалога удерживает страницу до исхода сценария.
+        void authRef.current.refreshStations();
+        throw caught;
       }
-      throw caught;
-    }
-
-    try {
+      deletedId = result.stationId ?? deletedId ?? knownStation?.id ?? null;
       const resolvedId =
         deletedId ??
         authRef.current.stations.find(
           (station) => station.slug === slug || (Boolean(stationId) && station.id === stationId),
         )?.id ??
+        getStationDeletionPin(slug)?.stationId ??
         null;
       if (resolvedId) clearStationOnboardingState(resolvedId);
       try {

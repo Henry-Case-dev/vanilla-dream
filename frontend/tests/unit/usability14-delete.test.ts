@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  STATION_DELETE_TIMEOUT_MESSAGE,
+  STATION_DELETE_TIMEOUT_MS,
   api,
   normalizeStationDeletePreview,
   setActiveStationSlug,
@@ -201,6 +203,89 @@ describe('station delete response', () => {
       stationId: null,
       slug: null,
     });
+  });
+
+  it('aborts a hung station DELETE after the client timeout with an honest error', async () => {
+    setActiveStationSlug('radio');
+    let abortSignal: AbortSignal | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        abortSignal = init?.signal ?? null;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }),
+    );
+    vi.useFakeTimers();
+    try {
+      const pending = api.stations.remove('radio', 'Радио', {
+        stationId: 'st_1',
+        revision: 3,
+      });
+      const expectation = expect(pending).rejects.toMatchObject({
+        name: 'ApiError',
+        status: 0,
+        code: 'delete_timeout',
+        message: STATION_DELETE_TIMEOUT_MESSAGE,
+      });
+      await vi.advanceTimersByTimeAsync(STATION_DELETE_TIMEOUT_MS - 1);
+      expect(abortSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectation;
+      expect(abortSignal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the DELETE timeout timer on success and failure without leaking it', async () => {
+    setActiveStationSlug('radio');
+    let signal: AbortSignal | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? null;
+        return jsonResponse({ ok: true, deleted_station_id: 'st_1', slug: 'radio' });
+      }),
+    );
+    vi.useFakeTimers();
+    try {
+      await expect(api.stations.remove('radio', 'Радио')).resolves.toMatchObject({
+        stationId: 'st_1',
+      });
+      expect(signal?.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(STATION_DELETE_TIMEOUT_MS + 1);
+      expect(signal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: { code: 'delete_incomplete', message: 'Ошибка' } }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    vi.useFakeTimers();
+    try {
+      await expect(api.stations.remove('radio', 'Радио')).rejects.toMatchObject({
+        status: 500,
+        code: 'delete_incomplete',
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

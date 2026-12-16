@@ -232,7 +232,11 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   partial/symlink/journal states; reports `null`/unknown on read errors (never
   `0`) and rejects stale targets or active backups with 409;
   delete-dialog, library, playlist, queue, overview, station counts and cache
-  refresh from the server outcome.
+  refresh from the server outcome. During station deletion and its open
+  error/retry dialog the UI pins the station context across hidden tombstones
+  (`deleting=1`) and 404s, shows an honest error/retry with a 120 s client
+  timeout, processes fresh previews/revisions on retry, and only clears scoped
+  onboarding/session state after a server-confirmed success.
 - **Editing, replacement, downloads and exports.** Display metadata and custom
   covers live in SQLite without touching source audio; replacement validates
   audio before switching and retains the old version while in use. Single
