@@ -1,0 +1,204 @@
+import { chromium, PRIMARY, RESERVE, shot, sleep, TMP, readState } from './common.mjs';
+import fs from 'fs'; import path from 'path'; import { execFile } from 'child_process'; import { promisify } from 'util';
+const execFileAsync=promisify(execFile);
+function assert(c,m){if(!c)throw new Error(m);}
+const cycles=readState('cycles.json');
+const c1=cycles.find(c=>c.index===1), c2=cycles.find(c=>c.index===2);
+const username=c2.username, password=c2.password, slug2=c2.slug, stationId2=c2.stationId;
+const admin1={username:c1.username,stationId:c1.stationId,slug:c1.slug};
+const results={started_at:new Date().toISOString(),checks:{},screenshots:[],console_errors:[],page_errors:[]};
+async function ssh(cmd){const{stdout,stderr}=await execFileAsync('ssh',['-o','BatchMode=yes','vanilla-dream-vps',cmd],{timeout:30000,maxBuffer:1024*1024});return{stdout:String(stdout||''),stderr:String(stderr||'')};}
+async function ffmpegDecode(url){try{const{stdout}=await execFileAsync('ffmpeg',['-v','error','-nostdin','-i',url,'-t','2','-f','s16le','-acodec','pcm_s16le','-'],{encoding:'buffer',timeout:25000,maxBuffer:8*1024*1024});return{ok:stdout.length>0,pcm_bytes:stdout.length};}catch(e){return{ok:false,error:String(e.message||e).slice(0,160)};}}
+const browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
+let ownerCtx,ownerPage,admin2Ctx,admin2Page,admin1Ctx,freshCtx;
+async function apiCall(page,pathName,method,body,csrf){
+  return page.evaluate(async ({pathName,method,body,csrf})=>{
+    const headers={Accept:'application/json'};
+    if(method!=='GET'&&method!=='HEAD') headers['Content-Type']='application/json';
+    if(csrf) headers['X-CSRF-Token']=csrf;
+    const r=await fetch(pathName,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:'include'});
+    const t=await r.text(); let j=null; try{j=JSON.parse(t);}catch{}
+    const code=j?.code??j?.error?.code??j?.detail?.code??(typeof j?.detail==='object'?j.detail?.error?.code??null:null);
+    const message=j?.message??j?.error?.message??(typeof j?.detail==='string'?j.detail:j?.detail?.message)??null;
+    return {status:r.status,code:code||null,message:message?String(message).slice(0,200):null,json:j};
+  },{pathName,method,body,csrf});
+}
+try{
+  ownerCtx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU',storageState:path.join(TMP,'owner-storage.json')});
+  ownerPage=await ownerCtx.newPage();
+  ownerPage.on('console',m=>{if(m.type()==='error'&&!m.text().includes('Failed to load resource'))results.console_errors.push('owner:'+m.text().slice(0,150));});
+  ownerPage.on('pageerror',e=>results.page_errors.push('owner:'+String(e).slice(0,150)));
+  await ownerPage.goto(`${PRIMARY}/admin/settings/admins`,{waitUntil:'domcontentloaded'});
+  await ownerPage.getByRole('heading',{name:'Учётные записи'}).waitFor({timeout:25000});
+  await ownerPage.locator('.admin-accounts-summary').waitFor({timeout:20000});
+  const ownerMe=await ownerPage.evaluate(async()=>{const r=await fetch('/api/auth/me',{credentials:'include'});const j=await r.json();return{authenticated:j.authenticated,user:j.user?{id:j.user.id,role:j.user.role}:null,csrf:j.csrf_token||j.csrfToken||null};});
+  assert(ownerMe.authenticated&&ownerMe.user?.role==='owner','owner auth'); const csrf=ownerMe.csrf; const ownerId=ownerMe.user.id;
+  const initialSummary=(await ownerPage.locator('.admin-accounts-summary').innerText()).replace(/\s+/g,' ').trim();
+  const adminsRaw=await apiCall(ownerPage,'/api/platform/admins','GET',undefined,null);
+  const allAdmins=[...(adminsRaw.json?.admins||[]),...(adminsRaw.json?.blocked_admins||[])];
+  const acc2=allAdmins.find(a=>a.username===username); const acc1=allAdmins.find(a=>a.username===admin1.username); const ownerAcc=allAdmins.find(a=>a.role==='owner');
+  assert(acc2&&acc1&&ownerAcc,'accounts missing');
+  // last owner UI + API
+  const ownerRow=ownerPage.locator('.admins-list .admin-row').filter({has:ownerPage.locator('.chip--accent')}).first();
+  await ownerRow.getByRole('button',{name:/Действия с администратором/}).click();
+  const blockItem=ownerPage.getByRole('menuitem',{name:'Заблокировать доступ'}); const delItem=ownerPage.getByRole('menuitem',{name:'Удалить аккаунт'});
+  const lastOwnerUi={blockDisabled:await blockItem.isDisabled(),deleteDisabled:await delItem.isDisabled(),blockHint:await blockItem.getAttribute('title'),deleteHint:await delItem.getAttribute('title')};
+  assert(lastOwnerUi.blockDisabled&&lastOwnerUi.deleteDisabled&&lastOwnerUi.blockHint?.includes('последнего владельца')&&lastOwnerUi.deleteHint?.includes('последнего владельца'),'last owner UI');
+  await ownerPage.keyboard.press('Escape');
+  const lastOwnerDel=await apiCall(ownerPage,`/api/platform/accounts/${ownerId}`,'DELETE',{revision:ownerAcc.revision},csrf);
+  const lastOwnerBlock=await apiCall(ownerPage,`/api/platform/accounts/${ownerId}/block`,'POST',{revision:ownerAcc.revision},csrf);
+  assert(lastOwnerDel.status===409&&lastOwnerDel.code==='last_owner'&&lastOwnerBlock.status===409&&lastOwnerBlock.code==='last_owner','last owner API');
+  const revConflict=await apiCall(ownerPage,`/api/platform/accounts/${acc1.id}/block`,'POST',{revision:acc1.revision-1},csrf);
+  const revMissing=await apiCall(ownerPage,`/api/platform/accounts/${acc1.id}/block`,'POST',{},csrf);
+  assert(revConflict.status===409&&revConflict.code==='revision_conflict'&&revMissing.status===422&&revMissing.code==='revision_required','revision API');
+  results.checks.apiGuards={initialSummary,lastOwnerUi,lastOwnerApi:{delete:{status:lastOwnerDel.status,code:lastOwnerDel.code},block:{status:lastOwnerBlock.status,code:lastOwnerBlock.code}},revisionApi:{conflict:{status:revConflict.status,code:revConflict.code},missing:{status:revMissing.status,code:revMissing.code}}};
+  // ACL 403 with admin1
+  admin1Ctx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU',storageState:path.join(TMP,'admin1-storage.json')});
+  const admin1Page=await admin1Ctx.newPage();
+  await admin1Page.goto(`${PRIMARY}/admin/stations/${admin1.slug}`,{waitUntil:'domcontentloaded'}); await sleep(700);
+  const aclStation2=await apiCall(admin1Page,`/api/admin/stations/${slug2}/station/state`,'GET',undefined,null);
+  const aclPlatform=await apiCall(admin1Page,'/api/platform/admins','GET',undefined,null);
+  const aclBlock=await apiCall(admin1Page,`/api/platform/accounts/${acc2.id}/block`,'POST',{revision:acc2.revision},null);
+  assert(aclStation2.status===403&&aclPlatform.status===403&&aclBlock.status===403,'ACL 403 '+JSON.stringify({aclStation2,aclPlatform,aclBlock}));
+  results.checks.acl403={otherStation:aclStation2.status,platformAdmins:aclPlatform.status,platformBlock:aclBlock.status};
+  await admin1Ctx.close(); admin1Ctx=null;
+  // prepare admin2 old open tab
+  admin2Ctx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU',storageState:path.join(TMP,'admin2-storage.json')});
+  admin2Page=await admin2Ctx.newPage();
+  await admin2Page.goto(`${PRIMARY}/admin/stations/${slug2}`,{waitUntil:'domcontentloaded'});
+  await admin2Page.waitForFunction(()=>document.querySelector('.broadcast-action')?.getAttribute('data-broadcast-kind')==='on_air',{timeout:30000}); await sleep(600);
+  const me2=await admin2Page.evaluate(async()=>{const r=await fetch('/api/auth/me',{credentials:'include'});const j=await r.json();return{authenticated:j.authenticated,user:j.user?{id:j.user.id,role:j.user.role}:null,csrf:j.csrf_token||j.csrfToken||null,stations:(j.stations||[]).map(s=>s.slug)};});
+  assert(me2.authenticated&&me2.user?.id===acc2.id,'admin2 session'); const csrf2=me2.csrf;
+  const oldKeysBefore=await admin2Page.evaluate(()=>({ls:Object.keys(localStorage),ss:Object.keys(sessionStorage),session:sessionStorage.getItem('vd.admin.station')}));
+  await admin2Page.evaluate(()=>{localStorage.setItem('vd.upload.batch:p16r-sentinel','{"id":"p16r-sentinel"}');localStorage.setItem('vd.export.job:p16r-sentinel','{"id":"p16r-sentinel"}');});
+  results.checks.admin2BeforeBlock={uiKind:await admin2Page.getAttribute('.broadcast-action','data-broadcast-kind'),oldKeysBefore,seededUploadExportKeys:true};
+  // block UI
+  const row2=ownerPage.locator('.admins-list .admin-row').filter({has:ownerPage.locator('.admin-row__login',{hasText:username})});
+  await row2.getByRole('button',{name:`Действия с администратором ${username}`}).click();
+  await ownerPage.getByRole('menuitem',{name:'Заблокировать доступ'}).click();
+  const blockDlg=ownerPage.getByRole('dialog'); await blockDlg.getByRole('heading',{name:'Заблокировать доступ?'}).waitFor({timeout:10000});
+  const blockDlgText=(await blockDlg.innerText()).replace(/\s+/g,' ').trim();
+  assert(blockDlgText.includes(username)&&blockDlgText.includes('Назначения и права сохранятся')&&blockDlgText.includes('Станции, музыка и эфир не изменятся'),'block dialog text');
+  await shot(ownerPage,'prod-2.1.4-recheck-account-block-dialog-1366.png'); results.screenshots.push('prod-2.1.4-recheck-account-block-dialog-1366.png');
+  const blockP=ownerPage.waitForResponse(r=>/\/api\/platform\/accounts\/.+\/block$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST',{timeout:20000});
+  await blockDlg.getByRole('button',{name:'Заблокировать доступ',exact:true}).click(); const blockResp=await blockP; assert(blockResp.status()===200,'block HTTP '+blockResp.status());
+  await blockDlg.waitFor({state:'detached',timeout:10000}); await ownerPage.getByText('Доступ заблокирован',{exact:true}).first().waitFor({timeout:5000});
+  await ownerPage.waitForFunction(u=>{const active=Array.from(document.querySelectorAll('.admins-list .admin-row__login')).map(e=>e.textContent);const blocked=Array.from(document.querySelectorAll('.admins-blocked .admin-row__login')).map(e=>e.textContent);return !active.includes(u)&&blocked.includes(u);},username,{timeout:15000});
+  const summaryAfterBlock=(await ownerPage.locator('.admin-accounts-summary').innerText()).replace(/\s+/g,' ').trim();
+  const blockedSummary=(await ownerPage.locator('details.admins-blocked summary').innerText()).trim();
+  const blockedOpenInitially=await ownerPage.locator('details.admins-blocked').evaluate(el=>el.hasAttribute('open'));
+  assert(!blockedOpenInitially&&blockedSummary.startsWith('Заблокированные ('),'blocked details collapsed');
+  await shot(ownerPage,'prod-2.1.4-recheck-account-blocked-collapsed-1366.png'); results.screenshots.push('prod-2.1.4-recheck-account-blocked-collapsed-1366.png');
+  await ownerPage.locator('details.admins-blocked summary').click();
+  const blockedRow=ownerPage.locator('.admins-blocked .admin-row',{hasText:username}); await blockedRow.waitFor({timeout:5000});
+  const blockedRowText=(await blockedRow.innerText()).replace(/\s+/g,' ').trim();
+  assert(blockedRowText.includes('Заблокирован')&&blockedRowText.includes(c2.name)&&blockedRowText.includes('Разблокировать доступ'),'blocked row content');
+  await shot(ownerPage,'prod-2.1.4-recheck-account-blocked-expanded-1366.png'); results.screenshots.push('prod-2.1.4-recheck-account-blocked-expanded-1366.png');
+  await ownerPage.setViewportSize({width:390,height:844}); await sleep(250); const blockedOverflow390=await ownerPage.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-innerWidth)); await shot(ownerPage,'prod-2.1.4-recheck-account-blocked-390.png'); results.screenshots.push('prod-2.1.4-recheck-account-blocked-390.png'); await ownerPage.setViewportSize({width:1366,height:768}); await sleep(150);
+  const stAfterBlock=await apiCall(ownerPage,`/api/admin/stations/${slug2}/station/state`,'GET',undefined,null);
+  const tracksAfterBlock=await apiCall(ownerPage,`/api/admin/stations/${slug2}/tracks?limit=1`,'GET',undefined,null);
+  const soundAfterBlock={primary:await ffmpegDecode(`${PRIMARY}/${slug2}/radio.mp3`),reserve:await ffmpegDecode(`${RESERVE}/${slug2}/radio.mp3`)};
+  assert(stAfterBlock.json?.status==='on_air'&&stAfterBlock.json?.desired==='playing','station2 not on_air after block');
+  assert((tracksAfterBlock.json?.total??tracksAfterBlock.json?.library?.count)===1,'station2 tracks changed');
+  assert(soundAfterBlock.primary.ok&&soundAfterBlock.primary.pcm_bytes>100000&&soundAfterBlock.reserve.ok&&soundAfterBlock.reserve.pcm_bytes>100000,'station2 sound after block');
+  results.checks.block={http:blockResp.status(),summaryBefore:initialSummary,summaryAfter:summaryAfterBlock,blockedSummary,blockedOpenInitially,blockedOverflow390,blockedRowText,toast:'Доступ заблокирован',station2State:{desired:stAfterBlock.json?.desired,status:stAfterBlock.json?.status},station2Tracks:tracksAfterBlock.json?.total??tracksAfterBlock.json?.library?.count,station2Sound:soundAfterBlock};
+  // old tab access loss
+  await admin2Page.bringToFront();
+  const direct=await admin2Page.evaluate(async ({slug,csrf})=>{
+    const out={};
+    let r=await fetch('/api/auth/me',{credentials:'include'}); let j=await r.json(); out.me={status:r.status,authenticated:j.authenticated};
+    r=await fetch(`/api/admin/stations/${slug}/tracks?limit=1`,{credentials:'include'}); out.tracks={status:r.status};
+    r=await fetch('/api/auth/change-password',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},credentials:'include',body:JSON.stringify({current_password:'wrong-sentinel',new_password:'Wrong!Pass12345',confirm_password:'Wrong!Pass12345'})}); out.changePassword={status:r.status};
+    r=await fetch(`/api/admin/stations/${slug}/exports`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},credentials:'include',body:JSON.stringify({type:'music'})}); out.exportCreate={status:r.status};
+    const fd=new FormData(); fd.append('files',new File([new Uint8Array(128)],'p16r-sentinel.mp3',{type:'audio/mpeg'}));
+    r=await fetch(`/api/admin/stations/${slug}/tracks/upload`,{method:'POST',headers:{'X-CSRF-Token':csrf},credentials:'include',body:fd}); out.upload={status:r.status};
+    return out;
+  },{slug:slug2,csrf:csrf2});
+  assert(direct.me.authenticated===false,'old session authenticated after block');
+  assert(direct.tracks.status===401&&direct.changePassword.status===401&&direct.exportCreate.status===401&&direct.upload.status===401,'direct API not 401 '+JSON.stringify(direct));
+  await admin2Page.evaluate(()=>{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
+  await admin2Page.locator('.login, form.login__form').first().waitFor({timeout:10000});
+  const keysAfter=await admin2Page.evaluate(()=>{const ls=Object.keys(localStorage);const ss=Object.keys(sessionStorage);return{ls,ss,session:sessionStorage.getItem('vd.admin.station'),hasOnboarding:ls.some(k=>k.startsWith('vd.onboarding.v1')),hasUpload:ls.some(k=>k.startsWith('vd.upload.batch')),hasExport:ls.some(k=>k.startsWith('vd.export.job'))};});
+  assert(!keysAfter.hasOnboarding&&!keysAfter.hasUpload&&!keysAfter.hasExport&&!keysAfter.session,'local keys not cleared '+JSON.stringify(keysAfter));
+  results.checks.block.oldTab={direct,loginVisible:true,keysAfter};
+  const loginCtx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU'}); const lp=await loginCtx.newPage(); await lp.goto(`${PRIMARY}/admin/login`,{waitUntil:'domcontentloaded'});
+  const blockedLogin=await lp.evaluate(async ({username,password})=>{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({username,password})});const j=await r.json().catch(()=>({}));return{status:r.status,code:j.code??j.error?.code??j.detail?.code??null};},{username,password});
+  assert(blockedLogin.status===401,'blocked login '+blockedLogin.status); await loginCtx.close(); results.checks.block.blockedLogin=blockedLogin;
+  // unblock UI
+  await ownerPage.bringToFront();
+  if(!(await ownerPage.locator('details.admins-blocked').evaluate(el=>el.hasAttribute('open')))) await ownerPage.locator('details.admins-blocked summary').click();
+  const blockedRow2=ownerPage.locator('.admins-blocked .admin-row',{hasText:username});
+  await blockedRow2.getByRole('button',{name:'Разблокировать доступ',exact:true}).click();
+  const unblockDlg=ownerPage.getByRole('dialog'); await unblockDlg.getByRole('heading',{name:'Разблокировать доступ?'}).waitFor({timeout:10000});
+  const unblockText=(await unblockDlg.innerText()).replace(/\s+/g,' ').trim();
+  assert(unblockText.includes('Старые сессии и ссылки сброса пароля не восстановятся')&&unblockText.includes('Станции, музыка и эфир не изменятся'),'unblock dialog');
+  const unblockP=ownerPage.waitForResponse(r=>/\/api\/platform\/accounts\/.+\/unblock$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST',{timeout:20000});
+  await unblockDlg.getByRole('button',{name:'Разблокировать доступ',exact:true}).click(); const unblockResp=await unblockP; assert(unblockResp.status()===200,'unblock HTTP');
+  await unblockDlg.waitFor({state:'detached',timeout:10000}); await ownerPage.getByText('Доступ разблокирован',{exact:true}).first().waitFor({timeout:5000});
+  await ownerPage.waitForFunction(u=>{const active=Array.from(document.querySelectorAll('.admins-list .admin-row__login')).map(e=>e.textContent);const blocked=Array.from(document.querySelectorAll('.admins-blocked .admin-row__login')).map(e=>e.textContent);return active.includes(u)&&!blocked.includes(u);},username,{timeout:15000});
+  const summaryAfterUnblock=(await ownerPage.locator('.admin-accounts-summary').innerText()).replace(/\s+/g,' ').trim();
+  const oldAfterUnblock=await admin2Page.evaluate(async()=>{const r=await fetch('/api/auth/me',{credentials:'include'});const j=await r.json();return{status:r.status,authenticated:j.authenticated};});
+  assert(oldAfterUnblock.authenticated===false,'old session restored after unblock');
+  freshCtx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU'}); const fp=await freshCtx.newPage(); await fp.goto(`${PRIMARY}/admin/login`,{waitUntil:'domcontentloaded'});
+  await fp.getByLabel('Логин').fill(username); await fp.getByLabel('Пароль',{exact:true}).fill(password); await fp.getByRole('button',{name:'Войти',exact:true}).click();
+  await fp.waitForFunction(()=>location.pathname!=='/admin/login'&&!document.querySelector('form.login__form'),{timeout:30000});
+  const freshMe=await fp.evaluate(async()=>{const r=await fetch('/api/auth/me',{credentials:'include'});const j=await r.json();return{authenticated:j.authenticated,user:{id:j.user?.id,role:j.user?.role},stations:(j.stations||[]).map(s=>s.slug)};});
+  assert(freshMe.authenticated&&freshMe.user.id===acc2.id&&freshMe.stations.includes(slug2),'fresh login after unblock failed');
+  await freshCtx.close(); freshCtx=null;
+  results.checks.unblock={http:unblockResp.status(),summary:summaryAfterUnblock,oldSessionAfterUnblock:oldAfterUnblock,freshLogin:{authenticated:freshMe.authenticated,stationVisible:freshMe.stations.includes(slug2)},toast:'Доступ разблокирован'};
+  // delete UI
+  await ownerPage.bringToFront();
+  const row2b=ownerPage.locator('.admins-list .admin-row').filter({has:ownerPage.locator('.admin-row__login',{hasText:username})});
+  await row2b.getByRole('button',{name:`Действия с администратором ${username}`}).click();
+  await ownerPage.getByRole('menuitem',{name:'Удалить аккаунт'}).click();
+  const delDlg=ownerPage.getByRole('dialog'); await delDlg.getByRole('heading',{name:'Удалить аккаунт?'}).waitFor({timeout:10000});
+  const delText=(await delDlg.innerText()).replace(/\s+/g,' ').trim();
+  assert(delText.includes('логин освободится для нового приглашения')&&delText.includes('Технический аудит сохранится')&&delText.includes('Станции, музыка и эфир не изменятся'),'delete dialog text');
+  const delBtn=delDlg.getByRole('button',{name:'Удалить аккаунт',exact:true}); assert(await delBtn.isDisabled(),'delete enabled before confirm');
+  const delInput=delDlg.getByLabel('Логин для подтверждения'); await delInput.fill(username+'-wrong'); assert(await ownerPage.getByText('Логин не совпадает',{exact:true}).isVisible(),'mismatch hint'); assert(await delBtn.isDisabled(),'delete enabled mismatch');
+  await delInput.fill(username); await ownerPage.waitForFunction(()=>{const b=Array.from(document.querySelectorAll('.modal__footer button')).find(x=>(x.textContent||'').trim()==='Удалить аккаунт');return b&&!b.disabled;},{timeout:5000});
+  await shot(ownerPage,'prod-2.1.4-recheck-account-delete-dialog-1366.png'); results.screenshots.push('prod-2.1.4-recheck-account-delete-dialog-1366.png');
+  await ownerPage.evaluate(()=>{window.__p16rDelMarker=4242;});
+  const delP=ownerPage.waitForResponse(r=>/\/api\/platform\/accounts\/[^/]+$/.test(new URL(r.url()).pathname)&&r.request().method()==='DELETE',{timeout:20000});
+  await delBtn.click(); const delResp=await delP; assert(delResp.status()===200,'delete HTTP '+delResp.status());
+  await delDlg.waitFor({state:'detached',timeout:10000});
+  await ownerPage.waitForFunction(u=>!Array.from(document.querySelectorAll('.admin-row__login')).map(e=>e.textContent).includes(u),username,{timeout:15000});
+  const marker=await ownerPage.evaluate(()=>window.__p16rDelMarker); assert(marker===4242,'page reloaded on delete');
+  const summaryAfterDelete=(await ownerPage.locator('.admin-accounts-summary').innerText()).replace(/\s+/g,' ').trim();
+  const delToastVisible=await ownerPage.getByText(/Аккаунт удал[её]н/).first().isVisible().catch(()=>false);
+  await shot(ownerPage,'prod-2.1.4-recheck-account-deleted-1366.png'); results.screenshots.push('prod-2.1.4-recheck-account-deleted-1366.png');
+  const stAfterDel=await apiCall(ownerPage,`/api/admin/stations/${slug2}/station/state`,'GET',undefined,null);
+  const tracksAfterDel=await apiCall(ownerPage,`/api/admin/stations/${slug2}/tracks?limit=1`,'GET',undefined,null);
+  const soundAfterDel={primary:await ffmpegDecode(`${PRIMARY}/${slug2}/radio.mp3`),reserve:await ffmpegDecode(`${RESERVE}/${slug2}/radio.mp3`)};
+  assert(stAfterDel.json?.status==='on_air'&&stAfterDel.json?.desired==='playing','station2 not on_air after delete');
+  assert((tracksAfterDel.json?.total??tracksAfterDel.json?.library?.count)===1,'station2 tracks changed after delete');
+  assert(soundAfterDel.primary.ok&&soundAfterDel.primary.pcm_bytes>100000&&soundAfterDel.reserve.ok&&soundAfterDel.reserve.pcm_bytes>100000,'station2 sound after delete');
+  const delLoginCtx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU'}); const dlp=await delLoginCtx.newPage(); await dlp.goto(`${PRIMARY}/admin/login`,{waitUntil:'domcontentloaded'});
+  const deletedLogin=await dlp.evaluate(async ({username,password})=>{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({username,password})});const j=await r.json().catch(()=>({}));return{status:r.status,code:j.code??j.error?.code??j.detail?.code??null};},{username,password});
+  assert(deletedLogin.status===401,'deleted login '+deletedLogin.status); await delLoginCtx.close();
+  results.checks.delete={http:delResp.status(),noReload:marker===4242,summaryAfterDelete,toastVisible:delToastVisible,deletedLogin,station2State:{desired:stAfterDel.json?.desired,status:stAfterDel.json?.status},station2Tracks:tracksAfterDel.json?.total??tracksAfterDel.json?.library?.count,station2Sound:soundAfterDel};
+  // re-invite same username and accept, then cleanup via owner API
+  await ownerPage.getByRole('button',{name:'Пригласить',exact:true}).click(); const invDlg=ownerPage.getByRole('dialog'); await invDlg.getByRole('heading',{name:'Пригласить администратора'}).waitFor({timeout:10000});
+  const sw=invDlg.locator('label.switch',{hasText:'Может создавать радио'}).locator('input[type=checkbox]'); if(!(await sw.isChecked())) await sw.check({force:true});
+  const invP=ownerPage.waitForResponse(r=>r.url().includes('/api/platform/invitations')&&r.request().method()==='POST',{timeout:20000});
+  await invDlg.getByRole('button',{name:'Создать приглашение'}).click(); const invResp=await invP; assert(invResp.status()===201,'reinvite HTTP '+invResp.status());
+  const invBody=await invResp.json(); const invObj=invBody.invitation||invBody;
+  await invDlg.getByRole('heading',{name:'Приглашение создано'}).waitFor({timeout:10000});
+  const reLink=await invDlg.locator('input[aria-label="Основная ссылка"]').inputValue(); fs.writeFileSync(path.join(TMP,'invite-reaccept.txt'),reLink,{mode:0o600});
+  await invDlg.getByRole('button',{name:'Готово'}).click(); await invDlg.waitFor({state:'detached',timeout:5000}).catch(()=>{});
+  const reCtx=await browser.newContext({viewport:{width:1366,height:768},locale:'ru-RU'}); const rp=await reCtx.newPage();
+  await rp.goto(reLink,{waitUntil:'domcontentloaded'}); await rp.locator('.invite-rights .panel-note').first().waitFor({timeout:20000});
+  const password2=`P16r!re${Date.now().toString(36)}Zq`;
+  await rp.getByLabel('Логин').fill(username); await rp.getByLabel('Пароль',{exact:true}).fill(password2); await rp.getByLabel('Подтверждение пароля').fill(password2);
+  await rp.getByRole('button',{name:'Создать аккаунт'}).click(); await rp.waitForURL(/\/admin\/all-stations$/,{timeout:40000});
+  const reMe=await rp.evaluate(async()=>{const r=await fetch('/api/auth/me',{credentials:'include'});const j=await r.json();return{authenticated:j.authenticated,user:{id:j.user?.id,username:j.user?.username,can_create:j.user?.can_create}};});
+  assert(reMe.authenticated&&reMe.user.username===username&&reMe.user.can_create===true,'reaccept same username');
+  fs.writeFileSync(path.join(TMP,'reaccept-account.json'),JSON.stringify({id:reMe.user.id,username,password:password2,invitationId:invObj.id},null,2),{mode:0o600});
+  await reCtx.close();
+  const adminsRe=await apiCall(ownerPage,'/api/platform/admins','GET',undefined,null); const reAcc=(adminsRe.json?.admins||[]).find(a=>a.username===username); assert(reAcc,'reaccepted account missing');
+  const reDel=await apiCall(ownerPage,`/api/platform/accounts/${reAcc.id}`,'DELETE',{revision:reAcc.revision},csrf); assert(reDel.status===200,'reaccept cleanup delete '+reDel.status);
+  results.checks.reinvite={createdInvitation:true,acceptedSameUsername:true,newAccountId:reMe.user.id,cleanupDeleted:true};
+  results.verdict='PASS';
+}catch(e){results.verdict='FAIL';results.error=String(e).slice(0,900);try{if(ownerPage)await shot(ownerPage,'prod-2.1.4-recheck-accounts-error.png');}catch{}}
+finally{results.finished_at=new Date().toISOString();fs.writeFileSync(path.join(TMP,'accounts-results.json'),JSON.stringify(results,null,2));for(const c of [admin1Ctx,admin2Ctx,freshCtx,ownerCtx]){try{if(c)await c.close();}catch{}}await browser.close();}
+console.log(JSON.stringify({verdict:results.verdict,error:results.error,checks:results.checks,screenshots:results.screenshots,console_errors:results.console_errors,page_errors:results.page_errors},null,2));

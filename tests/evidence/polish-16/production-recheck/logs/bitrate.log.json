@@ -1,0 +1,277 @@
+{
+  "verdict": "PASS",
+  "reset_from_192_for_clean_test": null,
+  "config_save": {
+    "status": null,
+    "response_keys": [
+      "station",
+      "name",
+      "slug",
+      "description",
+      "genre",
+      "stream_name",
+      "visible",
+      "icon",
+      "color",
+      "revision",
+      "bitrate",
+      "timezone",
+      "transition",
+      "bitrate_override",
+      "timezone_override",
+      "transition_override",
+      "metadata",
+      "settings",
+      "effective",
+      "defaults",
+      "supported",
+      "urls",
+      "origins",
+      "anu",
+      "slug_changed",
+      "previous_slug",
+      "runtime_apply"
+    ],
+    "runtime_apply": {
+      "applied": true,
+      "status_code": 200,
+      "path": "/api/internal/station/effective-settings",
+      "restart_required": true,
+      "response": {
+        "restart_required": true,
+        "applied_bitrate": 192,
+        "revision": 22
+      }
+    }
+  },
+  "flag_after_config_save": {
+    "_platform_bitrate_restart_required": "1",
+    "applied_revision": "146",
+    "bitrate": "192",
+    "desired_state": "playing",
+    "state_revision": "146"
+  },
+  "ui_after_save": {
+    "bodyHasRestartHint": true,
+    "retryButton": "Перезапустить эфир для применения битрейта"
+  },
+  "operation_aware_start": {
+    "request": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "idempotency_key": "op_bitrate_1a27f368094403e"
+    },
+    "status": 200,
+    "responseKeys": [
+      "state",
+      "status",
+      "label",
+      "reason",
+      "desired",
+      "unit",
+      "api_unit",
+      "icecast_mount",
+      "unit_active",
+      "unit_state",
+      "mount_present",
+      "stats_available",
+      "listeners",
+      "bitrate",
+      "has_current",
+      "current_duration",
+      "source_has_tracks",
+      "future_count",
+      "audio_reality",
+      "recovery_pending",
+      "recovery_blocked",
+      "since",
+      "last_start",
+      "last_error",
+      "last_error_id",
+      "last_error_correlation_id",
+      "engine_synced",
+      "sync",
+      "mode",
+      "selected_playlist_id",
+      "program_playlist_id",
+      "repeat_governed_by",
+      "effective_source",
+      "pending_source",
+      "override",
+      "engine_instance",
+      "state_revision",
+      "notice",
+      "diagnostic_reason",
+      "operation_id",
+      "phase",
+      "active_operation",
+      "last_operation",
+      "engine_sync",
+      "application",
+      "applied_revision",
+      "server_time"
+    ],
+    "response": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "preparing_queue",
+      "state": "reconnecting",
+      "status": "reconnecting",
+      "desired": "playing",
+      "application": "applied",
+      "engine_sync": {
+        "acknowledged": true,
+        "application": "applied"
+      },
+      "engine_synced": true,
+      "active_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "preparing_queue",
+        "kind": "start",
+        "outcome": null
+      },
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "preparing_queue",
+        "kind": "start",
+        "outcome": null
+      },
+      "state_revision": 151,
+      "applied_revision": 151
+    }
+  },
+  "final_state": {
+    "desired": "playing",
+    "status": "on_air",
+    "reason": "playing",
+    "operation_id": "op_bitrate_1a27f368094403e",
+    "phase": "confirmed",
+    "active_operation": null,
+    "last_operation": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "kind": "start",
+      "outcome": "on_air"
+    },
+    "state_revision": 154,
+    "applied_revision": 154,
+    "bitrate": null
+  },
+  "db": {
+    "matching_op": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "kind": "start",
+      "phase": "confirmed",
+      "outcome": "on_air",
+      "error_code": null,
+      "desired": "playing",
+      "result_revision": 154,
+      "created_at": "2026-12-16T14:16:48.322Z",
+      "completed_at": "2026-12-16T14:16:56.565Z"
+    },
+    "settings": {
+      "applied_revision": "154",
+      "bitrate": "192",
+      "desired_state": "playing",
+      "state_revision": "154"
+    },
+    "latest_restart_event": {
+      "at": "2026-12-16T14:16:51.274Z",
+      "level": "info",
+      "message": "Движок перезапущен после смены настроек"
+    },
+    "liquidsoap_started_count_in_window": 1,
+    "platform": [
+      {
+        "id": "st_2452ee2ab4f6",
+        "slug": "p16r-s1-4ca5b8",
+        "desired_state": "playing",
+        "observed_state": "running",
+        "last_lifecycle_error": null,
+        "revision": 23
+      },
+      {
+        "id": "st_93152ed49b29",
+        "slug": "p16r-s2-4ca5b8",
+        "desired_state": "playing",
+        "observed_state": "running",
+        "last_lifecycle_error": null,
+        "revision": 5
+      }
+    ]
+  },
+  "pids": {
+    "before": [
+      "535065",
+      "611568",
+      "606333",
+      "599156",
+      "604669",
+      "605746"
+    ],
+    "after_config_save_before_op": [
+      "535065",
+      "611568",
+      "606333",
+      "599156",
+      "604669",
+      "605746"
+    ],
+    "after_op_start": [
+      "535065",
+      "612055",
+      "606333",
+      "599156",
+      "604669",
+      "605746"
+    ],
+    "order": [
+      "vanilla_liquidsoap",
+      "temp1_liquidsoap",
+      "temp2_liquidsoap",
+      "vanilla_backend",
+      "temp1_backend",
+      "temp2_backend"
+    ]
+  },
+  "icecast": {
+    "temp_source": {
+      "listenurl": "http://localhost:8101/s-st_2452ee2ab4f6.mp3",
+      "audio_info": "channels=2;samplerate=44100;bitrate=192",
+      "listeners": 0
+    },
+    "vanilla_source": {
+      "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+      "audio_info": "channels=2;samplerate=44100;bitrate=128",
+      "listeners": 0
+    },
+    "temp_at_response_before_restart": {
+      "listenurl": "http://localhost:8101/s-st_2452ee2ab4f6.mp3",
+      "audio_info": "channels=2;samplerate=44100;bitrate=128",
+      "listeners": 0
+    },
+    "vanilla_at_response_before_restart": {
+      "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+      "audio_info": "channels=2;samplerate=44100;bitrate=128",
+      "listeners": 0
+    }
+  },
+  "sounds": {
+    "temp": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    },
+    "vanilla": {
+      "ok": true,
+      "pcm_bytes": 352800
+    },
+    "ffprobe_temp_bitrate": "192000"
+  },
+  "actual_bitrate_shown_in_ui": true,
+  "console_errors": [],
+  "page_errors": []
+}

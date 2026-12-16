@@ -1,0 +1,485 @@
+{
+  "cleanup": {
+    "verdict": "PASS_VERIFIED_INDEPENDENTLY",
+    "stationsDeleted": [
+      {
+        "slug": "p16r-s1-b5e780",
+        "status": 404,
+        "code": "station_not_found",
+        "keys": [
+          "detail"
+        ]
+      },
+      {
+        "slug": "p16r-s1-4ca5b8",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_station_id",
+          "slug",
+          "correlation_id",
+          "backups_preserved",
+          "backup_files",
+          "backup_bytes",
+          "station_dir_removed"
+        ]
+      },
+      {
+        "slug": "p16r-s2-4ca5b8",
+        "alreadyDeletedViaUI": true
+      }
+    ],
+    "accountsDeleted": [
+      {
+        "id": "acc_fcd7d62cab5a",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_id"
+        ]
+      },
+      {
+        "id": "acc_45f2137c6f0c",
+        "alreadyGone": true
+      },
+      {
+        "id": "acc_d6e6c36f4297",
+        "alreadyGone": true
+      },
+      {
+        "id": "acc_cec5ced92828",
+        "alreadyGone": true
+      }
+    ],
+    "sql": {
+      "backup": {
+        "path": "/tmp/p16-prod-recheck-platform-cleanup.sqlite",
+        "quick_check": "ok",
+        "sha256": "864b478bc0636b1178e85ecf7b8da1e192a2a9df713f9a313017cbb7fbf64733",
+        "bytes": 307200
+      },
+      "deleted": {
+        "invitations": 5,
+        "slug_history": 3,
+        "sessions": 1,
+        "password_reset": 0,
+        "idempotency": 0,
+        "station_admins": 0,
+        "accounts": 0
+      },
+      "tables": {
+        "accounts": 4,
+        "stations": 1,
+        "station_admins": 1,
+        "invitations": 6,
+        "sessions": 2,
+        "password_reset_tokens": 0,
+        "slug_history": 3,
+        "idempotency_keys": 4,
+        "platform_operations": 0,
+        "disk_reservations": 0,
+        "platform_settings": 17,
+        "audit_log": 189
+      },
+      "audit": {
+        "count": 189,
+        "max_id": 208,
+        "last_at": "2026-12-16T14:25:59.377Z"
+      },
+      "audit_actions": {
+        "account.block": 2,
+        "account.delete": 8,
+        "account.invitation.accept": 18,
+        "account.unblock": 2,
+        "platform.invitation.create": 19,
+        "station.create": 22,
+        "station.create.begin": 23,
+        "station.delete.begin": 21,
+        "station.delete.complete": 21
+      },
+      "accounts_left": [
+        {
+          "id": "acc_fb546a717cf5",
+          "role": "owner",
+          "can_create": 1,
+          "revoked_at": null,
+          "revision": 1,
+          "created_at": "2026-12-14T22:06:54+00:00"
+        },
+        {
+          "id": "acc_838bf78695ca",
+          "role": "admin",
+          "can_create": 1,
+          "revoked_at": "2026-12-16T02:43:27.750Z",
+          "revision": 2,
+          "created_at": "2026-12-15T03:51:25.128Z"
+        },
+        {
+          "id": "acc_8d289be41cd1",
+          "role": "admin",
+          "can_create": 1,
+          "revoked_at": null,
+          "revision": 1,
+          "created_at": "2026-12-16T02:45:57.112Z"
+        },
+        {
+          "id": "acc_a8bebf92f41c",
+          "role": "admin",
+          "can_create": 1,
+          "revoked_at": null,
+          "revision": 1,
+          "created_at": "2026-12-16T03:03:47.745Z"
+        }
+      ],
+      "stations_left": [
+        {
+          "id": "st_105239ab2e39",
+          "slug": "vanilla-dream",
+          "name": "Vanilla Dream Radio",
+          "visible": 1,
+          "desired_state": "playing",
+          "observed_state": "running",
+          "maintenance": 0,
+          "revision": 4,
+          "deleting": 0,
+          "provision_state": "ready",
+          "port": 8201,
+          "data_dir": "/srv/vanilla-dream-radio/stations/st_105239ab2e39",
+          "created_at": "2026-12-14T22:06:54+00:00"
+        }
+      ],
+      "station_admins_left": [
+        {
+          "account_id": "acc_fb546a717cf5",
+          "station_id": "st_105239ab2e39",
+          "granted_at": "2026-12-14T22:06:54+00:00"
+        }
+      ],
+      "invitations_left": [
+        {
+          "id": "inv_972f7dd20a32",
+          "created_at": "2026-12-15T03:48:46.023Z",
+          "accepted_at": "2026-12-15T03:51:25.128Z",
+          "revoked_at": null
+        },
+        {
+          "id": "inv_cbe926093f22",
+          "created_at": "2026-12-15T11:51:57.115Z",
+          "accepted_at": null,
+          "revoked_at": null
+        },
+        {
+          "id": "inv_75b1ed740f24",
+          "created_at": "2026-12-15T12:33:29.457Z",
+          "accepted_at": null,
+          "revoked_at": null
+        },
+        {
+          "id": "inv_81b363578a8d",
+          "created_at": "2026-12-16T02:44:34.120Z",
+          "accepted_at": "2026-12-16T02:45:57.112Z",
+          "revoked_at": null
+        },
+        {
+          "id": "inv_9b6aa3602d8c",
+          "created_at": "2026-12-16T03:02:34.586Z",
+          "accepted_at": null,
+          "revoked_at": "2026-12-16T03:03:10.415Z"
+        },
+        {
+          "id": "inv_6969cabf1bc5",
+          "created_at": "2026-12-16T03:03:15.861Z",
+          "accepted_at": "2026-12-16T03:03:47.745Z",
+          "revoked_at": null
+        }
+      ],
+      "sessions_left": [
+        {
+          "id": "ses_0be0c40aef828ee0aa6ba087",
+          "account_id": "acc_fb546a717cf5",
+          "created_at": "2026-12-15T03:35:33.824Z",
+          "expires_at": "2026-12-22T03:35:33.824Z"
+        },
+        {
+          "id": "ses_3eba6824ecd808017690dce0",
+          "account_id": "acc_fb546a717cf5",
+          "created_at": "2026-12-16T03:05:53.392Z",
+          "expires_at": "2026-12-23T03:05:53.392Z"
+        }
+      ],
+      "slug_history_left": [
+        {
+          "slug": "testovoe",
+          "station_id": "st_adcc3b320a48",
+          "first_used_at": "2026-12-16T02:46:34.651Z",
+          "last_used_at": "2026-12-16T03:06:36.083Z",
+          "released_at": "2026-12-16T03:06:36.083Z",
+          "previous_station_id": "st_e6ba4052f38c"
+        },
+        {
+          "slug": "testovoe-radio",
+          "station_id": "st_791dca511669",
+          "first_used_at": "2026-12-15T07:13:13.273Z",
+          "last_used_at": "2026-12-15T12:55:56.730Z",
+          "released_at": "2026-12-15T12:55:56.730Z",
+          "previous_station_id": null
+        },
+        {
+          "slug": "vanilla-dream",
+          "station_id": "st_105239ab2e39",
+          "first_used_at": "2026-12-14T22:06:54+00:00",
+          "last_used_at": "2026-12-14T22:06:54+00:00",
+          "released_at": null,
+          "previous_station_id": null
+        }
+      ],
+      "idempotency_left": [
+        {
+          "scope": "station_create",
+          "idempotency_key": "2ace72bf-b948-4621-9402-66b542f0127c",
+          "account_id": "acc_838bf78695ca",
+          "status_code": 201,
+          "created_at": "2026-12-15T07:13:14.084Z",
+          "expires_at": "2026-12-16T07:13:14.084Z"
+        },
+        {
+          "scope": "station_create",
+          "idempotency_key": "52796e3d-f142-49f9-9ca5-659d20e65fc1",
+          "account_id": "acc_967e01880576",
+          "status_code": 201,
+          "created_at": "2026-12-15T09:59:47.891Z",
+          "expires_at": "2026-12-16T09:59:47.891Z"
+        },
+        {
+          "scope": "station_create",
+          "idempotency_key": "0b296a5d-2850-45e4-a83e-531c51cc9982",
+          "account_id": "acc_8d289be41cd1",
+          "status_code": 201,
+          "created_at": "2026-12-16T02:46:35.478Z",
+          "expires_at": "2026-12-17T02:46:35.478Z"
+        },
+        {
+          "scope": "station_create",
+          "idempotency_key": "476a65fe-0ee6-4b0d-878f-a96711bc6ab9",
+          "account_id": "acc_a8bebf92f41c",
+          "status_code": 201,
+          "created_at": "2026-12-16T03:04:03.955Z",
+          "expires_at": "2026-12-17T03:04:03.955Z"
+        }
+      ],
+      "platform_operations": 0
+    },
+    "parity": {
+      "accounts_match": true,
+      "stations_match": true,
+      "station_admins_match": true,
+      "invitations_match": true,
+      "sessions_match": true,
+      "slug_history_match": true,
+      "idempotency_match": true,
+      "tables_match": true,
+      "audit_grew": true
+    },
+    "final_script_flags_note": "cleanup script pids_vanilla_unchanged/adminbot_pid_unchanged flags were script-comparison bugs/external adminbot restart; independent final-state.json verified Vanilla PIDs 599164/599156/535065/3009603 unchanged and adminbot active/health 200.",
+    "remoteBackupRemoved": true
+  },
+  "final_state": {
+    "verified_at": "2026-12-16T14:26:44.622878+00:00",
+    "platform_counts": {
+      "accounts": 4,
+      "stations": 1,
+      "station_admins": 1,
+      "invitations": 6,
+      "sessions": 2,
+      "password_reset_tokens": 0,
+      "slug_history": 3,
+      "idempotency_keys": 4,
+      "platform_operations": 0,
+      "disk_reservations": 0,
+      "platform_settings": 17,
+      "audit_log": 189
+    },
+    "audit": {
+      "count": 189,
+      "max_id": 208,
+      "last_at": "2026-12-16T14:25:59.377Z"
+    },
+    "accounts": [
+      {
+        "id": "acc_fb546a717cf5",
+        "role": "owner",
+        "revoked": false,
+        "revision": 1
+      },
+      {
+        "id": "acc_838bf78695ca",
+        "role": "admin",
+        "revoked": true,
+        "revision": 2
+      },
+      {
+        "id": "acc_8d289be41cd1",
+        "role": "admin",
+        "revoked": false,
+        "revision": 1
+      },
+      {
+        "id": "acc_a8bebf92f41c",
+        "role": "admin",
+        "revoked": false,
+        "revision": 1
+      }
+    ],
+    "stations": [
+      {
+        "id": "st_105239ab2e39",
+        "slug": "vanilla-dream",
+        "desired_state": "playing",
+        "observed_state": "running",
+        "revision": 4,
+        "deleting": 0
+      }
+    ],
+    "sessions": [
+      {
+        "id": "ses_0be0c40aef828ee0aa6ba087",
+        "account_id": "acc_fb546a717cf5",
+        "created_at": "2026-12-15T03:35:33.824Z"
+      },
+      {
+        "id": "ses_3eba6824ecd808017690dce0",
+        "account_id": "acc_fb546a717cf5",
+        "created_at": "2026-12-16T03:05:53.392Z"
+      }
+    ],
+    "invitation_ids": [
+      "inv_972f7dd20a32",
+      "inv_cbe926093f22",
+      "inv_75b1ed740f24",
+      "inv_81b363578a8d",
+      "inv_9b6aa3602d8c",
+      "inv_6969cabf1bc5"
+    ],
+    "slug_history": [
+      "testovoe",
+      "testovoe-radio",
+      "vanilla-dream"
+    ],
+    "idempotency_count": 4,
+    "audit_actions_temp_window": {
+      "account.block": 1,
+      "account.delete": 4,
+      "account.unblock": 1,
+      "station.delete.begin": 3,
+      "station.delete.complete": 3
+    },
+    "vanilla": {
+      "quick_check": "ok",
+      "schema_version": 8,
+      "tracks": 140,
+      "playlists": [
+        {
+          "id": "fc51728a48404aa191446b13ad73da11",
+          "name": "Приснись нам, Земля",
+          "system": 0,
+          "shuffle": 1,
+          "repeat_mode": "all",
+          "created_at": "2026-11-25T04:35:18.709Z",
+          "updated_at": "2026-12-06T15:50:36.907Z"
+        },
+        {
+          "id": "library",
+          "name": "Вся медиатека",
+          "system": 1,
+          "shuffle": 1,
+          "repeat_mode": "all",
+          "created_at": "2026-11-25T06:34:52.889Z",
+          "updated_at": "2026-11-25T06:34:52.889Z"
+        }
+      ],
+      "playlist_tracks": 140,
+      "history_count": 8907,
+      "playback_operations_count": 0,
+      "settings_selected": [
+        {
+          "key": "bitrate",
+          "value": "128"
+        },
+        {
+          "key": "default_transition",
+          "value": "after_track"
+        },
+        {
+          "key": "desired_state",
+          "value": "playing"
+        },
+        {
+          "key": "public_base_url",
+          "value": "https://vanilla-dream.cc.cd"
+        },
+        {
+          "key": "schedule_enabled",
+          "value": "0"
+        },
+        {
+          "key": "station_name",
+          "value": "Vanilla Dream Radio"
+        },
+        {
+          "key": "timezone",
+          "value": "Asia/Magadan"
+        }
+      ]
+    },
+    "pids": {
+      "api": "599164",
+      "station_backend": "599156",
+      "liquidsoap": "535065",
+      "icecast": "3009603",
+      "adminbot": "615488"
+    },
+    "services": "active active active active active active",
+    "timers": "active active active",
+    "adminbot_health": "200",
+    "gateway_public": [
+      {
+        "slug": "vanilla-dream",
+        "status": "on_air",
+        "desired": "playing",
+        "reason": "playing"
+      }
+    ],
+    "resources": {
+      "srv_dirs": [
+        "st_105239ab2e39"
+      ],
+      "etc_dirs": [
+        "st_105239ab2e39"
+      ],
+      "users": [
+        "vdradio",
+        "vdradio-st_105239ab2e39"
+      ]
+    },
+    "icecast": {
+      "audio_info": "channels=2;samplerate=44100;bitrate=128",
+      "channels": 2,
+      "genre": "Eclectic",
+      "listener_peak": 3,
+      "listeners": 1,
+      "listenurl": "http://localhost:8101/s-st_105239ab2e39.mp3",
+      "samplerate": 44100,
+      "server_description": "Круглосуточный сиреневый эфир",
+      "server_name": "Vanilla Dream Radio",
+      "server_type": "audio/mpeg",
+      "server_url": "https://vanilla-dream.cc.cd/vanilla-dream/",
+      "stream_start": "Wed, 16 Dec 2026 10:51:03 +0000",
+      "stream_start_iso8601": "2026-12-16T10:51:03+0000",
+      "title": "Mitry - After",
+      "dummy": null
+    },
+    "backup_gone": true
+  }
+}

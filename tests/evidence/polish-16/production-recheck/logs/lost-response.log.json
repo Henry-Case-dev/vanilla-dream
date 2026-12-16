@@ -1,0 +1,223 @@
+{
+  "started_at": "2026-12-16T14:11:23.020Z",
+  "screenshots": [
+    "prod-2.1.4-recheck-lost-response-unknown-1366.png",
+    "prod-2.1.4-recheck-lost-response-onair-1366.png"
+  ],
+  "checks": {
+    "routeHits": 1,
+    "request": {
+      "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+      "idempotency_key": "op_85a885ec37e94ab8ae3c09b3"
+    },
+    "serverResponse": {
+      "status": "starting",
+      "keys": [
+        "state",
+        "status",
+        "label",
+        "reason",
+        "desired",
+        "unit",
+        "api_unit",
+        "icecast_mount",
+        "unit_active",
+        "unit_state",
+        "mount_present",
+        "stats_available",
+        "listeners",
+        "bitrate",
+        "has_current",
+        "current_duration",
+        "source_has_tracks",
+        "future_count",
+        "audio_reality",
+        "recovery_pending",
+        "recovery_blocked",
+        "since",
+        "last_start",
+        "last_error",
+        "last_error_id",
+        "last_error_correlation_id",
+        "engine_synced",
+        "sync",
+        "mode",
+        "selected_playlist_id",
+        "program_playlist_id",
+        "repeat_governed_by",
+        "effective_source",
+        "pending_source",
+        "override",
+        "engine_instance",
+        "state_revision",
+        "notice",
+        "diagnostic_reason",
+        "operation_id",
+        "phase",
+        "active_operation",
+        "last_operation",
+        "engine_sync",
+        "application",
+        "applied_revision",
+        "server_time"
+      ],
+      "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+      "phase": "preparing_queue",
+      "state": "starting",
+      "desired": "playing",
+      "application": "applied",
+      "engine_sync": {
+        "acknowledged": true,
+        "application": "applied"
+      },
+      "engine_synced": true,
+      "active_operation": {
+        "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+        "kind": "start",
+        "phase": "preparing_queue",
+        "desired": "playing",
+        "playlist_id": null,
+        "playlist_mode": null,
+        "restart": false,
+        "started_from_stopped": true,
+        "accepted_revision": 61,
+        "required_applied_revision": 64,
+        "result_revision": null,
+        "outcome": null,
+        "created_at": "2026-12-16T14:11:35.329Z",
+        "updated_at": "2026-12-16T14:11:35.329Z",
+        "completed_at": null,
+        "error": null,
+        "superseded_by": null
+      },
+      "last_operation": {
+        "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+        "phase": "preparing_queue",
+        "kind": "start",
+        "outcome": null
+      },
+      "state_revision": 66,
+      "applied_revision": 66
+    },
+    "unknownSeen": true,
+    "unknownAtMs": 6959,
+    "onairAtMs": 8065,
+    "confirmedBy": "auto",
+    "traceChanges": [
+      {
+        "dt": 51,
+        "kind": "starting",
+        "lbl": "Запускается…",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Эфир остановлен",
+        "refresh": false
+      },
+      {
+        "dt": 1551,
+        "kind": "starting",
+        "lbl": "Запускается…",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Эфир запускается…",
+        "refresh": false
+      },
+      {
+        "dt": 6954,
+        "kind": "unknown",
+        "lbl": "Состояние уточняется",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Состояние неизвестно",
+        "refresh": true
+      },
+      {
+        "dt": 7751,
+        "kind": "starting",
+        "lbl": "Запускается…",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Эфир запускается…",
+        "refresh": false
+      },
+      {
+        "dt": 8051,
+        "kind": "on_air",
+        "lbl": "Остановить эфир",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "В эфире",
+        "refresh": false
+      }
+    ],
+    "errorsNone": true,
+    "matchingOps": 1,
+    "newOpsInWindow": 1,
+    "opRow": {
+      "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+      "kind": "start",
+      "phase": "confirmed",
+      "outcome": "on_air",
+      "error_code": null,
+      "error_id": null,
+      "desired": "playing",
+      "result_revision": 68,
+      "created_at": "2026-12-16T14:11:35.329Z",
+      "completed_at": "2026-12-16T14:11:41.997Z"
+    },
+    "platform": {
+      "id": "st_2452ee2ab4f6",
+      "slug": "p16r-s1-4ca5b8",
+      "desired_state": "playing",
+      "observed_state": "running",
+      "deleting": 0,
+      "revision": 9
+    },
+    "liquidsoapPidBefore": "0",
+    "liquidsoapPidAfter": "607877",
+    "liquidsoapStartedCount": 1,
+    "finalState": {
+      "desired": "playing",
+      "status": "on_air",
+      "reason": "playing",
+      "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_85a885ec37e94ab8ae3c09b3",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "state_revision": 68,
+      "applied_revision": 68
+    },
+    "finalUi": {
+      "kind": "on_air",
+      "label": "Остановить эфир",
+      "err": 0,
+      "heroErr": 0,
+      "toasts": 0,
+      "pill": "В эфире"
+    },
+    "sound": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    },
+    "consoleErrors": [],
+    "pageErrors": []
+  },
+  "verdict": "PASS",
+  "finished_at": "2026-12-16T14:11:57.727Z"
+}

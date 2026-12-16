@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "domains": {
+    "status": 200,
+    "registration": {
+      "domain": "vanilla-dream.cc.cd",
+      "action": "not_due",
+      "auto_renew": true,
+      "expires_at": "2027-12-14T00:52:32.000Z",
+      "error_code": null
+    }
+  },
+  "invites_count": 3,
+  "inviteVisual": {
+    "unassignedOk": true,
+    "assignedOk": true,
+    "overflow390": 0,
+    "invalid": {
+      "http": 200,
+      "text": "vanilla dream RADIO Приглашение недействительно Приглашение недействительно. Запросите новое приглашение у владельца. ← Публичный плеер Vanilla Dream Radio"
+    }
+  },
+  "screenshots": [
+    "prod-2.1.4-recheck-invite-1366.png",
+    "prod-2.1.4-recheck-invite-390.png"
+  ]
+}

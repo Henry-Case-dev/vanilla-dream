@@ -1,0 +1,547 @@
+{
+  "verdict": "PASS",
+  "owner": {
+    "measurements": [
+      {
+        "viewport": "1920",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 343,
+          "y": 223.89,
+          "width": 288,
+          "height": 288
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "1366",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 279,
+          "y": 223.89,
+          "width": 288,
+          "height": 288
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "1024",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 253,
+          "y": 219.89,
+          "width": 248,
+          "height": 248
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "390",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 83,
+          "y": 503.44,
+          "width": 224,
+          "height": 224
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "320",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 48,
+          "y": 503.44,
+          "width": 224,
+          "height": 224
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "landscape",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 37,
+          "y": 284.89,
+          "width": 200,
+          "height": 200
+        },
+        "coverLogo": null,
+        "publicHeaderLinks": [
+          {
+            "href": "/vanilla-dream/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      }
+    ],
+    "amendLayout": {
+      "h": {
+        "x": 258,
+        "y": 24,
+        "width": 1082,
+        "height": 60.890625,
+        "top": 24,
+        "right": 1340,
+        "bottom": 84.890625,
+        "left": 258
+      },
+      "l": {
+        "x": 1191,
+        "y": 24,
+        "width": 149,
+        "height": 36,
+        "top": 24,
+        "right": 1340,
+        "bottom": 60,
+        "left": 1191
+      },
+      "b": {
+        "x": 971,
+        "y": 24,
+        "width": 210,
+        "height": 42,
+        "top": 24,
+        "right": 1181,
+        "bottom": 66,
+        "left": 971
+      }
+    },
+    "contrast": {
+      "primaryHint": null,
+      "primaryLabel": {
+        "ratio": 12.01,
+        "fg": {
+          "r": 242,
+          "g": 239,
+          "b": 247,
+          "a": 1
+        },
+        "bg": {
+          "r": 47.2,
+          "g": 43.08,
+          "b": 61.84,
+          "a": 1
+        }
+      },
+      "primaryUrl": {
+        "ratio": 5.65,
+        "fg": {
+          "r": 170,
+          "g": 164,
+          "b": 181,
+          "a": 1
+        },
+        "bg": {
+          "r": 47.2,
+          "g": 43.08,
+          "b": 61.84,
+          "a": 1
+        }
+      },
+      "nonPrimaryLabel": {
+        "ratio": 14.98,
+        "fg": {
+          "r": 242,
+          "g": 239,
+          "b": 247,
+          "a": 1
+        },
+        "bg": {
+          "r": 28,
+          "g": 27,
+          "b": 37,
+          "a": 1
+        }
+      },
+      "nonPrimaryUrl": {
+        "ratio": 7.05,
+        "fg": {
+          "r": 170,
+          "g": 164,
+          "b": 181,
+          "a": 1
+        },
+        "bg": {
+          "r": 28,
+          "g": 27,
+          "b": 37,
+          "a": 1
+        }
+      },
+      "nonPrimaryHint": null
+    },
+    "switch": {
+      "switched": true,
+      "from": "/vanilla-dream/",
+      "to": "/p16r-s1-4ca5b8/",
+      "count": 1,
+      "duplicates": {
+        "sidebar": 0,
+        "mobile": 0,
+        "stationSelector": 0,
+        "onboarding": 0
+      }
+    },
+    "settingsTops": [
+      {
+        "viewport": "1920",
+        "delta": 0,
+        "overflow": 0,
+        "panels": {
+          "about": {
+            "x": 322,
+            "y": 156.390625,
+            "w": 746,
+            "h": 733.96875
+          },
+          "broadcast": {
+            "x": 1084,
+            "y": 156.390625,
+            "w": 746,
+            "h": 387.46875
+          },
+          "schedule": {
+            "x": 1084,
+            "y": 587.375,
+            "w": 746,
+            "h": 275.46875
+          },
+          "overflow": 0
+        }
+      },
+      {
+        "viewport": "1366",
+        "delta": 0,
+        "overflow": 0,
+        "panels": {
+          "about": {
+            "x": 258,
+            "y": 156.390625,
+            "w": 533,
+            "h": 733.96875
+          },
+          "broadcast": {
+            "x": 807,
+            "y": 156.390625,
+            "w": 533,
+            "h": 387.46875
+          },
+          "schedule": {
+            "x": 807,
+            "y": 587.375,
+            "w": 533,
+            "h": 275.46875
+          },
+          "overflow": 0
+        }
+      }
+    ]
+  },
+  "admin": {
+    "measurements": [
+      {
+        "viewport": "1920",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 343,
+          "y": 223.89,
+          "width": 288,
+          "height": 288
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "1366",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 279,
+          "y": 223.89,
+          "width": 288,
+          "height": 288
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "1024",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 253,
+          "y": 219.89,
+          "width": 248,
+          "height": 248
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "390",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 83,
+          "y": 503.44,
+          "width": 224,
+          "height": 224
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "320",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 48,
+          "y": 503.44,
+          "width": 224,
+          "height": 224
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      },
+      {
+        "viewport": "landscape",
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "hasLocalWord": false,
+        "cover": {
+          "x": 37,
+          "y": 284.89,
+          "width": 200,
+          "height": 200
+        },
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "duplicates": {
+          "sidebar": 0,
+          "mobile": 0,
+          "stationSelector": 0,
+          "onboarding": 0
+        },
+        "minButtonSize": 28
+      }
+    ],
+    "fallbackCover": {
+      "cover": {
+        "w": 288,
+        "h": 288
+      },
+      "logo": {
+        "w": 288,
+        "h": 288
+      }
+    },
+    "amend": [
+      {
+        "href": "/p16r-s1-4ca5b8/",
+        "cls": "btn btn--ghost btn--md overview-public-link"
+      }
+    ],
+    "mobile": [
+      {
+        "vp": "390",
+        "count": 1,
+        "box": {
+          "x": 12,
+          "y": 206.4375,
+          "width": 366,
+          "height": 44
+        },
+        "focus": {
+          "outlineStyle": "solid",
+          "outlineWidth": "2px"
+        },
+        "overflow": 0
+      },
+      {
+        "vp": "320",
+        "count": 1,
+        "box": {
+          "x": 12,
+          "y": 206.4375,
+          "width": 296,
+          "height": 44
+        },
+        "focus": {
+          "outlineStyle": "solid",
+          "outlineWidth": "2px"
+        },
+        "overflow": 0
+      }
+    ]
+  },
+  "screenshots": [
+    "prod-2.1.4-recheck-playerbar-owner-1366.png",
+    "prod-2.1.4-recheck-playerbar-owner-390.png",
+    "prod-2.1.4-recheck-playerbar-admin-1366.png",
+    "prod-2.1.4-recheck-playerbar-admin-390.png",
+    "prod-2.1.4-recheck-cover-fallback-1366.png"
+  ],
+  "console_errors": []
+}

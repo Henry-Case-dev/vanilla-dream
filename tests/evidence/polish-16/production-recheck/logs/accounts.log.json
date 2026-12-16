@@ -1,0 +1,162 @@
+{
+  "verdict": "PASS",
+  "guards": {
+    "initialSummary": "Активных: 5 · Заблокировано: 1",
+    "lastOwnerUi": {
+      "blockDisabled": true,
+      "deleteDisabled": true,
+      "blockHint": "Нельзя заблокировать последнего владельца",
+      "deleteHint": "Нельзя удалить последнего владельца"
+    },
+    "lastOwnerApi": {
+      "delete": {
+        "status": 409,
+        "code": "last_owner"
+      },
+      "block": {
+        "status": 409,
+        "code": "last_owner"
+      }
+    },
+    "revisionApi": {
+      "conflict": {
+        "status": 409,
+        "code": "revision_conflict"
+      },
+      "missing": {
+        "status": 422,
+        "code": "revision_required"
+      }
+    }
+  },
+  "acl403": {
+    "otherStation": 403,
+    "platformAdmins": 403,
+    "platformBlock": 403
+  },
+  "before_block": {
+    "ui_kind": "on_air",
+    "real_local_keys_present": true,
+    "seeded_upload_export_keys": true,
+    "old_key_names": [
+      "vd-radio-volume",
+      "vd.onboarding.v1:station:acc_d6e6c36f4297:st_93152ed49b29",
+      "vd.onboarding.v1:account:acc_d6e6c36f4297",
+      "vd.public-origin-pool.v1"
+    ]
+  },
+  "block": {
+    "http": 200,
+    "summaryBefore": "Активных: 5 · Заблокировано: 1",
+    "summaryAfter": "Активных: 4 · Заблокировано: 2",
+    "blockedSummary": "Заблокированные (2)",
+    "blockedOpenInitially": false,
+    "blockedOverflow390": 0,
+    "toast": "Доступ заблокирован",
+    "station2State": {
+      "desired": "playing",
+      "status": "on_air"
+    },
+    "station2Tracks": 1,
+    "station2Sound": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    },
+    "oldTab": {
+      "direct": {
+        "me": {
+          "status": 200,
+          "authenticated": false
+        },
+        "tracks": {
+          "status": 401
+        },
+        "changePassword": {
+          "status": 401
+        },
+        "exportCreate": {
+          "status": 401
+        },
+        "upload": {
+          "status": 401
+        }
+      },
+      "loginVisible": true,
+      "keysAfter": {
+        "ls": [
+          "vd.public-origin-pool.v1",
+          "vd-radio-volume"
+        ],
+        "ss": [],
+        "session": null,
+        "hasOnboarding": false,
+        "hasUpload": false,
+        "hasExport": false
+      }
+    },
+    "blockedLogin": {
+      "status": 401,
+      "code": "invalid_credentials"
+    }
+  },
+  "unblock": {
+    "http": 200,
+    "summary": "Активных: 5 · Заблокировано: 1",
+    "oldSessionAfterUnblock": {
+      "status": 200,
+      "authenticated": false
+    },
+    "freshLogin": {
+      "authenticated": true,
+      "stationVisible": true
+    },
+    "toast": "Доступ разблокирован"
+  },
+  "delete": {
+    "http": 200,
+    "noReload": true,
+    "summaryAfterDelete": "Активных: 4 · Заблокировано: 1",
+    "toastVisible": true,
+    "deletedLogin": {
+      "status": 401,
+      "code": "invalid_credentials"
+    },
+    "station2State": {
+      "desired": "playing",
+      "status": "on_air"
+    },
+    "station2Tracks": 1,
+    "station2Sound": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    }
+  },
+  "reinvite_same_username": {
+    "createdInvitation": true,
+    "acceptedSameUsername": true,
+    "newAccountId": "acc_cec5ced92828",
+    "cleanupDeleted": true
+  },
+  "screenshots": [
+    "prod-2.1.4-recheck-account-block-dialog-1366.png",
+    "prod-2.1.4-recheck-account-blocked-collapsed-1366.png",
+    "prod-2.1.4-recheck-account-blocked-expanded-1366.png",
+    "prod-2.1.4-recheck-account-blocked-390.png",
+    "prod-2.1.4-recheck-account-delete-dialog-1366.png",
+    "prod-2.1.4-recheck-account-deleted-1366.png"
+  ],
+  "console_errors": [],
+  "page_errors": []
+}

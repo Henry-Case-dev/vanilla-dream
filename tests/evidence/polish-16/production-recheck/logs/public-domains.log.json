@@ -1,0 +1,201 @@
+{
+  "verdict": "PASS",
+  "http": {
+    "primary": {
+      "player": 200,
+      "origins": 200,
+      "m3u": {
+        "ok": true,
+        "usesOwnOrigin": true
+      },
+      "pls": {
+        "ok": true,
+        "usesOwnOrigin": true
+      },
+      "nowPlaying": {
+        "status": "on_air",
+        "desired": "playing",
+        "reason": "playing",
+        "track": "After",
+        "streamUrl": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3"
+      },
+      "publicStations": {
+        "count": 2,
+        "slugs": [
+          "vanilla-dream",
+          "p16r-s1-4ca5b8"
+        ]
+      },
+      "ffmpeg2s": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "ffprobeBitrate": "128000",
+      "legacy404": {
+        "rootMp3": 404,
+        "rootNow": 404,
+        "internal1": 404,
+        "internal2": 404
+      }
+    },
+    "reserve": {
+      "player": 200,
+      "origins": 200,
+      "m3u": {
+        "ok": true,
+        "usesOwnOrigin": true
+      },
+      "pls": {
+        "ok": true,
+        "usesOwnOrigin": true
+      },
+      "nowPlaying": {
+        "status": "on_air",
+        "desired": "playing",
+        "reason": "playing",
+        "track": "After",
+        "streamUrl": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3"
+      },
+      "publicStations": {
+        "count": 2,
+        "slugs": [
+          "vanilla-dream",
+          "p16r-s1-4ca5b8"
+        ]
+      },
+      "ffmpeg2s": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "ffprobeBitrate": "128000",
+      "legacy404": {
+        "rootMp3": 404,
+        "rootNow": 404,
+        "internal1": 404,
+        "internal2": 404
+      }
+    }
+  },
+  "healthy": {
+    "attrs": {
+      "metadataOrigin": "https://vanilla-dream.cc.cd",
+      "metadataRole": "primary",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorking": "https://vanilla-dream.cc.cd",
+      "audioSrc": null,
+      "time": 0,
+      "paused": true
+    },
+    "title": "After",
+    "overflow390": 0,
+    "overflow320": 0
+  },
+  "fallback": {
+    "initialAttrs": {
+      "metadataOrigin": "https://vanilla-dream.cc.cd",
+      "metadataRole": "primary",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorking": "https://vanilla-dream.cc.cd",
+      "audioSrc": null,
+      "time": 0,
+      "paused": true
+    },
+    "downAttrs": {
+      "metadataOrigin": "https://vanilladream.duckdns.org",
+      "metadataRole": "reserve",
+      "audioOrigin": "",
+      "audioRole": "",
+      "lastWorking": "https://vanilladream.duckdns.org",
+      "audioSrc": null,
+      "time": 0,
+      "paused": true
+    },
+    "reserveAttrs": {
+      "metadataOrigin": "https://vanilladream.duckdns.org",
+      "metadataRole": "reserve",
+      "audioOrigin": "https://vanilladream.duckdns.org",
+      "audioRole": "reserve",
+      "lastWorking": "https://vanilladream.duckdns.org",
+      "audioSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "time": 0.257192,
+      "paused": false
+    },
+    "audioBefore": {
+      "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentTime": 0.258254,
+      "paused": false,
+      "readyState": 3,
+      "error": null,
+      "count": 1
+    },
+    "recovered": true,
+    "recAttrs": {
+      "metadataOrigin": "https://vanilla-dream.cc.cd",
+      "metadataRole": "primary",
+      "audioOrigin": "https://vanilladream.duckdns.org",
+      "audioRole": "reserve",
+      "lastWorking": "https://vanilla-dream.cc.cd",
+      "audioSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "time": 6.75983,
+      "paused": false
+    },
+    "audioAfter": {
+      "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentTime": 6.760878,
+      "paused": false,
+      "readyState": 4,
+      "error": null,
+      "count": 1
+    },
+    "refallback": true,
+    "refAttrs": {
+      "metadataOrigin": "https://vanilladream.duckdns.org",
+      "metadataRole": "reserve",
+      "audioOrigin": "https://vanilladream.duckdns.org",
+      "audioRole": "reserve",
+      "lastWorking": "https://vanilladream.duckdns.org",
+      "audioSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "time": 9.042299,
+      "paused": false
+    },
+    "audioRef": {
+      "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+      "currentTime": 9.043242,
+      "paused": false,
+      "readyState": 4,
+      "error": null,
+      "count": 1
+    },
+    "primaryHits": [
+      "/api/public/stations",
+      "/api/public/stations/vanilla-dream/now-playing"
+    ],
+    "noInterruptionOnRecovery": true,
+    "noInterruptionOnRefallback": true
+  },
+  "detailsAboutRecovered": {
+    "metadataOrigin": "https://vanilladream.duckdns.org",
+    "metadataRole": "reserve",
+    "audioOrigin": "https://vanilladream.duckdns.org",
+    "audioRole": "reserve",
+    "lastWorking": "https://vanilladream.duckdns.org",
+    "metadataText": "Метаданныеvanilladream.duckdns.org · резервный",
+    "audioText": "Аудиопотокvanilladream.duckdns.org · резервный"
+  },
+  "vanillaBitrate128": {
+    "primaryFfprobe": "128000",
+    "reserveFfprobe": "128000"
+  },
+  "screenshots": [
+    "prod-2.1.4-recheck-public-healthy-390.png",
+    "prod-2.1.4-recheck-public-healthy-1366.png",
+    "prod-2.1.4-recheck-public-reserve-audio-1366.png",
+    "prod-2.1.4-recheck-public-recovered-1366.png"
+  ],
+  "console_errors": []
+}

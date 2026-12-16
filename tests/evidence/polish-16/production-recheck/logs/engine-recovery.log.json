@@ -1,0 +1,219 @@
+{
+  "verdict": "PASS",
+  "beforePids": [
+    "535065",
+    "612055",
+    "606333",
+    "599156",
+    "604669",
+    "605746"
+  ],
+  "beforeUi": {
+    "kind": "on_air",
+    "label": "Остановить эфир",
+    "pill": "В эфире"
+  },
+  "failureSample": {
+    "stateStatus": "error",
+    "desired": "playing",
+    "reason": "engine_unavailable",
+    "operation_id": "op_bitrate_1a27f368094403e",
+    "phase": "confirmed",
+    "active_operation": null,
+    "last_operation": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "kind": "start",
+      "outcome": "on_air"
+    },
+    "uiKind": "on_air",
+    "uiLabel": "Остановить эфир",
+    "uiErr": "",
+    "uiHeroErr": "",
+    "uiPill": "В эфире",
+    "toasts": [],
+    "dt": 285
+  },
+  "recoveredAtMs": 8899,
+  "restoredBy": "auto",
+  "changes": [
+    {
+      "stateStatus": "error",
+      "desired": "playing",
+      "reason": "engine_unavailable",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "on_air",
+      "uiLabel": "Остановить эфир",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "В эфире",
+      "toasts": [],
+      "dt": 285
+    },
+    {
+      "stateStatus": "error",
+      "desired": "playing",
+      "reason": "engine_unavailable",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "fault",
+      "uiLabel": "Повторить запуск",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "Движок недоступен Движок не отвечает. Проверьте службу.",
+      "toasts": [],
+      "dt": 692
+    },
+    {
+      "stateStatus": "error",
+      "desired": "playing",
+      "reason": "engine_unavailable",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "starting",
+      "uiLabel": "Запускается…",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "Эфир запускается…",
+      "toasts": [],
+      "dt": 1256
+    },
+    {
+      "stateStatus": "starting",
+      "desired": "playing",
+      "reason": "engine_starting",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "starting",
+      "uiLabel": "Запускается…",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "Эфир запускается…",
+      "toasts": [],
+      "dt": 3301
+    },
+    {
+      "stateStatus": "on_air",
+      "desired": "playing",
+      "reason": "playing",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "starting",
+      "uiLabel": "Запускается…",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "Эфир запускается…",
+      "toasts": [],
+      "dt": 8327
+    },
+    {
+      "stateStatus": "on_air",
+      "desired": "playing",
+      "reason": "playing",
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "active_operation": null,
+      "last_operation": {
+        "operation_id": "op_bitrate_1a27f368094403e",
+        "phase": "confirmed",
+        "kind": "start",
+        "outcome": "on_air"
+      },
+      "uiKind": "on_air",
+      "uiLabel": "Остановить эфир",
+      "uiErr": "",
+      "uiHeroErr": "",
+      "uiPill": "В эфире",
+      "toasts": [],
+      "dt": 8899
+    }
+  ],
+  "after": {
+    "stateStatus": "on_air",
+    "desired": "playing",
+    "reason": "playing",
+    "operation_id": "op_bitrate_1a27f368094403e",
+    "phase": "confirmed",
+    "active_operation": null,
+    "last_operation": {
+      "operation_id": "op_bitrate_1a27f368094403e",
+      "phase": "confirmed",
+      "kind": "start",
+      "outcome": "on_air"
+    },
+    "uiKind": "on_air",
+    "uiLabel": "Остановить эфир",
+    "uiErr": "",
+    "uiHeroErr": "",
+    "toasts": [],
+    "uiPill": "В эфире"
+  },
+  "afterPids": [
+    "535065",
+    "612934",
+    "606333",
+    "599156",
+    "604669",
+    "605746"
+  ],
+  "vanillaPidOk": true,
+  "otherPidOk": true,
+  "vanillaSound": {
+    "primary": {
+      "ok": true,
+      "pcm_bytes": 352800
+    },
+    "reserve": {
+      "ok": true,
+      "pcm_bytes": 352800
+    }
+  },
+  "tempSound": {
+    "primary": {
+      "ok": true,
+      "pcm_bytes": 352800
+    },
+    "reserve": {
+      "ok": true,
+      "pcm_bytes": 352800
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}

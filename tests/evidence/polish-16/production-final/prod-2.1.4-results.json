@@ -1,0 +1,1742 @@
+{
+  "meta": {
+    "task": "VD-RADIO-POLISH-16-PROD-VERIFY",
+    "date": "2026-12-16",
+    "verdict": "FAIL",
+    "verdict_reason": "Production STATE contract is not wired through the real product gateway path: POST /api/admin/stations/<slug>/station/start|stop is handled by legacy platform lifecycle endpoint, ignoring operation_id/Idempotency-Key; responses lack operation fields, playback_operations stays empty (0 rows), and UI shows intermittent false fault/stale error during successful cold start/restart; lost-response cannot reconcile via operation_id automatically.",
+    "candidate_commit": "e021b1532c1179862453929609ddd619efdf42c9",
+    "version": "2.1.4",
+    "worktree": "/scratch/vdr-p16-prod (HEAD 82bee85 docs/evidence; tracked tree clean except untracked evidence + frontend/node_modules)",
+    "evidence_dir": "/scratch/vdr-p16-prod/tests/evidence/polish-16/production-final"
+  },
+  "deployment": {
+    "current_symlink": "/opt/vanilla-dream-radio/releases/e021b1532c1179862453929609ddd619efdf42c9",
+    "release_version": "2.1.4",
+    "release_git_head": "e021b1532c1179862453929609ddd619efdf42c9",
+    "deployed_source_sha256": {
+      "backend/app/platform/routes_admin.py": "2523d3939bb21bc913fc0413d47c375b8a7d62ee06f1e1bed66468e270a40371",
+      "backend/app/platform/proxy.py": "117a4f93e7d5bafe23bbb9ee4d7571f88e802feb4ff3bff72f0545687fb80f71",
+      "backend/app/station.py": "65a97e25e9f8e12a6a89a3c6466e9550b7df86dc40b0247dc7a45a9cd665b55d",
+      "backend/app/api_admin.py": "2de28a775f56a69f693bdabe54c6a006493b2e7dd6ad1b883454d964a52a6f30",
+      "backend/app/playback_operations.py": "10a41e43c2f6bfe98619eb82f9adc8b6538a760ee1de0b004c90f5d10726ab64"
+    },
+    "both_domains_assets": {
+      "index_html": "2b406bd496cca5aa0752c5f3601be2d8e8ec0a67e4aa9d786ace3720b8f656c6",
+      "js": "index-CwULI3Sm.js sha256 c75183818ce60a61b85402b7792c46526f8b6e08a3b77e1bd88924e9ff7b4644",
+      "css": "index-BglHV_ro.css sha256 3a9f874f3b9033dc838771ee9c62e5bec4083a4d7dd812d606f2ffd136d88ed7"
+    },
+    "domains": {
+      "primary": "https://vanilla-dream.cc.cd",
+      "reserve": "https://vanilladream.duckdns.org",
+      "registration": {
+        "domain": "vanilla-dream.cc.cd",
+        "action": "not_due",
+        "auto_renew": true,
+        "expires_at": "2027-12-14T00:52:32.000Z"
+      }
+    },
+    "baseline_infra_at_recheck_start": {
+      "services_active": 10,
+      "adminbot_health": 200,
+      "gateway_public_stations": "vanilla-dream on_air only",
+      "cert_expiry": {
+        "vanilla-dream.cc.cd": "2027-03-14",
+        "vanilladream.duckdns.org": "2027-02-22"
+      },
+      "dns": "both online",
+      "legacy_and_internal_404": true
+    },
+    "baseline_pids": {
+      "station_backend": 533882,
+      "liquidsoap": 535065,
+      "api_main_pid": 533890
+    },
+    "final_vanilla_pids": {
+      "station_backend": 533882,
+      "liquidsoap": 535065
+    },
+    "final_icecast_pid": 3009603,
+    "final_health": {
+      "services": "active: api, icecast, vanilla station, vanilla liquidsoap",
+      "gateway_public_stations": [
+        {
+          "slug": "vanilla-dream",
+          "status": "on_air",
+          "desired": "playing",
+          "reason": "playing"
+        }
+      ],
+      "player_primary_http": 200,
+      "player_reserve_http": 200,
+      "mp3_2s_pcm_bytes": {
+        "primary": 352800,
+        "reserve": 352800
+      }
+    },
+    "historical_context_not_caused_by_recheck": "At deploy earlier 10:50 UTC Vanilla station backend started 10:50:10 and Liquidsoap 10:50:59 after a ~6s interruption; throughout this recheck Vanilla backend PID 533882 and Liquidsoap PID 535065 stayed unchanged."
+  },
+  "cycles": {
+    "cycle_1": {
+      "index": 1,
+      "verdict": "FAIL_STATE_CONTRACT",
+      "account_id": "acc_f16f7aee6a0f",
+      "station_id": "st_561ff05e77b7",
+      "slug": "p16-s1-774c27",
+      "name": "Полировка 16 Станция 1",
+      "invite_accept": true,
+      "onboarding": {
+        "step1": "Шаг 1 из 3 + Создайте своё радио",
+        "skip_reload_resume": true,
+        "step2": "Шаг 2 из 3 + загрузка",
+        "step3": "Шаг 3 из 3",
+        "final_onboarding_done_and_reload_hidden": true
+      },
+      "station_create": true,
+      "upload": {
+        "counters": "Добавлено: 1",
+        "total": 1
+      },
+      "overview_prestart": {
+        "source": "Вся медиатека",
+        "kind": "stopped",
+        "public_header_single": "btn--ghost",
+        "sidebar_public_links": 0,
+        "onboarding_public_link": 0
+      },
+      "first_sound_2s": {
+        "primary_pcm_bytes": 352800,
+        "reserve_pcm_bytes": 352800
+      },
+      "public_tab": {
+        "url": "https://vanilla-dream.cc.cd/p16-s1-774c27/",
+        "opened_from_header": true,
+        "state_revision_unchanged": true
+      },
+      "clipboard_exact": true,
+      "keys_after_done": {
+        "station": "completed",
+        "account": "completed",
+        "session_station": "p16-s1-774c27"
+      },
+      "stop_restart_observed": {
+        "stop_state": "off",
+        "restart_state": "on_air",
+        "restart_ffmpeg_pcm_bytes": 352800
+      },
+      "start_response_keys": [
+        "ok",
+        "action",
+        "correlation_id",
+        "station",
+        "runtime",
+        "runtime_apply"
+      ],
+      "start_response_has_operation_fields": false,
+      "state_operation_fields": {
+        "operation_id": null,
+        "phase": null,
+        "active_operation": null,
+        "last_operation": null
+      },
+      "station_db_playback_operations_count": 0,
+      "notes": "Cycle 1 completed full path; onboarding keys become completed only after clicking Готово (verified). State contract absent; intermittent false-fault captured separately."
+    },
+    "cycles_2_3": [
+      {
+        "index": 2,
+        "verdict": "FAIL_STATE_CONTRACT",
+        "account_id": "acc_e7a4ce044d4c",
+        "station_id": "st_186c748bf8a5",
+        "slug": "p16-s2-486775",
+        "name": "Полировка 16 Станция 2",
+        "step1": "Первый эфир Шаг 1 из 3 Создайте своё радио Укажите название и адрес. Остальные настройки уже применены по умолчанию. Соз",
+        "after_create_state": {
+          "desired": "stopped",
+          "status": "off"
+        },
+        "step2": "Первый эфир Шаг 2 из 3",
+        "upload": {
+          "counters": "Добавлено: 1 Требуют решения: 0 Ошибки: 0",
+          "total": 1
+        },
+        "overview_prestart": {
+          "sourceLabel": "Вся медиатека",
+          "kind": "stopped",
+          "btnLabel": "Запустить эфир",
+          "publicHeaderLinks": [
+            {
+              "href": "/p16-s2-486775/",
+              "cls": "btn btn--ghost btn--md overview-public-link"
+            }
+          ],
+          "sidebarPublicLinks": 0,
+          "onboardingPublicLink": 0
+        },
+        "first_start": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "playing",
+            "status": "on_air",
+            "reason": "playing",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 4
+          },
+          "trace_samples": 97,
+          "fault_seen": false,
+          "fault_duration_ms": 0
+        },
+        "first_sound_2s": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        },
+        "public_tab": {
+          "url": "https://vanilla-dream.cc.cd/p16-s2-486775/",
+          "hasStationName": true,
+          "revBefore": 5,
+          "revAfter": 5
+        },
+        "clipboard_exact": true,
+        "keys_after_done": {
+          "station": "completed",
+          "account": "completed",
+          "session": "p16-s2-486775"
+        },
+        "onboarding_hidden_after_done": true,
+        "stop": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply",
+            "station_state_sync",
+            "station_state_synced",
+            "station_sync"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "stopped",
+            "status": "off",
+            "reason": "stopped_by_owner",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 6
+          }
+        },
+        "second_start": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "playing",
+            "status": "on_air",
+            "reason": "playing",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 9
+          },
+          "fault_seen": false,
+          "fault_duration_ms": 0
+        },
+        "second_sound_2s": {
+          "ok": true,
+          "pcm_bytes": 352800
+        },
+        "start_request_operation_ids_unique": true,
+        "console_errors": [],
+        "page_errors": []
+      },
+      {
+        "index": 3,
+        "verdict": "FAIL_STATE_CONTRACT",
+        "account_id": "acc_c9cf31ec410a",
+        "station_id": "st_35ed3c080db6",
+        "slug": "p16-s3-486775",
+        "name": "Полировка 16 Станция 3",
+        "step1": "Первый эфир Шаг 1 из 3 Создайте своё радио Укажите название и адрес. Остальные настройки уже применены по умолчанию. Соз",
+        "after_create_state": {
+          "desired": "stopped",
+          "status": "off"
+        },
+        "step2": "Первый эфир Шаг 2 из 3",
+        "upload": {
+          "counters": "Добавлено: 1 Требуют решения: 0 Ошибки: 0",
+          "total": 1
+        },
+        "overview_prestart": {
+          "sourceLabel": "Вся медиатека",
+          "kind": "stopped",
+          "btnLabel": "Запустить эфир",
+          "publicHeaderLinks": [
+            {
+              "href": "/p16-s3-486775/",
+              "cls": "btn btn--ghost btn--md overview-public-link"
+            }
+          ],
+          "sidebarPublicLinks": 0,
+          "onboardingPublicLink": 0
+        },
+        "first_start": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "playing",
+            "status": "on_air",
+            "reason": "playing",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 4
+          },
+          "trace_samples": 95,
+          "fault_seen": false,
+          "fault_duration_ms": 0
+        },
+        "first_sound_2s": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        },
+        "public_tab": {
+          "url": "https://vanilla-dream.cc.cd/p16-s3-486775/",
+          "hasStationName": true,
+          "revBefore": 5,
+          "revAfter": 5
+        },
+        "clipboard_exact": true,
+        "keys_after_done": {
+          "station": "completed",
+          "account": "completed",
+          "session": "p16-s3-486775"
+        },
+        "onboarding_hidden_after_done": true,
+        "stop": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply",
+            "station_state_sync",
+            "station_state_synced",
+            "station_sync"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "stopped",
+            "status": "off",
+            "reason": "stopped_by_owner",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 6
+          }
+        },
+        "second_start": {
+          "http": 200,
+          "response_keys": [
+            "ok",
+            "action",
+            "correlation_id",
+            "station",
+            "runtime",
+            "runtime_apply"
+          ],
+          "response_has_operation_fields": false,
+          "state": {
+            "desired": "playing",
+            "status": "on_air",
+            "reason": "playing",
+            "phase": null,
+            "operation_id": null,
+            "active_operation": null,
+            "last_operation": null,
+            "state_revision": 9
+          },
+          "fault_seen": false,
+          "fault_duration_ms": 0
+        },
+        "second_sound_2s": {
+          "ok": true,
+          "pcm_bytes": 352800
+        },
+        "start_request_operation_ids_unique": true,
+        "console_errors": [],
+        "page_errors": []
+      }
+    ]
+  },
+  "state_contract_defect": {
+    "root_cause": {
+      "deployed_routes_admin_sha256": "2523d3939bb21bc913fc0413d47c375b8a7d62ee06f1e1bed66468e270a40371",
+      "explanation": "Gateway registers explicit POST /api/admin/stations/{slug}/station/start|stop (legacy_station_start/stop -> _lifecycle_endpoint -> run_lifecycle stationctl) before catch-all proxy, so frontend requests with operation_id/Idempotency-Key never reach station backend /api/admin/station/start|stop (playback_operations implementation)."
+    },
+    "observed": {
+      "start_request_sent_operation_id_and_idempotency_key": true,
+      "start_response_status": 200,
+      "start_response_keys": [
+        "ok",
+        "action",
+        "correlation_id",
+        "station",
+        "runtime",
+        "runtime_apply"
+      ],
+      "start_response_has_operation_phase_application": false,
+      "state_endpoint_operation_fields": {
+        "operation_id": null,
+        "phase": null,
+        "active_operation": null,
+        "last_operation": null
+      },
+      "station_db_playback_operations_count_after_all_starts_stops_recovery": 0,
+      "stop_response_has_operation_fields": false
+    },
+    "normal_cold_start_false_fault_repro": {
+      "verdict": "REPRODUCED",
+      "attempt": 1,
+      "response_keys": [
+        "ok",
+        "action",
+        "correlation_id",
+        "station",
+        "runtime",
+        "runtime_apply"
+      ],
+      "response_has_operation": false,
+      "fault_seen": true,
+      "fault_samples": 68,
+      "fault_duration_ms": 3350,
+      "first_fault": {
+        "dt": 50,
+        "kind": "fault",
+        "label": "Повторить запуск",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Тишина в эфире Эфир восстанавливается…"
+      },
+      "last_fault": {
+        "dt": 3400,
+        "kind": "fault",
+        "label": "Повторить запуск",
+        "err": "",
+        "heroErr": "",
+        "toasts": [],
+        "pill": "Тишина в эфире Эфир восстанавливается…"
+      },
+      "screenshot": "prod-2.1.4-false-fault-1366.png",
+      "observed_ui": "During successful stop->start transition, button became «Повторить запуск» with «Остановить эфир» and fault hint «Станция должна вещать, но сервер сообщает о неисправности…», while header showed «Тишина в эфире / Эфир восстанавливается…»; 3.35s later on_air «В эфире»."
+    },
+    "lost_response_route_fetch_abort": {
+      "run_a_stale_error": {
+        "posts": 1,
+        "route_hits": 1,
+        "final_ui": {
+          "kind": "starting",
+          "label": "Запускается…",
+          "hint": "Готовим очередь и ждём подтверждения эфира от сервера.",
+          "err": "Сервер сообщил об ошибке запуска эфира. Проверьте статус и повторите запуск.\nПовторить",
+          "heroErr": "",
+          "toasts": [],
+          "pill": "Эфир запускается…",
+          "buttons": [
+            {
+              "txt": "Запускается…",
+              "aria": null,
+              "disabled": true
+            },
+            {
+              "txt": "Остановить запуск",
+              "aria": null,
+              "disabled": false
+            },
+            {
+              "txt": "Повторить",
+              "aria": null,
+              "disabled": false
+            }
+          ]
+        },
+        "server_state_at_observation": {
+          "desired": "playing",
+          "status": "starting",
+          "reason": "engine_starting",
+          "phase": null,
+          "operation_id": null,
+          "active_operation": null,
+          "last_operation": null,
+          "state_revision": 94
+        },
+        "refresh_button_visible": false,
+        "trace_changes": [
+          {
+            "dt": 200,
+            "kind": "starting",
+            "label": "Запускается…",
+            "hint": "Ждём подтверждения эфира от сервера. Повторный запуск не требуется.",
+            "err": "",
+            "toasts": [],
+            "pill": "Эфир остановлен",
+            "buttons": [
+              "Запускается…",
+              "Остановить запуск"
+            ]
+          },
+          {
+            "dt": 2200,
+            "kind": "fault",
+            "label": "Повторить запуск",
+            "hint": "Станция должна вещать, но сервер сообщает о неисправности. Повторный запуск выполняет продуктовую операцию, а не перезапуск служб.",
+            "err": "Сервер сообщил об ошибке запуска эфира. Проверьте статус и повторите запуск. Повторить",
+            "toasts": [],
+            "pill": "Движок недоступен Движок не отвечает. Проверьте службу.",
+            "buttons": [
+              "Повторить запуск",
+              "Остановить эфир",
+              "Повторить"
+            ]
+          },
+          {
+            "dt": 2602,
+            "kind": "starting",
+            "label": "Запускается…",
+            "hint": "Готовим очередь и ждём подтверждения эфира от сервера.",
+            "err": "Сервер сообщил об ошибке запуска эфира. Проверьте статус и повторите запуск. Повторить",
+            "toasts": [],
+            "pill": "Эфир запускается…",
+            "buttons": [
+              "Запускается…",
+              "Остановить запуск",
+              "Повторить"
+            ]
+          }
+        ],
+        "screenshot": "prod-2.1.4-lost-response-stale-error-1366.png",
+        "observed": "false fault cleared pending before abort; final UI showed «Запускается…» together with stale inline error «Сервер сообщил об ошибке запуска эфира…» and no «Обновить» button"
+      },
+      "run_b_unknown_no_auto_reconcile": {
+        "posts": 1,
+        "final_ui": {
+          "kind": "unknown",
+          "label": "Состояние уточняется",
+          "err": "",
+          "hint": "Команда отправлена, но результат ещё не подтверждён сервером. Обновите состояние.",
+          "heroErr": "",
+          "toasts": [],
+          "pill": "Состояние неизвестно",
+          "refreshBtn": "Обновить"
+        },
+        "server_state_at_observation": {
+          "desired": "playing",
+          "status": "on_air",
+          "reason": "playing",
+          "phase": null,
+          "operation_id": null,
+          "active_operation": null,
+          "last_operation": null,
+          "rev": 107
+        },
+        "trace_changes": [
+          {
+            "dt": 121,
+            "kind": "starting",
+            "label": "Запускается…",
+            "err": "",
+            "toasts": [],
+            "pill": "Эфир остановлен",
+            "refreshBtn": false
+          },
+          {
+            "dt": 4810,
+            "kind": "unknown",
+            "label": "Состояние уточняется",
+            "err": "",
+            "toasts": [],
+            "pill": "Состояние неизвестно",
+            "refreshBtn": true
+          }
+        ],
+        "screenshot": "prod-2.1.4-lost-response-unknown-1366.png",
+        "observed": "UI reached honest unknown «Состояние уточняется» + «Обновить» with no error/toast, but remained unknown even though server state was already on_air; no automatic reconcile via operation_id because server has no operation row/fields."
+      }
+    }
+  },
+  "state_engine_failure": {
+    "verdict": "PASS",
+    "non_on_air_seen": true,
+    "recovered_at_ms": 8842,
+    "before_ui": {
+      "kind": "on_air",
+      "label": "Остановить эфир",
+      "pill": "В эфире"
+    },
+    "after": {
+      "stateStatus": 200,
+      "desired": "playing",
+      "status": "on_air",
+      "reason": "playing",
+      "phase": null,
+      "operation_id": null,
+      "active_operation": null,
+      "last_operation": null,
+      "rev": 178,
+      "uiKind": "on_air",
+      "uiLabel": "Остановить эфир",
+      "uiErr": "",
+      "uiPill": "В эфире"
+    },
+    "trace_changes": [
+      {
+        "dt": 0,
+        "desired": "playing",
+        "status": "on_air",
+        "reason": "playing",
+        "phase": null,
+        "operation_id": null,
+        "active_operation": null,
+        "last_operation": null,
+        "rev": 174,
+        "uiKind": "on_air",
+        "uiLabel": "Остановить эфир",
+        "uiErr": "",
+        "uiPill": "В эфире"
+      },
+      {
+        "dt": 3435,
+        "desired": "playing",
+        "status": "starting",
+        "reason": "engine_starting",
+        "phase": null,
+        "operation_id": null,
+        "active_operation": null,
+        "last_operation": null,
+        "rev": 176,
+        "uiKind": "starting",
+        "uiLabel": "Запускается…",
+        "uiErr": "",
+        "uiPill": "Эфир запускается…"
+      },
+      {
+        "dt": 8842,
+        "desired": "playing",
+        "status": "on_air",
+        "reason": "playing",
+        "phase": null,
+        "operation_id": null,
+        "active_operation": null,
+        "last_operation": null,
+        "rev": 178,
+        "uiKind": "on_air",
+        "uiLabel": "Остановить эфир",
+        "uiErr": "",
+        "uiPill": "В эфире"
+      }
+    ],
+    "sound_after_2s": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    },
+    "vanilla_pids_unchanged": true,
+    "pids_before": "MainPID=533882\n\nMainPID=535065",
+    "pids_after": "MainPID=533882\n\nMainPID=535065",
+    "screenshot": "prod-2.1.4-engine-failure-1366.png",
+    "scope": "Real stop of temporary station st_561ff05e77b7 Liquidsoap unit only; auto-recovery observed; Vanilla and Icecast untouched."
+  },
+  "accounts": {
+    "verdict": "PASS",
+    "initial_summary": "Активных: 6 · Заблокировано: 1",
+    "last_owner_ui": {
+      "blockDisabled": true,
+      "deleteDisabled": true,
+      "blockHint": "Нельзя заблокировать последнего владельца",
+      "deleteHint": "Нельзя удалить последнего владельца"
+    },
+    "last_owner_api": {
+      "delete": {
+        "status": 409,
+        "code": "last_owner"
+      },
+      "block": {
+        "status": 409,
+        "code": "last_owner"
+      }
+    },
+    "revision_api": {
+      "conflict": {
+        "status": 409,
+        "code": "revision_conflict"
+      },
+      "missing": {
+        "status": 422,
+        "code": "revision_required"
+      }
+    },
+    "acl_403": {
+      "otherStation": 403,
+      "platformAdmins": 403,
+      "platformBlock": 403
+    },
+    "block": {
+      "http": 200,
+      "summaryBefore": "Активных: 6 · Заблокировано: 1",
+      "summaryAfter": "Активных: 5 · Заблокировано: 2",
+      "blockedSummaryText": "Заблокированные (2)",
+      "blockedOpenInitially": false,
+      "blockedOverflow390": 0,
+      "blockedRowText": "P p16admin24867 Заблокирован Администратор Может создавать радио Полировка 16 Станция 2 · Заблокирован: 16 дек., 11:23 Разблокировать доступ Удалить аккаунт",
+      "toast": "Доступ заблокирован",
+      "station2State": {
+        "desired": "playing",
+        "status": "on_air"
+      },
+      "station2Tracks": 1,
+      "station2Sound": {
+        "primary": {
+          "ok": true,
+          "pcm_bytes": 352800
+        },
+        "reserve": {
+          "ok": true,
+          "pcm_bytes": 352800
+        }
+      },
+      "oldTab": {
+        "directBeforeFocus": {
+          "me": {
+            "status": 200,
+            "authenticated": false
+          },
+          "tracks": {
+            "status": 401
+          },
+          "changePassword": {
+            "status": 401
+          },
+          "exportCreate": {
+            "status": 401
+          },
+          "upload": {
+            "status": 401
+          }
+        },
+        "loginVisible": true,
+        "keysAfter": {
+          "ls": [
+            "vd.public-origin-pool.v1",
+            "vd-radio-volume"
+          ],
+          "ss": [],
+          "session": null,
+          "hasOnboarding": false,
+          "hasUpload": false,
+          "hasExport": false
+        }
+      },
+      "blockedLogin": {
+        "status": 401,
+        "code": "invalid_credentials",
+        "message": "Неверный логин или пароль."
+      }
+    },
+    "unblock": {
+      "summary": "Активных: 6 · Заблокировано: 1",
+      "activeListVisible": true,
+      "stationPreserved": true,
+      "oldSessionAfterUnblock": {
+        "status": 200,
+        "authenticated": false
+      },
+      "freshLogin": {
+        "authenticated": true,
+        "stationVisible": true
+      }
+    },
+    "delete": {
+      "http": 200,
+      "noReload": true,
+      "summaryAfterDelete": "Активных: 5 · Заблокировано: 1",
+      "toastVisible": true,
+      "deletedLogin": {
+        "status": 401,
+        "code": "invalid_credentials"
+      },
+      "station2State": {
+        "desired": "playing",
+        "status": "on_air"
+      },
+      "station2Tracks": 1,
+      "station2Sound": {
+        "primary": {
+          "ok": true,
+          "pcm_bytes": 352800
+        },
+        "reserve": {
+          "ok": true,
+          "pcm_bytes": 352800
+        }
+      }
+    },
+    "reinvite_same_username": {
+      "createdInvitation": true,
+      "acceptedSameUsername": true,
+      "newAccountId": "acc_57f2ff0db08c",
+      "cleanupDeleted": true
+    },
+    "screenshots": [
+      "prod-2.1.4-account-block-dialog-1366.png",
+      "prod-2.1.4-account-blocked-collapsed-1366.png",
+      "prod-2.1.4-account-blocked-expanded-1366.png",
+      "prod-2.1.4-account-blocked-390.png",
+      "prod-2.1.4-account-delete-dialog-1366.png",
+      "prod-2.1.4-account-deleted-1366.png"
+    ],
+    "console_errors": [],
+    "page_errors": []
+  },
+  "delete_station_regression": {
+    "verdict": "PASS (verified independently after test assertion typo)",
+    "station_slug": "p16-s3-486775",
+    "station_id": "st_35ed3c080db6",
+    "ui_flow": {
+      "route": "/admin/stations/p16-s3-486775/settings",
+      "open_button": "Удалить радио",
+      "dialog": "Удалить радио?",
+      "preview_visible": true,
+      "preview_checks_observed": [
+        "station name/slug",
+        "track count 1",
+        "Сейчас в эфире — будет остановлен"
+      ],
+      "confirm_button_disabled_before_match": true,
+      "mismatch_hint_observed": true,
+      "confirm_name_entered": true,
+      "delete_button": "Удалить навсегда",
+      "navigated_to": "/admin/all-stations",
+      "toast": "Радио удалено",
+      "spa_no_reload": true,
+      "no_terminal_error_screen": true,
+      "onboarding_target_key_cleared": true,
+      "other_station_key_retained": true,
+      "session_station_key_cleared": true
+    },
+    "preview_overflow_390": 0,
+    "api_after": {
+      "admin_station_list_contains_slug": false,
+      "public_now_playing_http": 404,
+      "radio_mp3_head_http": 404
+    },
+    "resources_after": {
+      "srv_dir_exists": false,
+      "etc_dir_exists": false,
+      "units": "inactive inactive",
+      "user_vdradio_station_exists": false,
+      "icecast_mount_refs": 0
+    },
+    "screenshots": [
+      "prod-2.1.4-delete-preview-1366.png",
+      "prod-2.1.4-delete-preview-390.png",
+      "prod-2.1.4-delete-success-1366.png"
+    ],
+    "note": "Automated cleanup/teardown verification script had a test-only miscount (expected only 1 station while temp stations 1 and 2 still existed); independent API/remote checks confirmed station3 absent and resources removed."
+  },
+  "visual_playerbar_amend1": {
+    "verdict": "PASS",
+    "owner": {
+      "maxCenterOffset": 0,
+      "maxOverflow": 0,
+      "amendVanilla": [
+        {
+          "href": "/vanilla-dream/",
+          "cls": "btn btn--ghost btn--md overview-public-link"
+        }
+      ],
+      "sidebarPublicLinks": 0,
+      "onboardingPublicLinks": 0,
+      "cover": {
+        "x": 279,
+        "y": 223.89,
+        "width": 288,
+        "height": 288,
+        "right": 567,
+        "bottom": 511.89
+      },
+      "minButtonSize": 28,
+      "amendStation1": [
+        {
+          "href": "/p16-s1-774c27/",
+          "cls": "btn btn--ghost btn--md overview-public-link"
+        }
+      ]
+    },
+    "owner_measurements": [
+      {
+        "viewport": "1920",
+        "width": 1920,
+        "height": 1080,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 343,
+          "y": 223.89,
+          "width": 288,
+          "height": 288,
+          "right": 631,
+          "bottom": 511.89
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      },
+      {
+        "viewport": "1366",
+        "width": 1366,
+        "height": 768,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 279,
+          "y": 223.89,
+          "width": 288,
+          "height": 288,
+          "right": 567,
+          "bottom": 511.89
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      },
+      {
+        "viewport": "1024",
+        "width": 1024,
+        "height": 768,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 253,
+          "y": 219.89,
+          "width": 248,
+          "height": 248,
+          "right": 501,
+          "bottom": 467.89
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      },
+      {
+        "viewport": "390",
+        "width": 390,
+        "height": 844,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 83,
+          "y": 503.44,
+          "width": 224,
+          "height": 224,
+          "right": 307,
+          "bottom": 727.44
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      },
+      {
+        "viewport": "320",
+        "width": 320,
+        "height": 640,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 48,
+          "y": 503.44,
+          "width": 224,
+          "height": 224,
+          "right": 272,
+          "bottom": 727.44
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      },
+      {
+        "viewport": "landscape",
+        "width": 844,
+        "height": 390,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 1,
+        "cover": {
+          "x": 37,
+          "y": 284.89,
+          "width": 200,
+          "height": 200,
+          "right": 237,
+          "bottom": 484.89
+        },
+        "hasLocalWord": false,
+        "buttons_with_aria_title": 5
+      }
+    ],
+    "admin": {
+      "maxCenterOffset": 0,
+      "maxOverflow": 0,
+      "amend": [
+        {
+          "href": "/p16-s1-774c27/",
+          "cls": "btn btn--ghost btn--md overview-public-link"
+        }
+      ],
+      "sidebarPublicLinks": 0,
+      "onboardingPublicLinks": 0,
+      "coverFallback": {
+        "x": 279,
+        "y": 223.89,
+        "width": 288,
+        "height": 288,
+        "right": 567,
+        "bottom": 511.89
+      },
+      "minButtonSize": 28,
+      "playerButtons": [
+        {
+          "label": "Выключить перемешивание",
+          "title": "Выключить перемешивание",
+          "w": 34,
+          "h": 34
+        },
+        {
+          "label": "Повтор плейлиста",
+          "title": "Включить повтор трека",
+          "w": 34,
+          "h": 34
+        },
+        {
+          "label": "Следующий трек",
+          "title": "Следующий трек",
+          "w": 34,
+          "h": 34
+        },
+        {
+          "label": "Слушать эфир",
+          "title": "Слушать эфир",
+          "w": 34,
+          "h": 34
+        },
+        {
+          "label": "Выключить звук",
+          "title": "Выключить звук",
+          "w": 28,
+          "h": 28
+        }
+      ],
+      "settingsHeaderTop": {
+        "headerTop": 85,
+        "overflow": 0
+      }
+    },
+    "admin_measurements": [
+      {
+        "viewport": "1920",
+        "width": 1920,
+        "height": 1080,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 343,
+          "y": 223.89,
+          "width": 288,
+          "height": 288,
+          "right": 631,
+          "bottom": 511.89
+        },
+        "hasLocalWord": false
+      },
+      {
+        "viewport": "1366",
+        "width": 1366,
+        "height": 768,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 279,
+          "y": 223.89,
+          "width": 288,
+          "height": 288,
+          "right": 567,
+          "bottom": 511.89
+        },
+        "hasLocalWord": false
+      },
+      {
+        "viewport": "1024",
+        "width": 1024,
+        "height": 768,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 253,
+          "y": 219.89,
+          "width": 248,
+          "height": 248,
+          "right": 501,
+          "bottom": 467.89
+        },
+        "hasLocalWord": false
+      },
+      {
+        "viewport": "390",
+        "width": 390,
+        "height": 844,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 83,
+          "y": 503.44,
+          "width": 224,
+          "height": 224,
+          "right": 307,
+          "bottom": 727.44
+        },
+        "hasLocalWord": false
+      },
+      {
+        "viewport": "320",
+        "width": 320,
+        "height": 640,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 48,
+          "y": 503.44,
+          "width": 224,
+          "height": 224,
+          "right": 272,
+          "bottom": 727.44
+        },
+        "hasLocalWord": false
+      },
+      {
+        "viewport": "landscape",
+        "width": 844,
+        "height": 390,
+        "centerOffset": 0,
+        "overflow": 0,
+        "ownerEngine": 0,
+        "cover": {
+          "x": 37,
+          "y": 284.89,
+          "width": 200,
+          "height": 200,
+          "right": 237,
+          "bottom": 484.89
+        },
+        "hasLocalWord": false
+      }
+    ],
+    "screenshots": [
+      "prod-2.1.4-owner-overview-1366.png",
+      "prod-2.1.4-owner-overview-390.png",
+      "prod-2.1.4-admin-overview-1366.png",
+      "prod-2.1.4-admin-overview-390.png"
+    ],
+    "console_errors": [],
+    "limitations": "Production matrix measured on_air for owner(Vanilla, read-only) and admin(temp station1) across 1920/1366/1024/390/320/landscape; stopped/error/audio states and contrast values not exhaustively re-measured on production, covered by prior candidate-bound render evidence."
+  },
+  "public_and_domains": {
+    "verdict": "PASS",
+    "http": {
+      "primary": {
+        "playerPage": 200,
+        "m3u": {
+          "status": 200,
+          "canonicalPrimary": true,
+          "lines": 3
+        },
+        "pls": {
+          "status": 200,
+          "canonicalPrimary": true,
+          "lines": 6
+        },
+        "nowPlaying": {
+          "status": 200,
+          "stationKeys": [
+            "name",
+            "description",
+            "status",
+            "status_label",
+            "reason",
+            "mode",
+            "effective_source",
+            "state_revision",
+            "desired",
+            "stream_url",
+            "m3u_url",
+            "pls_url",
+            "base_url",
+            "public_origins",
+            "bitrate",
+            "id",
+            "slug",
+            "genre",
+            "stream_name",
+            "icon"
+          ],
+          "stationName": "Vanilla Dream Radio",
+          "desired": "playing",
+          "statusV": "on_air",
+          "reason": "playing",
+          "hasTrack": true,
+          "trackTitle": "part of me",
+          "trackArtist": "METAHESH",
+          "streamUrl": "https://vanilla-dream.cc.cd/vanilla-dream/radio.mp3"
+        },
+        "publicStations": {
+          "status": 200,
+          "count": 3,
+          "vanillaListed": true
+        },
+        "originsKeys": [
+          "primary",
+          "primary_url",
+          "primary_id",
+          "reserve",
+          "reserve_url",
+          "reserves",
+          "allowlist",
+          "origins"
+        ],
+        "legacy404": {
+          "rootMp3": 404,
+          "rootNow": 404,
+          "internal": 404
+        },
+        "ffmpeg2s": {
+          "ok": true,
+          "pcm_bytes": 352800
+        }
+      },
+      "reserve": {
+        "playerPage": 200,
+        "m3u": {
+          "status": 200,
+          "canonicalPrimary": true,
+          "lines": 3
+        },
+        "pls": {
+          "status": 200,
+          "canonicalPrimary": true,
+          "lines": 6
+        },
+        "nowPlaying": {
+          "status": 200,
+          "stationKeys": [
+            "name",
+            "description",
+            "status",
+            "status_label",
+            "reason",
+            "mode",
+            "effective_source",
+            "state_revision",
+            "desired",
+            "stream_url",
+            "m3u_url",
+            "pls_url",
+            "base_url",
+            "public_origins",
+            "bitrate",
+            "id",
+            "slug",
+            "genre",
+            "stream_name",
+            "icon"
+          ],
+          "stationName": "Vanilla Dream Radio",
+          "desired": "playing",
+          "statusV": "on_air",
+          "reason": "playing",
+          "hasTrack": true,
+          "trackTitle": "part of me",
+          "trackArtist": "METAHESH",
+          "streamUrl": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3"
+        },
+        "publicStations": {
+          "status": 200,
+          "count": 3,
+          "vanillaListed": true
+        },
+        "originsKeys": [
+          "primary",
+          "primary_url",
+          "primary_id",
+          "reserve",
+          "reserve_url",
+          "reserves",
+          "allowlist",
+          "origins"
+        ],
+        "legacy404": {
+          "rootMp3": 404,
+          "rootNow": 404,
+          "internal": 404
+        },
+        "ffmpeg2s": {
+          "ok": true,
+          "pcm_bytes": 352800
+        }
+      }
+    },
+    "healthy_primary": {
+      "attrs": {
+        "metadataOrigin": "https://vanilla-dream.cc.cd",
+        "metadataRole": "primary",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://vanilla-dream.cc.cd"
+      },
+      "title": "part of me",
+      "connectionNoteCount": 0,
+      "overflow390": 0,
+      "overflow320": 0,
+      "details": {
+        "linksHealthy": {
+          "connected": 0,
+          "reserveCaption": false,
+          "firstRole": "Основной адрес",
+          "firstOrigin": "vanilla-dream.cc.cd",
+          "primaryCurrent": "true",
+          "reserveCurrent": null
+        },
+        "aboutHealthy": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "",
+          "audioRole": "",
+          "lastWorking": "https://vanilla-dream.cc.cd",
+          "metadataKindRole": "primary",
+          "metadataKindText": "Метаданныеvanilla-dream.cc.cd · основной",
+          "audioKindCount": 0,
+          "reserveCount": 0
+        }
+      },
+      "sheetVisible": true
+    },
+    "fallback_recovery": {
+      "afterPrimaryDown": {
+        "metadataOrigin": "https://vanilladream.duckdns.org",
+        "metadataRole": "reserve",
+        "audioOrigin": "",
+        "audioRole": "",
+        "lastWorking": "https://vanilladream.duckdns.org"
+      },
+      "noteAfterDown": 0,
+      "audioReserveOk": true,
+      "audioInfoBefore": {
+        "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentTime": 0.015549,
+        "paused": false,
+        "readyState": 3,
+        "error": null,
+        "count": 1
+      },
+      "audioBefore": {
+        "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentTime": 0.201967,
+        "paused": false,
+        "readyState": 3,
+        "error": null,
+        "count": 1
+      },
+      "attrsReserveAudio": {
+        "metadataOrigin": "https://vanilladream.duckdns.org",
+        "metadataRole": "reserve",
+        "audioOrigin": "https://vanilladream.duckdns.org",
+        "audioRole": "reserve",
+        "lastWorking": "https://vanilladream.duckdns.org"
+      },
+      "metadataRecovered": true,
+      "attrsRecovered": {
+        "metadataOrigin": "https://vanilla-dream.cc.cd",
+        "metadataRole": "primary",
+        "audioOrigin": "https://vanilladream.duckdns.org",
+        "audioRole": "reserve",
+        "lastWorking": "https://vanilla-dream.cc.cd"
+      },
+      "audioAfter": {
+        "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentTime": 12.090375,
+        "paused": false,
+        "readyState": 4,
+        "error": null,
+        "count": 1
+      },
+      "detailsAfter": {
+        "links": {
+          "connected": 0,
+          "reserveCaption": false,
+          "primaryCurrent": "true",
+          "reserveCurrent": "true"
+        },
+        "about": {
+          "metadataOrigin": "https://vanilla-dream.cc.cd",
+          "metadataRole": "primary",
+          "audioOrigin": "https://vanilladream.duckdns.org",
+          "audioRole": "reserve",
+          "lastWorking": "https://vanilla-dream.cc.cd",
+          "metadataKindRole": "primary",
+          "metadataKindText": "Метаданныеvanilla-dream.cc.cd · основной",
+          "audioKindText": "Аудиопотокvanilladream.duckdns.org · резервный"
+        }
+      },
+      "reFallbackMetadata": true,
+      "attrsReFallback": {
+        "metadataOrigin": "https://vanilladream.duckdns.org",
+        "metadataRole": "reserve",
+        "audioOrigin": "https://vanilladream.duckdns.org",
+        "audioRole": "reserve",
+        "lastWorking": "https://vanilladream.duckdns.org"
+      },
+      "audioRefallback": {
+        "src": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentSrc": "https://vanilladream.duckdns.org/vanilla-dream/radio.mp3",
+        "currentTime": 15.305185,
+        "paused": false,
+        "readyState": 4,
+        "error": null,
+        "count": 1
+      },
+      "primaryHits": [
+        "/api/public/stations",
+        "/api/public/stations/vanilla-dream/now-playing"
+      ],
+      "audioUnchangedOnRecovery": true,
+      "audioPreservedOnRefallback": true
+    },
+    "mobile_amend1": {
+      "amend1": [
+        {
+          "vp": "390",
+          "count": 1,
+          "box": {
+            "x": 12,
+            "y": 206.4375,
+            "width": 366,
+            "height": 44
+          },
+          "focus": {
+            "outlineStyle": "solid",
+            "outlineWidth": "2px"
+          },
+          "overflow": 0
+        },
+        {
+          "vp": "320",
+          "count": 1,
+          "box": {
+            "x": 12,
+            "y": 206.4375,
+            "width": 296,
+            "height": 44
+          },
+          "focus": {
+            "outlineStyle": "solid",
+            "outlineWidth": "2px"
+          },
+          "overflow": 0
+        }
+      ]
+    },
+    "screenshots": [
+      "prod-2.1.4-public-healthy-390.png",
+      "prod-2.1.4-public-healthy-1366.png",
+      "prod-2.1.4-public-reserve-audio-1366.png",
+      "prod-2.1.4-public-recovered-1366.png",
+      "prod-2.1.4-amend1-admin-390.png"
+    ],
+    "console_errors": []
+  },
+  "cleanup_and_parity": {
+    "verdict": "PASS_VERIFIED_INDEPENDENTLY",
+    "stations_deleted": [
+      {
+        "slug": "p16-s1-774c27",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_station_id",
+          "slug",
+          "correlation_id",
+          "backups_preserved",
+          "backup_files",
+          "backup_bytes",
+          "station_dir_removed"
+        ]
+      },
+      {
+        "slug": "p16-s2-486775",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_station_id",
+          "slug",
+          "correlation_id",
+          "backups_preserved",
+          "backup_files",
+          "backup_bytes",
+          "station_dir_removed"
+        ]
+      }
+    ],
+    "accounts_deleted": [
+      {
+        "username": "p16admin1774c",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_id"
+        ]
+      },
+      {
+        "username": "p16admin34867",
+        "status": 200,
+        "code": null,
+        "keys": [
+          "ok",
+          "deleted_id"
+        ]
+      }
+    ],
+    "sql_deleted": {
+      "invitations": 5,
+      "slug_history": 3,
+      "sessions": 1,
+      "password_reset": 0,
+      "idempotency": 0,
+      "station_admins": 0,
+      "accounts": 0
+    },
+    "backup": {
+      "path": "/tmp/p16-prod-platform-cleanup.sqlite",
+      "quick_check": "ok",
+      "sha256": "45ef338b09065c86db4edb59a2c2b8a0b34a6156d494202a7377f5da00ec348b",
+      "bytes": 307200
+    },
+    "tables_after": {
+      "accounts": 4,
+      "stations": 1,
+      "station_admins": 1,
+      "invitations": 6,
+      "sessions": 2,
+      "password_reset_tokens": 0,
+      "slug_history": 3,
+      "idempotency_keys": 4,
+      "platform_operations": 0,
+      "disk_reservations": 0,
+      "audit_log": 155
+    },
+    "audit_max_after": 174,
+    "parity": {
+      "stations_ok": true,
+      "accounts_ok": true,
+      "invitations_ok": true,
+      "tables_ok": true,
+      "audit_preserved": true
+    },
+    "resources_after": {
+      "temp_units": "inactive inactive for st_561ff05e77b7, st_186c748bf8a5, st_35ed3c080db6",
+      "temp_dirs_gone": true,
+      "temp_users_gone": true,
+      "icecast_mount_refs_all_0": true,
+      "icecast_pid": 3009603,
+      "icecast_pid_unchanged": true,
+      "backup_removed": true
+    },
+    "vanilla_after": {
+      "quick_check": "ok",
+      "schema_version": 8,
+      "tracks": 140,
+      "playlists": [
+        [
+          "fc51728a48404aa191446b13ad73da11",
+          "Приснись нам, Земля",
+          1,
+          "all",
+          "2026-12-06T15:50:36.907Z"
+        ],
+        [
+          "library",
+          "Вся медиатека",
+          1,
+          "all",
+          "2026-11-25T06:34:52.889Z"
+        ]
+      ],
+      "playlist_tracks": 140,
+      "history_count": 8865,
+      "playback_operations_count": 0,
+      "settings": [
+        {
+          "key": "bitrate",
+          "value": "128"
+        },
+        {
+          "key": "default_transition",
+          "value": "after_track"
+        },
+        {
+          "key": "desired_state",
+          "value": "playing"
+        },
+        {
+          "key": "public_base_url",
+          "value": "https://vanilla-dream.cc.cd"
+        },
+        {
+          "key": "schedule_enabled",
+          "value": "0"
+        },
+        {
+          "key": "station_name",
+          "value": "Vanilla Dream Radio"
+        },
+        {
+          "key": "timezone",
+          "value": "Asia/Magadan"
+        }
+      ]
+    },
+    "vanilla_parity": {
+      "pids_unchanged": true,
+      "quick_check": true,
+      "schema_version": true,
+      "tracks": true,
+      "playlists": true,
+      "playlist_tracks": true,
+      "history_non_decreasing": true,
+      "playback_operations_count_zero": true,
+      "settings_unchanged": true,
+      "icecast_pid_unchanged": false,
+      "temp_resources_gone": true,
+      "public_only_vanilla": false
+    },
+    "notes": "Cleanup script parity flags icecast_pid_unchanged/public_only_vanilla were false only due script tuple/stray-quote bug; independent post-cleanup shell verification confirmed icecast PID 3009603 and public station list only vanilla-dream on_air.",
+    "independent_final_check": {
+      "platform_counts": {
+        "accounts": 4,
+        "stations": 1,
+        "station_admins": 1,
+        "invitations": 6,
+        "sessions": 2,
+        "password_reset_tokens": 0,
+        "slug_history": 3,
+        "idempotency_keys": 4,
+        "platform_operations": 0,
+        "disk_reservations": 0,
+        "audit_log": 155
+      },
+      "platform_station_list": [
+        {
+          "slug": "vanilla-dream",
+          "status": "on_air",
+          "desired": "playing",
+          "reason": "playing"
+        }
+      ],
+      "vanilla_pids": {
+        "station_backend": 533882,
+        "liquidsoap": 535065
+      },
+      "icecast_pid": 3009603,
+      "temp_resources_gone": true,
+      "remote_backup_removed": true,
+      "vanilla_parity": {
+        "pids_unchanged": true,
+        "quick_check": true,
+        "schema_version": true,
+        "tracks": true,
+        "playlists": true,
+        "playlist_tracks": true,
+        "history_non_decreasing": true,
+        "playback_operations_count_zero": true,
+        "settings_unchanged": true,
+        "icecast_pid_unchanged": false,
+        "temp_resources_gone": true,
+        "public_only_vanilla": false
+      }
+    }
+  },
+  "limitations_and_notes": [
+    "Overall verdict FAIL due production STATE contract integration defect; all other exercised areas passed.",
+    "No code fixes/changes committed; worktree tracked content untouched; no Push/Deploy.",
+    "Full production PlayerBar state matrix (stopped/error/audio) and contrast values were covered by prior render-final-3 evidence, not exhaustively repeated live.",
+    "Adminbot health 200 and cert/DNS checks were verified at recheck start; Adminbot was not touched.",
+    "Temp artifacts/scripts/credentials under /tmp/opencode/p16-prod were deleted after evidence generation; local Chromium processes stopped."
+  ]
+}

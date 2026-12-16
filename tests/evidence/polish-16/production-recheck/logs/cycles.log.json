@@ -1,0 +1,932 @@
+{
+  "verdict": "DONE",
+  "cycles": [
+    {
+      "index": 1,
+      "verdict": "PASS",
+      "account_id": "acc_fcd7d62cab5a",
+      "station_id": "st_2452ee2ab4f6",
+      "slug": "p16r-s1-4ca5b8",
+      "name": "Проверка 756 Цикл 1",
+      "step1Text": "Первый эфир Шаг 1 из 3 Создайте своё радио Укажите название и адрес. Остальные настройки уже применены по умолчанию. Соз",
+      "uploadDialogCount": 1,
+      "afterCreateState": {
+        "desired": "stopped",
+        "status": "off"
+      },
+      "upload": {
+        "counters": "Добавлено: 1 Требуют решения: 0 Ошибки: 0",
+        "total": 1
+      },
+      "overview_prestart": {
+        "sourceLabel": "Вся медиатека",
+        "kind": "stopped",
+        "btnLabel": "Запустить эфир",
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s1-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "sidebarPublicLinks": 0,
+        "onboardingPublicLink": 0
+      },
+      "first_start": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_b8a26959b84d4624b6e051f4",
+          "idempotency_key": "op_b8a26959b84d4624b6e051f4",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_b8a26959b84d4624b6e051f4",
+          "phase": "preparing_queue",
+          "state": "starting",
+          "status": "starting",
+          "desired": "playing",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": {
+            "operation_id": "op_b8a26959b84d4624b6e051f4",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "last_operation": {
+            "operation_id": "op_b8a26959b84d4624b6e051f4",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "state_revision": 6,
+          "applied_revision": 6
+        },
+        "state_final": {
+          "desired": "playing",
+          "status": "on_air",
+          "operation_id": "op_b8a26959b84d4624b6e051f4",
+          "phase": "confirmed",
+          "last_operation": {
+            "operation_id": "op_b8a26959b84d4624b6e051f4",
+            "kind": "start",
+            "phase": "confirmed",
+            "desired": "playing",
+            "outcome": "on_air"
+          }
+        },
+        "db_row": {
+          "operation_id": "op_b8a26959b84d4624b6e051f4",
+          "kind": "start",
+          "phase": "confirmed",
+          "outcome": "on_air",
+          "error_code": null,
+          "error_id": null,
+          "desired": "playing",
+          "result_revision": 9,
+          "created_at": "2026-12-16T14:06:08.921Z",
+          "updated_at": "2026-12-16T14:06:19.289Z",
+          "completed_at": "2026-12-16T14:06:19.289Z"
+        },
+        "platform": {
+          "id": "st_2452ee2ab4f6",
+          "slug": "p16r-s1-4ca5b8",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "deleting": 0,
+          "revision": 3
+        },
+        "sound": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        },
+        "trace_has_starting": true,
+        "fault_samples": 0,
+        "state_samples_with_op": 171,
+        "active_nonfinal_samples": 75,
+        "state_sample_phases": [
+          "preparing_queue",
+          "recovering",
+          "confirmed"
+        ]
+      },
+      "stop": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_f85e565e258449869a72e41b",
+          "idempotency_key": "op_f85e565e258449869a72e41b",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_f85e565e258449869a72e41b",
+          "phase": "confirmed",
+          "state": "off",
+          "status": "off",
+          "desired": "stopped",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_f85e565e258449869a72e41b",
+            "phase": "confirmed",
+            "kind": "stop",
+            "outcome": "stopped"
+          },
+          "state_revision": 17,
+          "applied_revision": 14
+        },
+        "state_final": {
+          "http": 200,
+          "desired": "stopped",
+          "status": "off",
+          "state": null,
+          "reason": "stopped_by_owner",
+          "operation_id": "op_f85e565e258449869a72e41b",
+          "phase": "confirmed",
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_f85e565e258449869a72e41b",
+            "kind": "stop",
+            "phase": "confirmed",
+            "desired": "stopped",
+            "outcome": "stopped"
+          },
+          "state_revision": 17,
+          "applied_revision": 14,
+          "engine_synced": null,
+          "application": null
+        },
+        "db_row": {
+          "operation_id": "op_f85e565e258449869a72e41b",
+          "kind": "stop",
+          "phase": "confirmed",
+          "outcome": "stopped",
+          "error_code": null,
+          "error_id": null,
+          "desired": "stopped",
+          "result_revision": 16,
+          "created_at": "2026-12-16T14:06:57.896Z",
+          "updated_at": "2026-12-16T14:06:57.896Z",
+          "completed_at": "2026-12-16T14:06:57.896Z"
+        },
+        "platform": {
+          "id": "st_2452ee2ab4f6",
+          "slug": "p16r-s1-4ca5b8",
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "deleting": 0,
+          "revision": 4
+        },
+        "sound": null
+      },
+      "restart": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_b718794c5db94b459238f8ec",
+          "idempotency_key": "op_b718794c5db94b459238f8ec",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_b718794c5db94b459238f8ec",
+          "phase": "preparing_queue",
+          "state": "starting",
+          "status": "starting",
+          "desired": "playing",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": {
+            "operation_id": "op_b718794c5db94b459238f8ec",
+            "kind": "start",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "playlist_id": null,
+            "playlist_mode": null,
+            "restart": false,
+            "started_from_stopped": true,
+            "accepted_revision": 17,
+            "required_applied_revision": 20,
+            "result_revision": null,
+            "outcome": null,
+            "created_at": "2026-12-16T14:07:06.731Z",
+            "updated_at": "2026-12-16T14:07:06.731Z",
+            "completed_at": null,
+            "error": null,
+            "superseded_by": null
+          },
+          "last_operation": {
+            "operation_id": "op_b718794c5db94b459238f8ec",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "state_revision": 22,
+          "applied_revision": 22
+        },
+        "state_final": {
+          "http": 200,
+          "desired": "playing",
+          "status": "on_air",
+          "state": null,
+          "reason": "playing",
+          "operation_id": "op_b718794c5db94b459238f8ec",
+          "phase": "confirmed",
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_b718794c5db94b459238f8ec",
+            "kind": "start",
+            "phase": "confirmed",
+            "desired": "playing",
+            "outcome": "on_air"
+          },
+          "state_revision": 26,
+          "applied_revision": 26,
+          "engine_synced": null,
+          "application": null
+        },
+        "db_row": {
+          "operation_id": "op_b718794c5db94b459238f8ec",
+          "kind": "start",
+          "phase": "confirmed",
+          "outcome": "on_air",
+          "error_code": null,
+          "error_id": null,
+          "desired": "playing",
+          "result_revision": 24,
+          "created_at": "2026-12-16T14:07:06.731Z",
+          "updated_at": "2026-12-16T14:07:16.168Z",
+          "completed_at": "2026-12-16T14:07:16.168Z"
+        },
+        "platform": {
+          "id": "st_2452ee2ab4f6",
+          "slug": "p16r-s1-4ca5b8",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "deleting": 0,
+          "revision": 5
+        },
+        "sound": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        }
+      },
+      "restart_new_operation_id": true,
+      "publicHeaderLink": {
+        "href": "/p16r-s1-4ca5b8/",
+        "cls": "btn btn--ghost btn--md overview-public-link"
+      },
+      "clipboardExact": true,
+      "keysAfter": {
+        "station": "completed",
+        "account": "completed",
+        "session": "p16r-s1-4ca5b8"
+      },
+      "onboardingHiddenAfterReload": true,
+      "console_errors": [],
+      "page_errors": []
+    },
+    {
+      "index": 2,
+      "verdict": "PASS",
+      "account_id": "acc_d6e6c36f4297",
+      "station_id": "st_93152ed49b29",
+      "slug": "p16r-s2-4ca5b8",
+      "name": "Проверка 756 Цикл 2",
+      "step1Text": "Первый эфир Шаг 1 из 3 Создайте своё радио Укажите название и адрес. Остальные настройки уже применены по умолчанию. Соз",
+      "uploadDialogCount": 1,
+      "afterCreateState": {
+        "desired": "stopped",
+        "status": "off"
+      },
+      "upload": {
+        "counters": "Добавлено: 1 Требуют решения: 0 Ошибки: 0",
+        "total": 1
+      },
+      "overview_prestart": {
+        "sourceLabel": "Вся медиатека",
+        "kind": "stopped",
+        "btnLabel": "Запустить эфир",
+        "publicHeaderLinks": [
+          {
+            "href": "/p16r-s2-4ca5b8/",
+            "cls": "btn btn--ghost btn--md overview-public-link"
+          }
+        ],
+        "sidebarPublicLinks": 0,
+        "onboardingPublicLink": 0
+      },
+      "first_start": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_438180b4209d411395d55ada",
+          "idempotency_key": "op_438180b4209d411395d55ada",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_438180b4209d411395d55ada",
+          "phase": "preparing_queue",
+          "state": "starting",
+          "status": "starting",
+          "desired": "playing",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": {
+            "operation_id": "op_438180b4209d411395d55ada",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "last_operation": {
+            "operation_id": "op_438180b4209d411395d55ada",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "state_revision": 6,
+          "applied_revision": 6
+        },
+        "state_final": {
+          "desired": "playing",
+          "status": "on_air",
+          "operation_id": "op_438180b4209d411395d55ada",
+          "phase": "confirmed",
+          "last_operation": {
+            "operation_id": "op_438180b4209d411395d55ada",
+            "kind": "start",
+            "phase": "confirmed",
+            "desired": "playing",
+            "outcome": "on_air"
+          }
+        },
+        "db_row": {
+          "operation_id": "op_438180b4209d411395d55ada",
+          "kind": "start",
+          "phase": "confirmed",
+          "outcome": "on_air",
+          "error_code": null,
+          "error_id": null,
+          "desired": "playing",
+          "result_revision": 10,
+          "created_at": "2026-12-16T14:08:03.165Z",
+          "updated_at": "2026-12-16T14:08:13.591Z",
+          "completed_at": "2026-12-16T14:08:13.591Z"
+        },
+        "platform": {
+          "id": "st_93152ed49b29",
+          "slug": "p16r-s2-4ca5b8",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "deleting": 0,
+          "revision": 3
+        },
+        "sound": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        },
+        "trace_has_starting": true,
+        "fault_samples": 0,
+        "state_samples_with_op": 168,
+        "active_nonfinal_samples": 75,
+        "state_sample_phases": [
+          "preparing_queue",
+          "confirmed"
+        ]
+      },
+      "stop": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_f69d514a578b467fbb9e75f9",
+          "idempotency_key": "op_f69d514a578b467fbb9e75f9",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_f69d514a578b467fbb9e75f9",
+          "phase": "confirmed",
+          "state": "off",
+          "status": "off",
+          "desired": "stopped",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_f69d514a578b467fbb9e75f9",
+            "phase": "confirmed",
+            "kind": "stop",
+            "outcome": "stopped"
+          },
+          "state_revision": 19,
+          "applied_revision": 18
+        },
+        "state_final": {
+          "http": 200,
+          "desired": "stopped",
+          "status": "off",
+          "state": null,
+          "reason": "stopped_by_owner",
+          "operation_id": "op_f69d514a578b467fbb9e75f9",
+          "phase": "confirmed",
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_f69d514a578b467fbb9e75f9",
+            "kind": "stop",
+            "phase": "confirmed",
+            "desired": "stopped",
+            "outcome": "stopped"
+          },
+          "state_revision": 19,
+          "applied_revision": 18,
+          "engine_synced": null,
+          "application": null
+        },
+        "db_row": {
+          "operation_id": "op_f69d514a578b467fbb9e75f9",
+          "kind": "stop",
+          "phase": "confirmed",
+          "outcome": "stopped",
+          "error_code": null,
+          "error_id": null,
+          "desired": "stopped",
+          "result_revision": 18,
+          "created_at": "2026-12-16T14:08:51.306Z",
+          "updated_at": "2026-12-16T14:08:51.306Z",
+          "completed_at": "2026-12-16T14:08:51.306Z"
+        },
+        "platform": {
+          "id": "st_93152ed49b29",
+          "slug": "p16r-s2-4ca5b8",
+          "desired_state": "stopped",
+          "observed_state": "stopped",
+          "deleting": 0,
+          "revision": 4
+        },
+        "sound": null
+      },
+      "restart": {
+        "http": 200,
+        "request": {
+          "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+          "idempotency_key": "op_2f08bfe1ac7e47a4acddc54c",
+          "bodyKeys": [
+            "operation_id"
+          ]
+        },
+        "response_keys": [
+          "state",
+          "status",
+          "label",
+          "reason",
+          "desired",
+          "unit",
+          "api_unit",
+          "icecast_mount",
+          "unit_active",
+          "unit_state",
+          "mount_present",
+          "stats_available",
+          "listeners",
+          "bitrate",
+          "has_current",
+          "current_duration",
+          "source_has_tracks",
+          "future_count",
+          "audio_reality",
+          "recovery_pending",
+          "recovery_blocked",
+          "since",
+          "last_start",
+          "last_error",
+          "last_error_id",
+          "last_error_correlation_id",
+          "engine_synced",
+          "sync",
+          "mode",
+          "selected_playlist_id",
+          "program_playlist_id",
+          "repeat_governed_by",
+          "effective_source",
+          "pending_source",
+          "override",
+          "engine_instance",
+          "state_revision",
+          "notice",
+          "diagnostic_reason",
+          "operation_id",
+          "phase",
+          "active_operation",
+          "last_operation",
+          "engine_sync",
+          "application",
+          "applied_revision",
+          "server_time"
+        ],
+        "response": {
+          "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+          "phase": "preparing_queue",
+          "state": "starting",
+          "status": "starting",
+          "desired": "playing",
+          "application": "applied",
+          "engine_sync": {
+            "acknowledged": true,
+            "application": "applied"
+          },
+          "engine_synced": true,
+          "active_operation": {
+            "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+            "kind": "start",
+            "phase": "preparing_queue",
+            "desired": "playing",
+            "playlist_id": null,
+            "playlist_mode": null,
+            "restart": false,
+            "started_from_stopped": true,
+            "accepted_revision": 19,
+            "required_applied_revision": 22,
+            "result_revision": null,
+            "outcome": null,
+            "created_at": "2026-12-16T14:08:59.789Z",
+            "updated_at": "2026-12-16T14:08:59.789Z",
+            "completed_at": null,
+            "error": null,
+            "superseded_by": null
+          },
+          "last_operation": {
+            "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+            "phase": "preparing_queue",
+            "kind": "start",
+            "outcome": null
+          },
+          "state_revision": 24,
+          "applied_revision": 24
+        },
+        "state_final": {
+          "http": 200,
+          "desired": "playing",
+          "status": "on_air",
+          "state": null,
+          "reason": "playing",
+          "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+          "phase": "confirmed",
+          "active_operation": null,
+          "last_operation": {
+            "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+            "kind": "start",
+            "phase": "confirmed",
+            "desired": "playing",
+            "outcome": "on_air"
+          },
+          "state_revision": 28,
+          "applied_revision": 28,
+          "engine_synced": null,
+          "application": null
+        },
+        "db_row": {
+          "operation_id": "op_2f08bfe1ac7e47a4acddc54c",
+          "kind": "start",
+          "phase": "confirmed",
+          "outcome": "on_air",
+          "error_code": null,
+          "error_id": null,
+          "desired": "playing",
+          "result_revision": 26,
+          "created_at": "2026-12-16T14:08:59.789Z",
+          "updated_at": "2026-12-16T14:09:10.725Z",
+          "completed_at": "2026-12-16T14:09:10.725Z"
+        },
+        "platform": {
+          "id": "st_93152ed49b29",
+          "slug": "p16r-s2-4ca5b8",
+          "desired_state": "playing",
+          "observed_state": "running",
+          "deleting": 0,
+          "revision": 5
+        },
+        "sound": {
+          "primary": {
+            "ok": true,
+            "pcm_bytes": 352800
+          },
+          "reserve": {
+            "ok": true,
+            "pcm_bytes": 352800
+          }
+        }
+      },
+      "restart_new_operation_id": true,
+      "publicHeaderLink": {
+        "href": "/p16r-s2-4ca5b8/",
+        "cls": "btn btn--ghost btn--md overview-public-link"
+      },
+      "clipboardExact": true,
+      "keysAfter": {
+        "station": "completed",
+        "account": "completed",
+        "session": "p16r-s2-4ca5b8"
+      },
+      "onboardingHiddenAfterReload": true,
+      "console_errors": [],
+      "page_errors": []
+    }
+  ],
+  "vanilla_sound": {
+    "ok": true,
+    "pcm_bytes": 352800
+  },
+  "screenshots": [
+    "prod-2.1.4-recheck-cycle${i}-starting-1366.png",
+    "prod-2.1.4-recheck-cycle1-final-1366.png",
+    "prod-2.1.4-recheck-cycle1-final-390.png",
+    "prod-2.1.4-recheck-cycle2-final-1366.png"
+  ]
+}

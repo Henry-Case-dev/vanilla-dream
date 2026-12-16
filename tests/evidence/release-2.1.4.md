@@ -1,16 +1,21 @@
 # Release 2.1.4 — согласованность запуска, управление аккаунтами и эргономика
 
-- **Статус:** финальный код-кандидат **`756ee409479b01050fdfbe69def0f140cacb7baa`**
-  (`756ee40`, `main`, `VERSION` 2.1.4) прошёл финальную независимую
-  rendered/gateway-проверку **PASS** (см. «Финальная независимая
-  rendered/gateway проверка `756ee40` — PASS» и
-  [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md)).
-  Frontend-diff `e021b15..756ee40` пуст, поэтому визуальные/Browser Use
-  доказательства `render-final-3` применимы по эквивалентности. Production
-  deploy 2.1.4 (обновление с `e021b15` на `756ee40`), production live recheck
-  и тег `v2.1.4` **ещё впереди**; production PASS для `756ee40` не заявляется.
-  Hosted CI на `756ee40`/финальном main evidence-коммите будет подтверждён
-  после push фактическим запуском; ID запуска здесь не выдумывается.
+- **Статус:** релиз 2.1.4 развёрнут в production на
+  **`756ee409479b01050fdfbe69def0f140cacb7baa`** (`756ee40`, `VERSION` 2.1.4,
+  `/opt/vanilla-dream-radio/current` → `releases/756ee40…`); независимый
+  production live recheck **`756ee40` — PASS** (см. «Production-приёмка
+  `756ee40` на VPS — PASS» и
+  [`production-recheck/production-live-2.1.4-recheck.md`](polish-16/production-recheck/production-live-2.1.4-recheck.md)).
+  Код-кандидат `756ee40` ранее прошёл финальную независимую rendered/gateway
+  проверку **PASS** (см. «Финальная независимая rendered/gateway проверка
+  `756ee40` — PASS» и
+  [`render-final-6/verification-summary.md`](polish-16/render-final-6/verification-summary.md));
+  frontend-diff `e021b15..756ee40` пуст, поэтому визуальные/Browser Use
+  доказательства `render-final-3` применимы по эквивалентности. Тег `v2.1.4`
+  публикуется на deployed `756ee40` после этого evidence-коммита; hosted CI
+  подтверждён на `ca7dba2` (run `49810092169`, все 5 jobs success), а hosted
+  CI финального evidence-коммита подтверждается после push (ID не
+  выдумывается).
 - **Утверждённое ТЗ:**
   [`plans/VD-RADIO-POLISH-16.md`](../../plans/VD-RADIO-POLISH-16.md), включая
   дополнение **AMEND-1** (единственная кнопка «Публичный плеер» в заголовке
@@ -56,7 +61,10 @@
   `logs/playwright-full.log:1` — 1 байт); итог 874 646 байт, summary/JSON/
   PNG/скрипты не переписывались. Скан обоих каталогов на явные токены/
   пароли/cookie/authorization/key не нашёл production-секретов — только
-  синтетические тестовые фикстуры в скриптах.
+  синтетические тестовые фикстуры в скриптах. Каталоги `production-recheck/`
+  (54 файла, 5 215 957 байт) и исторический `production-final/` (37 файлов,
+  6 214 484 байт) также проверены сканом: production-секретов нет, только
+  синтетические имена/фикстуры (в `production-recheck/scripts/`).
 
 ## Что реализовано
 
@@ -580,6 +588,105 @@ PASS, verdict PASS.**
   совпадающие с state; operation fields доступны в state/status/internal
   health/AllStations.
 
+## Production-приёмка `756ee40` на VPS — PASS
+
+Независимый non-authoring recheck на реальном production VPS подтвердил
+deployed **`756ee409479b01050fdfbe69def0f140cacb7baa`** (`VERSION` 2.1.4):
+**вердикт PASS**. Полный отчёт —
+[`production-recheck/production-live-2.1.4-recheck.md`](polish-16/production-recheck/production-live-2.1.4-recheck.md)
+и [`production-recheck/prod-2.1.4-recheck-results.json`](polish-16/production-recheck/prod-2.1.4-recheck-results.json),
+28 PNG, 14 скриптов в `scripts/` и 10 санитизированных логов `logs/` (54
+файла, 5 215 957 байт). Историческая production-приёмка `e021b15` (FAIL по
+gateway operation contract) сохранена без изменений в
+[`production-final/production-live-2.1.4.md`](polish-16/production-final/production-live-2.1.4.md)
+(37 файлов, 6 214 484 байт: отчёт, `prod-2.1.4-results.json`, 35 PNG).
+
+- **Deployed identity/assets:** `/opt/vanilla-dream-radio/current` →
+  `releases/756ee409479b01050fdfbe69def0f140cacb7baa`, Git HEAD релиза
+  совпадает, `VERSION` 2.1.4. На обоих доменах совпадают ассеты: HTML sha256
+  `2b406bd496cca5aa0752c5f3601be2d8e8ec0a67e4aa9d786ace3720b8f656c6`,
+  CSS `index-BglHV_ro.css` sha256
+  `3a9f874f3b9033dc838771ee9c62e5bec4083a4d7dd812d606f2ffd136d88ed7`,
+  JS `index-CwULI3Sm.js` sha256
+  `c75183818ce60a61b85402b7792c46526f8b6e08a3b77e1bd88924e9ff7b4644`.
+  sha256 `routes_admin.py`/`proxy.py`/`station.py` (также `api_admin.py`/
+  `playback_operations.py`) совпали с release `756ee40`. Все сервисы
+  `active`; Adminbot `/healthz` 200; DNS-регистрация `not_due`; legacy- и
+  internal-маршруты на обоих доменах возвращают 404. Adminbot и
+  Caddy/DNS/сертификаты не изменялись. Vanilla Dream: 140
+  треков, 2 плейлиста, schema 8, history 8900 → 8907; PIDs API
+  `599164`/backend `599156`/Liquidsoap `535065`/Icecast `3009603` за recheck
+  не менялись (Liquidsoap Vanilla не перезапускался).
+- **Реальный gateway contract (2 полных UI-цикла):**
+  `p16r-s1-4ca5b8` (`st_2452ee2ab4f6`) и `p16r-s2-4ca5b8`
+  (`st_93152ed49b29`): приглашение → регистрация → станция → загрузка MP3 →
+  холодный старт → `ffmpeg` PCM. `POST /station/start|stop` отвечает HTTP 200
+  с top-level `operation_id` (совпадает с `Idempotency-Key`), `phase`,
+  `active_operation`/`last_operation`, `application`, `engine_sync`,
+  `engine_synced`, `applied_revision`, `state_revision`, `state/status`,
+  `desired`; `GET /station/state` в ходе старта возвращает `operation_id` и
+  non-final фазы; в station DB `playback_operations` — строки
+  `start/confirmed/on_air` и `stop/confirmed/stopped`, рестарт получает новый
+  `operation_id`; `ffmpeg` primary/reserve по **352800/352800 байт** в обоих
+  циклах; UI показывает «Запускается…» без ложного fault/error, 0
+  console/page errors; stop подтверждён как `off`.
+- **Потерянный ответ:** abort start `op_85a885ec37e94ab8ae3c09b3`, 1 попадание
+  маршрута; UI `starting` → `unknown`/«Состояние уточняется» → автоматически
+  `on_air`; 1 строка операции `start/confirmed/on_air`; 1 worker side effect
+  (`start_engine`, journal count 1, PID `0 → 607877`); звук 352800/352800; без
+  дубля и ошибок.
+- **Bitrate 128→192:** `PUT /config` с `runtime_apply.restart_required=true`,
+  flag=1; operation-aware start HTTP 200 с operation-полями; ровно один
+  `restart_engine` temp-станции (PID `611568 → 612055`); флаг очищен; temp
+  Icecast `bitrate=192`, `ffprobe` 192000, `ffmpeg` 352800; Vanilla (PID
+  `535065`, звук 128) и вторая temp-станция не затронуты.
+- **Реальный отказ temp-движка:** остановлен Liquidsoap только
+  `st_2452ee2ab4f6` → state `error/engine_unavailable` через 285 мс, UI
+  `fault → starting → on_air`, автовосстановление через 8899 мс, ошибки/toast
+  очищены, звук 352800/352800; Vanilla/temp2/backend PIDs не изменились.
+- **Аккаунты:** «Активных: 5 · Заблокировано: 1» → «4 · 2», свёрнутый список
+  заблокированных; отзыв старых сессий (`me` `authenticated=false`, прямые API
+  401), вход заблокированного 401, unblock без восстановления старой сессии,
+  delete без reload, логин освобождён, станция/музыка/эфир сохранены,
+  повторное приглашение тем же логином принято; last-owner UI disabled и API
+  409 `last_owner`, 409 `revision_conflict`, 422 `revision_required`, 403 ACL.
+- **Удаление станции из Настроек:** `p16r-s2-4ca5b8` — preview, подтверждение
+  именем, переход `/admin/all-stations`, toast, без terminal-экрана и reload;
+  scoped-ключи очищены; state/public/MP3 → 404; `/srv`, `/etc`, units,
+  пользователь/группа, mount удалены; другие станции продолжают звучать.
+- **Тексты/визуал:** `InviteAccept` и ошибки корректны, без raw-текста и
+  дублей. PlayerBar: смещение `.pb-center` **0 px**, overflow **0** на
+  1920/1366/1024/390/320/844×390, `.pb-engine` 1 у owner / 0 у admin, подписи
+  «Локально» нет; обложка 288×288/fallback; контраст label 12.01 / URL 5.65;
+  Settings Δ0; AMEND-1 — ровно одна нейтральная `btn--ghost` «Публичный
+  плеер» в header справа от кнопки эфира, canonical href переключается, 0 в
+  sidebar/mobile/station-selector/onboarding, mobile 44 px/focus 2 px/overflow
+  0.
+- **Оба домена и публичный плеер:** player/`/origins.json` 200; M3U/PLS
+  содержат origin-специфичный MP3; `ffmpeg` 352800/`ffprobe` 128000; healthy
+  primary без reserve-banner; primary metadata 503 → metadata на reserve и
+  реальное reserve-аудио (`currentTime` 0.258 → 6.761 с и далее 9.043 с при
+  возврате primary, тот же src, `paused=false`, 1 `<audio>`) без разрыва.
+- **Очистка и паритет:** temp-станции/аккаунты, 5 temp-приглашений, 3
+  `slug_history` и лишние сессии удалены; platform DB паритетна baseline
+  (accounts 4, stations 1 `vanilla-dream` rev 4, station_admins 1, invitations
+  6, sessions 2, slug_history 3, idempotency_keys 4, disk_reservations 0,
+  platform_operations 0, platform_settings 17); audit сохранён и вырос 155 →
+  189 (max id 174 → 208); backup platform DB `quick_check ok` (создан и
+  удалён); temp-ресурсы отсутствуют; PIDs/данные Vanilla без изменений;
+  `/tmp/opencode/p16-prod-recheck/` удалена; секреты в evidence не сохранены.
+- **Ограничения:** transient pre-apply retry на production не инжектировался
+  (покрыт backend/controlled-тестами); перед чистым замером станция возвращена
+  с 192 на 128 kb/s; в журнале `admin_bot` отмечены внешние stop/start
+  события (не команды recheck), Adminbot оставался active/healthy, его PID
+  изменился вне действий recheck; матрица PlayerBar для
+  stopped/error/audio на production исчерпывающе не переснималась (покрыта
+  `render-final-3`). Hosted CI `ca7dba2` — run `49810092169` (все 5 jobs
+  success); для `756ee40` отмечен единичный remote Playwright flake при
+  локальных 296/296. Hosted CI финального evidence-коммита подтверждается
+  после push; тег `v2.1.4` публикуется на deployed `756ee40` после этого
+  evidence-коммита.
+
 ## Visual-quality и visual_scope
 
 - Для пользовательских поверхностей 2.1.4 применены обязательные правила
@@ -619,22 +726,23 @@ PASS, verdict PASS.**
 
 ## Ограничения
 
-- **Production 2.1.4 (`756ee40`) ещё не развёрнут и не принят:** требуется
-  production deploy/обновление с `e021b15` на `756ee40`, production live
-  recheck, тег `v2.1.4` и реальные production-прохождения пути «приглашение →
-  регистрация → создание станции → загрузка одного трека → запуск эфира»
-  (холодные запуски, остановка/повтор, отказы/таймауты, отзыв доступа) на
-  реальном VPS/обоих доменах; финальный PASS относится к локальному
-  controlled-стенду, а не к production. Production-приёмка `e021b15` ранее
-  дала FAIL по gateway operation contract (исправлено в
-  `d554bf6`/`7551949`/`756ee40`).
-- **Hosted CI будет подтверждён после push:** запуск на `756ee40`/финальном
-  main evidence-коммите ещё не выполнялся/не проверен; ID запуска не
-  выдумывается и здесь не указан.
-- **Стенд проверки:** локальный controlled ASGI runtime (реальные FastAPI
-  gateway + station apps, изолированные temp DB, детерминированные fake
-  engine/icecast/systemctl) и mock API для UI smoke; production live с реальным
-  Liquidsoap/аудио и обоими публичными доменами ещё впереди после deploy.
+- **Production 2.1.4 (`756ee40`) развёрнут и принят с PASS** (см. «Production-приёмка
+  `756ee40` на VPS — PASS»); production-приёмка `e021b15` ранее дала FAIL по
+  gateway operation contract (исправлено в `d554bf6`/`7551949`/`756ee40`,
+  историческое evidence сохранено в `production-final/`). На production
+  transient pre-apply retry не инжектировался (покрыт backend/controlled-
+  тестами), а матрица PlayerBar для stopped/error/audio не переснималась
+  исчерпывающе (покрыта `render-final-3`).
+- **Hosted CI:** подтверждён run `49810092169` на `ca7dba2` (все 5 jobs
+  success); для `756ee40` отмечен единичный remote Playwright flake при
+  локальных 296/296. Hosted CI финального evidence-коммита подтверждается
+  после push; ID запуска не выдумывается.
+- **Стенд проверки:** независимая rendered/gateway проверка `756ee40`
+  выполнена на локальном controlled ASGI runtime (реальные FastAPI gateway +
+  station apps, изолированные temp DB, детерминированные fake
+  engine/icecast/systemctl) и mock API для UI smoke; production-путь реально
+  подтверждён отдельным live recheck на VPS с настоящим Liquidsoap/аудио и
+  обоими доменами (см. раздел production-приёмки выше).
 - **Onboarding-предпочтение:** хранится только в `localStorage` браузера
   (scope по аккаунту и неизменяемому station ID), не синхронизируется между
   устройствами и не является источником прав или состояния эфира.
@@ -668,23 +776,19 @@ PASS, verdict PASS.**
   не production-секреты.
 - **Исторические evidence:** старые `render-final/`, `render-final-2/`,
   `render-final-3/` (визуальный baseline `e021b15`), `render-final-4/`,
-  `render-final-5/`, веточные `state/text/playerbar/fix-*` и скриншоты
-  сохранены без удаления и переписывания; `render-final-6/` — финальное
-  evidence `756ee40`. `state-implementation.md` остаётся веточной записью с
-  прежними числами (1116/20, unit 273, Playwright 273), финальные числа
-  (`756ee40`) — в этом файле и `render-final-6/`.
+  `render-final-5/`, веточные `state/text/playerbar/fix-*` сохранены без
+  удаления и переписывания; `render-final-6/` — финальное локальное evidence
+  `756ee40`, `production-recheck/` — production PASS-evidence `756ee40`,
+  `production-final/` — историческое production FAIL-evidence `e021b15`.
+  `state-implementation.md` остаётся веточной записью с прежними числами
+  (1116/20, unit 273, Playwright 273), финальные числа (`756ee40`) — в этом
+  файле, `render-final-6/` и `production-recheck/`.
 
 ## Следующие шаги
 
-1. Опубликовать ветку/интеграцию и подтвердить hosted CI на `756ee40` и
-   финальном main/evidence-коммите фактическим запуском (указать run ID после
-   проверки).
-2. Выполнить production deploy 2.1.4 (обновление с `e021b15` на `756ee40`) по
-   runbook и live recheck на реальном VPS/обоих доменах: реальный
-   Liquidsoap/звук, повторные холодные запуски/остановки/восстановление,
-   отказы/таймауты/потерянный ответ, gateway operation contract и
-   bitrate-restart semantics, block/unblock/delete и немедленный отзыв на
-   обоих доменах, PlayerBar/AMEND-1/тексты/визуал.
-3. Только после фактической production-приёмки опубликовать тег `v2.1.4` на
-   принятом deployed-коммите и добавить финальное delivery evidence с
-   реальными production-результатами (без секретов).
+1. Опубликовать/смержить этот evidence-коммит и подтвердить hosted CI
+   финального evidence-коммита после push (ID указать после проверки).
+2. Опубликовать тег `v2.1.4` на deployed `756ee40` (после публикации
+   evidence-коммита).
+3. Production deploy/live recheck 2.1.4 (`756ee40`) и очистка временных
+   ресурсов выполнены — см. «Production-приёмка `756ee40` на VPS — PASS».

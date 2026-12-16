@@ -1,0 +1,72 @@
+{
+  "verdict": "PASS",
+  "http": 200,
+  "url": "https://vanilla-dream.cc.cd/admin/all-stations",
+  "toast": "Радио удалено",
+  "noReload": true,
+  "noTerminalError": true,
+  "previewText": "Станция Проверка 756 Цикл 2 · /p16r-s2-4ca5b8/ Треков (активных) 1 трек Объём данных 280 КБ Музыка 47,3 КБ Обложки 0 Б База данных 232 КБ Эфир Сейчас в эфире — будет остановлен Материалы перед удалением На странице платформы можно создать резервную копию Освободится не весь объём сразу: часть места могут удерживать файловая система и открытые файлы. Медиатека и экспорт Плейлисты Резервные копии на странице платформы",
+  "previewOverflow390": 0,
+  "keysAfter": {
+    "targetExists": false,
+    "otherExists": true,
+    "session": null,
+    "lsKeys": [
+      "vd-radio-volume",
+      "vd.onboarding.v1:station:acc_fb546a717cf5:st_other_sentinel",
+      "vd.public-origin-pool.v1"
+    ]
+  },
+  "apiAfter": {
+    "stationListed": false,
+    "stationCount": 2,
+    "stateStatus": 404,
+    "publicNowStatus": 404,
+    "mp3HeadStatus": 404
+  },
+  "resources": {
+    "dirs": {
+      "srv": false,
+      "etc": false
+    },
+    "units": [
+      "inactive",
+      "inactive"
+    ],
+    "user_exists": false,
+    "mount_refs": 0,
+    "platform_station": null,
+    "station_rows_left": [
+      {
+        "id": "st_105239ab2e39",
+        "slug": "vanilla-dream",
+        "desired_state": "playing",
+        "observed_state": "running"
+      },
+      {
+        "id": "st_2452ee2ab4f6",
+        "slug": "p16r-s1-4ca5b8",
+        "desired_state": "playing",
+        "observed_state": "running"
+      }
+    ]
+  },
+  "otherSound": {
+    "station1": {
+      "primary": {
+        "ok": true,
+        "pcm_bytes": 352800
+      },
+      "reserve": {
+        "ok": true,
+        "pcm_bytes": 352800
+      }
+    },
+    "vanilla": {
+      "ok": true,
+      "pcm_bytes": 352800
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}

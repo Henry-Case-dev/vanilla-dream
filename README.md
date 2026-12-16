@@ -644,15 +644,16 @@ line by hand.
   synchronized across devices or treated as a source of rights or broadcast
   state. Release 2.1.4 adds durable playback-operation correlation to the
   station backend, a separate account block/unblock/delete model in the
-  gateway, and sanitized error boundaries. Local independent rendered
-  verification on `e021b15` passed, but production acceptance found a gateway
-  operation-contract failure fixed in `d554bf6`/`7551949`/`756ee40`; final
-  independent rendered/gateway verification on `756ee40` passed (frontend
-  diff `e021b15..756ee40` is empty, so `render-final-3` visual evidence applies
-  by equivalence). Hosted CI is confirmed after push, while production
-  deployment of 2.1.4 (updating from `e021b15` to `756ee40`), live recheck and
-  tag `v2.1.4` are still ahead and tracked in
-  [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
+  gateway, and sanitized error boundaries. Production acceptance of the
+  earlier `e021b15` candidate failed the gateway operation contract; the fix
+  in `d554bf6`/`7551949`/`756ee40` passed local rendered/gateway verification
+  (`render-final-6`) and then independent production live recheck on deployed
+  `756ee40` (`VERSION` 2.1.4), including two full invite→station→upload→start
+  cycles, lost response, bitrate restart, engine recovery, accounts, station
+  deletion, both public origins and cleanup. The tag `v2.1.4` will be
+  published on `756ee40` after the evidence commit, and hosted CI for that
+  final evidence commit will be confirmed after push; details and limitations
+  are in [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee
   against external disk use. Infrastructure database backups exclude music by
