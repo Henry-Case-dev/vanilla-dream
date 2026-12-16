@@ -1,21 +1,25 @@
 # Release 2.1.3 — первый эфир и спокойная эргономика админки
 
-- **Финальный код-кандидат:** `293c22848efa55a2edd9e28e9d6ec6a35bdf5d58`
+- **Финальный код-кандидат (delivered):**
+  `293c22848efa55a2edd9e28e9d6ec6a35bdf5d58`
   (`fix(frontend): keep station deletion dialog across tombstones and timeout`,
-  база `a783658`, `VERSION=2.1.3`). История: FLOW `d29d70e` → VISUAL
-  `249baa1` → RELEASE `831d7dc` (docs/release и `VERSION=2.1.3`) → FIX 8
-  замечаний `be259b6` → evidence `ee26038` → CONTRAST `828107f` → render
-  `8c78e6a` → production-приёмка `828107f` выявила `PROD-213-01` → FIX
-  `a783658` → FIX-PROD2 `293c228`.
+  база `a783658`, `VERSION=2.1.3`). **Production:** deployed `2026-12-16T03:53Z`
+  на `293c228` (`/opt/vanilla-dream-radio/current` →
+  `/opt/vanilla-dream-radio/releases/293c22848efa55a2edd9e28e9d6ec6a35bdf5d58`),
+  тег **`v2.1.3`** опубликован на `293c228`; production recheck
+  `2026-12-16T03:56:28–04:09:26Z` — **PASS**, `PROD-213-01` **resolved**.
+- **История коммитов и проверок:** FLOW `d29d70e` → VISUAL `249baa1` → RELEASE
+  `831d7dc` (docs/release и `VERSION=2.1.3`) → FIX 8 замечаний `be259b6` →
+  evidence `ee26038` → CONTRAST `828107f` → render `8c78e6a` → production-приёмка
+  `828107f` выявила `PROD-213-01` → FIX `a783658` → FIX-PROD2 `293c228` →
+  production recheck PASS. Evidence commit `57940ad` + этот final delivery
+  evidence commit (будет поверх; его SHA будет назначен коммитом).
+- **Проверки:** hosted CI run `49710327968` на точном SHA `293c228` —
+  **success** (все 5 jobs, проверено через GitHub API); независимая rendered
+  mock-проверка `293c228` — **PASS**; production recheck `293c228` — **PASS**.
+  CI на этом финальном evidence-коммите будет проверен после push отдельно.
 - **База:** 2.1.2, deployed `4f43acc77dc2a76578ef9ad908e3f7139512bc48` /
   evidence `55d82d25317f5b7758b05f11438d4fa083141b7c`.
-- **Статус:** независимая rendered-проверка `293c228` — **PASS**
-  (mock/Chromium, см. ниже); hosted CI run `49710327968` на точном SHA
-  `293c228` — **success** (все 5 jobs, проверено через GitHub API).
-  **Production сейчас:** deployed `828107f` (`VERSION=2.1.3`) с известным
-  `PROD-213-01`; **повторный deploy `293c228` и production recheck ещё
-  предстоят**, PASS для production `293c228` не заявляется; финальный
-  delivery evidence будет добавлен после production recheck.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-ONBOARDING-15.md`](../../plans/VD-RADIO-ONBOARDING-15.md)
   (в allowlist репозитория).
 - **Версия:** `2.1.3` синхронно в `VERSION`, `backend/app/__init__.py`,
@@ -148,7 +152,284 @@
   pin/timeout/cleanup (`unit` 24 файла). Backend/engine/ACL/DNS/QRNG не
   менялись.
 
-## Финальная независимая rendered-проверка `293c228` — PASS
+## Production recheck `293c228` — PASS, `PROD-213-01` resolved
+
+**Вердикт: PASS.** Реальный production deployment `293c228`
+(`VERSION=2.1.3`, тег `v2.1.3` на `293c228`, deployed `2026-12-16T03:53Z`,
+recheck window `2026-12-16T03:56:28–04:09:26Z` UTC) прошёл независимую
+non-authoring production-проверку: `PROD-213-01` на production **resolved**,
+основной сценарий «приглашение → первый звук», удаление станции, визуал/ACL,
+оба домена/fallback и очистка/parity — PASS. Tracked-код/тесты/планы не
+изменялись; production-изменения только в рамках приёмки (две временные
+станции, приглашённый admin, приглашение, сессии, тестовый MP3 и временный
+seed), всё временное удалено/восстановлено; Adminbot, Caddy/DNS/BIND/DNSHE/
+сертификаты, Vanilla Dream (кроме проверок), чужие аккаунты/станции и harness
+не изменялись.
+
+### Deploy identity, health и baseline
+
+- `/opt/vanilla-dream-radio/current` →
+  `/opt/vanilla-dream-radio/releases/293c22848efa55a2edd9e28e9d6ec6a35bdf5d58`;
+  release/git HEAD/VERSION совпадают (`293c228…`, `2.1.3`); executor worktree
+  `/scratch/vdr-o15-prod` HEAD `57940ad` + untracked evidence.
+- Frontend assets на обоих доменах и deployed build совпали побайтно:
+  `index.html` sha256 `e241a9d4c3a086beba2284a8437834cf170b8cd4b235b3b876932574d82f2f6b`,
+  `assets/index-CXoia1Zr.js` sha256
+  `e5b9aa63331f42f26bf487cf49e5f3415fef5ba6ef0b0036258bb84fa3966d78`,
+  `assets/index-CfmFTYw4.css` sha256
+  `4ba726a2845a3f05d6d3de0ff19f96c56ac4d528156754420dd60f89765ccdff`.
+- **Все 10 сервисов active:** `vanilla-dream-radio-api`,
+  `vanilla-dream-radio-provision`, `vanilla-dream-radio-icecast`, `admin_bot`,
+  `vanilla-dream-radio-station@st_105239ab2e39`,
+  `vanilla-dream-radio-liquidsoap@st_105239ab2e39`,
+  `vanilla-dream-radio-dns-primary`, `vanilla-dream-radio-dns-monitor.timer`,
+  `vanilla-dream-radio-backup.timer`, `vanilla-dream-radio-dnshe-renew.timer`.
+  Adminbot `/healthz` = 200; gateway `GET /api/public/stations` = 200 — только
+  `vanilla-dream`, `on_air`; Icecast mount `/s-st_105239ab2e39.mp3` live
+  (`audio/mpeg`, 128 kb/s, 2ch/44.1kHz).
+- Legacy/internal `/radio.mp3`, `/api/public/now-playing`,
+  `/api/internal/health`, `/internal/health` — 404 на обоих доменах.
+  `/origins.json` на обоих: primary `https://vanilla-dream.cc.cd`, reserve
+  `https://vanilladream.duckdns.org`, allowlist оба. Сертификаты Let's Encrypt
+  valid (`vanilla-dream.cc.cd` до 2027-03-14 05:02:09 GMT,
+  `vanilladream.duckdns.org` до 2027-02-22 18:02:02 GMT); owner
+  `/api/platform/domains`: `action=not_due`, `error_code=null`,
+  `auto_renew=true`, expires `2027-12-14T00:52:32.000Z`.
+- **Baseline 03:56:28Z (mode=ro WAL-aware):** platform `quick_check=ok`;
+  accounts 4 (owner `Henry-Case-dev` `acc_fb546a717cf5`; `test`/`test1`/`test2`
+  — уже существовали до recheck и не затрагивались), stations 1
+  (`st_105239ab2e39`/`vanilla-dream`), station_admins 1, invitations 6,
+  sessions 2, slug_history 3, disk_reservations `[]`,
+  platform_operations `[]`, idempotency_keys 4, backups 0, disk_reserve_bytes
+  `3221225472`, audit count 117/max id 136/last `03:06:36.083Z`. Vanilla:
+  `quick_check=ok`, 140 треков, 2 плейлиста (`fc51728a…` «Приснись нам,
+  Земля», `library` «Вся медиатека»), 140 playlist_tracks, history 8719,
+  bitrate 128, desired `playing`, schedule_enabled 0, timezone `Asia/Magadan`,
+  PID backend `363527`/Liquidsoap `4145208`.
+
+### Реальный основной сценарий — PASS
+
+- **Owner UI → приглашение:** owner вошёл через реальный `/admin/login`
+  (credentials не выводились), `/api/auth/me` — owner,
+  `stations=['vanilla-dream']`; через «Пригласить» создано приглашение
+  `inv_82c0330efe91` (`can_create=true`, без станций, TTL 72 ч); ссылка с
+  токеном оставалась только в приватном temp-файле.
+- **Чистый context admin:** логин `onb213fixadmin97a5` (`acc_5d252d304068`)
+  принят через `/invite/<token>` (пароль введён в UI, не сохранён в evidence);
+  `/api/auth/me` — `role=admin`, `can_create=true`, `stations=[]`.
+  Шаг 1: авто-диалог «Создать радио» открыт однажды, блок «Первый эфир / Шаг 1
+  из 3 / Создайте своё радио», `localStorage {"status":"active"}`. X → честное
+  «Нет доступных станций», одна primary «Создать радио», «Первый запуск» виден,
+  `{"status":"skipped"}`; reload/новая вкладка не открывают диалог (0/0).
+  «Первый запуск» → `{"status":"active","resumed":true}`, диалог активен.
+- **Реальное создание станции:** `st_74c2e3662421`, slug `onb213fix-97a57d`,
+  «Fix 213 Проверка», случайный логотип; `POST /api/admin/stations` 201,
+  реальный provisioning. Переход строго на
+  `https://vanilla-dream.cc.cd/admin/stations/onb213fix-97a57d/library` (query
+  снят), штатный `UploadDialog` открыт один раз, «Шаг 2 из 3» активен,
+  `desired=stopped/status=off`, `POST /station/start` = 0 (автостарта нет);
+  reload окно не открывает повторно.
+- **Пустая медиатека:** «Добавьте музыку» / «Загрузите хотя бы один трек, чтобы
+  запустить эфир», одна CTA «Загрузить музыку», dropzone, toolbar=0/table=0,
+  CTA запуска отсутствует; overflow 390=0. Загрузка реального
+  `recheck-tone.mp3` (48 470 Б, 12 с, ID3 «Recheck 213 Tone») через UI:
+  «Добавлено: 1», сервер `/tracks` total=1/library.bytes 48 470; появилась CTA
+  «Перейти к запуску эфира».
+- **Явный старт и первый звук:** Overview — «Шаг 3 из 3 / Запустите эфир»,
+  источник «Вся медиатека» (`library`), режим `playlist`, кнопка
+  `broadcast-btn--start` «Запустить эфир», статус «Эфир остановлен»,
+  `startPosts=0`; overflow 390=0. Явный клик → «Эфир запускается…» →
+  `POST /station/start` 200 → подтверждённый `on_air` (`desired=playing`,
+  public `now-playing` `on_air`, `state_revision=4`, «Ваше радио в эфире»,
+  «Остановить эфир»). `ffmpeg` primary
+  `https://vanilla-dream.cc.cd/onb213fix-97a57d/radio.mp3` и reserve
+  `https://vanilladream.duckdns.org/onb213fix-97a57d/radio.mp3` — по
+  **352 800 Б PCM** за 2 с.
+- **Публичный плеер/финал/остановка:** публичный плеер в новой вкладке
+  `https://vanilla-dream.cc.cd/onb213fix-97a57d/` показывает станцию; админка
+  `state_revision` 5 → 5, `on_air` не изменился. «Скопировать ссылку на эфир»
+  после clipboard API дала точный URL
+  `https://vanilla-dream.cc.cd/onb213fix-97a57d/radio.mp3` (clipboard
+  exact=true). Реальные `localStorage` ключи
+  `vd.onboarding.v1:station:acc_5d252d304068:st_74c2e3662421` и
+  `vd.onboarding.v1:account:acc_5d252d304068`: `active` → после «Готово» оба
+  `completed`; `sessionStorage['vd.admin.station']='onb213fix-97a57d'`; reload
+  блок не возвращает, станция остаётся `on_air` (`state_revision=5`). Остановка
+  штатной кнопкой Overview → «Эфир остановлен», `desired=stopped`, `status=off`,
+  `reason=stopped_by_owner`, `state_revision=6`.
+
+### `PROD-213-01` resolved on production
+
+- **Preview удаления станции с 1 треком (owner UI из Настроек):** «Треков
+  (активных) 1 трек», «Объём данных 248 КБ», «Музыка 47,3 КБ», «Обложки 0 Б»,
+  «База данных 200 КБ», «Эфир Остановлен», без «Неизвестно»; overflow 390=0.
+  Перед удалением в owner-браузер засеяны scoped onboarding-ключи (целевой
+  для обоих аккаунтов, сохраняемые `acc_keep`/`st_keep`, `acc_other`) и
+  `sessionStorage['vd.admin.station']='onb213fix-97a57d'`.
+- **Network error (route.abort до сервера, 1 прерванный DELETE):** UI остался
+  на `/admin/stations/onb213fix-97a57d/settings`, диалог открыт, честная
+  ошибка «Нет связи с сервером… Проверьте состояние станции и повторите
+  попытку.», busy=false, terminal «Станция не найдена или удалена» и
+  success-toast отсутствуют, навигации нет, scoped/keep-ключи и
+  `vd.admin.station` сохранены; серверный `delete-preview` 200 (станция жива).
+- **Client timeout 120 с:** Playwright `page.clock.install` +
+  `fastForward(120_500 мс)` на стороне теста (продукт не менялся); DELETE
+  удерживался на route-слое и **не дошёл до сервера**, в полёте диалог/Настройки/
+  URL открыты, terminal не появился; по таймауту — честная ошибка «Превышено
+  время ожидания удаления. Проверьте состояние станции и повторите.» + hint
+  «Сервер мог ещё завершать удаление…», busy снят, confirm сохранён, scoped
+  ключи/`vd.admin.station` целы, success/навигации нет; `GET delete-preview`
+  после timeout — 200 с тем же `station_id` и `deleting=false`.
+- **Повторный реальный DELETE (retry):** отправлен реальный backend-запрос;
+  `route.fetch()` реально удалил станцию (`200`, body keys `ok`,
+  `deleted_station_id`, `slug`, `correlation_id`, `backups_preserved`,
+  `backup_files`, `backup_bytes`, `station_dir_removed`; `ok=true`,
+  `station_dir_removed=true`) и удерживался 5 с. В полёте: URL settings,
+  диалог открыт, busy=true, terminal-наблюдатель не сработал
+  (`terminalSeen=false`), success-toast нет; реально пришли **9 фоновых 404**
+  (`/api/public/stations/<slug>/now-playing` ×6, `/api/admin/stations/<slug>/config`,
+  `/api/public/stations/<slug>/events`, `/api/admin/stations/<slug>/station/status`).
+  После подтверждённого ответа — **replace на `/admin/all-stations`**, toast
+  «Радио удалено», terminal-экрана не было ни разу; станция исчезла из
+  списка/`/api/auth/me`/`/api/admin/stations` (только `vanilla-dream`).
+  Целевые scoped-ключи обоих аккаунтов удалены, keep/account-ключи сохранены,
+  `sessionStorage['vd.admin.station']=null`; reload остаётся на
+  `/admin/all-stations` без terminal, back удалённую станцию не возвращает.
+  Серверные ресурсы удалены: каталоги
+  `/srv/vanilla-dream-radio/stations/st_74c2e3662421` и
+  `/etc/vanilla-dream-radio/stations/st_74c2e3662421`, units, Unix user/group
+  `vdradio-st_74c2e3662421`, mount `/s-st_74c2e3662421.mp3` отсутствуют;
+  slug now-playing = 404; аудит `station.delete.complete` в
+  `2026-12-16T04:05:33.206Z`.
+- **Пустая станция (0 треков) + реальный parallel 404:** вторая временная
+  станция `st_eb1a8a50a850` / `onb213fix-empty-46bc` «Fix 213 Пустая 46bc»
+  создана через owner UI; preview — «Треков (активных) 0 треков», «Музыка 0 Б»,
+  «Эфир Остановлен», без «Неизвестно». При открытом диалоге станция удалена
+  другим owner-вызовом API (`DELETE` 200); диалог/Настройки остались,
+  terminal не появился. Подтверждённый DELETE вернул 404 → честная ошибка
+  «Станция не найдена… Закройте окно, чтобы вернуться к списку станций.»,
+  preview facts скрыт, confirm/delete disabled, «Отмена» enabled, terminal/
+  success-toast нет, scoped-ключ станции сохранён; «Отмена» → закрытие диалога
+  и `/admin/all-stations` без terminal, keep-ключ на месте; аудит
+  `station.delete.complete` `2026-12-16T04:05:49.634Z`.
+
+### Визуал, ACL и доступность — PASS
+
+- **Overview (реальная временная станция, fallback обложки):** 288×288 на
+  1920×1080 и 1366×768 (`data-empty=true`), 390×844 → 224×224, overflow X=0.
+  На реальном Overview grouped links отдают `description=null`, поэтому
+  `.link-row--primary .link-row__hint` в DOM отсутствует (count=0); primary URL
+  с тем же muted-токеном измерен **5.65:1** (`rgb(170,164,181)` на
+  `rgb(47,43,62)`), primary label — **12.01:1** (наблюдение, не дефект).
+- **Settings admin/owner:** admin clean — top about/broadcast 98/98 (`Δ=0`),
+  canonical preview 1, 3 disabled «Сохранить», «Отмена»/«Нет изменений»/
+  «Есть изменения» отсутствуют, single-tab strip отсутствует, опасных действий
+  0; dirty — «Сохранить» активна, «Отмена» 1, «Есть изменения» есть, cancel
+  возвращает clean; overflow 390=0. Owner — 3 вкладки «Станция/Администраторы/
+  Платформа», «Удалить радио» 1, top edges 156/156 (`Δ=0`), canonical 1,
+  clean/dirty аналогично, overflow 390=0.
+- **PlayerBar/ACL:** admin — `player-bar--admin`, `.pb-engine`=0, owner-блок=0;
+  `/api/platform/admins`, `/services`, `/disk` → **403**; прямой
+  `/admin/settings/platform` показывает «Раздел доступен только владельцу
+  платформы.», platform-карточек/tabs нет. Owner — `player-bar--owner`,
+  `.pb-engine`=1, owner block=1; `/api/platform/admins`, `/services`, `/disk` →
+  200; диалог «Перезапустить радиоплатформу?» открыт/закрыт «Закрыть» без
+  запуска: `POST /api/platform/services/radio/restart` = 0,
+  `platform_operations=[]`.
+- **Touch/focus/motion:** «Первый запуск» — 98×24 px на desktop 1366 и
+  106×44 px (coarse) на mobile 390; keyboard focus smoke — `outline 2px solid
+  rgb(188,161,244)`; `prefers-reduced-motion: reduce` — transition/animation
+  duration `1e-05s`.
+
+### Оба домена, fallback и регрессии — PASS
+
+- Оба домена: `/api/public/stations`, `/api/public/stations/vanilla-dream`,
+  `/now-playing` 200; `/vanilla-dream/radio.mp3` 200 `audio/mpeg`; `.m3u`/`.pls`
+  валидны и указывают на свой домен; `/origins.json` 200; legacy/internal 404.
+  `ffmpeg` Vanilla primary и reserve — по **352 800 Б PCM** за 2 с.
+- **Healthy primary:** metadata/audio primary, About `vanilla-dream.cc.cd ·
+  основной`, Links primary connected=true/reserve false, один `<audio>`,
+  локальный play primary `0.37→1.37 c`, reserve-запросов 0, overflow 390=0.
+  **Healthy reserve:** metadata `reserve/reserve`, About
+  `vanilladream.duckdns.org · резервный`, Links reserve connected=true,
+  локальный play reserve `0.36→1.26 c`, один `<audio>`, overflow 390=0.
+- **Fallback/recovery:** abort только primary `/api/public/**` → metadata/audio
+  reserve, About metadata+audio `резервный`, reserve MP3 играет, ложной
+  надписи/класса нет. Снятие abort — штатный recheck вернул metadata на primary
+  за **8196 мс**: About `vanilla-dream.cc.cd · основной` + аудиопоток
+  `vanilladream.duckdns.org · резервный`, Links оба connected=true; активный
+  reserve-поток не прерван (один `<audio>`, тот же reserve `src`,
+  `paused=false`, `currentTime 2.01→10.21→11.11 c`). Новый play после stop/start
+  пошёл через primary (`0.37 c`). Повторный fallback в чистом context снова дал
+  reserve; overflow 320/390=0; page errors 0, console errors — только ожидаемые
+  network-abort (15).
+
+### Очистка и baseline parity — PASS
+
+- Временный admin `onb213fixadmin97a5` (`acc_5d252d304068`) отозван через
+  реальный owner UI (`DELETE /api/platform/accounts/acc_5d252d304068` → 200
+  `ok=true`, `revoked_at` присутствует). Временные станции удалены (main —
+  штатным UI с переходом на `/admin/all-stations`; empty — owner API в
+  parallel-404 сценарии + штатное закрытие диалога); каталоги `/srv`/`/etc`,
+  units, Unix users/groups и Icecast mounts этих станций отсутствуют.
+- Перед точечной очисткой platform DB сделаны backup
+  `/tmp/o15-recheck-platform-backup.db` (294 912 Б, `quick_check=ok`, sha256
+  `51209d50…34637bb5`) и сверка; удалены только собственные строки recheck:
+  accounts 1, invitations 1, sessions 1, slug_history 2, idempotency_keys 2;
+  `station_admins`/`station_anu_state`/`disk_reservations`/
+  `platform_operations` — 0 к удалению. **Audit-журнал сохранён:** count
+  **117→128**, max id **136→147**, последний `04:08:34.571Z`.
+- **Финальный parity 04:09:26Z:** accounts 4 (те же id/состояния, включая
+  ранее существовавших `test`/`test1`/`test2`), invitations 6, sessions 2
+  (у одной штатно обновился `last_seen`), station_admins 1, stations 1,
+  slug_history 3, disk_reservations `[]`, `platform_operations=[]`,
+  idempotency_keys 4, `station_anu_state` только Vanilla, backups 0,
+  `disk_reserve_bytes=3221225472`; orphan-ресурсов нет (только Vanilla
+  `st_105239ab2e39`).
+- **Vanilla Dream:** 140 треков, 2 плейлиста, 140 playlist_tracks, settings те
+  же, desired `playing`, `quick_check=ok`; history **8719→8723 (+4)** штатно;
+  PID backend **363527** и Liquidsoap **4145208** не менялись; все 10 сервисов
+  active, Adminbot `/healthz` 200; Caddy/DNS/BIND/DNSHE/сертификаты не
+  затрагивались, DNS registration `not_due`. Baseline уже содержал чужие/
+  ранее созданные аккаунты и строки (`test`/`test1`/`test2`/`testovoe` и др.)
+  — они сохранены без изменений.
+
+### Ограничения production recheck
+
+- Реальный серверный `delete_incomplete`/tombstone с намеренным сбоем очистки
+  на production **не инсценировался** (нельзя безопасно ломать очистку/диск
+  живой платформы); он подтверждён независимым mock-render `render-final2`
+  (18/18) и unit/Playwright-регрессиями. На production подтверждены реальные
+  success, network abort до сервера, клиентский 120 с timeout с удержанным
+  запросом, реальный retry success, 0-tracks preview и реальный parallel-404
+  close.
+- Timeout ускорен на тестовой стороне через Playwright `page.clock`
+  (`fastForward(120_500 мс)`), продуктовая константа `120000` не менялась;
+  DELETE удерживался на route-слое и не дошёл до сервера во время timeout
+  (серверный preview после timeout подтвердил `deleting=false`).
+- Реальный Overview grouped links рендерит `description=null`, поэтому
+  `.link-row__hint` отсутствует; primary URL с тем же muted-токеном измерен
+  5.65:1 (не дефект контраста).
+- Onboarding-предпочтение — только `localStorage` браузера, без синхронизации
+  между устройствами; 200% zoom проверен эквивалентом CSS viewport 683×384 при
+  DPR 2.
+- **Evidence production recheck:** [`onboarding-15/production-recheck/`](onboarding-15/production-recheck/) —
+  **48 файлов** (7 300 704 байт / ~6.96 MiB; на диске ~7.1M): **46 PNG**
+  `prod-2.1.3-recheck-*.png`, `production-live-2.1.3-recheck.md`,
+  `prod-2.1.3-recheck-results.json`; скопированы побайтно (SHA-256 всех 48
+  файлов сверен) из
+  `/scratch/vdr-o15-prod/tests/evidence/onboarding-15/production-recheck/`.
+  Название каталога совпадает; отчёт ссылается на local executor worktree
+  `/scratch/vdr-o15-prod` — содержимое не переписывалось.
+- **Секреты:** явных значений паролей/токенов/cookie/authorization/api-key/
+  secret не найдено (только statuses/counts/ids/slug/URL и имена ключей);
+  токены/пароли/сессии не печатались; временные credential/token/storage-файлы
+  и `/tmp/opencode/o15-prod-recheck/` удалены. Старый `production-final/`
+  (828107f, с известным `PROD-213-01`) не копировался/не дублировался и
+  сохранён в истории отчёта; `render-final/`, `render-final2/`, `after/`,
+  `baseline-shots/` сохранены как история.
+
+## Независимая rendered-проверка `293c228` на mock-стенде — PASS
 
 Независимый non-authoring executor в detached worktree `/scratch/vdr-o15-render`
 (HEAD `293c22848efa55a2edd9e28e9d6ec6a35bdf5d58`, tracked-дерево чистое) на
@@ -516,7 +797,7 @@ Baseline: `main` `55d82d2`, 6 ключевых before-PNG в `before/`; after: `
 `main` `55d82d2`, `2026-12-15T22:28:51Z`; after — **предыдущий визуальный
 кандидат `249baa1`**, `2026-12-15T23:34:13Z`. Это историческая база;
 исторические независимые метрики `828107f` — в разделе истории выше,
-финальные независимые метрики `293c228` — в разделе финальной проверки.
+финальные независимые метрики `293c228` — в разделах выше.
 Полные данные:
 [`onboarding-15/baseline-metrics.json`](onboarding-15/baseline-metrics.json),
 [`onboarding-15/after/after-metrics.json`](onboarding-15/after/after-metrics.json).
@@ -556,31 +837,40 @@ Baseline: `main` `55d82d2`, 6 ключевых before-PNG в `before/`; after: `
 - Файлы baseline/after скопированы побайтно (SHA-256 сверен при копировании),
   секретов в evidence нет: только mock-идентификаторы и локальные адреса.
 
-## Ограничения и что ещё предстоит
+## Ограничения и итоговый статус
 
-- **Локальный характер проверок:** финальная независимая rendered-проверка
-  `293c228` выполнена на локальном mock-стенде и Chromium/Browser Use, не на
-  production/VPS; реальные provisioning/systemd/ACL и фактическое
-  декодирование звука здесь не проверялись. Production-like tombstone/404/
-  timeout семантика моделировалась mock-server; реальный backend не менялся.
-- **Production live:** production сейчас работает на deployed `828107f`
-  (`VERSION=2.1.3`) с известным `PROD-213-01`; **повторный deploy `293c228` и
-  production recheck** (реальное удаление станции, оба production-домена,
-  сценарий «приглашение → создание → загрузка → первый звук», Adminbot health)
-  ещё предстоят; PASS для production `293c228` не заявляется.
-- **Zoom:** 200% проверен эквивалентом layout viewport 683×384 при DPR 2, а не
-  изменением пользовательского zoom в Chrome.
-- **Onboarding-предпочтение:** только `localStorage` в конкретном браузере;
-  синхронизации между устройствами нет, это UI-состояние, а не источник прав
-  или эфирного состояния.
-- **Browser Use clipboard:** чтение clipboard в Browser Use запрещено; фактические
-  каноническая MP3-ссылка и ручной fallback подтверждены Playwright.
+- **Production delivered:** deployed `293c228` (`VERSION=2.1.3`) `2026-12-16T03:53Z`,
+  тег `v2.1.3` опубликован на `293c228`; production recheck
+  `2026-12-16T03:56:28–04:09:26Z` — **PASS**, `PROD-213-01` **resolved**.
+  Hosted CI run `49710327968` на точном SHA `293c228` — success (все 5 jobs,
+  включая Backend tests). CI на этом финальном main evidence-коммите будет
+  проверен после push отдельно.
+- **Mock/Chromium render и production recheck — разные доказательства:**
+  независимая rendered-проверка `293c228` выполнена на локальном mock-стенде и
+  Chromium/Browser Use; production recheck — на реальном production/обоих
+  доменах. Production-like tombstone/404/timeout семантика mock-server
+  моделировалась; реальный backend не менялся.
+- **Серверный `delete_incomplete`/tombstone:** намеренный сбой очистки на
+  production не инсценировался (см. ограничения production recheck); он
+  покрыт mock-render `render-final2` (18/18) и unit/Playwright-регрессиями;
+  на production проверены реальные success/network/timeout/retry/parallel-404.
+- **Timeout:** ускорен на тестовой стороне через Playwright `page.clock`;
+  продуктовая константа 120000 мс не менялась; DELETE удерживался на
+  route-слое и не дошёл до сервера во время timeout.
+- **Zoom и onboarding-предпочтение:** 200% zoom проверен эквивалентом layout
+  viewport 683×384 при DPR 2, а не изменением пользовательского zoom в Chrome;
+  onboarding skip/completed хранится только в `localStorage` браузера, без
+  синхронизации между устройствами, и не является источником прав/состояния
+  эфира.
 - **Backend/engine/ACL/DNS/QRNG:** не менялись относительно 2.1.2 (`4f43acc`);
   изменения frontend-only, публичные API/маршруты и контракты USABILITY-14/
   Premium Player сохранены. Локальный базовый backend-результат 1107/20 и
   hosted CI `49710327968` на `293c228` (все 5 jobs success, включая Backend
-  tests) актуальны; backend-код не менялся.
-- **Delivery:** тег `v2.1.3` не ставился; текущий production deployment —
-  `828107f` с известным `PROD-213-01`, повторный deploy `293c228` не
-  выполнялся. Финальный delivery evidence будет добавлен после production
-  recheck.
+  tests) актуальны; backend-код не менялся. Исторический run `49686796830` на
+  `828107f` также был success.
+- **Delivery/evidence:** production deployment `293c228`, тег `v2.1.3` на
+  `293c228`; evidence commit `57940ad` + этот финальный delivery evidence
+  commit (SHA назначается коммитом; будет поверх `57940ad`). Старый
+  `production-final/` (828107f, с `PROD-213-01`) не копировался/не дублировался
+  и сохранён историей в отчёте; `render-final/`, `render-final2/`, `after/`,
+  `baseline-shots/` сохранены как история.
