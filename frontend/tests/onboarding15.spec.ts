@@ -927,7 +927,16 @@ test('explicit start failure, source action, pending close keeps accepted start 
     await route.continue();
   });
   await mainAction.click();
-  await expect(block).toContainText('Не удалось запустить эфир');
+  // Потерянный ответ/сеть: исход неизвестен, без ложной ошибки и без успеха.
+  await expect(block).toContainText('Состояние эфира уточняется');
+  await expect(block).not.toContainText('Не удалось запустить эфир');
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('[data-broadcast-kind]')).toHaveAttribute(
+    'data-broadcast-kind',
+    'unknown',
+  );
+  await page.locator('.broadcast-action').getByRole('button', { name: 'Обновить' }).click();
+  await expect(block).toContainText('Запустите эфир');
   await expect(mainAction).toHaveText('Запустить эфир');
   await expect(mainAction).toBeEnabled();
   expect((await stationState(page, slug)).desired).toBe('stopped');

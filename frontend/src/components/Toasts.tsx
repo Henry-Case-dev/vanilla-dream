@@ -4,14 +4,21 @@ import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
 type ToastKind = 'success' | 'error' | 'info';
 
+export interface ToastOptions {
+  /** Стабильный ключ операции/области: повтор заменяет прежний toast. */
+  key?: string;
+}
+
 interface ToastItem {
   id: number;
   kind: ToastKind;
   message: string;
+  key?: string;
 }
 
 interface ToastApi {
-  notify: (kind: ToastKind, message: string) => void;
+  notify: (kind: ToastKind, message: string, options?: ToastOptions) => void;
+  dismissKey: (key: string) => void;
 }
 
 const ToastContext = createContext<ToastApi | null>(null);
@@ -25,18 +32,52 @@ const icons = {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
-  const timers = useRef<number[]>([]);
+  const timers = useRef<Map<number, number>>(new Map());
 
   const dismiss = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.current.delete(id);
+    }
     setToasts((items) => items.filter((item) => item.id !== id));
   }, []);
 
+  const dismissKey = useCallback((key: string) => {
+    if (!key) return;
+    setToasts((items) => {
+      const removed = items.filter((item) => item.key === key);
+      removed.forEach((item) => {
+        const timer = timers.current.get(item.id);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timers.current.delete(item.id);
+        }
+      });
+      return items.filter((item) => item.key !== key);
+    });
+  }, []);
+
   const notify = useCallback(
-    (kind: ToastKind, message: string) => {
+    (kind: ToastKind, message: string, options?: ToastOptions) => {
+      const key = options?.key;
+      if (key) {
+        setToasts((items) => {
+          const stale = items.filter((item) => item.key === key);
+          stale.forEach((item) => {
+            const timer = timers.current.get(item.id);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              timers.current.delete(item.id);
+            }
+          });
+          return items.filter((item) => item.key !== key);
+        });
+      }
       const id = nextId.current++;
-      setToasts((items) => [...items.slice(-3), { id, kind, message }]);
+      setToasts((items) => [...items.slice(-3), { id, kind, message, ...(key ? { key } : {}) }]);
       const timer = window.setTimeout(() => dismiss(id), kind === 'error' ? 7000 : 4000);
-      timers.current.push(timer);
+      timers.current.set(id, timer);
     },
     [dismiss],
   );
@@ -44,12 +85,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   useEffect(
     () => () => {
       timers.current.forEach((timer) => window.clearTimeout(timer));
-      timers.current = [];
+      timers.current.clear();
     },
     [],
   );
 
-  const value = useMemo<ToastApi>(() => ({ notify }), [notify]);
+  const value = useMemo<ToastApi>(() => ({ notify, dismissKey }), [notify, dismissKey]);
 
   return (
     <ToastContext.Provider value={value}>

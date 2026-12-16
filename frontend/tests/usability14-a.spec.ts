@@ -928,12 +928,17 @@ test('network/validation errors reconcile honestly, stale station responses are 
   const inlineError = page.locator('.broadcast-action__error');
   await expect(main).toHaveText('Запустить эфир');
 
-  // Network loss during start: no fake success, pending cleared, reconciliation offered.
+  // Network loss during start: result is unknown (not a fake success/error),
+  // with an explicit refresh action and no stale error toast.
   await page.route('**/api/admin/stations/vanilla-dream/station/start', (route) => route.abort());
   await main.click();
-  await expect(inlineError).toContainText('Нет связи с сервером');
-  await expect(inlineError).toContainText('не подтверждена');
-  await expect(inlineError.getByRole('button')).toBeVisible();
+  await expect(kind).toHaveAttribute('data-broadcast-kind', 'unknown');
+  await expect(main).toHaveText('Состояние уточняется');
+  await expect(inlineError).toHaveCount(0);
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  const refreshButton = page.locator('.broadcast-action').getByRole('button', { name: 'Обновить' });
+  await expect(refreshButton).toBeVisible();
+  await refreshButton.click();
   await expect(main).toHaveText('Запустить эфир');
   await expect(main).toBeEnabled();
   await expect(kind).toHaveAttribute('data-broadcast-kind', 'stopped');

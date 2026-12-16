@@ -42,6 +42,11 @@ const REASON_COPY: Record<string, ReasonCopy> = {
     shortLabel: 'Запуск',
     detail: 'Движок запускается, поток появится через несколько секунд.',
   },
+  recovering: {
+    label: 'Эфир восстанавливается…',
+    shortLabel: 'Восстановление',
+    detail: 'Сервер подтверждает вещание после временного сбоя.',
+  },
   playing: {
     label: 'В эфире',
     shortLabel: 'В эфире',

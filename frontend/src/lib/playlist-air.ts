@@ -70,6 +70,14 @@ export function playlistAirState({
 }: PlaylistAirInput): PlaylistAirState {
   const status = state?.status ?? now?.station.status ?? 'unknown';
   const reason = state?.reason ?? now?.station.reason ?? null;
+  const operationPhase = state?.activeOperation?.phase ?? null;
+  const operationTransient =
+    operationPhase === 'accepted' ||
+    operationPhase === 'executing' ||
+    operationPhase === 'preparing_queue' ||
+    operationPhase === 'recovering' ||
+    operationPhase === 'unknown' ||
+    state?.sync?.pending === true;
   const effectiveId =
     state?.effectiveSource?.playlistId ?? now?.station.effectiveSource?.playlistId ?? null;
   const pendingId = state?.pendingSource?.playlistId ?? null;
@@ -95,7 +103,7 @@ export function playlistAirState({
       }
       if (status === 'starting') return 'starting';
       if (status === 'reconnecting') return 'reconnecting';
-      if (status === 'error') return 'error';
+      if (status === 'error') return operationTransient ? 'starting' : 'error';
     }
   }
   if (!activeRequest && selectionIsPlaylist) return 'resume';

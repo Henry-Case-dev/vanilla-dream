@@ -167,6 +167,8 @@ const state = {
   platformOperation: null,
   operations: {},
   operationSeq: 0,
+  activeOperation: null,
+  lastOperation: null,
   restartHold: false,
   restartFail: false,
   restartDelayMs: 700,
@@ -369,6 +371,8 @@ function resetMock() {
   state.platformOperation = null;
   state.operations = {};
   state.operationSeq = 0;
+  state.activeOperation = null;
+  state.lastOperation = null;
   state.restartHold = false;
   state.restartFail = false;
   state.restartDelayMs = 700;
@@ -1004,6 +1008,120 @@ function overridePayload() {
   };
 }
 
+function mockOperationId(requested) {
+  const text = typeof requested === 'string' ? requested.trim() : '';
+  if (text) return text;
+  state.operationSeq += 1;
+  return `op_mock_${state.operationSeq}`;
+}
+
+function mockOperationPayload(op) {
+  if (!op) return null;
+  const error = op.error
+    ? {
+        code: op.error.code || 'engine_error',
+        message: op.error.message || 'Не удалось выполнить операцию эфира.',
+        retryable: op.error.retryable !== false,
+        error_id: op.error.error_id ?? null,
+        correlation_id: op.error.correlation_id ?? null,
+      }
+    : null;
+  return {
+    operation_id: op.operation_id,
+    kind: op.kind || 'start',
+    phase: op.phase || 'accepted',
+    desired: op.desired ?? null,
+    playlist_id: op.playlist_id ?? null,
+    playlist_mode: op.playlist_mode ?? null,
+    restart: Boolean(op.restart),
+    started_from_stopped: Boolean(op.started_from_stopped),
+    accepted_revision: op.accepted_revision ?? state.revision,
+    required_applied_revision: op.required_applied_revision ?? state.revision,
+    result_revision: op.result_revision ?? null,
+    outcome: op.outcome ?? null,
+    created_at: op.created_at || nowIso(),
+    updated_at: op.updated_at || nowIso(),
+    completed_at: op.completed_at || null,
+    error: op.phase === 'confirmed' || op.phase === 'failed' ? error : null,
+    superseded_by: op.superseded_by ?? null,
+  };
+}
+
+function mockOperationFields() {
+  const active = state.activeOperation && ['accepted', 'executing', 'preparing_queue', 'recovering', 'unknown'].includes(state.activeOperation.phase)
+    ? mockOperationPayload(state.activeOperation)
+    : null;
+  const last = state.lastOperation ? mockOperationPayload(state.lastOperation) : null;
+  const chosen = active || last;
+  const sync = {
+    pending: Boolean(active && active.phase !== 'unknown') || Boolean(active && active.phase === 'unknown'),
+    reason: active ? (active.phase === 'unknown' ? 'unknown' : active.phase) : last?.phase === 'failed' ? 'engine_sync_failed' : null,
+    since: active?.updated_at ?? null,
+    attempts: 0,
+    next_retry: null,
+    synced: active ? active.phase === 'confirmed' : last ? last.phase === 'confirmed' : null,
+  };
+  return {
+    operation_id: chosen?.operation_id ?? null,
+    phase: chosen?.phase ?? null,
+    active_operation: active,
+    last_operation: last,
+    sync,
+  };
+}
+
+function startMockOperation(kind, options = {}) {
+  const operation = {
+    operation_id: mockOperationId(options.operation_id),
+    kind,
+    phase: options.phase || 'preparing_queue',
+    desired: options.desired ?? state.desired,
+    playlist_id: options.playlist_id ?? null,
+    playlist_mode: options.playlist_mode ?? null,
+    restart: Boolean(options.restart),
+    started_from_stopped: Boolean(options.started_from_stopped),
+    accepted_revision: state.revision,
+    required_applied_revision: state.revision,
+    created_at: nowIso(),
+    updated_at: nowIso(),
+  };
+  if (state.activeOperation && state.activeOperation.phase !== 'confirmed' && state.activeOperation.phase !== 'failed') {
+    state.activeOperation.superseded_by = operation.operation_id;
+    state.lastOperation = { ...state.activeOperation };
+  }
+  state.activeOperation = operation;
+  state.lastOperation = operation;
+  return operation;
+}
+
+function settleMockOperation(phase, outcome = null, error = null, operationId = null) {
+  const target = operationId
+    ? (state.activeOperation?.operation_id === operationId ? state.activeOperation : null)
+    : state.activeOperation;
+  if (!target) return null;
+  target.phase = phase;
+  target.outcome = outcome;
+  target.error = error;
+  target.updated_at = nowIso();
+  target.completed_at = phase === 'confirmed' || phase === 'failed' ? nowIso() : null;
+  if (target.phase === 'confirmed' || target.phase === 'failed') {
+    state.lastOperation = { ...target };
+    state.activeOperation = null;
+  } else {
+    state.lastOperation = { ...target };
+  }
+  return target;
+}
+
+function confirmActiveMockOperation(outcome = 'on_air') {
+  const active = state.activeOperation;
+  if (!active) return;
+  if (active.kind === 'stop') return;
+  if (['accepted', 'executing', 'preparing_queue', 'recovering'].includes(active.phase)) {
+    settleMockOperation('confirmed', outcome, null, active.operation_id);
+  }
+}
+
 function stationRuntimePayload(req) {
   const stoppedHeader = req.headers['x-mock-stopped'] === '1';
   const desired = stoppedHeader ? 'stopped' : state.desired;
@@ -1041,6 +1159,10 @@ function stationRuntimePayload(req) {
     last_error_id: state.lastErrorId || null,
     last_error_correlation_id: state.lastErrorCorrelationId || null,
     queue: queueResult(),
+    state_revision: state.revision,
+    applied_revision: state.appliedRevision,
+    server_time: nowIso(),
+    ...mockOperationFields(),
   };
 }
 
@@ -1073,6 +1195,7 @@ function stationStatePayload() {
     maintenance_state: maintenance ? 'maintenance' : 'normal',
     maintenance_since: service.maintenance_since ?? null,
     maintenance_reason: service.maintenance_reason ?? null,
+    ...mockOperationFields(),
   };
 }
 
@@ -2832,6 +2955,8 @@ const server = http.createServer(async (req, res) => {
       const reason = url.searchParams.get('reason');
       if (reason) state.reason = reason;
       if (url.searchParams.get('bump') === '1') state.revision += 1;
+      if (status === 'on_air') confirmActiveMockOperation('on_air');
+      if (status === 'off') confirmActiveMockOperation('stopped');
     }
     if (url.searchParams.has('last_error')) {
       state.settings.engine_last_error = url.searchParams.get('last_error') || '';
@@ -2851,6 +2976,63 @@ const server = http.createServer(async (req, res) => {
         url.searchParams.get('service_state_label') || null;
     }
     return json(res, 200, { state: stationStatePayload() });
+  }
+  if (route === '/api/mock/operation') {
+    const params = url.searchParams;
+    if (params.get('clear') === '1') {
+      state.activeOperation = null;
+      state.lastOperation = null;
+      return json(res, 200, { operation: null });
+    }
+    const phase = params.get('phase') || 'preparing_queue';
+    const existingId = params.get('id') || state.activeOperation?.operation_id || null;
+    if (existingId && state.activeOperation?.operation_id === existingId) {
+      const op = state.activeOperation;
+      op.phase = phase;
+      op.updated_at = nowIso();
+      if (params.has('kind')) op.kind = params.get('kind');
+      if (params.has('outcome')) op.outcome = params.get('outcome');
+      if (params.get('message') || params.get('code') || params.get('error_id')) {
+        op.error = {
+          code: params.get('code') || 'engine_error',
+          message: params.get('message') || 'Не удалось выполнить операцию эфира.',
+          retryable: params.get('retryable') !== '0',
+          error_id: params.get('error_id') || null,
+          correlation_id: params.get('correlation_id') || null,
+        };
+      }
+      if (phase === 'confirmed' || phase === 'failed') {
+        op.completed_at = nowIso();
+        state.lastOperation = { ...op };
+        state.activeOperation = null;
+      } else {
+        state.lastOperation = { ...op };
+      }
+    } else {
+      const op = startMockOperation(params.get('kind') || 'start', {
+        operation_id: existingId || params.get('id'),
+        phase,
+        desired: params.get('desired') || (phase === 'confirmed' && params.get('kind') === 'stop' ? 'stopped' : state.desired),
+        playlist_id: params.get('playlist_id') || null,
+        playlist_mode: params.get('playlist_mode') || null,
+      });
+      if (phase === 'failed' || params.get('message') || params.get('code')) {
+        op.error = {
+          code: params.get('code') || 'engine_error',
+          message: params.get('message') || 'Не удалось выполнить операцию эфира.',
+          retryable: params.get('retryable') !== '0',
+          error_id: params.get('error_id') || null,
+          correlation_id: params.get('correlation_id') || null,
+        };
+      }
+      if (phase === 'confirmed' || phase === 'failed') {
+        op.completed_at = nowIso();
+        state.lastOperation = { ...op };
+        state.activeOperation = null;
+      }
+    }
+    if (params.get('bump') === '1') state.revision += 1;
+    return json(res, 200, { state: stationStatePayload(), station: stationRuntimePayload(req) });
   }
   if (route === '/api/mock/revision' || route === '/api/mock/rollback-revision') {
     const raw = url.searchParams.get('value') ?? url.searchParams.get('revision');
@@ -5698,6 +5880,7 @@ const server = http.createServer(async (req, res) => {
       }
       const mode = body.mode === 'next' ? 'next' : 'now';
       const restart = Boolean(body.restart);
+      const requestedOperationId = typeof body.operation_id === 'string' ? body.operation_id : null;
       if (
         state.mode === 'playlist' &&
         state.effectivePlaylistId === playlistId &&
@@ -5718,6 +5901,15 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const wasStopped = state.desired === 'stopped';
+      const playOperation = startMockOperation(restart ? 'playlist_restart' : 'playlist_play', {
+        operation_id: requestedOperationId,
+        phase: 'preparing_queue',
+        desired: 'playing',
+        playlist_id: playlistId,
+        playlist_mode: mode,
+        restart,
+        started_from_stopped: wasStopped && mode === 'now',
+      });
       state.desired = 'playing';
       state.mode = 'playlist';
       state.selectedPlaylistId = playlistId;
@@ -5746,16 +5938,27 @@ const server = http.createServer(async (req, res) => {
           state.startedAt = nowIso();
           state.revision += 1;
           state.historyRevision += 1;
+          confirmActiveMockOperation('on_air');
         }, 700);
+      }
+      if (mode === 'next') {
+        settleMockOperation('confirmed', 'pending_source_applied', null, playOperation.operation_id);
       }
       return json(res, 200, {
         started: wasStopped,
         status: 'switching',
         engine_synced: true,
+        engine_application: 'applied',
+        application: 'applied',
+        operation_id: playOperation.operation_id,
+        phase: playOperation.phase,
+        operation: mockOperationPayload(state.activeOperation?.operation_id === playOperation.operation_id ? state.activeOperation : state.lastOperation),
         station: stationStatePayload(),
         playlist: playlistPayload(playlistId),
         state_revision: state.revision,
         applied_revision: state.appliedRevision,
+        server_time: nowIso(),
+        ...mockOperationFields(),
       });
     }
 
@@ -6253,6 +6456,8 @@ const server = http.createServer(async (req, res) => {
     const stationAction = route.match(/^\/api\/admin\/station\/(start|stop|restart|skip)$/);
     if (stationAction) {
       const action = stationAction[1];
+      const body = await readBody(req);
+      const requestedOperationId = typeof body.operation_id === 'string' ? body.operation_id : null;
       if (action === 'start') {
         if (state.stationServiceStatus?.maintenance || state.platformServicesGlobalMaintenance) {
           return json(res, 409, {
@@ -6265,6 +6470,13 @@ const server = http.createServer(async (req, res) => {
             },
           });
         }
+        const wasStoppedAction = state.desired !== 'playing';
+        const startOperation = startMockOperation('start', {
+          operation_id: requestedOperationId,
+          phase: 'preparing_queue',
+          desired: 'playing',
+          started_from_stopped: wasStoppedAction,
+        });
         state.desired = 'playing';
         state.status = 'starting';
         state.reason = 'engine_starting';
@@ -6272,11 +6484,18 @@ const server = http.createServer(async (req, res) => {
           state.status = 'on_air';
           state.reason = 'playing';
           state.revision += 1;
+          confirmActiveMockOperation('on_air');
         }, 500);
       } else if (action === 'stop') {
+        const stopOperation = startMockOperation('stop', {
+          operation_id: requestedOperationId,
+          phase: 'executing',
+          desired: 'stopped',
+        });
         state.desired = 'stopped';
         state.status = 'off';
         state.reason = 'stopped_by_owner';
+        settleMockOperation('confirmed', 'stopped', null, stopOperation.operation_id);
         // Контракт B: продуктовая остановка освобождает очередь и завершает
         // отложенное физическое удаление pending_delete треков.
         for (const pendingTrack of [...tracks]) {
@@ -6293,8 +6512,19 @@ const server = http.createServer(async (req, res) => {
           state.currentTrackId = tracks.find((item) => !item.pending_delete)?.id ?? null;
         }
       } else if (action === 'restart') {
+        startMockOperation('restart', {
+          operation_id: requestedOperationId,
+          phase: 'preparing_queue',
+          desired: 'playing',
+        });
         state.status = 'starting';
         state.reason = 'engine_starting';
+        scheduleTransition(() => {
+          state.status = 'on_air';
+          state.reason = 'playing';
+          state.revision += 1;
+          confirmActiveMockOperation('on_air');
+        }, 500);
       } else if (action === 'skip') {
         const next = state.queue.shift();
         if (next) {
@@ -6306,7 +6536,14 @@ const server = http.createServer(async (req, res) => {
         }
       }
       state.revision += 1;
-      return json(res, 200, { ok: true });
+      if (action !== 'skip') {
+        return json(res, 200, {
+          ok: true,
+          ...stationRuntimePayload(req),
+          ...mockOperationFields(),
+        });
+      }
+      return json(res, 200, { ok: true, ...mockOperationFields() });
     }
     if (route === '/api/admin/schedule' && req.method === 'GET') {
       return json(res, 200, schedulePayload());

@@ -3,7 +3,11 @@ import type {
   ApplyResultsSummary,
   BackupRestoreResult,
   PlatformEffectiveApplyResult,
+  PlaybackOperation,
+  PlaybackOperationError,
+  PlaybackOperationPhase,
   RuntimeApplyResult,
+  StationSyncInfo,
   SyncMutationResult,
 } from './types';
 
@@ -166,11 +170,124 @@ export function normalizeApplyResults(
   };
 }
 
+const OPERATION_PHASES: readonly PlaybackOperationPhase[] = [
+  'accepted',
+  'executing',
+  'preparing_queue',
+  'recovering',
+  'confirmed',
+  'failed',
+  'unknown',
+];
+
+function operationPhase(value: unknown): PlaybackOperationPhase | null {
+  return typeof value === 'string' && (OPERATION_PHASES as readonly string[]).includes(value)
+    ? (value as PlaybackOperationPhase)
+    : null;
+}
+
+function normalizeOperationError(raw: unknown): PlaybackOperationError | null {
+  const data = record(raw);
+  if (!data) return null;
+  const code = text(data.code);
+  if (!code) return null;
+  return {
+    code,
+    message: text(data.message) ?? 'Не удалось выполнить операцию эфира.',
+    retryable: data.retryable === true,
+    errorId: text(data.error_id ?? data.errorId),
+    correlationId: text(data.correlation_id ?? data.correlationId),
+  };
+}
+
+export function normalizePlaybackOperation(raw: unknown): PlaybackOperation | null {
+  const data = record(raw);
+  if (!data) return null;
+  const operationId = text(data.operation_id ?? data.operationId);
+  const phase = operationPhase(data.phase);
+  if (!operationId || !phase) return null;
+  return {
+    operationId,
+    kind: text(data.kind) ?? 'unknown',
+    phase,
+    desired: data.desired === 'playing' || data.desired === 'stopped' ? data.desired : null,
+    playlistId: text(data.playlist_id ?? data.playlistId),
+    playlistMode: text(data.playlist_mode ?? data.playlistMode),
+    restart: data.restart === true,
+    startedFromStopped: data.started_from_stopped === true || data.startedFromStopped === true,
+    acceptedRevision: numberOrNull(data.accepted_revision ?? data.acceptedRevision),
+    requiredAppliedRevision: numberOrNull(
+      data.required_applied_revision ?? data.requiredAppliedRevision,
+    ),
+    resultRevision: numberOrNull(data.result_revision ?? data.resultRevision),
+    outcome: text(data.outcome),
+    createdAt: text(data.created_at ?? data.createdAt),
+    updatedAt: text(data.updated_at ?? data.updatedAt),
+    completedAt: text(data.completed_at ?? data.completedAt),
+    error: phase === 'failed' ? normalizeOperationError(data.error) : null,
+    supersededBy: text(data.superseded_by ?? data.supersededBy),
+  };
+}
+
+export function normalizeStationSyncInfo(raw: unknown): StationSyncInfo | null {
+  const data = record(raw);
+  if (!data) return null;
+  return {
+    pending: data.pending === true,
+    reason: text(data.reason),
+    since: text(data.since),
+    attempts: numberOrNull(data.attempts),
+    nextRetry: text(data.next_retry ?? data.nextRetry),
+    synced: typeof data.synced === 'boolean' ? data.synced : null,
+  };
+}
+
+function operationFieldsFrom(data: Record<string, unknown>): Pick<
+  SyncMutationResult,
+  | 'operationId'
+  | 'phase'
+  | 'operation'
+  | 'activeOperation'
+  | 'lastOperation'
+  | 'sync'
+  | 'serverTime'
+> {
+  const nested = record(data.operation);
+  const active = normalizePlaybackOperation(
+    data.active_operation ?? data.activeOperation,
+  );
+  const last = normalizePlaybackOperation(
+    data.last_operation ?? data.lastOperation,
+  );
+  const operation =
+    normalizePlaybackOperation(data.operation) ??
+    (nested ? normalizePlaybackOperation(nested) : null) ??
+    active ??
+    last;
+  const operationId =
+    text(data.operation_id ?? data.operationId) ?? operation?.operationId ?? null;
+  const phase =
+    operationPhase(data.phase) ?? operation?.phase ?? null;
+  const serverTime = text(data.server_time ?? data.serverTime);
+  const sync = normalizeStationSyncInfo(data.sync);
+  return {
+    operationId,
+    phase,
+    operation,
+    activeOperation: active,
+    lastOperation: last,
+    sync,
+    serverTime,
+  };
+}
+
 export function normalizeSyncMutation(raw: unknown): SyncMutationResult {
   const data = record(raw) ?? {};
   const applicationRaw = text(data.application);
   const application = applicationRaw
     ?? (data.engine_application !== undefined ? text(data.engine_application) : null);
+  const errorText = text(data.error) ?? text(data.engine_sync_error) ?? null;
+  const operationError = normalizeOperationError(data.operation && record(data.operation)?.error);
   return {
     engineSynced: 'engine_synced' in data && typeof data.engine_synced === 'boolean'
       ? data.engine_synced
@@ -178,7 +295,8 @@ export function normalizeSyncMutation(raw: unknown): SyncMutationResult {
     application,
     stateRevision: numberOrNull(data.state_revision ?? data.stateRevision),
     appliedRevision: numberOrNull(data.applied_revision ?? data.appliedRevision),
-    error: text(data.error) ?? text(data.engine_sync_error) ?? null,
+    error: errorText ?? operationError?.code ?? null,
+    ...operationFieldsFrom(data),
   };
 }
 
