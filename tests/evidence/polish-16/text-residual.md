@@ -1,5 +1,19 @@
 # POLISH-16 TEXT: остаточные пункты в файлах PLAYERBAR
 
+> **Статус (VD-RADIO-POLISH-16-FIX-UI, ветка `fix/polish16-ui`):** остаточные
+> пункты закрыты. PlayerBar/OwnerEngineControls/AdminLayout/OverviewOnboarding
+> уже содержали правки PLAYERBAR (короткие tooltip/aria, без «Локально», без
+> дубля sidebar-ссылки «Публичный плеер», без дубля CTA и текста ошибки в
+> onboarding). В FIX-UI дополнительно закрыт дубль ошибки Overview: один
+> постоянный inline-блок с причиной+ID (BroadcastAction для broadcast,
+> SourceControl для source, hero-блок только когда lifecycle.error нет),
+> onboarding показывает только следующий шаг, а ошибка с постоянным inline-
+> блоком больше не дублируется toast (toast остался для коротких command-
+> действий без inline-места). Подробности и проверки — в
+> `tests/evidence/polish-16/fix-ui-implementation.md`.
+>
+> Исторический снимок остаточных пунктов на момент TEXT:
+
 - Worktree: `/scratch/vdr-p16-text`, ветка `feat/polish16-text`, база `main` `e4c9274`.
 - Эти файлы входят в параллельную зону PLAYERBAR (`PlayerBar.tsx`,
   `OwnerEngineControls.tsx`, `AdminLayout.tsx`, `OverviewPage.tsx`,
@@ -116,3 +130,33 @@
 - STATE-тесты (`polish16-state.spec.ts`, `onboarding15.spec.ts`) — проверяют
   отсутствие ложного успеха и очистку завершённой ошибки; TEXT их не ослаблял,
   только текстовые ожидания сообщений InviteAccept/ошибок в своей зоне.
+
+## 8. Закрытие остатка в FIX-UI (текущая ветка)
+
+- [x] §1 PlayerBar — постоянная «Локально» убрана, transient-состояния в
+  фиксированном `aria-live`-слоте, tooltip/aria короткие (PLAYERBAR); в FIX-UI
+  регрессий геометрии/центра 0 px нет.
+- [x] §2 OwnerEngineControls — короткий статус/кнопки/диалоги, ошибка один раз
+  (dialog или toast), без технических деталей; FIX-UI не менял визуал.
+- [x] §3 AdminLayout — дубль ссылки «Публичный плеер» в sidebar удалён
+  (PLAYERBAR/AMEND-1), тексты access-состояний сохранены.
+- [x] §4 OverviewPage — `.np-hero__error` больше не дублирует ошибку действия:
+  broadcast-ошибка живёт в `BroadcastAction` (причина + ID + действие), source —
+  в `SourceControl`; hero-блок с диагностикой остаётся только когда
+  `lifecycle.error` нет (серверный статус error), ID не повторяется в шапке.
+  Toast не дублирует broadcast/source/pending-cancel ошибки (остаётся только для
+  коротких command-действий skip/снятие override).
+- [x] §5 OverviewOnboarding — CTA публичного плеера и текст ошибки не
+  дублируются; onboarding показывает только следующий шаг/состояние; для
+  fault-состояния без `lifecycle.error` — «Запустите эфир заново» / «Нажмите
+  «Повторить запуск» вверху», без ложного успеха. Ошибки чужих scope (source/
+  command) не делают onboarding ошибочным.
+- [x] §6 Стили — добавлен компактный стиль ID ошибки для
+  `.broadcast-action__error-id`/`.playlist-action-error__id`/
+  `.source-control__error-id`; геометрия PlayerBar, обложка 288×288 и контраст
+  не менялись.
+- [x] §7 Зависимые тесты — обновлены ожидания toast → постоянный inline-блок
+  для broadcast/source в `polish16-state`, `network08`, `hotfix07-recovery`,
+  `usability14-c-ui`; добавлен `frontend/tests/polish16-fix-ui.spec.ts`
+  (единственный inline-блок с причиной+ID, hero без дубля, серверная ошибка с
+  ID, source-блок, unknown/onboarding, raw-санитизация).
