@@ -36,8 +36,8 @@ from app.platform import db as platform_db
 from app.platform import operations
 from app.platform.config import PlatformSettings
 from app.platform.runtime import RuntimeRunner
-from app.station import StationController
-from app.util import to_iso
+from app.station import FAILURE_WINDOW_SECONDS, StationController
+from app.util import parse_iso, to_iso
 from tests.conftest import FakeEngine, FakeIcecast, FakeRunner as StationFakeRunner
 from tests.helpers import make_playlist, play_next, upload_and_get, write_mp3
 from tests.test_platform_support import (
@@ -900,6 +900,222 @@ def test_operation_aware_bitrate_restart_failure_keeps_flag_for_retry(
                 )
             finally:
                 conn.close()
+    randomness.reset_state()
+
+
+def test_bitrate_restart_success_clears_failure_limit_after_three_failures(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Bitrate Limit",
+            slug="bitrate-limit",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        other = create_station(
+            env,
+            name="Bitrate Limit Other",
+            slug="bitrate-limit-other",
+            icon="Star",
+            color="#93D18D",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        other_before = _station_rows(env)[other["id"]]
+        create_admin(
+            env, "bitrate-limit-admin", "bitrate-limit-pass-1", station_ids=[sid]
+        )
+        admin_headers = as_user(
+            env, "bitrate-limit-admin", "bitrate-limit-pass-1"
+        )
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "bitrate-limit-runtime", sid=sid, slug=slug
+        )
+        runtime.settings.engine_socket.write_text("", encoding="utf-8")
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "bitrate-limit.mp3",
+                    title="Bitrate Limit Track",
+                ),
+            )
+            make_playlist(station_client, "Bitrate Limit Playlist", [track["id"]])
+
+            started = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={
+                    **admin_headers,
+                    "Idempotency-Key": "bitrate-limit-start-key",
+                },
+                json={"operation_id": "op_bitrate_limit_start"},
+            )
+            assert started.status_code == 200, started.text
+            conn = station_db.open_db(runtime.settings)
+            try:
+                station_db.set_setting(
+                    conn, "_platform_bitrate_restart_required", "1"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            # Three consecutive lifecycle failures inside one failure window
+            # keep the pending bitrate flag and the playing intent while each
+            # operation is marked failed.
+            env.runner.calls.clear()
+            env.runner.fail_actions.add("restart_engine")
+            try:
+                for attempt in range(1, 4):
+                    failed = env.client.post(
+                        f"/api/admin/stations/{slug}/station/start",
+                        headers={
+                            **admin_headers,
+                            "Idempotency-Key": f"bitrate-limit-fail-{attempt}",
+                        },
+                        json={"operation_id": f"op_bitrate_limit_fail_{attempt}"},
+                    )
+                    assert failed.status_code == 502, failed.text
+                    assert (
+                        failed.json()["detail"]["code"]
+                        == "engine_restart_failed"
+                    )
+                    failures = json.loads(
+                        _station_setting(runtime, "_engine_failures") or "[]"
+                    )
+                    assert len(failures) == attempt
+                    now = runtime.clock.now()
+                    assert all(
+                        0
+                        <= (now - parse_iso(value)).total_seconds()
+                        <= FAILURE_WINDOW_SECONDS
+                        for value in failures
+                    )
+                    assert (
+                        _station_setting(
+                            runtime, "_platform_bitrate_restart_required"
+                        )
+                        == "1"
+                    )
+                    assert (
+                        _station_setting(runtime, "desired_state") == "playing"
+                    )
+                    assert _station_setting(
+                        runtime, "engine_last_error"
+                    ) == "Не удалось перезапустить движок. Проверьте службу и журнал."
+                    conn = station_db.open_db(runtime.settings)
+                    try:
+                        row = conn.execute(
+                            "SELECT * FROM playback_operations WHERE operation_id = ?",
+                            (f"op_bitrate_limit_fail_{attempt}",),
+                        ).fetchone()
+                        assert row["phase"] == "failed"
+                        assert row["error_code"] == "engine_restart_failed"
+                    finally:
+                        conn.close()
+            finally:
+                env.runner.fail_actions.discard("restart_engine")
+            assert env.runner.calls == [("restart_engine", sid)] * 3
+
+            # The successful retry clears the recorded failures so a full
+            # failure-limit window cannot turn the confirmed restart into a
+            # false engine_unavailable/error state.
+            retried = env.client.post(
+                f"/api/admin/stations/{slug}/station/start",
+                headers={
+                    **admin_headers,
+                    "Idempotency-Key": "bitrate-limit-retry-key",
+                },
+                json={"operation_id": "op_bitrate_limit_retry"},
+            )
+            assert retried.status_code == 200, retried.text
+            retry_body = retried.json()
+            assert retry_body["operation_id"] == "op_bitrate_limit_retry"
+            assert retry_body["phase"] in (
+                "preparing_queue",
+                "recovering",
+                "confirmed",
+            )
+            assert retry_body["phase"] != "failed"
+            assert retry_body["desired"] == "playing"
+            assert not retry_body.get("error")
+            assert not retry_body.get("last_error")
+            assert not _station_setting(runtime, "_engine_failures")
+            assert not _station_setting(
+                runtime, "_platform_bitrate_restart_required"
+            )
+            assert _station_setting(runtime, "engine_last_error") in (None, "")
+            assert not _station_setting(runtime, "_engine_last_error_id")
+            assert not _station_setting(
+                runtime, "_engine_last_error_correlation_id"
+            )
+            assert env.runner.calls == [("restart_engine", sid)] * 4
+            platform_row = _station_rows(env)[sid]
+            assert platform_row["desired_state"] == "playing"
+            assert platform_row["observed_state"] == "running"
+            assert platform_row["last_lifecycle_error"] is None
+            assert _station_rows(env)[other["id"]] == other_before
+            conn = station_db.open_db(runtime.settings)
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM playback_operations WHERE operation_id LIKE "
+                    "'op_bitrate_limit_%' ORDER BY rowid"
+                ).fetchall()
+                assert [row["operation_id"] for row in rows] == [
+                    "op_bitrate_limit_start",
+                    "op_bitrate_limit_fail_1",
+                    "op_bitrate_limit_fail_2",
+                    "op_bitrate_limit_fail_3",
+                    "op_bitrate_limit_retry",
+                ]
+                assert [row["phase"] for row in rows[1:4]] == [
+                    "failed",
+                    "failed",
+                    "failed",
+                ]
+                allowed_success = (
+                    "preparing_queue",
+                    "recovering",
+                    "confirmed",
+                )
+                assert rows[0]["phase"] in allowed_success
+                assert rows[4]["phase"] in allowed_success
+                status = runtime.station.status(conn, runtime.clock.now())
+                assert status["desired"] == "playing"
+                assert status["state"] != "error"
+                assert status["reason"] not in (
+                    "engine_unavailable",
+                    "engine_sync_failed",
+                    "playback_stalled",
+                )
+                assert not status.get("last_error")
+            finally:
+                conn.close()
+
+            for path in ("station/state", "station/status"):
+                response = env.client.get(
+                    f"/api/admin/stations/{slug}/{path}",
+                    headers=admin_headers,
+                )
+                assert response.status_code == 200, response.text
+                payload = response.json()
+                assert payload.get("state") != "error"
+                assert payload.get("status") != "error"
+                assert payload.get("reason") not in (
+                    "engine_unavailable",
+                    "engine_sync_failed",
+                    "playback_stalled",
+                )
+                assert not payload.get("last_error")
+                assert not payload.get("error")
+                serialized = json.dumps(payload, ensure_ascii=False)
+                assert "engine_unavailable" not in serialized
+                assert "engine_sync_failed" not in serialized
     randomness.reset_state()
 
 

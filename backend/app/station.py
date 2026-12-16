@@ -1234,6 +1234,7 @@ class StationController:
                     )
                 db.set_setting(conn, "engine_last_start", to_iso(now) or "")
                 db.delete_setting(conn, "_platform_bitrate_restart_required")
+                self._clear_failures(conn)
                 playback_operations.clear_errors_for_operation(conn, op_id)
                 db.log_event(
                     conn,
