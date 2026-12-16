@@ -3,6 +3,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toasts';
 import { AuthProvider, RequireAuth, RequireOwner, useAuth } from './lib/auth';
 import { LiveProvider } from './lib/live';
+import { StationDeletionProvider } from './lib/station-deletion';
 import { AudioProvider } from './lib/audio';
 import { StationLifecycleProvider } from './lib/station-lifecycle';
 import { PlatformOpsProvider } from './lib/platform-ops';
@@ -73,6 +74,7 @@ export function App() {
         <ToastProvider>
           <AuthProvider>
             <LiveProvider>
+              <StationDeletionProvider>
               <AudioProvider>
                 <StationLifecycleProvider>
                   <PlatformOpsProvider>
@@ -128,6 +130,7 @@ export function App() {
                   </PlatformOpsProvider>
                 </StationLifecycleProvider>
               </AudioProvider>
+              </StationDeletionProvider>
             </LiveProvider>
           </AuthProvider>
         </ToastProvider>

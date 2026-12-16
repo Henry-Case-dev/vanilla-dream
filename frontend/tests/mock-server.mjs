@@ -278,6 +278,9 @@ const state = {
   },
   extraStations: [],
   deletedStationIds: [],
+  deletingStations: new Map(),
+  stationDeleteMode: 'ok',
+  stationDeleteDelayMs: 350,
   platformDefaults: { bitrate: 128, schedule_timezone: 'Asia/Magadan', default_transition: 'after_track', revision: 1 },
   backups: [],
   backupSeq: 0,
@@ -452,6 +455,9 @@ function resetMock() {
   };
   state.extraStations = [];
   state.deletedStationIds = [];
+  state.deletingStations = new Map();
+  state.stationDeleteMode = 'ok';
+  state.stationDeleteDelayMs = 350;
   state.platformDefaults = { bitrate: 128, schedule_timezone: 'Asia/Magadan', default_transition: 'after_track', revision: 1 };
   state.backups = [];
   state.backupSeq = 0;
@@ -1514,7 +1520,9 @@ const LOGO_COLORS = ['#B9A5E8','#9BB8F5','#8ED6E8','#7AD9C2','#F0A6C8','#F3C57A'
 
 function allStations() {
   return [state.station, ...(state.extraStations || [])].filter(
-    (station) => !(state.deletedStationIds || []).includes(station.id),
+    (station) =>
+      !(state.deletedStationIds || []).includes(station.id) &&
+      !(state.deletingStations && state.deletingStations.has(station.id)),
   );
 }
 
@@ -2437,7 +2445,24 @@ const server = http.createServer(async (req, res) => {
     if (params.has('shared_delete')) {
       state.mockC.sharedDelete = params.get('shared_delete') === '1';
     }
-    return json(res, 200, { mockC: state.mockC, rotation: rotationPayload() });
+    if (params.has('station_delete_delay_ms')) {
+      const value = Number(params.get('station_delete_delay_ms'));
+      state.stationDeleteDelayMs = Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0;
+    }
+    if (params.has('station_delete_mode')) {
+      const mode = params.get('station_delete_mode');
+      state.stationDeleteMode = ['ok', 'incomplete', 'tombstone', 'error', 'conflict'].includes(mode)
+        ? mode
+        : 'ok';
+    }
+    return json(res, 200, {
+      mockC: state.mockC,
+      rotation: rotationPayload(),
+      station_delete: {
+        mode: state.stationDeleteMode,
+        delay_ms: state.stationDeleteDelayMs,
+      },
+    });
   }
   if (route === '/api/mock/station-create-log') {
     return json(res, 200, { requests: state.stationCreateLog });
@@ -3935,13 +3960,71 @@ const server = http.createServer(async (req, res) => {
           },
         });
       }
-      state.deletedStationIds.push(station.id);
-      return json(res, 200, {
-        ok: true,
-        deleted_station_id: station.id,
-        slug: station.slug,
-        correlation_id: 'req_mock_delete',
-      });
+      const deleteMode = state.stationDeleteMode || 'ok';
+      if (deleteMode === 'conflict') {
+        return json(res, 409, {
+          detail: {
+            code: 'station_changed',
+            message: 'Данные станции изменились. Обновите подтверждение и повторите удаление.',
+            current_revision: station.revision,
+            current_slug: station.slug,
+            current_name: station.name,
+          },
+        });
+      }
+      // Во время DELETE backend уже остановил станцию и удаляет её данные:
+      // фоновые запросы этой станции получают 404, а список станций временно
+      // её не содержит. После задержки DELETE фиксирует исход.
+      state.deletingStations.set(station.id, { slug: station.slug, startedAt: nowIso() });
+      const delayMs = Math.max(0, Number(state.stationDeleteDelayMs) || 0);
+      try {
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (deleteMode === 'incomplete') {
+          return json(res, 500, {
+            detail: {
+              code: 'delete_incomplete',
+              message: 'Не удалось полностью удалить станцию. Повторите попытку.',
+              error_id: 'err_mock_delete_incomplete',
+              correlation_id: 'req_mock_delete_incomplete',
+              stage: 'files',
+              repairable: true,
+            },
+          });
+        }
+        if (deleteMode === 'tombstone') {
+          return json(res, 200, {
+            ok: false,
+            incomplete: true,
+            tombstone: true,
+            deleted_station_id: station.id,
+            slug: station.slug,
+            message: 'Станция ожидает повторного удаления.',
+            error_id: 'err_mock_delete_tombstone',
+            correlation_id: 'req_mock_delete_tombstone',
+          });
+        }
+        if (deleteMode === 'error') {
+          return json(res, 503, {
+            detail: {
+              code: 'delete_failed',
+              message: 'Не удалось удалить станцию. Повторите попытку.',
+              error_id: 'err_mock_delete_failed',
+              correlation_id: 'req_mock_delete_failed',
+            },
+          });
+        }
+        state.deletedStationIds.push(station.id);
+        return json(res, 200, {
+          ok: true,
+          deleted_station_id: station.id,
+          station_id: station.id,
+          slug: station.slug,
+          station_dir_removed: true,
+          correlation_id: 'req_mock_delete',
+        });
+      } finally {
+        state.deletingStations.delete(station.id);
+      }
     }
     if (restPath === '/config' && req.method === 'GET') {
       return json(res, 200, stationConfigPayload(station));

@@ -13,6 +13,7 @@ import {
 } from './api';
 import { useDataChanged } from './refresh';
 import { useAuth } from './auth';
+import { isStationDeleting, useStationDeleting } from './station-deletion-state';
 import type { HistoryEntry, NowPlaying, NowStation, StationState, StationSummary } from './types';
 import { LAST_ADMIN_STATION_KEY } from './auth';
 import {
@@ -511,7 +512,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   let mode: LiveMode = 'none';
   let routeSlug: string | null = null;
   let slug: string | null = null;
-  let storedAdminSlug: string | null = null;
+  const storedAdminSlug: string | null = isAdminGlobal ? readStoredAdminSlug() : null;
+  const storedAdminDeleting = useStationDeleting(storedAdminSlug);
 
   if (adminStationMatch) {
     mode = 'admin-station';
@@ -519,9 +521,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     slug = routeSlug;
   } else if (isAdminGlobal) {
     mode = 'admin-global';
-    storedAdminSlug = readStoredAdminSlug();
-    if (authState === 'authenticated' && storedAdminSlug &&
-        authStations.some((station) => station.slug === storedAdminSlug)) {
+    if (
+      authState === 'authenticated' &&
+      storedAdminSlug &&
+      (authStations.some((station) => station.slug === storedAdminSlug) ||
+        storedAdminDeleting)
+    ) {
       slug = storedAdminSlug;
     }
   } else if (isPublicSurface) {
@@ -751,6 +756,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const markTerminal = useCallback(
     (forSlug: string, reason: 'forbidden' | 'not_found', message: string) => {
       if (activeSlugRef.current !== forSlug) return;
+      // Пока идёт подтверждённое пользователем удаление, промежуточный 404
+      // фоновых запросов (SSE/polling/state) не закрывает страницу до исхода
+      // DELETE. После ошибки состояние «удаляется» снимается, и обычная
+      // обработка 404 снова действует.
+      if (reason === 'not_found' && isStationDeleting(forSlug)) return;
       generationRef.current += 1;
       revisionRef.current = 0;
       serverTimeRef.current = null;

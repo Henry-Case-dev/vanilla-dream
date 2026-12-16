@@ -15,10 +15,8 @@ import { Button, IconButton, PageHeader, Panel, TextField } from '../components/
 import { MenuButton } from '../components/Menu';
 import { StationLogo } from '../components/StationLogo';
 import { EmptyState, LoadingState } from '../components/States';
-import { useToast } from '../components/Toasts';
 import { ApiError, api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useLive } from '../lib/live';
 import { describeStationStatus, statusDotClass } from '../lib/status';
 import { formatCount } from '../lib/format';
 import { useDataChanged } from '../lib/refresh';
@@ -26,7 +24,6 @@ import { stationUrl } from '../lib/routes';
 import { useStationCreationFlow } from '../lib/create-station-flow';
 import {
   clearAccountAutoOpen,
-  clearStationOnboardingState,
   consumeAccountAutoOpen,
   getAccountOnboarding,
   hasStationOnboardingRecords,
@@ -46,9 +43,7 @@ interface TrackCountEntry {
 
 export function AllStationsPage() {
   const navigate = useNavigate();
-  const toast = useToast();
   const auth = useAuth();
-  const { stationSlug, reload } = useLive();
   const creationFlow = useStationCreationFlow();
   useOnboardingRevision();
   const [query, setQuery] = useState('');
@@ -200,27 +195,14 @@ export function AllStationsPage() {
     window.open(stationUrl(station.slug), '_blank', 'noopener,noreferrer');
   };
 
-  const handleDeleted = (slug: string, stationId?: string | null) => {
-    clearStationOnboardingState(stationId ?? deleteTarget?.id ?? stations.find((station) => station.slug === slug)?.id);
+  const handleDeleted = (slug: string) => {
     setDeleteTarget(null);
-    toast.notify('success', 'Радио удалено');
-    try {
-      if (window.sessionStorage.getItem('vd.admin.station') === slug) {
-        window.sessionStorage.removeItem('vd.admin.station');
-      }
-    } catch {
-      /* приватный режим */
-    }
     setTrackCounts((previous) => {
       if (!(slug in previous)) return previous;
       const next = { ...previous };
       delete next[slug];
       return next;
     });
-    void auth.refreshStations();
-    if (stationSlug === slug) {
-      void reload();
-    }
   };
 
   return (

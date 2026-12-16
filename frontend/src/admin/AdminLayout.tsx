@@ -18,6 +18,7 @@ import { STATION_FORBIDDEN_EVENT } from '../lib/api';
 import { LAST_ADMIN_STATION_KEY, useAuth } from '../lib/auth';
 import { useStationCreationFlow } from '../lib/create-station-flow';
 import { useLive } from '../lib/live';
+import { useStationDeleting } from '../lib/station-deletion-state';
 import { PlaylistSettingsProvider, usePlaylistSettings } from '../lib/playlist-settings';
 import { useAudio } from '../lib/audio';
 import { useMediaQuery } from '../lib/hooks';
@@ -165,9 +166,11 @@ function AdminShell() {
     return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
   }, [routeSlug]);
 
+  const routeDeleting = useStationDeleting(routeSlug);
   const stationMissing = Boolean(
     auth.state === 'authenticated' &&
       routeSlug &&
+      !routeDeleting &&
       !auth.stationsLoading &&
       !auth.stations.some((station) => station.slug === routeSlug),
   );

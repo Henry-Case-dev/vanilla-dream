@@ -4,6 +4,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import {
   ApiError,
   STATION_FORBIDDEN_EVENT,
+  STATION_REMOVED_EVENT,
   api,
   errorMessage,
   onUnauthorized,
@@ -28,6 +29,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refresh: () => Promise<MeResult | null>;
   refreshStations: () => Promise<void>;
+  forgetStation: (slug: string, stationId?: string | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -93,6 +95,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const forgetStation = useCallback((slug: string, stationId?: string | null) => {
+    // Отменяем ответы ранее начатых списков, чтобы поздний снимок до удаления
+    // не вернул уже удалённую станцию.
+    stationsReq.current += 1;
+    setStationsLoading(false);
+    setStations((previous) =>
+      previous.filter(
+        (station) =>
+          station.slug !== slug && (!stationId || station.id !== stationId),
+      ),
+    );
+  }, []);
+
   const refresh = useCallback(async (): Promise<MeResult | null> => {
     const epoch = authEpoch.current;
     try {
@@ -127,11 +142,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   useEffect(() => {
-    const onForbidden = () => {
+    const onStationsChanged = () => {
       if (state === 'authenticated') void refreshStations();
     };
-    window.addEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
-    return () => window.removeEventListener(STATION_FORBIDDEN_EVENT, onForbidden);
+    window.addEventListener(STATION_FORBIDDEN_EVENT, onStationsChanged);
+    window.addEventListener(STATION_REMOVED_EVENT, onStationsChanged);
+    return () => {
+      window.removeEventListener(STATION_FORBIDDEN_EVENT, onStationsChanged);
+      window.removeEventListener(STATION_REMOVED_EVENT, onStationsChanged);
+    };
   }, [refreshStations, state]);
 
   const login = useCallback(
@@ -205,6 +224,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       refresh,
       refreshStations,
+      forgetStation,
     }),
     [
       state,
@@ -216,6 +236,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       refresh,
       refreshStations,
+      forgetStation,
     ],
   );
 

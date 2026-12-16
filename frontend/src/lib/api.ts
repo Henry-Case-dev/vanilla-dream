@@ -3668,11 +3668,16 @@ export function stationDeleteOutcome(raw: unknown): StationDeleteOutcome {
   };
 }
 
+export interface StationDeleteResult {
+  stationId: string | null;
+  slug: string | null;
+}
+
 async function stationDelete(
   slug: string,
   confirmName: string,
   options: { stationId?: string | null; revision?: number | null } = {},
-): Promise<void> {
+): Promise<StationDeleteResult> {
   const body: Record<string, unknown> = { confirm_name: confirmName };
   if (options.stationId) body.station_id = options.stationId;
   if (typeof options.revision === 'number' && Number.isFinite(options.revision)) {
@@ -3695,6 +3700,13 @@ async function stationDelete(
       },
     );
   }
+  const data = isObject(raw) ? raw : {};
+  return {
+    stationId: asStringOrNull(
+      data.deleted_station_id ?? data.station_id ?? data.stationId ?? data.id,
+    ),
+    slug: asStringOrNull(data.slug ?? data.station_slug ?? data.deleted_slug ?? data.alias),
+  };
 }
 
 async function stationTracksCount(slug: string): Promise<number> {

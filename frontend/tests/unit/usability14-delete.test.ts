@@ -182,6 +182,26 @@ describe('station delete response', () => {
     const legacyInit = fetchMock.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(String(legacyInit.body))).toEqual({ confirm_name: 'Радио' });
   });
+
+  it('returns the stable station id and slug from a confirmed DELETE response', async () => {
+    setActiveStationSlug('radio');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      ok: true,
+      deleted_station_id: 'st_confirmed',
+      slug: 'radio-new',
+      station_dir_removed: true,
+    })));
+    await expect(api.stations.remove('radio', 'Радио')).resolves.toEqual({
+      stationId: 'st_confirmed',
+      slug: 'radio-new',
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true })));
+    await expect(api.stations.remove('radio', 'Радио')).resolves.toEqual({
+      stationId: null,
+      slug: null,
+    });
+  });
 });
 
 describe('track deletion result normalization', () => {

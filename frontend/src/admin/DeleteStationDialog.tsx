@@ -5,6 +5,7 @@ import { Modal } from '../components/Modal';
 import { ErrorState, LoadingState, InlineError } from '../components/States';
 import { CopyButton } from '../components/CopyButton';
 import { ApiError, api, errorMessage } from '../lib/api';
+import { useStationDeletion } from '../lib/station-deletion';
 import { stationUrl } from '../lib/routes';
 import { useDataChanged } from '../lib/refresh';
 import { formatBytes, tracksLabel } from '../lib/format';
@@ -28,6 +29,7 @@ export function DeleteStationDialog({
   onClose,
   onDeleted,
 }: DeleteStationDialogProps) {
+  const deletion = useStationDeletion();
   const [preview, setPreview] = useState<StationDeletePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -120,17 +122,25 @@ export function DeleteStationDialog({
     const attempt = ++deleteSeq.current;
     let completed = false;
     try {
-      await api.stations.remove(targetSlug, targetName, {
+      // Централизованное завершение удаления (onboarding, session, auth,
+      // уведомление, переход) выполняет остающийся смонтированным провайдер,
+      // поэтому успех не зависит от размонтирования диалога/страницы.
+      await deletion.removeStation({
+        slug: targetSlug,
+        confirmName: targetName,
         stationId: targetStationId,
         revision: targetRevision,
       });
-      if (!mounted.current || attempt !== deleteSeq.current || activeSlug.current !== targetSlug) {
-        return;
-      }
       completed = true;
       busyRef.current = false;
-      setBusy(false);
-      onDeleted(targetSlug, targetStationId);
+      if (
+        mounted.current &&
+        attempt === deleteSeq.current &&
+        activeSlug.current === targetSlug
+      ) {
+        setBusy(false);
+        onDeleted(targetSlug, targetStationId);
+      }
     } catch (caught) {
       if (!mounted.current || attempt !== deleteSeq.current || activeSlug.current !== targetSlug) {
         return;

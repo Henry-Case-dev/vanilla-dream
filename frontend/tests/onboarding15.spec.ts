@@ -83,6 +83,177 @@ async function closeUploadDialog(page: Page): Promise<void> {
   await expect(dialog).toBeHidden();
 }
 
+async function createOwnerStation(
+  request: APIRequestContext,
+  options: { name: string; slug: string; withTrack?: boolean },
+): Promise<{ id: string; slug: string; name: string }> {
+  const created = await request.post(`${BASE}/api/admin/stations`, {
+    headers: COOKIE,
+    data: { name: options.name, slug: options.slug },
+  });
+  expect(created.ok()).toBe(true);
+  if (options.withTrack) {
+    const uploaded = await request.post(
+      `${BASE}/api/admin/stations/${options.slug}/tracks/upload`,
+      {
+        headers: COOKIE,
+        multipart: {
+          file: {
+            name: 'one-track.mp3',
+            mimeType: 'audio/mpeg',
+            buffer: Buffer.from('audio-data-one-track'),
+          },
+        },
+      },
+    );
+    expect(uploaded.ok()).toBe(true);
+    expect(((await uploaded.json()) as { status?: string }).status).toBe('added');
+  }
+  const list = await getJson<{ stations: Array<{ id: string; slug: string; name: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  const station = list.stations.find((item) => item.slug === options.slug);
+  expect(station, `station ${options.slug}`).toBeTruthy();
+  return station!;
+}
+
+async function seedScopedOnboardingState(
+  page: Page,
+  stationId: string,
+  slug: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ stationId, slug }) => {
+      localStorage.setItem(
+        `vd.onboarding.v1:station:acc_owner:${encodeURIComponent(stationId)}`,
+        JSON.stringify({ status: 'active' }),
+      );
+      localStorage.setItem(
+        `vd.onboarding.v1:station:acc_other:${encodeURIComponent(stationId)}`,
+        JSON.stringify({ status: 'skipped' }),
+      );
+      localStorage.setItem(
+        'vd.onboarding.v1:station:acc_owner:st_keep',
+        JSON.stringify({ status: 'completed' }),
+      );
+      localStorage.setItem(
+        'vd.onboarding.v1:account:acc_owner',
+        JSON.stringify({ status: 'active' }),
+      );
+      sessionStorage.setItem('vd.admin.station', slug);
+    },
+    { stationId, slug },
+  );
+}
+
+async function expectScopedOnboardingStatePresent(
+  page: Page,
+  stationId: string,
+  slug: string,
+): Promise<void> {
+  const state = await page.evaluate(
+    ({ stationId, slug }) => ({
+      keys: Object.keys(localStorage).filter((key) => key.startsWith('vd.onboarding.v1')),
+      allKeys: Object.keys(localStorage),
+      stored: sessionStorage.getItem('vd.admin.station'),
+      own: localStorage.getItem(
+        `vd.onboarding.v1:station:acc_owner:${encodeURIComponent(stationId)}`,
+      ),
+    }),
+    { stationId, slug },
+  );
+  expect(state.keys.some((key) => key.includes(stationId))).toBe(true);
+  expect(state.own).toBeTruthy();
+  expect(state.allKeys.some((key) => key.includes(slug))).toBe(false);
+  expect(state.stored).toBe(slug);
+}
+
+async function expectScopedOnboardingStateCleared(
+  page: Page,
+  stationId: string,
+  slug: string,
+): Promise<void> {
+  const state = await page.evaluate(
+    ({ stationId, slug }) => ({
+      keys: Object.keys(localStorage).filter((key) => key.startsWith('vd.onboarding.v1')),
+      allKeys: Object.keys(localStorage),
+      stored: sessionStorage.getItem('vd.admin.station'),
+    }),
+    { stationId, slug },
+  );
+  expect(state.keys.some((key) => key.includes(stationId))).toBe(false);
+  expect(state.allKeys.some((key) => key.includes(slug))).toBe(false);
+  // Состояние другой станции не затрагивается.
+  expect(state.keys.some((key) => key.includes('st_keep'))).toBe(true);
+  expect(state.stored).toBeNull();
+}
+
+interface DeleteActivity {
+  deleteStarted: boolean;
+  deleteFinished: boolean;
+  deleteStatus: number | null;
+  deleteBody: Record<string, unknown> | null;
+  background404: string[];
+  listWithoutStation: number;
+}
+
+function observeStationDeletion(page: Page, slug: string): DeleteActivity {
+  const activity: DeleteActivity = {
+    deleteStarted: false,
+    deleteFinished: false,
+    deleteStatus: null,
+    deleteBody: null,
+    background404: [],
+    listWithoutStation: 0,
+  };
+  page.on('request', (req) => {
+    if (
+      req.method() === 'DELETE' &&
+      new URL(req.url()).pathname === `/api/admin/stations/${slug}`
+    ) {
+      activity.deleteStarted = true;
+    }
+  });
+  page.on('response', (res) => {
+    const req = res.request();
+    const path = new URL(res.url()).pathname;
+    if (req.method() === 'DELETE' && path === `/api/admin/stations/${slug}`) {
+      activity.deleteFinished = true;
+      activity.deleteStatus = res.status();
+      void res
+        .json()
+        .then((body) => {
+          activity.deleteBody = body as Record<string, unknown>;
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (!activity.deleteStarted || activity.deleteFinished) return;
+    if (
+      res.status() === 404 &&
+      (path.startsWith(`/api/admin/stations/${slug}`) ||
+        path.startsWith(`/api/public/stations/${slug}`))
+    ) {
+      activity.background404.push(path);
+    }
+    if (req.method() === 'GET' && path === '/api/admin/stations') {
+      void res
+        .json()
+        .then((body) => {
+          const stations = Array.isArray((body as { stations?: unknown[] }).stations)
+            ? (body as { stations: Array<{ slug?: string }> }).stations
+            : [];
+          if (!stations.some((station) => station.slug === slug)) {
+            activity.listWithoutStation += 1;
+          }
+        })
+        .catch(() => undefined);
+    }
+  });
+  return activity;
+}
+
 async function tracksTotal(page: Page, slug: string): Promise<number> {
   const body = await getJson<{ total: number; library: { count: number } }>(
     page.request,
@@ -1281,6 +1452,247 @@ test('deleting station from Settings clears scoped onboarding state and later on
   await expect(uploadDialog(page)).toBeVisible();
   await expect(page.locator('.first-broadcast')).toContainText('Шаг 2 из 3');
   expect(errors).toEqual([]);
+});
+
+async function runSettingsDeleteWithInFlightStationLoss(
+  page: Page,
+  request: APIRequestContext,
+  context: BrowserContext,
+  options: { name: string; slug: string; withTrack: boolean },
+): Promise<void> {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const station = await createOwnerStation(request, options);
+  const expectedTracks = options.withTrack ? 1 : 0;
+  expect(await tracksTotal(page, options.slug)).toBe(expectedTracks);
+
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, options.slug);
+  await page.goto(`/admin/stations/${options.slug}/settings`);
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expectScopedOnboardingStatePresent(page, station.id, options.slug);
+
+  // DELETE держится в полёте, пока фоновые SSE/HTTP-запросы получают 404, а
+  // список станций уже не содержит удаляемую станцию.
+  await request.get(`${BASE}/api/mock/c?station_delete_delay_ms=2500`);
+  const activity = observeStationDeletion(page, options.slug);
+
+  await page.getByRole('button', { name: 'Удалить радио' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.delete-preview__facts')).toContainText(
+    `${expectedTracks} ${expectedTracks === 1 ? 'трек' : 'треков'}`,
+  );
+  await dialog.getByLabel('Название станции для подтверждения').fill(options.name);
+  const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.click();
+
+  await expect.poll(() => activity.background404.length, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => activity.listWithoutStation, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect(dialog).toBeVisible();
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect(page).toHaveURL(
+    new RegExp(`/admin/stations/${options.slug}/settings$`),
+  );
+
+  await expect.poll(() => activity.deleteBody, { timeout: 8000 }).not.toBeNull();
+  expect(activity.deleteStatus).toBe(200);
+  expect(activity.deleteBody).toMatchObject({
+    ok: true,
+    station_dir_removed: true,
+    deleted_station_id: station.id,
+    slug: options.slug,
+  });
+
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.locator('.station-row').filter({ hasText: options.name })).toHaveCount(0);
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expectScopedOnboardingStateCleared(page, station.id, options.slug);
+
+  const after = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(after.stations.some((item) => item.slug === options.slug)).toBe(false);
+  expect(errors).toEqual([]);
+}
+
+test('production delete from Settings navigates and cleans state for a station with one track', async ({
+  page,
+  request,
+  context,
+}) => {
+  await runSettingsDeleteWithInFlightStationLoss(page, request, context, {
+    name: 'Удаляемое с треком',
+    slug: 'delete-with-track',
+    withTrack: true,
+  });
+});
+
+test('production delete from Settings navigates and cleans state for an empty station', async ({
+  page,
+  request,
+  context,
+}) => {
+  await runSettingsDeleteWithInFlightStationLoss(page, request, context, {
+    name: 'Удаляемое пустое',
+    slug: 'delete-empty',
+    withTrack: false,
+  });
+});
+
+test('production delete from AllStations clears onboarding/session and keeps the list consistent', async ({
+  page,
+  request,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const station = await createOwnerStation(request, {
+    name: 'Удаляемое из списка',
+    slug: 'delete-from-list',
+  });
+
+  await page.goto('/admin/all-stations');
+  await seedScopedOnboardingState(page, station.id, station.slug);
+  await page.goto('/admin/all-stations');
+  await expect(page.getByRole('heading', { name: 'Все станции' })).toBeVisible();
+  await expect(page.locator('.station-row').filter({ hasText: station.name })).toHaveCount(1);
+  await expectScopedOnboardingStatePresent(page, station.id, station.slug);
+
+  await request.get(`${BASE}/api/mock/c?station_delete_delay_ms=2000`);
+  const activity = observeStationDeletion(page, station.slug);
+  await page.getByRole('button', { name: `Действия со станцией ${station.name}` }).click();
+  await page.getByRole('menuitem', { name: 'Удалить', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Название станции для подтверждения').fill(station.name);
+  await dialog.getByRole('button', { name: 'Удалить навсегда' }).click();
+
+  await expect.poll(() => activity.background404.length, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => activity.listWithoutStation, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect(dialog).toBeVisible();
+  await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+  await expect.poll(() => activity.deleteBody, { timeout: 8000 }).not.toBeNull();
+  expect(activity.deleteBody).toMatchObject({ ok: true, station_dir_removed: true });
+
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/admin\/all-stations$/);
+  await expect(page.locator('.station-row').filter({ hasText: station.name })).toHaveCount(0);
+  await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+  await expectScopedOnboardingStateCleared(page, station.id, station.slug);
+  const after = await getJson<{ stations: Array<{ slug: string }> }>(
+    request,
+    '/api/admin/stations',
+  );
+  expect(after.stations.some((item) => item.slug === station.slug)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('delete failure, 409 and incomplete keep dialog, onboarding state and URL, then retry succeeds', async ({
+  page,
+  request,
+  context,
+}) => {
+  await context.addCookies([{ name: 'mock_session', value: '1', url: BASE }]);
+  const modes = [
+    {
+      mode: 'incomplete',
+      message: 'Не удалось полностью удалить станцию. Повторите попытку.',
+      hint: 'Станция не удалена полностью',
+      delayMs: 2200,
+    },
+    {
+      mode: 'error',
+      message: 'Не удалось удалить станцию. Повторите попытку.',
+      hint: 'Удаление не завершено',
+      delayMs: 2200,
+    },
+    {
+      mode: 'conflict',
+      message: 'Данные станции изменились. Обновите подтверждение и повторите удаление.',
+      hint: 'Состояние станции изменилось',
+      delayMs: 0,
+    },
+  ] as const;
+
+  for (const [index, entry] of modes.entries()) {
+    await request.get(`${BASE}/api/mock/reset`);
+    const slug = `delete-failure-${index + 1}`;
+    const name = `Неудачное удаление ${index + 1}`;
+    const station = await createOwnerStation(request, { name, slug });
+    await request.get(
+      `${BASE}/api/mock/c?station_delete_mode=${entry.mode}&station_delete_delay_ms=${entry.delayMs}`,
+    );
+    await page.goto('/admin/all-stations');
+    await page.evaluate(
+      ({ stationId, slug }) => {
+        localStorage.clear();
+        sessionStorage.clear();
+        localStorage.setItem(
+          `vd.onboarding.v1:station:acc_owner:${encodeURIComponent(stationId)}`,
+          JSON.stringify({ status: 'active' }),
+        );
+        localStorage.setItem(
+          'vd.onboarding.v1:station:acc_owner:st_keep',
+          JSON.stringify({ status: 'completed' }),
+        );
+        sessionStorage.setItem('vd.admin.station', slug);
+      },
+      { stationId: station.id, slug },
+    );
+    await page.goto(`/admin/stations/${slug}/settings`);
+    await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+    await expectScopedOnboardingStatePresent(page, station.id, slug);
+
+    await page.getByRole('button', { name: 'Удалить радио' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Удалить радио?' });
+    await expect(dialog).toBeVisible();
+    const confirm = dialog.getByLabel('Название станции для подтверждения');
+    await confirm.fill(name);
+    const deleteButton = dialog.getByRole('button', { name: 'Удалить навсегда' });
+    await expect(deleteButton).toBeEnabled();
+    const activity = observeStationDeletion(page, slug);
+    await deleteButton.click();
+
+    if (entry.mode !== 'conflict') {
+      await expect.poll(() => activity.background404.length, { timeout: 5000 }).toBeGreaterThan(0);
+      await expect.poll(() => activity.listWithoutStation, { timeout: 5000 }).toBeGreaterThan(0);
+      await expect(dialog).toBeVisible();
+    }
+
+    const errorBlock = dialog.locator('.delete-preview__delete-error');
+    await expect(errorBlock).toContainText(entry.message);
+    await expect(errorBlock).toContainText(entry.hint);
+    await expect(dialog).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/admin/stations/${slug}/settings$`));
+    await expect(page.getByText('Станция не найдена или удалена')).toHaveCount(0);
+    await expect(page.locator('.toast--success')).toHaveCount(0);
+    await expectScopedOnboardingStatePresent(page, station.id, slug);
+    const listAfterFailure = await getJson<{ stations: Array<{ slug: string }> }>(
+      request,
+      '/api/admin/stations',
+    );
+    expect(listAfterFailure.stations.some((item) => item.slug === slug)).toBe(true);
+
+    if (entry.mode === 'conflict') {
+      await expect(dialog.locator('.delete-preview__facts')).toBeVisible();
+      await expect(confirm).toHaveValue('');
+      await confirm.fill(name);
+    } else {
+      await expect(confirm).toHaveValue(name);
+      await expect(deleteButton).toBeEnabled();
+    }
+    await request.get(`${BASE}/api/mock/c?station_delete_mode=ok&station_delete_delay_ms=200`);
+    await expect(deleteButton).toBeEnabled();
+    await deleteButton.click();
+    await expect(page).toHaveURL(/\/admin\/all-stations$/);
+    await expect(page.locator('.toast--success').last()).toContainText('Радио удалено');
+    await expectScopedOnboardingStateCleared(page, station.id, slug);
+  }
 });
 
 test('revoked station ACL removes onboarding and shows honest unavailable state', async ({
