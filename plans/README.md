@@ -23,6 +23,9 @@ screenshots, dumps and raw transcripts stay private.
   (next patch after USABILITY-14).
   The public copy differs from the protected original only by replacing the known
   VPS IPv4 with `<VPS_IPV4>`.
+- [`VD-RADIO-POLISH-16.md`](VD-RADIO-POLISH-16.md) — approved owner
+  mandate for polish after USABILITY-14/ONBOARDING-15 (release 2.1.4), plus the
+  state-first-launch audit contract and acceptance matrix.
 - [`owner_inputs/README.md`](owner_inputs/README.md) — surviving owner inputs and a
   note about historical mandates that are unavailable and were not reconstructed.
 
