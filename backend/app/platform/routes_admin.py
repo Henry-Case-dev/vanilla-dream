@@ -916,6 +916,112 @@ async def _lifecycle_endpoint(
         result["station_sync"] = sync_result
     return result
 
+
+async def _request_is_operation_aware(request: Request) -> bool:
+    """Return True when a lifecycle request carries operation correlation.
+
+    The frontend uses the legacy ``/station/start|stop`` aliases and sends
+    both ``operation_id`` and ``Idempotency-Key``. Direct API callers on the
+    primary ``/start|stop`` aliases stay backward compatible: only requests
+    that explicitly ask for operation correlation take the station-backend
+    playback-operation path; older calls keep the gateway worker lifecycle.
+    """
+
+    for name in ("idempotency-key", "x-operation-id"):
+        if str(request.headers.get(name) or "").strip():
+            return True
+    raw = await request.body()
+    if not raw:
+        return False
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(body, dict):
+        return False
+    for key in ("operation_id", "idempotency_key"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    return False
+
+
+async def _operational_station_lifecycle(
+    request: Request,
+    session: dict,
+    conn,
+    clock,
+    slug: str,
+    action: str,
+):
+    """Proxy a product start/stop to the station backend playback operation.
+
+    The station backend owns correlated ``playback_operations`` and calls the
+    gateway internal engine lifecycle endpoint for the actual root worker
+    action, which also synchronizes platform desired/observed state. The
+    gateway keeps session/CSRF/ACL, answers maintenance before any push/proxy
+    side effect, and pushes effective settings before start (outside the
+    shared lifecycle lock, like ``_lifecycle_endpoint``). It must not hold the
+    per-station lock across the station HTTP call because the station backend
+    acquires it through the internal engine endpoint during the operation.
+
+    If a product stop cannot reach the station backend (legacy/offline
+    backend), the gateway falls back to the worker stop + station reconcile so
+    the broadcast still stops and platform intent converges. A start against
+    an unreachable backend returns the honest 502 ``station_unavailable``;
+    any response produced by a reachable station backend is returned unchanged.
+    """
+
+    row = _station_and_acl(conn, session, slug)
+    settings = request.app.state.settings
+    qrng = request.app.state.qrng
+    request.state.platform_account = session
+    fresh = get_station_by_id(conn, row["id"])
+    if fresh is None:
+        raise ApiError(404, "station_not_found", "Станция не найдена.")
+    _require_fresh_station_access(conn, session["account_id"], row["id"])
+    if action == "start":
+        _reject_maintenance_start(fresh)
+        effective_payload = runtime_effective_payload(conn, settings, fresh, qrng)
+        await proxy.push_effective_settings(
+            request.app, fresh, effective_payload
+        )
+        # Re-read right before proxying: the push may have taken a moment and
+        # an owner may have entered maintenance or revoked access meanwhile.
+        refreshed = get_station_by_id(conn, row["id"])
+        if refreshed is None:
+            raise ApiError(404, "station_not_found", "Станция не найдена.")
+        _require_fresh_station_access(conn, session["account_id"], row["id"])
+        _reject_maintenance_start(refreshed)
+        fresh = refreshed
+
+    station_id = row["id"]
+    account_id = session["account_id"]
+    check_allowed = lambda: _acl_still_allowed(settings, account_id, station_id)
+    upstream_path = f"/api/admin/station/{action}"
+    if action == "stop":
+
+        async def fallback_stop():
+            payload = await _lifecycle_endpoint(
+                request, session, conn, clock, slug, "stop"
+            )
+            return JSONResponse(payload)
+
+        return await proxy.proxy_station_request(
+            request,
+            fresh,
+            upstream_path,
+            check_allowed=check_allowed,
+            on_unavailable=fallback_stop,
+        )
+    return await proxy.proxy_station_request(
+        request,
+        fresh,
+        upstream_path,
+        check_allowed=check_allowed,
+    )
+
+
 @router.post("/api/admin/stations/{slug}/start")
 async def start_station(
     slug: str,
@@ -924,6 +1030,10 @@ async def start_station(
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
+    if await _request_is_operation_aware(request):
+        return await _operational_station_lifecycle(
+            request, session, conn, clock, slug, "start"
+        )
     return await _lifecycle_endpoint(request, session, conn, clock, slug, "start")
 
 
@@ -935,6 +1045,10 @@ async def stop_station(
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
+    if await _request_is_operation_aware(request):
+        return await _operational_station_lifecycle(
+            request, session, conn, clock, slug, "stop"
+        )
     return await _lifecycle_endpoint(request, session, conn, clock, slug, "stop")
 
 
@@ -1047,7 +1161,9 @@ async def legacy_station_start(
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    return await _lifecycle_endpoint(request, session, conn, clock, slug, "start")
+    return await _operational_station_lifecycle(
+        request, session, conn, clock, slug, "start"
+    )
 
 
 @router.post("/api/admin/stations/{slug}/station/stop")
@@ -1058,7 +1174,9 @@ async def legacy_station_stop(
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    return await _lifecycle_endpoint(request, session, conn, clock, slug, "stop")
+    return await _operational_station_lifecycle(
+        request, session, conn, clock, slug, "stop"
+    )
 
 
 @router.post("/api/admin/stations/{slug}/station/restart")

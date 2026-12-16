@@ -87,6 +87,11 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         health_listeners=0,
         health_status_code=200,
         finalize_calls=0,
+        lifecycle_calls=[],
+        lifecycle_revision=0,
+        events=[],
+        health_extra=None,
+        lifecycle_errors={},
     )
 
     def _check_token(request: Request):
@@ -113,6 +118,7 @@ def make_fake_station_app(expected_secret: bytes | None = None):
         state.effective_calls.append(body)
         state.effective_paths.append(request.url.path)
         state.effective_headers.append(dict(request.headers))
+        state.events.append(("effective", request.url.path))
         station_id = body.get("station_id") if isinstance(body, dict) else None
         status = state.effective_status_by_station.get(station_id, state.effective_status)
         if status != 200:
@@ -285,7 +291,7 @@ def make_fake_station_app(expected_secret: bytes | None = None):
                 {"detail": {"code": "unavailable", "message": "starting"}},
                 status_code=state.health_status_code,
             )
-        return {
+        payload = {
             "ok": True,
             "status": "ok",
             "state": state.health_state,
@@ -298,6 +304,211 @@ def make_fake_station_app(expected_secret: bytes | None = None):
                 "desired": state.health_desired,
             },
         }
+        if isinstance(state.health_extra, dict):
+            payload.update(state.health_extra)
+        return payload
+
+    async def _record_admin_call(rest: str, request: Request) -> tuple[bytes, dict]:
+        rejection = _check_token(request)
+        if rejection is not None:
+            raise _FakeTokenRejection(rejection)
+        raw = await request.body()
+        record = {
+            "method": request.method,
+            "path": request.url.path,
+            "query": request.url.query,
+            "rest": rest,
+            "headers": dict(request.headers),
+            "body": raw,
+        }
+        state.calls.append(record)
+        return raw, record
+
+    class _FakeTokenRejection(Exception):
+        def __init__(self, response):
+            self.response = response
+
+    def _lifecycle_response(action: str, raw: bytes, headers) -> dict:
+        parsed = None
+        if raw:
+            try:
+                candidate = json.loads(raw)
+                if isinstance(candidate, dict):
+                    parsed = candidate
+            except (ValueError, UnicodeDecodeError):
+                parsed = None
+        operation_id = None
+        if isinstance(parsed, dict):
+            raw_id = parsed.get("operation_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                operation_id = raw_id.strip()
+        if not operation_id:
+            header_id = headers.get("x-operation-id")
+            if isinstance(header_id, str) and header_id.strip():
+                operation_id = header_id.strip()
+        state.lifecycle_revision += 1
+        revision = state.lifecycle_revision
+        if not operation_id:
+            operation_id = f"op_{revision:016x}"
+        desired = "playing" if action == "start" else "stopped"
+        lifecycle_state = "on_air" if action == "start" else "off"
+        operation = {
+            "operation_id": operation_id,
+            "kind": action,
+            "phase": "confirmed",
+            "desired": desired,
+            "playlist_id": None,
+            "playlist_mode": None,
+            "restart": False,
+            "started_from_stopped": action == "start",
+            "accepted_revision": revision,
+            "required_applied_revision": revision,
+            "result_revision": revision,
+            "outcome": None,
+            "created_at": "2026-12-14T10:00:00Z",
+            "updated_at": "2026-12-14T10:00:00Z",
+            "completed_at": "2026-12-14T10:00:00Z",
+            "error": None,
+            "superseded_by": None,
+        }
+        return {
+            "ok": True,
+            "action": action,
+            "state": lifecycle_state,
+            "status": lifecycle_state,
+            "desired": desired,
+            "has_current": action == "start",
+            "mode": "playlist",
+            "selected_playlist_id": None,
+            "program_playlist_id": None,
+            "effective_source": None,
+            "pending_source": None,
+            "override": None,
+            "repeat_governed_by": None,
+            "engine_instance": "fake-engine",
+            "state_revision": revision,
+            "applied_revision": revision,
+            "server_time": "2026-12-14T10:00:00.000Z",
+            "operation_id": operation_id,
+            "phase": "confirmed",
+            "active_operation": None,
+            "last_operation": operation,
+            "sync": {
+                "pending": False,
+                "reason": None,
+                "since": None,
+                "attempts": 0,
+                "next_retry": None,
+            },
+            "engine_sync": {"acknowledged": True, "application": "applied"},
+            "engine_synced": True,
+            "application": "applied",
+            "station_state": {
+                "desired": desired,
+                "observed_state": "running" if action == "start" else "stopped",
+                "last_error": None,
+            },
+        }
+
+    @app.post("/api/admin/station/start")
+    async def station_start(request: Request):
+        try:
+            raw, record = await _record_admin_call("station/start", request)
+        except _FakeTokenRejection as rejection:
+            return rejection.response
+        state.lifecycle_calls.append(record)
+        state.events.append(("lifecycle", "start"))
+        if "start" in state.lifecycle_errors:
+            status_code, code = state.lifecycle_errors["start"]
+            return JSONResponse(
+                {"detail": {"code": code, "message": "Станционный backend отклонил действие."}},
+                status_code=status_code,
+            )
+        return JSONResponse(_lifecycle_response("start", raw, request.headers))
+
+    @app.post("/api/admin/station/stop")
+    async def station_stop(request: Request):
+        try:
+            raw, record = await _record_admin_call("station/stop", request)
+        except _FakeTokenRejection as rejection:
+            return rejection.response
+        state.lifecycle_calls.append(record)
+        state.events.append(("lifecycle", "stop"))
+        if "stop" in state.lifecycle_errors:
+            status_code, code = state.lifecycle_errors["stop"]
+            return JSONResponse(
+                {"detail": {"code": code, "message": "Станционный backend отклонил действие."}},
+                status_code=status_code,
+            )
+        return JSONResponse(_lifecycle_response("stop", raw, request.headers))
+
+    def _operational_state(action: str) -> dict:
+        revision = max(1, state.lifecycle_revision)
+        desired = "playing" if action == "start" else "stopped"
+        lifecycle_state = "on_air" if action == "start" else "off"
+        operation_id = f"op_{revision:016x}"
+        operation = {
+            "operation_id": operation_id,
+            "kind": action,
+            "phase": "confirmed",
+            "desired": desired,
+            "playlist_id": None,
+            "playlist_mode": None,
+            "restart": False,
+            "started_from_stopped": action == "start",
+            "accepted_revision": revision,
+            "required_applied_revision": revision,
+            "result_revision": revision,
+            "outcome": None,
+            "created_at": "2026-12-14T10:00:00Z",
+            "updated_at": "2026-12-14T10:00:00Z",
+            "completed_at": "2026-12-14T10:00:00Z",
+            "error": None,
+            "superseded_by": None,
+        }
+        return {
+            "mode": "playlist",
+            "selected_playlist_id": None,
+            "program_playlist_id": None,
+            "effective_source": None,
+            "pending_source": None,
+            "override": None,
+            "desired": desired,
+            "status": lifecycle_state,
+            "state": lifecycle_state,
+            "reason": "playing" if action == "start" else "stopped_by_owner",
+            "engine_instance": "fake-engine",
+            "state_revision": revision,
+            "applied_revision": revision,
+            "server_time": "2026-12-14T10:00:00.000Z",
+            "operation_id": operation_id,
+            "phase": "confirmed",
+            "active_operation": None,
+            "last_operation": operation,
+            "sync": {
+                "pending": False,
+                "reason": None,
+                "since": None,
+                "attempts": 0,
+                "next_retry": None,
+            },
+        }
+
+    @app.get("/api/admin/station/state")
+    async def station_state(request: Request):
+        try:
+            await _record_admin_call("station/state", request)
+        except _FakeTokenRejection as rejection:
+            return rejection.response
+        return JSONResponse(_operational_state("start"))
+
+    @app.get("/api/admin/station/status")
+    async def station_status(request: Request):
+        try:
+            await _record_admin_call("station/status", request)
+        except _FakeTokenRejection as rejection:
+            return rejection.response
+        return JSONResponse(_operational_state("start"))
 
     @app.api_route(
         "/api/admin/{rest:path}",

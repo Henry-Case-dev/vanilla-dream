@@ -277,13 +277,30 @@ of different stations are never shared.
   `revision`); logos via `POST .../logo/random` and draft
   `POST /api/admin/logo/random`; ANU validation via `POST .../anu/check`;
   product lifecycle via `POST .../start|stop|skip` (also aliases
-  `.../station/start|stop|skip`; desired/observed state synchronized with the
-  privileged worker; failures return `error_id`/`correlation_id`). Product
-  `stop` also converges the station backend's desired state/current playback/
-  queue and deferred purge through the internal stop callback
-  (`/api/internal/station/stopped`, compatibility alias
-  `/api/internal/platform/station-stop`) and reports `station_state_sync`/
-  `station_state_synced`. Engine/service `start|stop|restart` and platform
+  `.../station/start|stop|skip`). The legacy UI path
+  `.../station/start|stop` and operation-aware primary `.../start|stop`
+  (`operation_id`, `Idempotency-Key` or `X-Operation-Id`) proxy to the station
+  backend `/api/admin/station/start|stop`, preserving body/headers and
+  returning `operation_id`, `phase`, `active_operation`, `last_operation`,
+  `application`, `engine_synced`, `state/status`, `state_revision`,
+  `applied_revision` and `sync`; `GET .../station/state|status`, admin health
+  enrichment and `/api/internal/platform/health` preserve the operation view.
+  The station backend owns durable `playback_operations` (idempotent replay by
+  `operation_id`/`Idempotency-Key`, `already_active` no-op operations) and
+  drives the internal engine lifecycle endpoint → privileged worker; platform
+  `desired_state`/`observed_state`/`last_lifecycle_error` synchronize through
+  that path. The gateway enforces session/CSRF/ACL/freshness, maintenance 409
+  `maintenance_active` for `start` before push/proxy, and pushes effective
+  settings before `start` outside the per-station lock. Product `stop` also
+  converges station backend desired state/current playback/queue and deferred
+  purge; when the station backend is unreachable, `stop` falls back to the
+  worker stop + internal finalizer (`/api/internal/station/stopped`,
+  compatibility alias `/api/internal/platform/station-stop`) and reports
+  `station_state_sync`/`station_state_synced` honestly, while unreachable
+  `start` returns 502 `station_unavailable` and reachable backend errors are
+  relayed unchanged. Non-operation primary `.../start|stop` retains the worker
+  lifecycle + finalizer response (`ok/action/correlation_id/station/runtime/
+  station_state_sync`). Engine/service `start|stop|restart` and platform
   recovery are **owner-only** system operations: legacy owner aliases
   `POST .../restart` and `.../station/restart` remain owner-only, while
   ordinary `admin` (even with station ACL and `can_create`) receives 403.
@@ -406,7 +423,9 @@ of different stations are never shared.
   confirmed it.
 - `/api/internal/engine/track-start`, `/api/internal/engine/status`,
   `/api/internal/health`, `/api/internal/station/effective-settings`,
-  `/api/internal/platform/health`, `/api/internal/station/stopped` (and
+  `/api/internal/platform/health` (top-level `operation_id`, `phase`,
+  `active_operation`, `last_operation`, `state_revision`, `applied_revision`
+  plus the full status in `detail`), `/api/internal/station/stopped` (and
   compatibility aliases `/api/internal/platform/station-stopped`,
   `/api/internal/platform/station-stop`; platform-token local finalizer for
   product stop; clears desired state/current playback/queue and runs deferred

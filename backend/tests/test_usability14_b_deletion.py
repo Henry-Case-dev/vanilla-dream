@@ -1410,8 +1410,10 @@ def test_platform_stop_reconciles_station_backend_and_purges_pending(tmp_path, m
             return {"applied": True, "desired": "stopped", "state": "off"}
 
         monkeypatch.setattr(platform_proxy, "reconcile_station_stopped", fake_reconcile)
+        # Non-operation legacy primary stop keeps the worker stop + station
+        # reconcile contract and reports its honest convergence result.
         stopped = env.client.post(
-            f"/api/admin/stations/{station_row['slug']}/station/stop",
+            f"/api/admin/stations/{station_row['slug']}/stop",
             headers=env.owner_headers,
         )
         assert stopped.status_code == 200, stopped.text
@@ -1424,3 +1426,24 @@ def test_platform_stop_reconciles_station_backend_and_purges_pending(tmp_path, m
             "state": "off",
         }
         assert ("stop", station_row["id"]) in env.runner.calls
+
+        # The legacy station path proxies the playback-operation stop to the
+        # station backend and returns its operation fields without a direct
+        # gateway worker call.
+        env.runner.calls.clear()
+        env.station.lifecycle_calls.clear()
+        proxied = env.client.post(
+            f"/api/admin/stations/{station_row['slug']}/station/stop",
+            headers=env.owner_headers,
+            json={"operation_id": "op_stop_proxy"},
+        )
+        assert proxied.status_code == 200, proxied.text
+        proxied_body = proxied.json()
+        assert proxied_body["operation_id"] == "op_stop_proxy"
+        assert proxied_body["phase"] == "confirmed"
+        assert proxied_body["state"] == "off"
+        assert proxied_body["desired"] == "stopped"
+        assert proxied_body["active_operation"] is None
+        assert proxied_body["last_operation"]["operation_id"] == "op_stop_proxy"
+        assert env.runner.calls == []
+        assert env.station.lifecycle_calls[-1]["path"] == "/api/admin/station/stop"

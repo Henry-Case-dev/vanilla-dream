@@ -305,16 +305,31 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   Operation phase changes increment `state_revision`, and an active
   `preparing_queue`/`recovering`/`unknown` operation is presented as
   non-final (`starting`) rather than terminal `error` until `failed`.
-- Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
-  `.../station/start|stop`) call the root provisioning worker and synchronize
-  platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (start
-  success → `playing/running`, stop success → `stopped/stopped`, failure →
-  sanitized error without fake success); product `stop` also calls the local
-  `/api/internal/platform/station-stop` finalizer to clear current playback/
-  queue and purge deferred tracks. Product `start` is rejected 409
-  `maintenance_active` during maintenance; `stop` remains allowed. `skip`
-  proxies to the station backend `/api/admin/station/skip`. Failure returns 502
-  with `error_id`/`correlation_id`. Engine/service restart aliases
+- Product lifecycle: `/api/admin/stations/{slug}/station/start|stop` (the UI
+  path) and operation-aware primary `/start|stop` (`operation_id`,
+  `Idempotency-Key` or `X-Operation-Id`) proxy to the station backend
+  `/api/admin/station/start|stop`, preserving body and correlation headers and
+  returning the station operation fields (`operation_id`, `phase`,
+  `active_operation`, `last_operation`, `application`, `engine_synced`,
+  `state_revision`). The gateway still enforces session/CSRF/ACL/freshness,
+  rejects maintenance `start` with 409 `maintenance_active` before push/proxy,
+  and pushes effective settings before `start` outside the lifecycle lock.
+  The station backend records `playback_operations` and calls the gateway
+  internal engine lifecycle endpoint → root provisioning worker, which
+  synchronizes platform DB `desired_state`/`observed_state`/
+  `last_lifecycle_error` (start success → `playing/running`, stop success →
+  `stopped/stopped`, failure → sanitized error without fake success). Product
+  `stop` performed by the station backend converges desired state/current
+  playback/queue and deferred purge; if the station backend is unreachable,
+  `stop` falls back to the worker stop + local
+  `/api/internal/platform/station-stop` finalizer and reports
+  `station_state_sync`/`station_state_synced` honestly, while unreachable
+  `start` returns 502 `station_unavailable` and reachable station errors are
+  returned unchanged. Non-operation primary `/start|stop` keeps the worker
+  lifecycle + finalizer response (`ok/action/correlation_id/station/runtime/
+  station_state_sync`). `skip` proxies to the station backend
+  `/api/admin/station/skip`. Failure returns 502 with `error_id`/
+  `correlation_id` or the station backend's unchanged error. Engine/service restart aliases
   (`.../restart`, `.../station/restart`, station-side
   `/api/admin/station/restart` in platform mode) are owner-only; ordinary
   admins receive 403. Owner technical services live at
@@ -422,9 +437,11 @@ history/idempotency rows; repeated same idempotency key+body returns the stored
   settings on creation (before the first start), after config updates, after
   owner default changes (affected inheriting stations), and before
   `start`/`restart` (with a short retry fallback when a backend was just
-  started). Legacy station lifecycle paths
-  `/api/admin/stations/{slug}/station/start|stop|restart` are routed through
-  the same gateway runner; `.../station/skip` proxies to the station backend.
+  started). Legacy station start/stop paths
+  `/api/admin/stations/{slug}/station/start|stop` proxy to the station backend
+  playback-operation endpoints (with the gateway stop fallback described
+  above); `.../station/restart` stays owner-only through the gateway runner
+  and `.../station/skip` proxies to the station backend.
 - Station runtime expects `GET /api/public/now-playing|history|events` and
   `GET /api/public/cover/{id}`, `playlist-cover/{id}` (old root shapes are
   rewritten by the gateway), and old admin `/api/admin/*` endpoints from the

@@ -335,30 +335,87 @@ def test_restart_aliases_are_owner_only_and_product_aliases_stay_working(tmp_pat
         assert no_csrf.json()["detail"]["code"] == "csrf_failed"
         assert env.runner.calls == []
 
-        # Product start/stop aliases stay available to the assigned admin.
+        # Primary product start/stop without operation correlation keeps the
+        # existing gateway worker lifecycle (backward-compatible direct API).
         admin_headers = as_user(env, "alias-admin", "alias-pass-1")
-        for start_path in (
-            f"/api/admin/stations/{slug}/start",
-            f"/api/admin/stations/{slug}/station/start",
-        ):
-            started = env.client.post(start_path, headers=admin_headers)
-            assert started.status_code == 200, started.text
-            assert ("start", sid) in env.runner.calls
-            row = _station_rows(env)[sid]
-            assert row["desired_state"] == "playing"
-            assert row["observed_state"] == "running"
+        env.runner.calls.clear()
+        started = env.client.post(
+            f"/api/admin/stations/{slug}/start", headers=admin_headers
+        )
+        assert started.status_code == 200, started.text
+        assert ("start", sid) in env.runner.calls
+        row = _station_rows(env)[sid]
+        assert row["desired_state"] == "playing"
+        assert row["observed_state"] == "running"
 
-            stopped = env.client.post(
-                start_path.replace("/start", "/stop"), headers=admin_headers
-            )
-            assert stopped.status_code == 200, stopped.text
-            assert ("stop", sid) in env.runner.calls
-            row = _station_rows(env)[sid]
-            assert row["desired_state"] == "stopped"
-            assert row["observed_state"] == "stopped"
+        stopped = env.client.post(
+            f"/api/admin/stations/{slug}/stop", headers=admin_headers
+        )
+        assert stopped.status_code == 200, stopped.text
+        assert ("stop", sid) in env.runner.calls
+        row = _station_rows(env)[sid]
+        assert row["desired_state"] == "stopped"
+        assert row["observed_state"] == "stopped"
         # Product stop asked the running station backend to converge its local
         # state/queue and purge deferred deletions.
-        assert env.station.finalize_calls >= 2
+        assert env.station.finalize_calls >= 1
+
+        # The real frontend path uses the legacy station aliases with
+        # operation correlation: the gateway proxies to the station backend
+        # playback-operation endpoint instead of running the worker itself.
+        env.runner.calls.clear()
+        env.station.lifecycle_calls.clear()
+        legacy_headers = {
+            **admin_headers,
+            "Idempotency-Key": "alias-start-key",
+            "X-Operation-Id": "op_alias_legacy",
+        }
+        started_legacy = env.client.post(
+            f"/api/admin/stations/{slug}/station/start",
+            headers=legacy_headers,
+            json={"operation_id": "op_alias_legacy"},
+        )
+        assert started_legacy.status_code == 200, started_legacy.text
+        started_body = started_legacy.json()
+        assert started_body["operation_id"] == "op_alias_legacy"
+        assert started_body["phase"] == "confirmed"
+        assert started_body["application"] == "applied"
+        assert started_body["engine_synced"] is True
+        assert started_body["active_operation"] is None
+        assert started_body["last_operation"]["operation_id"] == "op_alias_legacy"
+        assert started_body["state"] == "on_air"
+        assert started_body["desired"] == "playing"
+        assert env.runner.calls == []
+        assert len(env.station.lifecycle_calls) == 1
+        call = env.station.lifecycle_calls[0]
+        assert call["path"] == "/api/admin/station/start"
+        assert json.loads(call["body"]) == {"operation_id": "op_alias_legacy"}
+        assert call["headers"]["idempotency-key"] == "alias-start-key"
+        assert call["headers"]["x-operation-id"] == "op_alias_legacy"
+        call_headers = {k.lower(): v for k, v in call["headers"].items()}
+        assert call_headers["idempotency-key"] == "alias-start-key"
+        assert call_headers["x-operation-id"] == "op_alias_legacy"
+
+        stopped_legacy = env.client.post(
+            f"/api/admin/stations/{slug}/station/stop",
+            headers=legacy_headers,
+            json={"operation_id": "op_alias_legacy_stop"},
+        )
+        assert stopped_legacy.status_code == 200, stopped_legacy.text
+        stopped_body = stopped_legacy.json()
+        assert stopped_body["operation_id"] == "op_alias_legacy_stop"
+        assert stopped_body["phase"] == "confirmed"
+        assert stopped_body["state"] == "off"
+        assert stopped_body["desired"] == "stopped"
+        assert env.runner.calls == []
+        assert env.station.lifecycle_calls[-1]["path"] == "/api/admin/station/stop"
+        assert json.loads(env.station.lifecycle_calls[-1]["body"]) == {
+            "operation_id": "op_alias_legacy_stop"
+        }
+        # Fake station backend does not drive the platform worker by itself;
+        # the real station backend calls the gateway internal engine endpoint.
+        row = _station_rows(env)[sid]
+        assert row["desired_state"] == "stopped"
 
         # Owner restart alias is an owner-only technical restart preserving the
         # stopped desired intent (does not switch the broadcast on).
@@ -386,6 +443,111 @@ def test_restart_aliases_are_owner_only_and_product_aliases_stay_working(tmp_pat
         assert restarted2.status_code == 200, restarted2.text
         assert ("restart", sid) in env.runner.calls
         assert _station_rows(env)[sid]["desired_state"] == "playing"
+
+
+def test_gateway_legacy_station_lifecycle_proxies_real_station_operations(
+    tmp_path, monkeypatch
+):
+    _stub_platform_disk(monkeypatch)
+    randomness.reset_state()
+    with platform_env(tmp_path) as env:
+        station = create_station(
+            env,
+            name="Real Operation",
+            slug="real-operation",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        sid, slug = station["id"], station["slug"]
+        create_admin(env, "real-op-admin", "real-op-pass-1", station_ids=[sid])
+        admin_headers = as_user(env, "real-op-admin", "real-op-pass-1")
+        runtime = _real_platform_station_runtime(
+            env, tmp_path / "station-runtime", sid=sid, slug=slug
+        )
+        env.app.state.station_transport = httpx.ASGITransport(app=runtime.app)
+        with TestClient(runtime.app) as station_client:
+            station_client.headers.update(runtime.headers)
+            track = upload_and_get(
+                station_client,
+                write_mp3(
+                    runtime.settings.music_dir.parent / "real-op.mp3",
+                    title="Real Op Track",
+                ),
+            )
+            make_playlist(station_client, "Real Op Playlist", [track["id"]])
+        env.runner.calls.clear()
+        started = env.client.post(
+            f"/api/admin/stations/{slug}/station/start",
+            headers={**admin_headers, "Idempotency-Key": "real-op-start-key"},
+            json={"operation_id": "op_real_start"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        assert body["operation_id"] == "op_real_start"
+        assert body["phase"] in ("preparing_queue", "recovering", "confirmed")
+        assert body["last_operation"]["operation_id"] == "op_real_start"
+        assert ("start_engine", sid) in env.runner.calls
+        assert not any(
+            call[0] in ("start", "stop") for call in env.runner.calls
+        )
+        platform_row = _station_rows(env)[sid]
+        assert platform_row["desired_state"] == "playing"
+        assert platform_row["observed_state"] == "running"
+        conn = station_db.open_db(runtime.settings)
+        try:
+            rows = conn.execute("SELECT * FROM playback_operations").fetchall()
+            assert len(rows) == 1
+            assert rows[0]["operation_id"] == "op_real_start"
+            assert rows[0]["kind"] == "start"
+            status = runtime.station.status(conn, runtime.clock.now())
+            assert status["operation_id"] == "op_real_start"
+            assert status["last_operation"]["operation_id"] == "op_real_start"
+        finally:
+            conn.close()
+
+        state = env.client.get(
+            f"/api/admin/stations/{slug}/station/state", headers=admin_headers
+        )
+        assert state.status_code == 200, state.text
+        state_body = state.json()
+        assert state_body["operation_id"] == "op_real_start"
+        assert state_body["phase"] in ("preparing_queue", "recovering", "confirmed")
+        assert state_body["last_operation"]["operation_id"] == "op_real_start"
+        assert state_body["last_operation"]["phase"] == state_body["phase"]
+
+        env.runner.calls.clear()
+        stopped = env.client.post(
+            f"/api/admin/stations/{slug}/station/stop",
+            headers={**admin_headers, "Idempotency-Key": "real-op-stop-key"},
+            json={"operation_id": "op_real_stop"},
+        )
+        assert stopped.status_code == 200, stopped.text
+        stop_body = stopped.json()
+        assert stop_body["operation_id"] == "op_real_stop"
+        assert stop_body["phase"] == "confirmed"
+        assert stop_body["state"] == "off"
+        assert stop_body["desired"] == "stopped"
+        assert stop_body["last_operation"]["operation_id"] == "op_real_stop"
+        assert ("stop_engine", sid) in env.runner.calls
+        assert not any(
+            call[0] in ("start", "stop") for call in env.runner.calls
+        )
+        platform_row = _station_rows(env)[sid]
+        assert platform_row["desired_state"] == "stopped"
+        assert platform_row["observed_state"] == "stopped"
+        conn = station_db.open_db(runtime.settings)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM playback_operations ORDER BY rowid"
+            ).fetchall()
+            assert [row["operation_id"] for row in rows] == [
+                "op_real_start",
+                "op_real_stop",
+            ]
+            assert rows[-1]["phase"] == "confirmed"
+        finally:
+            conn.close()
+    randomness.reset_state()
 
 
 def test_platform_gateway_blocks_admin_restart_through_proxy_paths(tmp_path):

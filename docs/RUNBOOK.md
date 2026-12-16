@@ -95,15 +95,28 @@ sudo /usr/local/sbin/vd-stationctl sync-icecast
 `stop` marks `desired_state=stopped` before stopping only the station encoder
 so management stays available and the scheduler cannot auto-start it in flight;
 `start`/`restart` set desired playing and clear stale recovery/error/bitrate-
-restart flags, restoring the prior state if the unit action fails. The gateway
-product stop (`POST /api/admin/stations/<slug>/stop` or legacy
-`.../station/stop`) also calls the station-local finalizer
-`/api/internal/platform/station-stop`, which clears current playback/queue
-state, clears sync errors and purges deferred (`pending_delete`) tracks while
-keeping management available; product start/stop remain available to assigned
-admins and legacy aliases, but engine/service restart is owner-only (an
-ordinary admin receives 403 on `/restart`, `/station/restart` and any proxied
-station restart alias). Deleting a
+restart flags, restoring the prior state if the unit action fails. Product
+start/stop from the UI use the legacy station aliases
+`POST /api/admin/stations/<slug>/station/start|stop` (and direct API calls
+with `operation_id`/`Idempotency-Key`/`X-Operation-Id` may use
+`.../start|stop`): the gateway proxies them to the station backend
+`/api/admin/station/start|stop`, which records `playback_operations`, returns
+the operation correlation fields (`operation_id`, `phase`,
+`active_operation`, `last_operation`, `sync`) and drives the engine through
+the internal lifecycle endpoint → worker, synchronizing platform desired/
+observed state. The gateway still checks session/CSRF/ACL, rejects maintenance
+`start` before side effects and pushes effective settings before `start`.
+Product `stop` converges station desired state/current playback/queue and
+deferred purge; if the station backend is unreachable, `stop` falls back to
+the worker stop and station-local finalizer
+`/api/internal/platform/station-stop` (reporting `station_state_sync`/
+`station_state_synced` honestly), while an unreachable `start` returns honest
+502 `station_unavailable`. A reachable station backend's error response is
+relayed unchanged. Non-operation primary `/stop`/`/start` calls keep the worker
+stop + finalizer path. Product start/stop remain available to assigned admins
+and legacy aliases, but engine/service restart is owner-only (an ordinary
+admin receives 403 on `/restart`, `/station/restart` and any proxied station
+restart alias). Deleting a
 station through the gateway stops and removes its backend, engine, isolated
 files/config and mount. Never pass arbitrary systemctl arguments or paths
 through `vd-stationctl`; it validates `st_<hex>` ids, ports 8201–8999 and fixed
@@ -431,13 +444,20 @@ journal-логах, а API/UI показывают короткую безопа
   remain hidden/repairable. No automatic full backup is created; offer the
   owner a manual `full` backup/download first if needed. Deleting the last/first
   station leaves the platform and other stations working.
-- Product stop (`POST /api/admin/stations/<slug>/stop` or legacy
-  `.../station/stop`) stops the engine through the worker and tells the
-  reachable station backend to reconcile `desired_state=stopped`, close current
-  playback and finish deferred track deletions; the response carries
-  `station_state_synced`. A direct backend stop (`POST /api/admin/station/stop`)
-  performs the same local cleanup. If the backend was unreachable, its next
-  startup reconciles stale stopped playback and pending deletions.
+- Product stop (`POST /api/admin/stations/<slug>/station/stop`, and primary
+  `/stop` when operation-aware via `operation_id`/`Idempotency-Key`) proxies to
+  the station backend `/api/admin/station/stop`, where the playback operation
+  calls the internal engine lifecycle → worker and converges
+  `desired_state=stopped`, closes current playback and finishes deferred track
+  deletions; the operation response/state expose `operation_id`/`phase`/
+  `last_operation`. If the station backend is unreachable, the gateway falls
+  back to the worker stop + local finalizer and reports `station_state_sync`/
+  `station_state_synced` honestly; a direct non-operation
+  `POST /api/admin/stations/<slug>/stop` also uses the worker stop + finalizer.
+  A station backend that answers with an error is returned unchanged, and an
+  unreachable start returns 502 `station_unavailable`. If the backend was
+  unreachable, its next startup reconciles stale stopped playback and pending
+  deletions.
 - Public queue read: `GET /api/public/stations/<slug>/queue` returns planned
   future positions (`queue_revision`, `server_time`, `stopped`, `items`) and
   excludes the current track. It is read-only: never refills/rebuilds/shuffles

@@ -54,6 +54,8 @@ REQUEST_HEADER_ALLOWLIST = {
     "if-modified-since",
     "last-event-id",
     "content-disposition",
+    "idempotency-key",
+    "x-operation-id",
 }
 HOP_BY_HOP = {
     "connection",
@@ -325,6 +327,7 @@ async def proxy_station_request(
     sse_transform: Callable[[str], str] | None = None,
     check_allowed: Callable[[], bool] | None = None,
     check_interval: float = 1.0,
+    on_unavailable=None,
 ):
     settings = request.app.state.settings
     query_string = request.scope.get("query_string", b"")
@@ -375,6 +378,8 @@ async def proxy_station_request(
         )
     except Exception:  # noqa: BLE001 - unavailable station backend
         await client.aclose()
+        if on_unavailable is not None:
+            return await on_unavailable()
         return JSONResponse(
             {"detail": {"code": "station_unavailable", "message": "Станция временно недоступна."}},
             status_code=502,
@@ -749,7 +754,26 @@ def health_enrichment(station_row, health: dict | None) -> dict:
     status = None
     listeners = None
     status_reason = None
+    operation_extra = None
     if isinstance(health, dict):
+        detail = health.get("detail")
+        source = detail if isinstance(detail, dict) else health
+        if isinstance(source, dict):
+            present = {
+                key: source[key]
+                for key in (
+                    "operation_id",
+                    "phase",
+                    "active_operation",
+                    "last_operation",
+                    "state_revision",
+                    "applied_revision",
+                    "sync",
+                )
+                if key in source
+            }
+            if present:
+                operation_extra = present
         raw_state = health.get("state")
         if raw_state is None and isinstance(health.get("station"), dict):
             raw_state = health["station"].get("state")
@@ -795,7 +819,7 @@ def health_enrichment(station_row, health: dict | None) -> dict:
         reason = status_reason
         if status is None:
             status = "off" if desired == "stopped" else "error"
-    return {
+    payload = {
         "status": status,
         "desired": desired,
         "desired_state": desired,
@@ -806,6 +830,9 @@ def health_enrichment(station_row, health: dict | None) -> dict:
         "maintenance_reason": maintenance["maintenance_reason"],
         "reason": reason,
     }
+    if operation_extra:
+        payload.update(operation_extra)
+    return payload
 
 
 def public_station_payload(

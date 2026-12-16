@@ -256,12 +256,25 @@ stores a station's tracks, playlists, queue or media. A per-station convenience
   `backup_bytes`, `station_dir_removed`). Data is not removed before cleanup is
   confirmed. No automatic full backup is created. Other stations and accounts
   remain intact after deleting the first/last one.
-- Lifecycle `stop` (including the legacy `.../station/stop` alias) both stops
-  the engine through the fixed worker action and reconciles the station
-  backend's local state (`desired_state=stopped`, closes current playback,
-  clears queue sync error, purges deferred track deletions); the response adds
-  `station_state_sync`/`station_state_synced` so an unreachable/legacy backend
-  is reported honestly rather than claiming full convergence.
+- Product lifecycle operations: the UI path
+  `POST /api/admin/stations/{slug}/station/start|stop` and operation-aware
+  primary aliases (`operation_id`, `Idempotency-Key` or `X-Operation-Id`) are
+  proxied to the station backend `/api/admin/station/start|stop` after the
+  gateway checks session/CSRF/ACL and maintenance and pushes effective settings
+  before `start` (outside the per-station lock). The response, `/station/state`,
+  `/station/status`, SSE snapshots and health keep the station playback
+  operation fields (`operation_id`, `phase`, `active_operation`,
+  `last_operation`, `sync`). The station backend records `playback_operations`
+  and invokes the internal engine lifecycle endpoint → root worker, which also
+  synchronizes platform `desired_state`/`observed_state`/`last_lifecycle_error`.
+  If a legacy product `stop` cannot reach the station backend, the gateway
+  falls back to the fixed worker stop and station local finalizer
+  (`desired_state=stopped`, closes current playback, clears queue sync error,
+  purges deferred track deletions) and reports
+  `station_state_sync`/`station_state_synced`; a failed reachable backend
+  response is returned unchanged and an unreachable `start` returns honest 502
+  `station_unavailable` without fake success. Non-operation primary
+  `.../start|stop` calls keep the gateway worker lifecycle + finalizer path.
 
 ## Settings inheritance and runtime apply
 
@@ -466,21 +479,34 @@ registered. Full shapes are in [Public interfaces](PUBLIC_INTERFACES.md).
   retried on the next request/startup recovery. Responses include compact
   `error_id`/`correlation_id`; worker stderr/secret detail stays in sanitized
   journals. Config/logo/ANU/delete endpoints as above.
-  Product lifecycle: `POST /api/admin/stations/{slug}/start|stop` (and legacy
-  aliases `.../station/start|stop`) are available to the owner and the assigned
-  admin and invoke the root provisioning worker (`start|stop` / fixed engine
-  actions), synchronizing platform DB
-  `desired_state`/`observed_state`/`last_lifecycle_error` (success start →
-  `playing/running`, success stop → `stopped/stopped`, failure → sanitized
-  error without fake success). Product `stop` then calls the local platform
-  finalizer `POST /api/internal/platform/station-stop` (per-station token) so
-  the station backend sets `desired_state=stopped`, clears current playback/
-  queue position, clears sync/recovery flags and runs deferred track purge; if
-  the backend is already unavailable the worker stop still stops the engine and
-  marks the station DB desired stopped. During active maintenance product
-  `start` returns 409 `maintenance_active`; product `stop` stays allowed.
-  Failures return 502 with `error_id`/`correlation_id`; raw stderr is never
-  exposed. The station backend's own engine mutations use
+  Product lifecycle: legacy aliases
+  `POST /api/admin/stations/{slug}/station/start|stop` (the UI path) and
+  operation-aware primary `POST .../start|stop` (`operation_id`,
+  `Idempotency-Key`, `X-Operation-Id`) are available to the owner and assigned
+  admin and proxy to the station backend `/api/admin/station/start|stop`,
+  preserving body/headers and returning its operation contract
+  (`operation_id`, `phase`, `active_operation`, `last_operation`,
+  `application`, `engine_synced`, `state_revision`). The gateway still checks
+  session/CSRF/ACL/freshness, rejects maintenance `start` with 409
+  `maintenance_active` before any push/proxy, pushes effective settings before
+  `start` outside the lifecycle lock, and leaves the station backend's error
+  response untouched. The station backend owns `playback_operations` and calls
+  the internal engine lifecycle endpoint → fixed worker, which synchronizes
+  platform DB `desired_state`/`observed_state`/`last_lifecycle_error` (success
+  start → `playing/running`, success stop → `stopped/stopped`, failure →
+  sanitized error without fake success). When a reachable station backend
+  executes product `stop` it converges local `desired_state=stopped`, current
+  playback/queue, sync/recovery flags and deferred track purge; if it is
+  unreachable, legacy/operation-aware `stop` falls back to the worker stop +
+  local finalizer `POST /api/internal/platform/station-stop` and reports
+  `station_state_sync`/`station_state_synced` honestly; unreachable `start`
+  returns 502 `station_unavailable` with no false success. Primary
+  `.../start|stop` without operation correlation keeps the direct gateway
+  worker lifecycle + finalizer response (`ok/action/correlation_id/station/
+  runtime/station_state_sync`). During maintenance product `stop` stays
+  allowed. Failures return `error_id`/`correlation_id` (or the station
+  backend's unchanged error) and raw stderr is never exposed. The station
+  backend's own engine mutations use
   `POST /api/internal/platform/engine/lifecycle`
   (`start_engine|stop_engine|restart_engine`) with per-station HMAC token; the
   gateway verifies token↔station↔ready/non-deleting row, rechecks maintenance

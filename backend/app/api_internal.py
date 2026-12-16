@@ -773,6 +773,8 @@ def platform_health(request: Request, conn: sqlite3.Connection = Depends(get_con
     settings = request.app.state.settings
     now = request.app.state.clock.now()
     status = request.app.state.station.status(conn, now)
+    applied_revision = db.get_int_setting(conn, "applied_revision", 0)
+    detail = {**status, "applied_revision": applied_revision}
     return {
         "ok": True,
         "status": "ok",
@@ -795,7 +797,13 @@ def platform_health(request: Request, conn: sqlite3.Connection = Depends(get_con
         "mount_present": status.get("mount_present"),
         "unit_active": status.get("unit_active"),
         "listeners": status.get("listeners"),
-        "detail": status,
+        "operation_id": status.get("operation_id"),
+        "phase": status.get("phase"),
+        "active_operation": status.get("active_operation"),
+        "last_operation": status.get("last_operation"),
+        "state_revision": status.get("state_revision"),
+        "applied_revision": applied_revision,
+        "detail": detail,
     }
 
 

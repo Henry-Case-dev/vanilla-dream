@@ -673,6 +673,13 @@ def test_transient_active_operation_is_not_final_error_until_failed(
     assert health_body["state"] == state["status"]
     assert health_body["reason"] == state["reason"]
     assert health_body["station"]["state"] == state["status"]
+    assert health_body["operation_id"] == state["active_operation"]["operation_id"]
+    assert health_body["phase"] == state["active_operation"]["phase"]
+    assert health_body["active_operation"]["operation_id"] == state["active_operation"]["operation_id"]
+    assert health_body["last_operation"]["operation_id"] == state["active_operation"]["operation_id"]
+    assert health_body["state_revision"] == state["state_revision"]
+    assert health_body["applied_revision"] == state["applied_revision"]
+    assert health_body["detail"]["applied_revision"] == state["applied_revision"]
 
     enriched = proxy.health_enrichment(
         {
