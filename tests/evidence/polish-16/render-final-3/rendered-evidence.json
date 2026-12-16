@@ -1,0 +1,2230 @@
+{
+  "task": "VD-RADIO-POLISH-16-RENDER-VERIFY final3 independent UI verification",
+  "candidate": "e021b1532c1179862453929609ddd619efdf42c9",
+  "version": "2.1.4",
+  "base": "http://127.0.0.1:4399",
+  "started_at": "2026-12-16T10:38:24.275Z",
+  "browser": "Chromium via Playwright 1.64.0 (headless)",
+  "scenarios": [
+    {
+      "name": "invite-journey-sequential-cold-starts",
+      "passed": true,
+      "checks": [
+        "invite without stations + can_create path",
+        "single onboarding create dialog",
+        "upload 1 track via real UI",
+        "3 sequential cold starts hold preparing_queue >1200ms with no false error",
+        "confirmed on_air only after server snapshot",
+        "3 unique start/stop operation ids with matching Idempotency-Key",
+        "Overview/AllStations/PlayerBar/public player consistent on_air",
+        "public player hides operation ids/internal reasons",
+        "every cycle ends stopped without stale success/error",
+        "clipboard copy link status and actual clipboard value match canonical stream URL",
+        "console/page errors 0"
+      ],
+      "metrics": {
+        "startOps": [
+          {
+            "opId": "op_244800bd5d4d4041bd3c3514",
+            "idempotencyKey": "op_244800bd5d4d4041bd3c3514",
+            "sentRevision": null
+          },
+          {
+            "opId": "op_ceb716eb3a9a4fc2b86a536d",
+            "idempotencyKey": "op_ceb716eb3a9a4fc2b86a536d",
+            "sentRevision": null
+          },
+          {
+            "opId": "op_4676a9e83d774546ac9b9ce6",
+            "idempotencyKey": "op_4676a9e83d774546ac9b9ce6",
+            "sentRevision": null
+          }
+        ],
+        "stopOps": [
+          "op_b63f7ca8d81d462f99603d9a",
+          "op_95aa73afec9a4e71989c2c5f",
+          "op_40324e83863340a1963819ca"
+        ]
+      },
+      "errors": [],
+      "durationMs": 7971
+    },
+    {
+      "name": "lost-response-unknown-reconcile",
+      "passed": true,
+      "checks": [
+        "route.fetch accepted then aborted response -> network failure displayed as unknown/уточняется",
+        "no toast/error/hero/onboarding false success or error",
+        "single POST only, operation_id == Idempotency-Key",
+        "polling reconciles exact operation to confirmed on_air without duplicate request"
+      ],
+      "metrics": {
+        "startRequests": 1,
+        "operation": {
+          "opId": "op_a26a763337884305a87ae051",
+          "idempotencyKey": "op_a26a763337884305a87ae051"
+        }
+      },
+      "errors": [],
+      "durationMs": 1807
+    },
+    {
+      "name": "confirmation-timeout-boundary",
+      "passed": true,
+      "checks": [
+        "preparing_queue holds >20s without false error",
+        "after 20s confirmation timeout -> unknown/Состояние уточняется + Обновить, no toast/error",
+        "onboarding neutral during unknown, no false success/error",
+        "late server confirmation resolves same operation to on_air with success",
+        "single start request only"
+      ],
+      "metrics": {
+        "requestCount": 1,
+        "operationId": "op_045edeed2c8c410ba8954563",
+        "waitedMs": 20500
+      },
+      "errors": [],
+      "durationMs": 22358
+    },
+    {
+      "name": "lost-response-with-server-active-unknown",
+      "passed": true,
+      "checks": [
+        "lost client command stays client-unknown (Состояние уточняется + Обновить) even when server snapshot is starting/recovering active unknown",
+        "no false success/error/toast/hero while server active unknown; onboarding neutral; single POST with own operation_id",
+        "atomic server confirmation of same operation resolves UI to confirmed on_air without duplicate side effect"
+      ],
+      "metrics": {
+        "requestedOperationId": "op_73442b77b4524c2488afe5a8",
+        "startRequests": 1
+      },
+      "errors": [],
+      "durationMs": 2230
+    },
+    {
+      "name": "failure-auto-recovery-foreign-error",
+      "passed": true,
+      "checks": [
+        "real 502 engine_start_failed -> single inline BroadcastAction error with reason + IDs",
+        "no duplicate error in hero/onboarding/toast; header does not claim on_air",
+        "retry enters recovering, clears stale broadcast error/toast",
+        "transient status=error + engine_sync_failed under active recovering op is not final error",
+        "confirmed on_air displays onboarding success without simultaneous error",
+        "unrelated source error shown once in SourceControl, then preserved through confirmed stop/start and success",
+        "newer source error replaces older blocked broadcast error in the single lifecycle error slot (no stale duplicate)"
+      ],
+      "metrics": {
+        "startCalls": 2,
+        "retryOpId": "op_e8d3bbc7667049f88a2b43c6",
+        "sourceErrorOccurrences": 1
+      },
+      "errors": [],
+      "durationMs": 3717
+    },
+    {
+      "name": "concurrent-tabs-station-switch-409",
+      "passed": true,
+      "checks": [
+        "tab A pending start visible in tab B via server snapshot",
+        "tab B stop wins; both tabs converge to stopped without false success/error/toast",
+        "station switch during pending discards old station pending/success; current station stays stopped",
+        "switching back shows confirmed server on_air without stale error",
+        "stale 409 shown once inline in SourceControl with safe ID, no toast/hero duplicate"
+      ],
+      "metrics": {
+        "opA": "op_40a6e0f3c3e540f3afdad084",
+        "opSwitch": "op_eb6677ea8d7e45eeaa3ecf1a",
+        "startIdsUnique": true
+      },
+      "errors": [],
+      "durationMs": 4496
+    },
+    {
+      "name": "accounts-ui-block-unblock-delete-acl",
+      "passed": true,
+      "checks": [
+        "active list separated from collapsed blocked section",
+        "last owner block/delete disabled in UI",
+        "409 revision_conflict shown once in dialog, no toast duplicate",
+        "block preserves role/can_create/station assignment in API and blocked row, removes from active list without refresh",
+        "blocked login denied; station config revision unchanged",
+        "unblock restores login and active row/assignment; no manual refresh; station revision unchanged",
+        "delete confirmation gated by exact username; deleted row disappears without refresh; username re-invitable",
+        "open tab focus probe drops to login and clears onboarding/upload/export local keys",
+        "admin cannot call platform API, cannot see owner tech block, cannot open owner settings; owner can"
+      ],
+      "metrics": {
+        "alpha": "acc_1",
+        "beta": "acc_2",
+        "stationRevision": 1
+      },
+      "errors": [],
+      "durationMs": 6202
+    },
+    {
+      "name": "text-invite-sanitization",
+      "passed": true,
+      "checks": [
+        "InviteAccept with station names + can_create: names/rights visible, forbidden line absent",
+        "InviteAccept can_create only: brief own-radio invitation, no forbidden/assignments text",
+        "InviteAccept defensive no-right: owner assigns stations, no own-radio/forbidden text",
+        "legacy raw last_error sanitized in services; safe IDs visible; raw traceback/secret absent; no error toast",
+        "500 config save error sanitized with safe ID, no error toast duplicate",
+        "overview hero shows sanitized error + IDs once without raw leak or broadcast duplicate"
+      ],
+      "metrics": {
+        "settingsRawIdOccurrences": 3
+      },
+      "errors": [],
+      "durationMs": 573
+    },
+    {
+      "name": "playerbar-center-geometry-matrix",
+      "passed": true,
+      "checks": [
+        "barOffset <=1.5px (all recorded 0) for 1920/1366/1024 x owner/admin x overview/all-stations x long/short track x on_air/stopped/error/unknown",
+        "controls/play/status/volume positions/width invariant across states, roles, sections, titles",
+        "unknown active operation does not shift controls",
+        "audio connecting/reconnecting states do not shift controls",
+        "no horizontal overflow at desktop matrix"
+      ],
+      "metrics": {
+        "matrix": [
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "playX": 873,
+            "playY": 1021.5
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_connecting",
+            "barOffset": 0,
+            "centerX": 737,
+            "playX": 873,
+            "playY": 1021.5
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_reconnecting",
+            "barOffset": 0,
+            "centerX": 737,
+            "playX": 873,
+            "playY": 1021.5
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "centerY": 1021.5,
+            "centerHeight": 34,
+            "controlsX": 737,
+            "controlsY": 1021.5,
+            "playX": 873,
+            "playY": 1021.5,
+            "volumeX": 1039,
+            "volumeY": 1024.5,
+            "barWidth": 1920
+          },
+          {
+            "viewport": "1920x1080",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 737,
+            "centerWidth": 446,
+            "playX": 873,
+            "playY": 1021.5
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "playX": 596,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_connecting",
+            "barOffset": 0,
+            "centerX": 460,
+            "playX": 596,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_reconnecting",
+            "barOffset": 0,
+            "centerX": 460,
+            "playX": 596,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 460,
+            "controlsY": 709.5,
+            "playX": 596,
+            "playY": 709.5,
+            "volumeX": 762,
+            "volumeY": 712.5,
+            "barWidth": 1366
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 460,
+            "centerWidth": 446,
+            "playX": 596,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "playX": 458.5,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_connecting",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "playX": 458.5,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1024x768",
+            "role": "owner",
+            "section": "overview",
+            "scenario": "audio_reconnecting",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "playX": 458.5,
+            "playY": 709.5
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "on_air_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "stopped",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_long",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "all-stations",
+            "scenario": "error_short",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "centerY": 709.5,
+            "centerHeight": 34,
+            "controlsX": 333.5,
+            "controlsY": 709.5,
+            "playX": 458.5,
+            "playY": 709.5,
+            "volumeX": 590.5,
+            "volumeY": 712.5,
+            "barWidth": 1024
+          },
+          {
+            "viewport": "1024x768",
+            "role": "admin",
+            "section": "overview",
+            "scenario": "unknown",
+            "barOffset": 0,
+            "centerX": 333.5,
+            "centerWidth": 357,
+            "playX": 458.5,
+            "playY": 709.5
+          }
+        ],
+        "maxAbsBarOffset": 0
+      },
+      "errors": [],
+      "durationMs": 5438
+    },
+    {
+      "name": "playerbar-labels-roles-responsive",
+      "passed": true,
+      "checks": [
+        "no permanent \"Локально\" label in PlayerBar",
+        "short aria-label/title for shuffle/repeat/next/local; volume aria present; aria-live status slot",
+        "repeat governed by rotation -> concise concrete reason; stopped reasons concise",
+        "owner engine labels/status/dialog consequence warnings short; role=group aria-label",
+        "admin DOM has no owner engine block/buttons; no duplicate broadcast control in bar",
+        "narrow 390/320/844x390 owner/admin: zero overflow, no overlap between track/center/air/controls/local, all controls in viewport, centered"
+      ],
+      "metrics": {
+        "narrow": [
+          {
+            "viewport": "390x844",
+            "role": "owner",
+            "overflow": 0
+          },
+          {
+            "viewport": "390x844",
+            "role": "admin",
+            "overflow": 0
+          },
+          {
+            "viewport": "320x568",
+            "role": "owner",
+            "overflow": 0
+          },
+          {
+            "viewport": "320x568",
+            "role": "admin",
+            "overflow": 0
+          },
+          {
+            "viewport": "844x390",
+            "role": "owner",
+            "overflow": 0
+          },
+          {
+            "viewport": "844x390",
+            "role": "admin",
+            "overflow": 0
+          }
+        ]
+      },
+      "errors": [],
+      "durationMs": 2118
+    },
+    {
+      "name": "amend1-public-link-cover-contrast-settings-regressions",
+      "passed": true,
+      "checks": [
+        "exactly one neutral Public Player link in PageHeader right side next to broadcast action for owner/admin",
+        "no Public Player link in sidebar/mobile/desktop nav/station selector; canonical href updates on station switch",
+        "loading and error Overview branches keep exactly one header link",
+        "390/320 link below broadcast, touch target >=44px, focus ring visible, no overflow",
+        "onboarding final has no link inside, mentions header button; header still single link",
+        "Overview cover 288x288 at 1920/1366, fallback square 288, queue/links top delta 0 and ~59% ratio",
+        "contrast AA >=4.5 (primary hint/label/url, non-primary hint)",
+        "Settings top alignment delta 0, one slug preview, clean/dirty/cancel states",
+        "USABILITY-14/ONBOARDING-15 regression smoke: physical track delete count updates; Settings station delete navigates, toasts, removes row, clears local keys, keeps other stations"
+      ],
+      "metrics": {
+        "publicLink": [
+          {
+            "viewport": "1366x768",
+            "role": "owner",
+            "width": 149,
+            "height": 36,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "1366x768",
+            "role": "admin",
+            "width": 149,
+            "height": 36,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "768x1024",
+            "role": "owner",
+            "width": 149,
+            "height": 36,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "768x1024",
+            "role": "admin",
+            "width": 149,
+            "height": 36,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "390x844",
+            "role": "owner",
+            "width": 366,
+            "height": 44,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "390x844",
+            "role": "admin",
+            "width": 366,
+            "height": 44,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "320x568",
+            "role": "owner",
+            "width": 296,
+            "height": 44,
+            "overflow": 0,
+            "focus": true
+          },
+          {
+            "viewport": "320x568",
+            "role": "admin",
+            "width": 296,
+            "height": 44,
+            "overflow": 0,
+            "focus": true
+          }
+        ],
+        "overview": {
+          "cover_1920": {
+            "width": 288,
+            "height": 288,
+            "queueLinksTopDelta": 0,
+            "queueRatio": 0.594
+          },
+          "cover_1366": {
+            "width": 288,
+            "height": 288,
+            "queueLinksTopDelta": 0,
+            "queueRatio": 0.591
+          },
+          "fallback": {
+            "coverWidth": 288,
+            "coverHeight": 288,
+            "logoWidth": 288,
+            "logoHeight": 288
+          }
+        },
+        "contrast": {
+          "primaryHint": {
+            "color": "rgb(170, 164, 181)",
+            "background": "rgba(0, 0, 0, 0)",
+            "effectiveBackground": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": 12,
+            "fontWeight": 400
+          },
+          "primaryLabel": {
+            "color": "rgb(242, 239, 247)",
+            "background": "rgba(0, 0, 0, 0)",
+            "effectiveBackground": "rgb(47, 43, 62)",
+            "ratio": 12.01,
+            "fontSize": 13.5,
+            "fontWeight": 560
+          },
+          "primaryUrl": {
+            "color": "rgb(170, 164, 181)",
+            "background": "rgba(0, 0, 0, 0)",
+            "effectiveBackground": "rgb(47, 43, 62)",
+            "ratio": 5.65,
+            "fontSize": 12,
+            "fontWeight": 400
+          },
+          "nonPrimaryHint": {
+            "color": "rgb(135, 129, 145)",
+            "background": "rgba(0, 0, 0, 0)",
+            "effectiveBackground": "rgb(28, 27, 37)",
+            "ratio": 4.53,
+            "fontSize": 12,
+            "fontWeight": 400
+          }
+        },
+        "settings": {
+          "topDelta": 0,
+          "oneUrlPreview": true,
+          "cleanDirty": true
+        },
+        "regressions": {
+          "trackDelete": {
+            "before": 120,
+            "after": 119
+          },
+          "stationDelete": "passed"
+        }
+      },
+      "errors": [],
+      "durationMs": 4602
+    },
+    {
+      "name": "already-active-after-failed-b",
+      "passed": true,
+      "checks": [
+        "mock/prod already_active response: own confirmed no-op op id, outcome already_active, engine_synced=false, application=already_active, no error, revision unchanged",
+        "failed B error shown once in playlist inline block; choosing active A after failed B shows info toast, clears B error, no toast-error/hero/action duplicate",
+        "UI already_active response keeps requested pending operation id, confirmed no-op, revision unchanged, never adopts failed B id/error"
+      ],
+      "metrics": {
+        "directOperationId": "op_ind_already_api",
+        "uiRequestedOperationId": "op_9f4d2420c66e4142a6206e57",
+        "revisionBeforeClick": 9,
+        "productionStateRevision": 9
+      },
+      "errors": [],
+      "durationMs": 1025
+    },
+    {
+      "name": "already-active-foreign-failed-echo",
+      "passed": true,
+      "checks": [
+        "tampered legacy/foreign already_active response echoing failed B operation_id/phase/error is ignored by UI",
+        "info toast shown, no error block/toast/hero, old error cleared",
+        "pending operation id not replaced by foreign op id; server last_operation remains request own confirmed already_active no-op"
+      ],
+      "metrics": {
+        "requestedOperationId": "op_c956e8750bbc4b6ca38d2e1a",
+        "foreignOperationId": "op_failed_b_foreign"
+      },
+      "errors": [],
+      "durationMs": 1017
+    },
+    {
+      "name": "active-operation-nonfinal-terminal-status",
+      "passed": true,
+      "checks": [
+        "preparing_queue + raw error after grace: state/status/summary/public API starting/engine_starting; Overview (pill/hero/eyebrow/chip/main disabled)/onboarding/Playlists (marker/main)/PlayerBar/AllStations/public consistent starting; no final error/raw/ID leak",
+        "recovering + raw error: state/status/summary/public API starting/recovering; Overview/onboarding/Playlists/PlayerBar/AllStations/public consistent recovery state (Восстановление эфира/Эфир восстанавливается…/Восстанавливается…/Восстановление); no error",
+        "active server operation unknown: state/status/summary/public API starting/recovering; Overview/onboarding/Playlists/PlayerBar/AllStations/public consistent non-final recovery state (not unknown/no-data/error); snapshot remains non-final",
+        "terminal failed: safe sanitized error + IDs on admin screens once, no raw secrets, no duplicate block/toast; Playlist error marker, PlayerBar Сбой очереди, AllStations Сбой очереди; public shows unavailable without internal IDs"
+      ],
+      "metrics": {
+        "matrix": [
+          {
+            "phase": "preparing_queue",
+            "overview": "Эфир запускается…",
+            "hero": "Эфир запускается…",
+            "eyebrow": "ЗАПУСК ЭФИРА",
+            "chip": "Запуск эфира",
+            "main": "Запускается…",
+            "mainDisabled": true,
+            "kind": "starting",
+            "playerBarAir": "ЗАПУСК",
+            "onboarding": "Первый эфир | Шаг 3 из 3 | Эфир запускается… | Ждём подтверждения эфира от сервера.",
+            "errors": 0,
+            "playlistMarker": "Эфир запускается",
+            "playlistSelectedMarker": null,
+            "playerBarAirPlaylist": "ЗАПУСК",
+            "playlistMain": "Запускается…",
+            "playlistMainDisabled": true,
+            "allStations": "Запуск",
+            "publicPlayer": "Эфир запускается…"
+          },
+          {
+            "phase": "recovering",
+            "overview": "Эфир восстанавливается…",
+            "hero": "Эфир восстанавливается…",
+            "eyebrow": "ВОССТАНОВЛЕНИЕ ЭФИРА",
+            "chip": "Восстановление",
+            "main": "Восстанавливается…",
+            "mainDisabled": true,
+            "kind": "starting",
+            "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+            "onboarding": "Первый эфир | Шаг 3 из 3 | Эфир восстанавливается… | Ждём подтверждения эфира от сервера.",
+            "errors": 0,
+            "playlistMarker": "Эфир запускается",
+            "playlistSelectedMarker": null,
+            "playerBarAirPlaylist": "ВОССТАНОВЛЕНИЕ",
+            "playlistMain": "Восстанавливается…",
+            "playlistMainDisabled": true,
+            "allStations": "Восстановление",
+            "publicPlayer": "Эфир запускается…"
+          },
+          {
+            "phase": "unknown",
+            "overview": "Эфир восстанавливается…",
+            "hero": "Эфир восстанавливается…",
+            "eyebrow": "ВОССТАНОВЛЕНИЕ ЭФИРА",
+            "chip": "Восстановление",
+            "main": "Восстанавливается…",
+            "mainDisabled": true,
+            "kind": "starting",
+            "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+            "onboarding": "Первый эфир | Шаг 3 из 3 | Эфир восстанавливается… | Ждём подтверждения эфира от сервера.",
+            "errors": 0,
+            "playlistMarker": "Эфир запускается",
+            "playlistSelectedMarker": null,
+            "playerBarAirPlaylist": "ВОССТАНОВЛЕНИЕ",
+            "playlistMain": "Восстанавливается…",
+            "playlistMainDisabled": true,
+            "allStations": "Восстановление",
+            "publicPlayer": "Эфир запускается…"
+          },
+          {
+            "phase": "terminal_failed",
+            "hero": "Ошибка: Неизвестная ошибка\nID ошибки: err_ind_term / req_ind_term",
+            "pill": "Очередь не передана движку",
+            "playlist": "Ошибка эфира",
+            "allStations": "Сбой очереди",
+            "public": "Эфир временно недоступен"
+          }
+        ],
+        "terminal": {
+          "hero": "Ошибка: Неизвестная ошибка\nID ошибки: err_ind_term / req_ind_term",
+          "pill": "Очередь не передана движку",
+          "idOccurrences": 1
+        }
+      },
+      "errors": [],
+      "durationMs": 2110
+    },
+    {
+      "name": "phase-revision-two-tabs-sse",
+      "passed": true,
+      "checks": [
+        "repeated state read without phase/status change keeps state_revision",
+        "preparing_queue -> recovering increments state_revision by 1; repeated read stable",
+        "recovering -> confirmed/on_air increments state_revision; repeated read stable",
+        "two open tabs converge via live snapshots from preparing to recovering to confirmed on_air without reload",
+        "no final error blocks/toast during non-final phases; both tabs report console/page errors 0"
+      ],
+      "metrics": {
+        "revPreparing": 8,
+        "revRecovering": 9,
+        "revConfirmed": 11,
+        "tabs": 2
+      },
+      "errors": [],
+      "durationMs": 2331
+    }
+  ],
+  "metrics": {},
+  "screenshots": [
+    "shots/after-invite-1366.png",
+    "shots/after-invite-390.png",
+    "shots/after-onboarding-final-1366.png",
+    "shots/after-public-player-1366.png",
+    "shots/after-overview-verify-1366.png",
+    "shots/after-lost-response-server-unknown-confirmed-1366.png",
+    "shots/after-state-failure-1366.png",
+    "shots/after-state-recovered-source-preserved-1366.png",
+    "shots/after-admins-blocked-collapsed-1366.png",
+    "shots/after-admins-blocked-expanded-1366.png",
+    "shots/after-admins-blocked-390.png",
+    "shots/after-invite-assigned-1366.png",
+    "shots/after-playerbar-1920-owner.png",
+    "shots/after-playerbar-1920-admin.png",
+    "shots/after-playerbar-1366-owner.png",
+    "shots/after-playerbar-1366-admin.png",
+    "shots/after-playerbar-1024-owner.png",
+    "shots/after-playerbar-1024-admin.png",
+    "shots/after-overview-public-link-owner-1366.png",
+    "shots/after-overview-public-link-admin-1366.png",
+    "shots/after-overview-owner-1920.png",
+    "shots/after-overview-owner-1366.png",
+    "shots/after-settings-1366.png",
+    "shots/after-already-active-info-1366.png",
+    "shots/after-nonfinal-preparing_queue-public-1366.png",
+    "shots/after-nonfinal-recovering-public-1366.png",
+    "shots/after-nonfinal-unknown-public-1366.png",
+    "shots/after-terminal-failed-1366.png"
+  ],
+  "errors": [],
+  "finished_at": "2026-12-16T10:39:32.332Z",
+  "summary": {
+    "scenarios": 15,
+    "passed": 15,
+    "failed": 0,
+    "screenshots": 28
+  },
+  "verdict": "PASS",
+  "verdict_note": "Local rendered/controlled verification PASS on e021b15; production deploy/live 2.1.4, hosted CI, real Liquidsoap/audio and both domains remain future work.",
+  "full_suites": {
+    "backend": {
+      "command": "cd backend && /workspace/vanilla-dream/.venv/bin/python -m pytest -q",
+      "result": "1129 passed, 20 skipped, 4 warnings in 450.43s",
+      "exit": 0,
+      "log": "logs/backend-pytest.log",
+      "skips": {
+        "BIND utilities not installed (test_dns_primary_ops.py)": 18,
+        "requires root for non-owner uid mode test (test_deploy_update.py:351)": 1,
+        "icecast2 binary not installed (test_network08_deploy.py:2785)": 1
+      }
+    },
+    "frontend_typecheck": {
+      "command": "npm run typecheck",
+      "result": "clean tsc --noEmit",
+      "exit": 0,
+      "log": "logs/typecheck.log"
+    },
+    "frontend_unit": {
+      "command": "npm run test:unit",
+      "result": "26 files, 280 tests passed",
+      "exit": 0,
+      "log": "logs/unit.log",
+      "note": "stderr lines are expected console.warn from sanitization tests; all 280 passed (2 new active-unknown unit tests included)"
+    },
+    "frontend_build": {
+      "command": "npm run build",
+      "result": "Vite production build ok; only preexisting chunk >500 kB warning",
+      "exit": 0,
+      "log": "logs/build.log"
+    },
+    "frontend_playwright": {
+      "command": "npx playwright test",
+      "result": "296 passed (12.0m), 0 failed, 0 skipped, no flakes/retries",
+      "exit": 0,
+      "log": "logs/playwright-full.log",
+      "new_specs": {
+        "polish16-state.spec.ts": 13,
+        "polish16-accounts.spec.ts": 4,
+        "polish16-text.spec.ts": 5,
+        "polish16-playerbar.spec.ts": 4,
+        "polish16-fix-ui.spec.ts": 5
+      },
+      "regression_specs": {
+        "onboarding15.spec.ts": 29,
+        "usability14-a.spec.ts": 10,
+        "usability14-b-ui.spec.ts": 16,
+        "usability14-c-ui.spec.ts": 24,
+        "visual15-ui.spec.ts": 7
+      },
+      "frontend_skip_only_fixme": 0
+    },
+    "review_fix_backend_targeted": {
+      "command": "pytest -q tests/test_polish16_state.py tests/test_contract_101.py tests/test_corrective_07_station.py tests/test_stability_05_integrity.py",
+      "result": "78 passed, 2 warnings in 28.21s",
+      "exit": 0,
+      "log": "logs/review-fix-backend-tests.log"
+    },
+    "test_oracles_review": "New active-unknown fix tests are real: 3 Playwright tests (server active unknown snapshot consistent across Overview/onboarding/PlayerBar/Playlist/AllStations/public and snapshot stays starting/recovering; lost client command stays unknown then confirms on_air; terminal failed snapshot one safe error+ID, no fake on_air) and 2 unit tests (deriveBroadcastControl/playlistAirState active unknown non-final vs client pendingUnknown). No existing expectations weakened; full suite grew 293→296 and unit 278→280."
+  },
+  "backend_probes": {
+    "accounts": {
+      "script": "scripts/verify-backend.py",
+      "summary": {
+        "scenarios": 5,
+        "passed": 5,
+        "failed": 0
+      },
+      "scenarios": [
+        {
+          "name": "block-unblock-preserve-rights-revoke-old-session",
+          "passed": true,
+          "metrics": {
+            "blocked_statuses": {
+              "admin_stations": 401,
+              "station_config": 401,
+              "station_tracks": 401,
+              "platform_admins": 401,
+              "change_password": 401,
+              "password_reset_get": 410,
+              "login": 401,
+              "upload": 401
+            },
+            "revision": 3,
+            "audit_rows": 2,
+            "acl_after_block": false
+          }
+        },
+        {
+          "name": "delete-hard-cleanup-free-username-preserve-station-audit",
+          "passed": true,
+          "metrics": {
+            "deleted_id_prefix": "acc",
+            "username_reaccepted": true,
+            "station_state_preserved": true
+          }
+        },
+        {
+          "name": "last-owner-acl-csrf-revision-concurrency",
+          "passed": true,
+          "metrics": {
+            "race_results": [
+              [
+                "ok",
+                "acc_67256b651ea0"
+              ],
+              [
+                "error",
+                "last_owner"
+              ]
+            ],
+            "owner_count_after_race": 1,
+            "blocked_second_owner_deleted": true
+          }
+        },
+        {
+          "name": "immediate-revocation-sse-download-upload-password-direct-api",
+          "passed": true,
+          "metrics": {
+            "quiet_sse_elapsed_s": 1.01,
+            "quiet_sse_reconnect": 401,
+            "download_aborted": true,
+            "upload_status": 403,
+            "station_calls_after_revoked_upload": 0,
+            "direct_api_401": true,
+            "password_change_401": true,
+            "public_now_playing_200": true
+          }
+        },
+        {
+          "name": "legacy-migration-schema-parity-and-error-sanitization",
+          "passed": true,
+          "metrics": {
+            "schema_tables": 15,
+            "legacy_blocked_preserved": true,
+            "legacy_idempotent": true,
+            "sanitizer_cases_passed": 9
+          }
+        }
+      ],
+      "log": "logs/backend-probe.log",
+      "file": "backend-probe.json"
+    },
+    "state": {
+      "script": "scripts/verify-state-backend.py",
+      "summary": {
+        "scenarios": 4,
+        "passed": 4,
+        "failed": 0
+      },
+      "scenarios": [
+        {
+          "name": "already-active-after-failed-b-real-backend",
+          "passed": true,
+          "metrics": {
+            "requestedOperationId": "op_ind_already_prod",
+            "status": "already_active",
+            "phase": "confirmed",
+            "outcome": "already_active",
+            "engineSynced": false,
+            "application": "already_active",
+            "revisionBefore": 20,
+            "revisionAfter": 20
+          }
+        },
+        {
+          "name": "nonfinal-active-status-unknown-terminal-real-backend",
+          "passed": true,
+          "metrics": {
+            "afterGrace": {
+              "activePhase": "recovering",
+              "status": "starting",
+              "reason": "recovering",
+              "healthState": "starting",
+              "healthReason": "recovering",
+              "proxyStatus": "starting",
+              "proxyReason": "recovering",
+              "publicStatus": "starting",
+              "publicReason": "recovering"
+            },
+            "terminal": {
+              "status": "error",
+              "reason": "engine_sync_failed",
+              "operationPhase": "failed",
+              "errorCode": "engine_sync_failed",
+              "safeMessage": "Движок не принял подготовленную очередь.",
+              "errorId": "err_ind_backend_term",
+              "publicStatus": "error",
+              "publicReason": "engine_sync_failed"
+            }
+          }
+        },
+        {
+          "name": "unknown-active-status-endpoints-real-backend",
+          "passed": true,
+          "metrics": {
+            "activePhase": "unknown",
+            "status": "starting",
+            "reason": "recovering",
+            "statusEndpoint": "starting",
+            "healthState": "starting",
+            "healthReason": "recovering",
+            "publicStatus": "starting",
+            "publicReason": "recovering",
+            "proxyStatus": "starting",
+            "proxyReason": "recovering",
+            "presentStatusUnknown": [
+              "starting",
+              "recovering"
+            ]
+          }
+        },
+        {
+          "name": "phase-change-revision-and-sse-convergence-real-backend",
+          "passed": true,
+          "metrics": {
+            "revPreparing": 6,
+            "revRecovering": 7,
+            "revConfirmed": 10,
+            "repeatReadStable": true,
+            "sseRevisions": [
+              6,
+              7,
+              10
+            ],
+            "publicRevisions": [
+              7,
+              10
+            ]
+          }
+        }
+      ],
+      "log": "logs/state-backend-probe.log",
+      "file": "state-backend-probe.json"
+    }
+  },
+  "active_unknown_verification": {
+    "script": "scripts/verify-active-unknown.mjs",
+    "result_file": "active-unknown-verify.json",
+    "log": "logs/active-unknown.log",
+    "verdict": "CONSISTENT_NON_FINAL_ACTIVE_UNKNOWN",
+    "api": {
+      "state": {
+        "status": "starting",
+        "reason": "recovering",
+        "active_phase": "unknown",
+        "active_id": "op_verify_unknown",
+        "state_revision": 8
+      },
+      "summary": {
+        "status": "starting",
+        "reason": "recovering"
+      },
+      "public": {
+        "status": "starting",
+        "reason": "recovering"
+      }
+    },
+    "ui": {
+      "overview1366": {
+        "pill": "Эфир восстанавливается…",
+        "hero": "Эфир восстанавливается…",
+        "eyebrow": "ВОССТАНОВЛЕНИЕ ЭФИРА",
+        "chip": "Восстановление",
+        "kind": "starting",
+        "main": "Восстанавливается…",
+        "mainDisabled": true,
+        "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+        "onboarding": "Первый эфир\nШаг 3 из 3\n\nЭфир восстанавливается…\n\nЖдём подтверждения эфира от сервера.",
+        "sidebar": "Vanilla Dream Radio\nВосстановление",
+        "overflow": 0
+      },
+      "overview390": {
+        "pill": "Эфир восстанавливается…",
+        "hero": "Эфир восстанавливается…",
+        "kind": "starting",
+        "main": "Восстанавливается…",
+        "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+        "onboarding": "Первый эфир\nШаг 3 из 3\n\nЭфир восстанавливается…\n\nЖдём подтверждения эфира от сервера.",
+        "overflow": 0
+      },
+      "playlist": {
+        "marker": "Эфир запускается",
+        "errorMarker": null,
+        "main": "Восстанавливается…",
+        "mainDisabled": true,
+        "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+        "overflow": 0
+      },
+      "allStations": {
+        "row": "Восстановление",
+        "title": "Сервер подтверждает вещание после временного сбоя.",
+        "overflow": 0
+      },
+      "public": {
+        "pill": "Эфир запускается…",
+        "overflow": 0
+      }
+    },
+    "checks": [
+      "Mock/production-like API: /api/admin/station/state and /status return status=starting, reason=recovering, active_operation.phase=unknown; summary and public now-playing return starting/recovering.",
+      "Overview 1366: pill/hero Эфир восстанавливается…, eyebrow ВОССТАНОВЛЕНИЕ ЭФИРА, chip Восстановление, data-broadcast-kind=starting, button Восстанавливается… disabled, PlayerBar ВОССТАНОВЛЕНИЕ, sidebar Восстановление, onboarding Эфир восстанавливается… · Ждём подтверждения, no error/toast/hero, overflow 0.",
+      "Overview 390: same consistent recovery labels, overflow 0.",
+      "Playlist p1: awaiting marker Эфир запускается, main Восстанавливается… disabled, PlayerBar ВОССТАНОВЛЕНИЕ, no error marker/action error, overflow 0.",
+      "AllStations: row Восстановление (title recovery), not Ошибка/В эфире; overflow 0.",
+      "Public player: status pill Эфир запускается…, not Эфир временно недоступен, no operation id/error leak; overflow 0.",
+      "Server snapshot after viewing all screens remains starting/recovering active unknown (no on_air success fabricated).",
+      "Focused screenshots: after-unknown-overview-1366.png, after-unknown-overview-390.png, after-unknown-playlist-1366.png, after-unknown-allstations-1366.png, after-unknown-public-1366.png; visually reviewed."
+    ]
+  },
+  "independent_runs": {
+    "script": "scripts/verify-ui.mjs",
+    "result": "15/15 scenarios passed, full run after all fixes (logs/independent-ui.log); targeted 6/6 review-fix scenarios also passed",
+    "log": "logs/independent-ui.log",
+    "summary": {
+      "scenarios": 15,
+      "passed": 15,
+      "failed": 0,
+      "screenshots": 28
+    }
+  },
+  "browser_use": {
+    "tool": "Browser Use browser_exec real CDP clicks/typing/upload, own Chromium 1440x813",
+    "log": "browser-use.log",
+    "screenshots": [
+      "shots/bu-01-invite.png",
+      "shots/bu-02-create-dialog.png",
+      "shots/bu-03-upload-dialog.png",
+      "shots/bu-04-before-start.png",
+      "shots/bu-05-starting.png",
+      "shots/bu-06-final-onair.png",
+      "shots/bu-07-copy-link.png",
+      "shots/bu-08-onboarding-done.png",
+      "shots/bu-09-active-unknown.png"
+    ],
+    "result": "critical path invite->registration->create E02 Эфир/e02-radio->upload->delayed start (starting->on_air/final)->copy->done passed; active unknown Overview smoke shows Эфир восстанавливается…/Восстанавливается…/ВОССТАНОВЛЕНИЕ consistent",
+    "limitations": [
+      "clipboard.readText() NotAllowedError Read permission denied in Browser Use Chromium (write UI confirmed; Playwright verifies copy)",
+      "upload_file imported two copies (Добавлено: 2) due tool/change-event; Playwright setInputFiles = 1"
+    ]
+  },
+  "before_after": {
+    "result_file": "before-after.json",
+    "before": "05eb133 baseline before POLISH-16 (3 PNG historical)",
+    "after": "e021b1532c1179862453929609ddd619efdf42c9",
+    "screenshots": [
+      "shots/before-invite-1366.png",
+      "shots/before-overview-admin-1366.png",
+      "shots/before-overview-owner-1366.png"
+    ]
+  },
+  "all_screenshots": [
+    "shots/after-admins-blocked-390.png",
+    "shots/after-admins-blocked-collapsed-1366.png",
+    "shots/after-admins-blocked-expanded-1366.png",
+    "shots/after-already-active-info-1366.png",
+    "shots/after-invite-1366.png",
+    "shots/after-invite-390.png",
+    "shots/after-invite-assigned-1366.png",
+    "shots/after-lost-response-server-unknown-confirmed-1366.png",
+    "shots/after-nonfinal-preparing_queue-public-1366.png",
+    "shots/after-nonfinal-recovering-public-1366.png",
+    "shots/after-nonfinal-unknown-public-1366.png",
+    "shots/after-onboarding-final-1366.png",
+    "shots/after-overview-owner-1366.png",
+    "shots/after-overview-owner-1920.png",
+    "shots/after-overview-public-link-admin-1366.png",
+    "shots/after-overview-public-link-owner-1366.png",
+    "shots/after-overview-verify-1366.png",
+    "shots/after-playerbar-1024-admin.png",
+    "shots/after-playerbar-1024-owner.png",
+    "shots/after-playerbar-1366-admin.png",
+    "shots/after-playerbar-1366-owner.png",
+    "shots/after-playerbar-1920-admin.png",
+    "shots/after-playerbar-1920-owner.png",
+    "shots/after-public-player-1366.png",
+    "shots/after-settings-1366.png",
+    "shots/after-state-failure-1366.png",
+    "shots/after-state-recovered-source-preserved-1366.png",
+    "shots/after-terminal-failed-1366.png",
+    "shots/after-unknown-allstations-1366.png",
+    "shots/after-unknown-overview-1366.png",
+    "shots/after-unknown-overview-390.png",
+    "shots/after-unknown-playlist-1366.png",
+    "shots/after-unknown-public-1366.png",
+    "shots/before-invite-1366.png",
+    "shots/before-overview-admin-1366.png",
+    "shots/before-overview-owner-1366.png",
+    "shots/bu-01-invite.png",
+    "shots/bu-02-create-dialog.png",
+    "shots/bu-03-upload-dialog.png",
+    "shots/bu-04-before-start.png",
+    "shots/bu-05-starting.png",
+    "shots/bu-06-final-onair.png",
+    "shots/bu-07-copy-link.png",
+    "shots/bu-08-onboarding-done.png",
+    "shots/bu-09-active-unknown.png"
+  ],
+  "screenshots_count": 45,
+  "retained_paths": {
+    "evidence_dir": "/scratch/vdr-p16-render/tests/evidence/polish-16/render-final-3/",
+    "history_untouched": [
+      "/scratch/vdr-p16-render/tests/evidence/polish-16/render-final/ (406eb5c)",
+      "/scratch/vdr-p16-render/tests/evidence/polish-16/render-final-2/ (dfa84e3 FAIL history)"
+    ],
+    "logs": [
+      "active-unknown.log",
+      "backend-probe.log",
+      "backend-pytest.log",
+      "build.log",
+      "independent-ui.log",
+      "playwright-full.log",
+      "review-fix-backend-tests.log",
+      "state-backend-probe.log",
+      "typecheck.log",
+      "unit.log"
+    ],
+    "scripts": [
+      "mock-server-4399.diff",
+      "verify-active-unknown.mjs",
+      "verify-backend.py",
+      "verify-state-backend.py",
+      "verify-ui.mjs"
+    ],
+    "docs": [
+      "verification-summary.md",
+      "browser-use.log"
+    ],
+    "json": [
+      "rendered-evidence.json",
+      "backend-probe.json",
+      "state-backend-probe.json",
+      "active-unknown-verify.json",
+      "before-after.json"
+    ]
+  },
+  "limitations": [
+    "Локальная проверка на controlled mock/controlled backend (изолированные temp DB + детерминированный fake engine/systemctl); production deploy/live 2.1.4, hosted CI, реальный Liquidsoap/аудио и оба домена ещё впереди.",
+    "Browser Use clipboard read ограничен; upload_file в Browser Use импортирует 2 копии (Playwright setInputFiles — 1).",
+    "Build warning chunk >500 kB предсуществующее; не связано с изменением."
+  ],
+  "observations": [
+    "Остаточное неблокирующее наблюдение из прошлых прогонов: в панели «Службы станции» один и тот же sanitized ID станционной ошибки виден в строках Backend/Liquidsoap и футере панели (3 вхождения внутри одного блока, без toast/hero-дубля)."
+  ]
+}

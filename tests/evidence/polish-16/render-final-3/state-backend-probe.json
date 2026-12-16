@@ -1,0 +1,93 @@
+{
+  "task": "VD-RADIO-POLISH-16-RENDER-VERIFY final independent state backend probe",
+  "candidate": "e021b1532c1179862453929609ddd619efdf42c9",
+  "version": "2.1.4",
+  "environment": "Real FastAPI station app, StationController, queue_engine, playback_operations, scheduler, api_public/api_internal; isolated temp SQLite and deterministic fake engine/icecast/runner (no production/VPS)",
+  "scenarios": [
+    {
+      "name": "already-active-after-failed-b-real-backend",
+      "passed": true,
+      "metrics": {
+        "requestedOperationId": "op_ind_already_prod",
+        "status": "already_active",
+        "phase": "confirmed",
+        "outcome": "already_active",
+        "engineSynced": false,
+        "application": "already_active",
+        "revisionBefore": 20,
+        "revisionAfter": 20
+      }
+    },
+    {
+      "name": "nonfinal-active-status-unknown-terminal-real-backend",
+      "passed": true,
+      "metrics": {
+        "afterGrace": {
+          "activePhase": "recovering",
+          "status": "starting",
+          "reason": "recovering",
+          "healthState": "starting",
+          "healthReason": "recovering",
+          "proxyStatus": "starting",
+          "proxyReason": "recovering",
+          "publicStatus": "starting",
+          "publicReason": "recovering"
+        },
+        "terminal": {
+          "status": "error",
+          "reason": "engine_sync_failed",
+          "operationPhase": "failed",
+          "errorCode": "engine_sync_failed",
+          "safeMessage": "Движок не принял подготовленную очередь.",
+          "errorId": "err_ind_backend_term",
+          "publicStatus": "error",
+          "publicReason": "engine_sync_failed"
+        }
+      }
+    },
+    {
+      "name": "unknown-active-status-endpoints-real-backend",
+      "passed": true,
+      "metrics": {
+        "activePhase": "unknown",
+        "status": "starting",
+        "reason": "recovering",
+        "statusEndpoint": "starting",
+        "healthState": "starting",
+        "healthReason": "recovering",
+        "publicStatus": "starting",
+        "publicReason": "recovering",
+        "proxyStatus": "starting",
+        "proxyReason": "recovering",
+        "presentStatusUnknown": [
+          "starting",
+          "recovering"
+        ]
+      }
+    },
+    {
+      "name": "phase-change-revision-and-sse-convergence-real-backend",
+      "passed": true,
+      "metrics": {
+        "revPreparing": 6,
+        "revRecovering": 7,
+        "revConfirmed": 10,
+        "repeatReadStable": true,
+        "sseRevisions": [
+          6,
+          7,
+          10
+        ],
+        "publicRevisions": [
+          7,
+          10
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "scenarios": 4,
+    "passed": 4,
+    "failed": 0
+  }
+}

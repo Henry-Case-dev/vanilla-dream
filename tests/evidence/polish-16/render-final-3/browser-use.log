@@ -1,0 +1,72 @@
+# Browser Use — независимая проверка реальными кликами (кандидат e021b15, VERSION 2.1.4)
+
+- **Сессия:** Browser Use `browser_exec`, собственный Chromium сервера Browser Use
+  на временном профиле (1440×813). Production/VPS/Adminbot/DNS/harness/секреты
+  не затрагивались; использованы синтетические тестовые данные.
+- **Стенд:** локальный controlled mock API `http://127.0.0.1:4399` — копия
+  `frontend/tests/mock-server.mjs` кандидата `e021b15` с test-only хуками
+  `/api/mock/extra-op`, `/api/mock/extra-start-delay` (diff —
+  `scripts/mock-server-4399.diff`); `dist` кандидата `e021b15`.
+- **Метод:** реальные CDP-клики по координатам (`click_at_xy`), `type_text`,
+  `upload_file`, навигация `goto_url`; проверка DOM через `js`. Все шаги
+  прошли; 9 PNG `shots/bu-*.png`.
+
+## 1. Критический путь приглашение → регистрация → создание → загрузка → эфир
+
+1. Mock сброшен; создано приглашение без станций с `can_create=true`; открыт
+   `/invite/<token>`: запрещённой строки нет, есть «Создайте аккаунт, чтобы
+   запустить собственное радио.». Снимок `shots/bu-01-invite.png`.
+2. Реальные клики/ввод синтетических логина/пароля (`e02_host`), клик
+   «Создать аккаунт» → `/admin/all-stations`, диалог «Создать радио», блок
+   «Первый эфир · Шаг 1 из 3». Снимок `shots/bu-02-create-dialog.png`.
+3. Ввод «E02 Эфир» / `e02-radio`, клик «Создать радио» → диалог «Загрузка
+   музыки» на `/admin/stations/e02-radio/library`; снимок
+   `shots/bu-03-upload-dialog.png`.
+4. Реальная загрузка `bu-track.mp3` через `upload_file` в `input[type=file]`:
+   диалог показывает «Обработано 2 из 2 · Добавлено: 2 · Требуют решения: 0 ·
+   Ошибки: 0». **Ограничение инструмента:** один вызов Browser Use
+   `upload_file` снова импортировал две копии файла; независимый
+   Playwright-сценарий с `setInputFiles` загружает ровно один трек
+   («Добавлено: 1»). Приложение корректно показало реальный результат, onboarding
+   перешёл к «Шаг 3 из 3 · Музыка добавлена».
+5. «Закрыть» → «Перейти к запуску эфира» → Обзор `/admin/stations/e02-radio`
+   («Шаг 3 из 3 · Запустите эфир», кнопка «Запустить эфир», ошибок/toast нет;
+   `shots/bu-04-before-start.png`).
+6. Перед стартом — контролируемая задержка mock 1800 мс
+   (`/api/mock/extra-start-delay?ms=1800`), реальный клик «Запустить эфир»:
+   - ~450 мс: `data-broadcast-kind=starting`, кнопка «Запускается…», onboarding
+     «Эфир запускается… · Ждём подтверждения эфира от сервера.», ошибок/toast/
+     hero/action-error нет; снимок `shots/bu-05-starting.png`;
+   - после серверного `on_air`: `data-broadcast-kind=on_air`, «Остановить
+     эфир», onboarding «Ваше радио в эфире», одна ссылка «Публичный плеер»
+     `/e02-radio/`, ошибок/toast нет; снимок `shots/bu-06-final-onair.png`.
+7. Клик «Скопировать ссылку на эфир»: статус «Ссылка на эфир скопирована»,
+   ручной fallback не понадобился; снимок `shots/bu-07-copy-link.png`.
+   - **Clipboard limitation:** `navigator.clipboard.readText()` → `NotAllowedError:
+     Read permission denied`; запись подтверждена UI-статусом, точное значение
+     ссылки проверяется Playwright-контекстом с clipboard permissions.
+8. Клик «Готово»: onboarding скрыт, станция остаётся `on_air`, «Остановить
+   эфир», ссылка `/e02-radio/`; снимок `shots/bu-08-onboarding-done.png`.
+
+## 2. Active unknown smoke (`desired=playing`, `starting/recovering`, phase `unknown`)
+
+После сброса mock установлены `desired=playing`, raw `status=error/reason=
+engine_sync_failed`, активная операция `phase=unknown` (`op_bu_unknown`).
+Навигация в Обзор `/admin/stations/vanilla-dream`:
+
+- header pill **«Эфир восстанавливается…»**; hero **«Эфир восстанавливается…»**;
+  `data-broadcast-kind=starting`; кнопка **«Восстанавливается…»**;
+  PlayerBar **«ВОССТАНОВЛЕНИЕ»**; sidebar **«Восстановление»**;
+  `toast--error=0`, `.broadcast-action__error=0`, `.np-hero__error=0`.
+- Снимок `shots/bu-09-active-unknown.png`.
+- Дефект предыдущего кандидата (`dfa84e3`: «Состояние неизвестно»/«НЕТ ДАННЫХ»/
+  нет маркера плейлиста) **исправлен**; экраны согласованы.
+
+## 3. Ограничения
+
+- Локальный controlled mock + Browser Use Chromium; production live/deploy
+  2.1.4 не проверялись.
+- Clipboard read в Browser Use недоступен; `upload_file` импортирует 2 копии в
+  mock (Playwright `setInputFiles` — ровно 1).
+- Backend/state/accounts регрессии и 15 независимых Playwright-сценариев —
+  в `logs/`, `active-unknown-verify.json`, `rendered-evidence.json`.

@@ -1,0 +1,66 @@
+{
+  "candidate": "e021b1532c1179862453929609ddd619efdf42c9",
+  "version": "2.1.4",
+  "scenario": "active server operation phase=unknown, desired=playing, status=starting/reason=recovering",
+  "api": {
+    "state": {
+      "status": "starting",
+      "reason": "recovering",
+      "active_phase": "unknown",
+      "active_id": "op_verify_unknown",
+      "state_revision": 8
+    },
+    "summary": {
+      "status": "starting",
+      "reason": "recovering"
+    },
+    "public": {
+      "status": "starting",
+      "reason": "recovering"
+    }
+  },
+  "ui": {
+    "overview1366": {
+      "pill": "Эфир восстанавливается…",
+      "hero": "Эфир восстанавливается…",
+      "eyebrow": "ВОССТАНОВЛЕНИЕ ЭФИРА",
+      "chip": "Восстановление",
+      "kind": "starting",
+      "main": "Восстанавливается…",
+      "mainDisabled": true,
+      "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+      "onboarding": "Первый эфир\nШаг 3 из 3\n\nЭфир восстанавливается…\n\nЖдём подтверждения эфира от сервера.",
+      "sidebar": "Vanilla Dream Radio\nВосстановление",
+      "overflow": 0
+    },
+    "overview390": {
+      "pill": "Эфир восстанавливается…",
+      "hero": "Эфир восстанавливается…",
+      "kind": "starting",
+      "main": "Восстанавливается…",
+      "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+      "onboarding": "Первый эфир\nШаг 3 из 3\n\nЭфир восстанавливается…\n\nЖдём подтверждения эфира от сервера.",
+      "overflow": 0
+    },
+    "playlist": {
+      "marker": "Эфир запускается",
+      "errorMarker": null,
+      "main": "Восстанавливается…",
+      "mainDisabled": true,
+      "playerBarAir": "ВОССТАНОВЛЕНИЕ",
+      "overflow": 0
+    },
+    "allStations": {
+      "row": "Восстановление",
+      "title": "Сервер подтверждает вещание после временного сбоя.",
+      "overflow": 0
+    },
+    "public": {
+      "pill": "Эфир запускается…",
+      "overflow": 0
+    }
+  },
+  "errors": [],
+  "verdict": "CONSISTENT_NON_FINAL_ACTIVE_UNKNOWN"
+}
+EXIT:0

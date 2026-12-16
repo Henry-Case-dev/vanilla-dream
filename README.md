@@ -128,7 +128,14 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   of a false error or success. Replays with the same `operation_id` or
   `Idempotency-Key` reuse the operation without duplicating side effects;
   unfinished operations reconcile after a backend restart, and confirming an
-  operation clears only its own error/toast. Ordinary station admins have no
+  operation clears only its own error/toast. An active server operation in
+  `preparing_queue`/`recovering`/`unknown` stays a non-final
+  `starting`/`recovering` state across state, health, lists, public player and
+  admin surfaces (never a false `on_air` or terminal error); a healthy
+  re-selection of the already active source gets its own confirmed
+  `already_active` no-op operation, a lost client response/timeout remains
+  `unknown` with reconciliation until confirmed, and only a terminal `failed`
+  shows one sanitized error with a diagnostic ID. Ordinary station admins have no
   owner service block in
   the DOM and make no owner-only requests, while the owner gets the compact
   «Движок/Службы» panel and Services card with scope dialogs and durable
@@ -630,8 +637,9 @@ line by hand.
   synchronized across devices or treated as a source of rights or broadcast
   state. Release 2.1.4 adds durable playback-operation correlation to the
   station backend, a separate account block/unblock/delete model in the
-  gateway, and sanitized error boundaries; production deployment and live
-  acceptance of 2.1.4 are tracked in
+  gateway, and sanitized error boundaries; independent local rendered
+  verification on `e021b15` passed, while hosted CI, production deployment, tag
+  `v2.1.4` and live acceptance of 2.1.4 are still tracked in
   [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee

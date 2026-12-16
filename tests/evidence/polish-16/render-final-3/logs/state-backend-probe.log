@@ -1,0 +1,88 @@
+/workspace/vanilla-dream/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+=== already_active ===
+{
+  "name": "already-active-after-failed-b-real-backend",
+  "passed": true,
+  "metrics": {
+    "requestedOperationId": "op_ind_already_prod",
+    "status": "already_active",
+    "phase": "confirmed",
+    "outcome": "already_active",
+    "engineSynced": false,
+    "application": "already_active",
+    "revisionBefore": 20,
+    "revisionAfter": 20
+  }
+}
+=== nonfinal_terminal ===
+{
+  "name": "nonfinal-active-status-unknown-terminal-real-backend",
+  "passed": true,
+  "metrics": {
+    "afterGrace": {
+      "activePhase": "recovering",
+      "status": "starting",
+      "reason": "recovering",
+      "healthState": "starting",
+      "healthReason": "recovering",
+      "proxyStatus": "starting",
+      "proxyReason": "recovering",
+      "publicStatus": "starting",
+      "publicReason": "recovering"
+    },
+    "terminal": {
+      "status": "error",
+      "reason": "engine_sync_failed",
+      "operationPhase": "failed",
+      "errorCode": "engine_sync_failed",
+      "safeMessage": "Движок не принял подготовленную очередь.",
+      "errorId": "err_ind_backend_term",
+      "publicStatus": "error",
+      "publicReason": "engine_sync_failed"
+    }
+  }
+}
+=== unknown_active ===
+{
+  "name": "unknown-active-status-endpoints-real-backend",
+  "passed": true,
+  "metrics": {
+    "activePhase": "unknown",
+    "status": "starting",
+    "reason": "recovering",
+    "statusEndpoint": "starting",
+    "healthState": "starting",
+    "healthReason": "recovering",
+    "publicStatus": "starting",
+    "publicReason": "recovering",
+    "proxyStatus": "starting",
+    "proxyReason": "recovering",
+    "presentStatusUnknown": [
+      "starting",
+      "recovering"
+    ]
+  }
+}
+=== revision ===
+{
+  "name": "phase-change-revision-and-sse-convergence-real-backend",
+  "passed": true,
+  "metrics": {
+    "revPreparing": 6,
+    "revRecovering": 7,
+    "revConfirmed": 10,
+    "repeatReadStable": true,
+    "sseRevisions": [
+      6,
+      7,
+      10
+    ],
+    "publicRevisions": [
+      7,
+      10
+    ]
+  }
+}
+SUMMARY: {"scenarios": 4, "passed": 4, "failed": 0}
+EXIT:0

@@ -1,0 +1,129 @@
+--- /scratch/vdr-p16-render/frontend/tests/mock-server.mjs	2026-12-16 10:19:40.403024478 +0000
++++ /tmp/opencode/p16-render-3/mock-server-4399.mjs	2026-12-16 10:21:20.599746144 +0000
+@@ -3,7 +3,7 @@
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+
+-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const ROOT = '/scratch/vdr-p16-render/frontend';
+ const DIST = path.join(ROOT, 'dist');
+ const PORT = Number(process.env.PORT || 4199);
+ const BASE = `http://127.0.0.1:${PORT}`;
+@@ -462,6 +462,7 @@
+   state.deletingStations = new Map();
+   state.stationDeleteMode = 'ok';
+   state.stationDeleteDelayMs = 350;
++  state.extraStartDelayMs = 500;
+   state.platformDefaults = { bitrate: 128, schedule_timezone: 'Asia/Magadan', default_transition: 'after_track', revision: 1 };
+   state.backups = [];
+   state.backupSeq = 0;
+@@ -1838,6 +1839,28 @@
+   };
+ }
+
++
++function extraMockOperationFields(station) {
++  const op = station._op || null;
++  if (!op) return {};
++  const active = ['accepted', 'executing', 'preparing_queue', 'recovering', 'unknown'].includes(op.phase) ? op : null;
++  const last = !active ? op : null;
++  return {
++    operation_id: op.operation_id,
++    phase: op.phase,
++    active_operation: active ? { ...op } : null,
++    last_operation: last ? { ...op } : null,
++    sync: {
++      pending: Boolean(active && active.phase !== 'confirmed' && active.phase !== 'failed'),
++      reason: active ? active.phase : null,
++      since: active ? active.updated_at : null,
++      attempts: 0,
++      next_retry: null,
++      synced: op.phase === 'confirmed' ? true : op.phase === 'failed' ? false : null,
++    },
++  };
++}
++
+ function extraStationStatePayload(station) {
+   ensureStationRuntime(station, station.desired || 'stopped');
+   const record = stationServiceRecord(station);
+@@ -1880,6 +1903,7 @@
+     maintenance_state: maintenance ? 'maintenance' : 'normal',
+     maintenance_since: record.maintenance_since ?? null,
+     maintenance_reason: record.maintenance_reason ?? null,
++    ...extraMockOperationFields(station),
+   };
+ }
+
+@@ -1923,6 +1947,7 @@
+     last_error: null,
+     last_error_id: null,
+     last_error_correlation_id: null,
++    ...extraMockOperationFields(station),
+   };
+ }
+
+@@ -2895,6 +2920,55 @@
+     if (params.has('history')) station.historyTitle = params.get('history') || null;
+     return json(res, 200, { stations: allStations().map((item) => publicStationPayload(item, req)) });
+   }
++  if (route === '/api/mock/extra-start-delay') {
++    const ms = Number(url.searchParams.get('ms'));
++    state.extraStartDelayMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 500;
++    return json(res, 200, { extra_start_delay_ms: state.extraStartDelayMs });
++  }
++  if (route === '/api/mock/extra-op') {
++    const params = url.searchParams;
++    const slug = params.get('slug') || 'verify-radio';
++    const station = state.extraStations.find((item) => item.slug === slug);
++    if (!station) return json(res, 404, { detail: { code: 'station_not_found', message: 'Station not found' } });
++    ensureStationRuntime(station, station.desired || 'stopped');
++    if (params.has('desired')) station.desired = params.get('desired') === 'playing' ? 'playing' : 'stopped';
++    if (params.has('status')) station.status = params.get('status');
++    if (params.has('reason')) station.reason = params.get('reason');
++    if (params.get('clear') === '1') station._op = null;
++    if (params.has('phase')) {
++      const phase = params.get('phase');
++      const id = params.get('id') || station._op?.operation_id || `op_extra_${Date.now()}`;
++      const prev = station._op && station._op.operation_id === id ? station._op : null;
++      const op = prev || {
++        operation_id: id,
++        kind: params.get('kind') || 'start',
++        phase,
++        desired: station.desired,
++        playlist_id: null,
++        playlist_mode: null,
++        restart: false,
++        started_from_stopped: false,
++        accepted_revision: station.revision,
++        required_applied_revision: station.revision,
++        result_revision: null,
++        outcome: null,
++        created_at: nowIso(),
++        updated_at: nowIso(),
++        completed_at: null,
++        error: null,
++        superseded_by: null,
++      };
++      op.phase = phase;
++      op.updated_at = nowIso();
++      if (params.get('outcome')) op.outcome = params.get('outcome');
++      if (phase === 'confirmed' || phase === 'failed') op.completed_at = nowIso();
++      station._op = op;
++    }
++    station.revision = (station.revision || 1) + 1;
++    station.appliedRevision = station.revision;
++    const statePayload = extraStationStatePayload(station);
++    return json(res, 200, { ok: true, state: statePayload, active_operation: statePayload.active_operation, last_operation: statePayload.last_operation });
++  }
+   if (route === '/api/mock/accounts/reset') {
+     state.mockAccounts = [];
+     state.invitations = [];
+@@ -4798,7 +4872,7 @@
+             stationRef.revision = (stationRef.revision || 1) + 1;
+             stationRef.appliedRevision = stationRef.revision;
+             stationRef.historyRevision = (stationRef.historyRevision || 0) + 1;
+-          }, 500);
++          }, state.extraStartDelayMs || 500);
+           return json(res, 200, { ok: true });
+         }
+         if (action === 'stop') {

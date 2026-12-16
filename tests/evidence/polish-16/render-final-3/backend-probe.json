@@ -1,0 +1,83 @@
+{
+  "task": "VD-RADIO-POLISH-16-RENDER-VERIFY independent backend probe",
+  "candidate": "e021b1532c1179862453929609ddd619efdf42c9",
+  "version": "2.1.4",
+  "environment": "FastAPI platform gateway + real station/queue/lifecycle/accounts code; isolated temp DB; deterministic fake station transport and fake systemctl (no production/VPS/Adminbot)",
+  "scenarios": [
+    {
+      "name": "block-unblock-preserve-rights-revoke-old-session",
+      "passed": true,
+      "metrics": {
+        "blocked_statuses": {
+          "admin_stations": 401,
+          "station_config": 401,
+          "station_tracks": 401,
+          "platform_admins": 401,
+          "change_password": 401,
+          "password_reset_get": 410,
+          "login": 401,
+          "upload": 401
+        },
+        "revision": 3,
+        "audit_rows": 2,
+        "acl_after_block": false
+      }
+    },
+    {
+      "name": "delete-hard-cleanup-free-username-preserve-station-audit",
+      "passed": true,
+      "metrics": {
+        "deleted_id_prefix": "acc",
+        "username_reaccepted": true,
+        "station_state_preserved": true
+      }
+    },
+    {
+      "name": "last-owner-acl-csrf-revision-concurrency",
+      "passed": true,
+      "metrics": {
+        "race_results": [
+          [
+            "ok",
+            "acc_67256b651ea0"
+          ],
+          [
+            "error",
+            "last_owner"
+          ]
+        ],
+        "owner_count_after_race": 1,
+        "blocked_second_owner_deleted": true
+      }
+    },
+    {
+      "name": "immediate-revocation-sse-download-upload-password-direct-api",
+      "passed": true,
+      "metrics": {
+        "quiet_sse_elapsed_s": 1.01,
+        "quiet_sse_reconnect": 401,
+        "download_aborted": true,
+        "upload_status": 403,
+        "station_calls_after_revoked_upload": 0,
+        "direct_api_401": true,
+        "password_change_401": true,
+        "public_now_playing_200": true
+      }
+    },
+    {
+      "name": "legacy-migration-schema-parity-and-error-sanitization",
+      "passed": true,
+      "metrics": {
+        "schema_tables": 15,
+        "legacy_blocked_preserved": true,
+        "legacy_idempotent": true,
+        "sanitizer_cases_passed": 9
+      }
+    }
+  ],
+  "summary": {
+    "scenarios": 5,
+    "passed": 5,
+    "failed": 0
+  }
+}
