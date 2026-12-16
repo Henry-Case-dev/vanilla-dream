@@ -87,14 +87,17 @@ def test_play_playlist_cold_start_failed_ack_is_not_applied(env, admin):
 
     assert body["started"] is True
     assert body["engine_synced"] is False
-    assert body["engine_application"] == "error"
+    # Cold-start socket/grace is preparing_queue, not a terminal error.
+    assert body["engine_application"] == "pending"
     assert body["status"] == "switching"
     assert body["station"]["desired"] == "playing"
     assert body["station"]["engine_synced"] is False
     assert body["station"]["engine_sync"] == {
         "acknowledged": False,
-        "application": "error",
+        "application": "pending",
     }
+    assert body["phase"] in ("preparing_queue", "recovering")
+    assert "error" not in body
 
 
 def test_station_start_endpoint_exposes_real_ack(env, admin):
@@ -120,4 +123,7 @@ def test_station_start_endpoint_reports_failed_ack(env, admin):
     body = response.json()
     assert body["desired"] == "playing"
     assert body["engine_synced"] is False
-    assert body["engine_sync"] == {"acknowledged": False, "application": "error"}
+    # A cold-start ACK wait is pending preparation, not a final failure.
+    assert body["engine_sync"] == {"acknowledged": False, "application": "pending"}
+    assert body["operation_id"].startswith("op_")
+    assert body["phase"] in ("preparing_queue", "recovering")

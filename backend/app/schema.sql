@@ -148,6 +148,32 @@ CREATE TABLE IF NOT EXISTS playback_state (
     duration REAL
 );
 
+CREATE TABLE IF NOT EXISTS playback_operations (
+    operation_id TEXT PRIMARY KEY,
+    idempotency_key TEXT,
+    station_id TEXT,
+    kind TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    desired TEXT,
+    playlist_id TEXT,
+    playlist_mode TEXT,
+    restart INTEGER NOT NULL DEFAULT 0,
+    started_from_stopped INTEGER NOT NULL DEFAULT 0,
+    accepted_revision INTEGER,
+    required_applied_revision INTEGER,
+    result_revision INTEGER,
+    outcome TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    error_retryable INTEGER NOT NULL DEFAULT 0,
+    error_id TEXT,
+    error_correlation_id TEXT,
+    superseded_by TEXT,
+    created_at TEXT,
+    updated_at TEXT,
+    completed_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     track_id TEXT,
@@ -249,3 +275,7 @@ CREATE INDEX IF NOT EXISTS idx_history_started_at ON history(started_at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
 CREATE INDEX IF NOT EXISTS idx_retained_files_track ON retained_files(track_id);
 CREATE INDEX IF NOT EXISTS idx_file_holds_path ON file_holds(path);
+CREATE INDEX IF NOT EXISTS idx_playback_operations_phase ON playback_operations(phase);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_playback_operations_idem
+    ON playback_operations(idempotency_key)
+    WHERE idempotency_key IS NOT NULL AND idempotency_key != '';

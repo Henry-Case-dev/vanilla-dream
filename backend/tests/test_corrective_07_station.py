@@ -267,7 +267,7 @@ def test_sync_failure_reselect_reconciles_without_restart(env, admin):
     _mount(env, True)
     env.engine.sync_ok = False
     started = _play(env, playlist["id"])
-    assert started["engine_application"] == "error"
+    assert started["engine_application"] == "pending"
     env.clock.advance(10.5)
     env.app.state.scheduler.tick()
     failed = _status(env)

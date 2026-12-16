@@ -663,12 +663,18 @@ def health_enrichment(station_row, health: dict | None) -> dict:
     desired = station_row["desired_state"]
     status = None
     listeners = None
+    status_reason = None
     if isinstance(health, dict):
         raw_state = health.get("state")
         if raw_state is None and isinstance(health.get("station"), dict):
             raw_state = health["station"].get("state")
         if raw_state in VALID_HEALTH_STATES:
             status = raw_state
+        raw_reason = health.get("reason")
+        if raw_reason is None and isinstance(health.get("station"), dict):
+            raw_reason = health["station"].get("reason")
+        if isinstance(raw_reason, str) and raw_reason:
+            status_reason = raw_reason
         raw_desired = health.get("desired")
         if raw_desired is None and isinstance(health.get("station"), dict):
             raw_desired = health["station"].get("desired")
@@ -686,7 +692,7 @@ def health_enrichment(station_row, health: dict | None) -> dict:
         desired = station_row["desired_state"]
         reason = "maintenance"
     else:
-        reason = None
+        reason = status_reason
         if status is None:
             status = "off" if desired == "stopped" else "error"
     return {

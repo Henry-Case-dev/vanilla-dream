@@ -358,6 +358,20 @@ def build_now_playing(
     stats_available = bool(stats.get("available"))
     bitrate = stats.get("bitrate") if stats_available else None
     state = status.get("state", "off")
+    public_reason = status.get("reason")
+    active_operation = status.get("active_operation") or {}
+    if (
+        status.get("desired") == "playing"
+        and state == "error"
+        and isinstance(active_operation, dict)
+        and active_operation.get("phase")
+        in ("accepted", "executing", "preparing_queue", "recovering")
+    ):
+        # While the server is still preparing/recovering an accepted playback
+        # operation, the public player must not surface a technical error or
+        # internal identifiers, nor claim on-air before confirmation.
+        state = "starting"
+        public_reason = "engine_starting"
     state_block = queue_engine.station_state(
         conn, settings, now, status=status, public=True
     )
@@ -371,7 +385,7 @@ def build_now_playing(
             "description": db.get_setting(conn, "station_description"),
             "status": state,
             "status_label": STATE_LABELS.get(state, state),
-            "reason": status.get("reason"),
+            "reason": public_reason,
             "mode": state_block.get("mode"),
             "effective_source": state_block.get("effective_source"),
             "state_revision": state_block.get("state_revision"),

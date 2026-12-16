@@ -17,7 +17,7 @@ from .config import (
     Settings,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -148,6 +148,7 @@ def init_db(settings: Settings) -> None:
                 "INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
                 (key, seeded),
             )
+        _recover_operations_on_startup(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     finally:
@@ -201,6 +202,7 @@ def _migrate_locked(conn: sqlite3.Connection, previous_version: int) -> None:
     _migrate_media_v5(conn, previous_version)
     _migrate_exports_v6(conn, previous_version)
     _migrate_deletion_v7(conn, previous_version)
+    _migrate_operations_v8(conn, previous_version)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -307,6 +309,85 @@ def _migrate_deletion_v7(
         "UPDATE tracks SET pending_delete_mode = 'after' "
         "WHERE pending_delete = 1 AND pending_delete_mode IS NULL"
     )
+
+
+def _migrate_operations_v8(
+    conn: sqlite3.Connection, previous_version: int = 8
+) -> None:
+    """Additive durable playback operation correlation (2.1.4).
+
+    Only a new table/index; no existing row, setting or history is changed.
+    Older station databases gain the table on first open and keep working.
+    """
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS playback_operations ("
+        "operation_id TEXT PRIMARY KEY, idempotency_key TEXT, station_id TEXT, "
+        "kind TEXT NOT NULL, phase TEXT NOT NULL, desired TEXT, playlist_id TEXT, "
+        "playlist_mode TEXT, restart INTEGER NOT NULL DEFAULT 0, "
+        "started_from_stopped INTEGER NOT NULL DEFAULT 0, "
+        "accepted_revision INTEGER, required_applied_revision INTEGER, "
+        "result_revision INTEGER, outcome TEXT, error_code TEXT, error_message TEXT, "
+        "error_retryable INTEGER NOT NULL DEFAULT 0, error_id TEXT, "
+        "error_correlation_id TEXT, superseded_by TEXT, created_at TEXT, "
+        "updated_at TEXT, completed_at TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_playback_operations_phase "
+        "ON playback_operations(phase)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_playback_operations_idem "
+        "ON playback_operations(idempotency_key) "
+        "WHERE idempotency_key IS NOT NULL AND idempotency_key != ''"
+    )
+    _ = previous_version
+
+
+def _recover_operations_on_startup(conn: sqlite3.Connection) -> None:
+    """A new backend process cannot know how an in-flight command ended.
+
+    Unfinished operations become ``recovering`` so the scheduler/status
+    reconciliation can confirm or fail them from observed server state without
+    replaying the original side effect. An explicit ``unknown`` stays unknown
+    until the same reconciliation resolves it.
+    """
+
+    from .util import to_iso, utcnow
+
+    columns = _table_columns(conn, "playback_operations")
+    if not columns:
+        return
+    stamp = to_iso(utcnow()) or ""
+    rows = conn.execute(
+        "SELECT operation_id FROM playback_operations WHERE phase IN "
+        "('accepted', 'executing', 'preparing_queue', 'recovering')"
+    ).fetchall()
+    if not rows:
+        return
+    conn.execute(
+        "UPDATE playback_operations SET phase = 'recovering', updated_at = ? "
+        "WHERE phase IN ('accepted', 'executing', 'preparing_queue', 'recovering')",
+        (stamp,),
+    )
+    _bump_state_revision(conn)
+
+
+def _bump_state_revision(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = 'state_revision'"
+    ).fetchone()
+    try:
+        current = int(row["value"]) if row is not None else 0
+    except (TypeError, ValueError):
+        current = 0
+    value = current + 1
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('state_revision', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(value),),
+    )
+    return value
 
 
 def _convert_override_source_refs(
