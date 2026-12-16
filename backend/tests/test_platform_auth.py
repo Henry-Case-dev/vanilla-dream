@@ -207,11 +207,21 @@ def test_accounts_acl_revision_revoke_and_last_owner(tmp_path):
         )
         owner_headers = {"X-CSRF-Token": owner_login.json()["csrf_token"]}
         owner_id = env.owner["id"]
-        last = env.client.delete(
-            f"/api/platform/accounts/{owner_id}", headers=owner_headers
+        last = env.client.request(
+            "DELETE",
+            f"/api/platform/accounts/{owner_id}",
+            headers=owner_headers,
+            json={"revision": 1},
         )
         assert last.status_code == 409
         assert last.json()["detail"]["code"] == "last_owner"
+        last_block = env.client.post(
+            f"/api/platform/accounts/{owner_id}/block",
+            headers=owner_headers,
+            json={"revision": 1},
+        )
+        assert last_block.status_code == 409
+        assert last_block.json()["detail"]["code"] == "last_owner"
         demote = env.client.patch(
             f"/api/platform/accounts/{owner_id}",
             headers=owner_headers,
@@ -220,7 +230,8 @@ def test_accounts_acl_revision_revoke_and_last_owner(tmp_path):
         assert demote.status_code == 409
         assert demote.json()["detail"]["code"] == "last_owner"
 
-        # A second owner can be revoked while another active owner remains.
+        # A second owner can be blocked (and later deleted) while another
+        # active owner remains.
         conn = db.open_db(env.settings)
         try:
             second_owner = accounts.create_owner_with_password(
@@ -228,11 +239,22 @@ def test_accounts_acl_revision_revoke_and_last_owner(tmp_path):
             )
         finally:
             conn.close()
-        revoked = env.client.delete(
-            f"/api/platform/accounts/{second_owner}", headers=owner_headers
+        blocked = env.client.post(
+            f"/api/platform/accounts/{second_owner}/block",
+            headers=owner_headers,
+            json={"revision": 1},
         )
-        assert revoked.status_code == 200
-        assert revoked.json()["account"]["revoked_at"] is not None
+        assert blocked.status_code == 200, blocked.text
+        assert blocked.json()["account"]["status"] == "blocked"
+        assert blocked.json()["account"]["revoked_at"] is not None
+        deleted = env.client.request(
+            "DELETE",
+            f"/api/platform/accounts/{second_owner}",
+            headers=owner_headers,
+            json={"revision": 2},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_id"] == second_owner
         # Promoting alice to owner and revoking her in the same flow works.
         promoted = env.client.patch(
             f"/api/platform/accounts/{admin_id}",
@@ -259,8 +281,10 @@ def test_revoked_account_session_invalidated_immediately(tmp_path):
             json={"username": OWNER_USERNAME, "password": OWNER_PASSWORD},
         )
         owner_csrf = {"X-CSRF-Token": owner_login.json()["csrf_token"]}
-        revoked = env.client.delete(
-            f"/api/platform/accounts/{admin_id}", headers=owner_csrf
+        revoked = env.client.post(
+            f"/api/platform/accounts/{admin_id}/block",
+            headers=owner_csrf,
+            json={"revision": 1},
         )
         assert revoked.status_code == 200
         # Bob's old cookie/session no longer works (client now has owner cookie,

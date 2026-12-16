@@ -8,6 +8,7 @@ import json
 import logging
 import sqlite3
 import shutil
+import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
@@ -1131,13 +1132,38 @@ def download_backup(
     path = backups.backup_path(request.app.state.settings, row["file_name"])
     size = path.stat().st_size
     filename = path.name
+    settings = request.app.state.settings
+    account_id = session["account_id"]
+
+    def _still_owner() -> bool:
+        check_conn = db.open_db(settings)
+        try:
+            account = check_conn.execute(
+                "SELECT role, revoked_at FROM accounts WHERE id = ?", (account_id,)
+            ).fetchone()
+            return bool(
+                account is not None
+                and account["role"] == "owner"
+                and account["revoked_at"] is None
+            )
+        except sqlite3.Error:
+            return False
+        finally:
+            check_conn.close()
 
     def _iter_file():
+        last_check = time.monotonic()
+        if not _still_owner():
+            return
         with open(path, "rb") as handle:
             while True:
                 chunk = handle.read(backups.CHUNK)
                 if not chunk:
                     break
+                if time.monotonic() - last_check >= 1.0:
+                    last_check = time.monotonic()
+                    if not _still_owner():
+                        break
                 yield chunk
 
     response = StreamingResponse(_iter_file(), media_type="application/gzip")
@@ -1320,15 +1346,46 @@ async def patch_account(
     return {"ok": True, **result}
 
 
-@router.delete("/api/platform/accounts/{account_id}")
-def delete_account(
+@router.post("/api/platform/accounts/{account_id}/block")
+async def block_account_endpoint(
     account_id: str,
+    request: Request,
     session: dict = Depends(require_owner),
     conn: sqlite3.Connection = Depends(get_conn),
     clock: Clock = Depends(get_clock),
 ):
-    result = accounts.revoke_account(conn, clock, account_id, session["account_id"])
-    return result
+    body = await _json_body_optional(request)
+    return accounts.block_account(
+        conn, clock, account_id, body, session["account_id"]
+    )
+
+
+@router.post("/api/platform/accounts/{account_id}/unblock")
+async def unblock_account_endpoint(
+    account_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body_optional(request)
+    return accounts.unblock_account(
+        conn, clock, account_id, body, session["account_id"]
+    )
+
+
+@router.delete("/api/platform/accounts/{account_id}")
+async def delete_account(
+    account_id: str,
+    request: Request,
+    session: dict = Depends(require_owner),
+    conn: sqlite3.Connection = Depends(get_conn),
+    clock: Clock = Depends(get_clock),
+):
+    body = await _json_body_optional(request)
+    return accounts.delete_account(
+        conn, clock, account_id, body, session["account_id"]
+    )
 
 
 @router.post("/api/platform/accounts/{account_id}/reset-password", status_code=201)
@@ -1343,7 +1400,7 @@ def create_password_reset_endpoint(
     if row is None:
         raise ApiError(404, "account_not_found", "Аккаунт не найден.")
     if row["revoked_at"]:
-        raise ApiError(409, "account_revoked", "Аккаунт отозван.")
+        raise ApiError(409, "account_blocked", "Аккаунт заблокирован.")
     reset, token = accounts.create_password_reset(
         conn, clock, row, session["account_id"]
     )

@@ -178,19 +178,29 @@ def stations_for_account(conn, account_id: str, role: str) -> list[dict]:
 
 def account_payload(conn, clock: Clock, row) -> dict:
     station_rows = stations_for_account(conn, row["id"], row["role"])
+    blocked = row["revoked_at"] is not None
     return {
         "id": row["id"],
         "username": row["username"],
         "role": row["role"],
         "can_create": bool(row["can_create"]),
-        "active": row["revoked_at"] is None,
+        "status": "blocked" if blocked else "active",
+        "active": not blocked,
+        "blocked": blocked,
+        "blocked_at": row["revoked_at"],
+        # Deprecated compatibility alias: block state lives in the existing
+        # revoked_at column so legacy registries migrate without table rebuilds.
         "revoked_at": row["revoked_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "revision": int(row["revision"]),
         "stations": station_rows,
         "station_ids": [item["id"] for item in station_rows],
-        "is_last_owner": bool(row["role"] == "owner" and _last_active_owner_id(conn) == row["id"]),
+        "is_last_owner": bool(
+            not blocked
+            and row["role"] == "owner"
+            and _last_active_owner_id(conn) == row["id"]
+        ),
     }
 
 
@@ -201,15 +211,17 @@ def list_admins(conn, clock: Clock) -> dict:
     invitations = conn.execute(
         "SELECT * FROM invitations ORDER BY created_at DESC, id DESC"
     ).fetchall()
+    active_rows = [row for row in rows if row["revoked_at"] is None]
+    blocked_rows = [row for row in rows if row["revoked_at"] is not None]
     return {
-        "admins": [account_payload(conn, clock, row) for row in rows],
+        "admins": [account_payload(conn, clock, row) for row in active_rows],
+        "blocked_admins": [
+            account_payload(conn, clock, row) for row in blocked_rows
+        ],
         "invitations": [invitation_payload(conn, clock, row) for row in invitations],
         "owner_count": active_owner_count(conn),
-        "active_count": int(
-            conn.execute(
-                "SELECT COUNT(*) AS c FROM accounts WHERE revoked_at IS NULL"
-            ).fetchone()["c"]
-        ),
+        "active_count": len(active_rows),
+        "blocked_count": len(blocked_rows),
     }
 
 
@@ -510,13 +522,18 @@ def create_password_reset(
     conn, clock: Clock, account_row, created_by: str
 ) -> tuple[dict, str]:
     if account_row["revoked_at"]:
-        raise ApiError(409, "account_revoked", "Аккаунт отозван.")
+        raise ApiError(409, "account_blocked", "Аккаунт заблокирован.")
     token = secrets.token_urlsafe(32)
     reset_id = RESET_ID_PREFIX + secrets.token_hex(6)
     now = clock.now()
     now_text = to_iso(now) or ""
     expires = to_iso(now + timedelta(hours=PASSWORD_RESET_TTL_HOURS)) or ""
     with db.transaction(conn):
+        fresh = account_row_by_id(conn, account_row["id"])
+        if fresh is None:
+            raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+        if fresh["revoked_at"]:
+            raise ApiError(409, "account_blocked", "Аккаунт заблокирован.")
         conn.execute(
             "UPDATE password_reset_tokens SET revoked_at = ? "
             "WHERE account_id = ? AND used_at IS NULL AND revoked_at IS NULL",
@@ -681,7 +698,7 @@ def update_account(
     if row is None:
         raise ApiError(404, "account_not_found", "Аккаунт не найден.")
     if row["revoked_at"]:
-        raise ApiError(409, "account_revoked", "Аккаунт отозван.")
+        raise ApiError(409, "account_blocked", "Аккаунт заблокирован.")
     if revision != int(row["revision"]):
         raise ApiError(
             409,
@@ -732,6 +749,8 @@ def update_account(
         fresh = account_row_by_id(conn, account_id)
         if fresh is None:
             raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+        if fresh["revoked_at"]:
+            raise ApiError(409, "account_blocked", "Аккаунт заблокирован.")
         if int(fresh["revision"]) != revision:
             raise ApiError(
                 409,
@@ -780,36 +799,178 @@ def update_account(
     return {"account": account_payload(conn, clock, updated)}
 
 
-def revoke_account(conn, clock: Clock, account_id: str, actor_id: str) -> dict:
-    row = account_row_by_id(conn, account_id)
-    if row is None:
-        raise ApiError(404, "account_not_found", "Аккаунт не найден.")
-    if row["revoked_at"]:
-        return {"ok": True, "account": account_payload(conn, clock, row)}
-    if row["role"] == "owner" and _last_active_owner_id(conn) == account_id:
+def _parse_account_revision(body) -> int:
+    if not isinstance(body, dict):
+        raise ApiError(422, "invalid_body", "Некорректный запрос.")
+    if "revision" not in body or body.get("revision") is None:
         raise ApiError(
-            409,
-            "last_owner",
-            "Нельзя отозвать доступ последнего владельца платформы.",
+            422,
+            "revision_required",
+            "Нужна текущая ревизия аккаунта.",
+            {"revision": "Обязательное поле."},
         )
+    if isinstance(body["revision"], bool):
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия.")
+    try:
+        return int(body["revision"])
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_revision", "Некорректная ревизия.") from None
+
+
+def _revision_conflict(conn, clock: Clock, row) -> ApiError:
+    return ApiError(
+        409,
+        "revision_conflict",
+        "Доступ уже изменён. Обновите данные и повторите.",
+        extra={"current": account_payload(conn, clock, row)},
+    )
+
+
+def block_account(
+    conn, clock: Clock, account_id: str, body, actor_id: str
+) -> dict:
+    revision = _parse_account_revision(body)
     stamp = now_iso(clock)
     with db.transaction(conn):
         fresh = account_row_by_id(conn, account_id)
-        if fresh is not None and fresh["role"] == "owner" and _last_active_owner_id(conn) == account_id:
+        if fresh is None:
+            raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+        if fresh["revoked_at"]:
+            # Retried block after a lost response stays idempotent and does not
+            # bump revision again.
+            return {"ok": True, "account": account_payload(conn, clock, fresh)}
+        if int(fresh["revision"]) != revision:
+            raise _revision_conflict(conn, clock, fresh)
+        if fresh["role"] == "owner" and active_owner_count(conn) <= 1:
             raise ApiError(
                 409,
                 "last_owner",
-                "Нельзя отозвать доступ последнего владельца платформы.",
+                "Нельзя заблокировать последнего владельца платформы.",
             )
         conn.execute(
-            "UPDATE accounts SET revoked_at = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+            "UPDATE accounts SET revoked_at = ?, updated_at = ?, revision = revision + 1 "
+            "WHERE id = ? AND revoked_at IS NULL",
             (stamp, stamp, account_id),
         )
+        # Blocking keeps role/can_create/station_admins, but removes every
+        # usable credential: sessions disappear and pending reset links stop.
         conn.execute("DELETE FROM sessions WHERE account_id = ?", (account_id,))
-        conn.execute("DELETE FROM station_admins WHERE account_id = ?", (account_id,))
-        db.log_audit(conn, stamp, actor_id, "account.revoke", None, {"account_id": account_id})
+        conn.execute(
+            "UPDATE password_reset_tokens SET revoked_at = ? "
+            "WHERE account_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+            (stamp, account_id),
+        )
+        db.log_audit(
+            conn,
+            stamp,
+            actor_id,
+            "account.block",
+            None,
+            {"account_id": account_id, "role": fresh["role"]},
+        )
         updated = account_row_by_id(conn, account_id)
     return {"ok": True, "account": account_payload(conn, clock, updated)}
+
+
+def unblock_account(
+    conn, clock: Clock, account_id: str, body, actor_id: str
+) -> dict:
+    revision = _parse_account_revision(body)
+    stamp = now_iso(clock)
+    with db.transaction(conn):
+        fresh = account_row_by_id(conn, account_id)
+        if fresh is None:
+            raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+        if fresh["revoked_at"] is None:
+            raise ApiError(409, "account_not_blocked", "Аккаунт не заблокирован.")
+        if int(fresh["revision"]) != revision:
+            raise _revision_conflict(conn, clock, fresh)
+        conn.execute(
+            "UPDATE accounts SET revoked_at = NULL, updated_at = ?, revision = revision + 1 "
+            "WHERE id = ? AND revoked_at IS NOT NULL",
+            (stamp, account_id),
+        )
+        # Old sessions/reset tokens are intentionally not restored; the saved
+        # assignments become usable again after a fresh login.
+        db.log_audit(
+            conn,
+            stamp,
+            actor_id,
+            "account.unblock",
+            None,
+            {"account_id": account_id, "role": fresh["role"]},
+        )
+        updated = account_row_by_id(conn, account_id)
+    return {"ok": True, "account": account_payload(conn, clock, updated)}
+
+
+def delete_account(
+    conn, clock: Clock, account_id: str, body, actor_id: str
+) -> dict:
+    revision = _parse_account_revision(body)
+    stamp = now_iso(clock)
+    with db.transaction(conn):
+        fresh = account_row_by_id(conn, account_id)
+        if fresh is None:
+            raise ApiError(404, "account_not_found", "Аккаунт не найден.")
+        if int(fresh["revision"]) != revision:
+            raise _revision_conflict(conn, clock, fresh)
+        if fresh["role"] == "owner":
+            active_owners = active_owner_count(conn)
+            if active_owners == 0 or (
+                fresh["revoked_at"] is None and active_owners <= 1
+            ):
+                raise ApiError(
+                    409,
+                    "last_owner",
+                    "Нельзя удалить последнего владельца платформы.",
+                )
+        pending_station = conn.execute(
+            "SELECT 1 FROM stations WHERE create_account_id = ? "
+            "AND provision_state = 'pending' AND deleting = 0 LIMIT 1",
+            (account_id,),
+        ).fetchone()
+        if pending_station is not None:
+            raise ApiError(
+                409,
+                "account_busy",
+                "Аккаунт ещё создаёт радиостанцию. Повторите после завершения.",
+            )
+        # Explicit cleanup inside the transaction; never rely solely on
+        # ON DELETE CASCADE being enabled on this connection.
+        conn.execute("DELETE FROM sessions WHERE account_id = ?", (account_id,))
+        conn.execute(
+            "DELETE FROM password_reset_tokens WHERE account_id = ?", (account_id,)
+        )
+        conn.execute(
+            "UPDATE password_reset_tokens SET revoked_at = ? "
+            "WHERE created_by = ? AND account_id <> ? "
+            "AND used_at IS NULL AND revoked_at IS NULL",
+            (stamp, account_id, account_id),
+        )
+        conn.execute("DELETE FROM station_admins WHERE account_id = ?", (account_id,))
+        conn.execute("DELETE FROM idempotency_keys WHERE account_id = ?", (account_id,))
+        conn.execute(
+            "UPDATE invitations SET revoked_at = ? "
+            "WHERE created_by = ? AND accepted_at IS NULL AND revoked_at IS NULL",
+            (stamp, account_id),
+        )
+        # Detach stations owned for creation without touching station state,
+        # music, playlists or on-air lifecycle.
+        conn.execute(
+            "UPDATE stations SET create_account_id = NULL WHERE create_account_id = ?",
+            (account_id,),
+        )
+        conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+        db.log_audit(
+            conn,
+            stamp,
+            actor_id,
+            "account.delete",
+            None,
+            {"account_id": account_id, "role": fresh["role"]},
+        )
+    return {"ok": True, "deleted_id": account_id}
 
 
 def verify_login(conn, username: str, password: str):

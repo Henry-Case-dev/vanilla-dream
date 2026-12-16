@@ -338,6 +338,20 @@ def make_fake_station_app(expected_secret: bytes | None = None):
                 yield "data: second\n\n"
 
             return StreamingResponse(slow_gen(), media_type="text/event-stream")
+        if rest == "quiet-events":
+            async def quiet_gen():
+                yield "data: first\n\n"
+                await asyncio.sleep(5.0)
+                yield "data: second\n\n"
+
+            return StreamingResponse(quiet_gen(), media_type="text/event-stream")
+        if rest == "slow-download":
+            async def slow_download():
+                yield b"first-chunk"
+                await asyncio.sleep(1.5)
+                yield b"second-chunk"
+
+            return StreamingResponse(slow_download(), media_type="application/zip")
         if rest == "settings/origins":
             return {"owner_only": True, "origins": ["https://radio.example.test"]}
         if rest == "mutate":
@@ -419,6 +433,116 @@ def make_fake_icecast_app():
     return app
 
 
+class _StreamingResponseBody(httpx.AsyncByteStream):
+    def __init__(self, queue, closed_event, task):
+        self._queue = queue
+        self._closed = closed_event
+        self._task = task
+
+    async def __aiter__(self):
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    async def aclose(self):
+        self._closed.set()
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - cleanup only
+                pass
+
+
+class StreamingASGITransport(httpx.AsyncBaseTransport):
+    """ASGI transport that streams response chunks as the app yields them."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": request.method,
+            "headers": [(k.lower(), v) for (k, v) in request.headers.raw],
+            "scheme": request.url.scheme,
+            "path": request.url.path,
+            "raw_path": request.url.raw_path.split(b"?")[0],
+            "query_string": request.url.query,
+            "server": (request.url.host, request.url.port),
+            "client": ("127.0.0.1", 0),
+            "root_path": "",
+        }
+        request_chunks = request.stream.__aiter__()
+        request_complete = False
+        closed = asyncio.Event()
+        queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        start: asyncio.Future = loop.create_future()
+
+        async def receive():
+            nonlocal request_complete
+            if not request_complete:
+                try:
+                    body = await request_chunks.__anext__()
+                except StopAsyncIteration:
+                    request_complete = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                return {"type": "http.request", "body": body, "more_body": True}
+            await closed.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                if not start.done():
+                    start.set_result(
+                        (message["status"], message.get("headers", []))
+                    )
+            elif message["type"] == "http.response.body":
+                body = message.get("body", b"")
+                if body:
+                    await queue.put(body)
+                if not message.get("more_body", False):
+                    await queue.put(None)
+
+        async def run_app():
+            try:
+                await self.app(scope, receive, send)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:  # noqa: BLE001 - forward to client
+                if not start.done():
+                    start.set_exception(exc)
+                else:
+                    await queue.put(exc)
+                    await queue.put(None)
+
+        task = asyncio.create_task(run_app())
+        try:
+            status, headers = await start
+        except BaseException:
+            task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - cleanup only
+                pass
+            raise
+        return httpx.Response(
+            status,
+            headers=headers,
+            stream=_StreamingResponseBody(queue, closed, task),
+            request=request,
+        )
+
+
 def make_settings(tmp_path: Path, **overrides) -> PlatformSettings:
     base = dict(
         db_path=tmp_path / "platform.db",
@@ -456,6 +580,7 @@ def platform_env(
     settings: PlatformSettings | None = None,
     bootstrap_owner: bool = True,
     qrng=None,
+    streaming_station: bool = False,
     **settings_overrides,
 ):
     settings = settings or make_settings(tmp_path, **settings_overrides)
@@ -465,11 +590,16 @@ def platform_env(
     platform_secret = load_platform_secret(settings)
     station_app = make_fake_station_app(platform_secret)
     icecast_app = make_fake_icecast_app()
+    station_transport = (
+        StreamingASGITransport(app=station_app)
+        if streaming_station
+        else httpx.ASGITransport(app=station_app)
+    )
     app = create_platform_app(
         settings,
         clock=clock,
         qrng=qrng,
-        station_transport=httpx.ASGITransport(app=station_app),
+        station_transport=station_transport,
         icecast_transport=httpx.ASGITransport(app=icecast_app),
         runtime_runner=runner,
         service_inspector=inspector,

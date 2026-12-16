@@ -81,14 +81,33 @@ contain tokens, passwords or ANU keys.
   per-IP 5 failures/60 s rate limit → 429.
 - `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`
   (`current_password`/`current`, `new_password`/`new`, optional confirm).
-  Password change/reset and account revocation delete all old sessions.
+  Password change/reset and account block/delete delete all old sessions.
 - Roles: `owner` (all stations + platform endpoints) and `admin` (only
   `station_admins` assignments; `can_create` adds station creation and automatic
-  ACL on created stations). Last active owner cannot be demoted or revoked.
-- Owner accounts: `GET /api/platform/admins` (accounts + invitations, no
-  hashes/tokens), `PATCH/DELETE /api/platform/accounts/{id}` (`PATCH` requires
-  current `revision`; stale revision → 409 with `detail.current`),
-  `POST /api/platform/accounts/{id}/reset-password`.
+  ACL on created stations). Last active owner cannot be demoted, blocked or
+  deleted.
+- Owner accounts: `GET /api/platform/admins` returns active `admins`,
+  `blocked_admins`, `invitations`, `owner_count` (active owners),
+  `active_count`, `blocked_count` and account payloads with
+  `status: active|blocked`, `blocked`, `blocked_at`, `revoked_at` compatibility
+  alias, `can_create`, saved `station_ids`/`stations`, `revision` and
+  `is_last_owner` (no hashes/tokens).
+  `PATCH /api/platform/accounts/{id}` updates access (blocked accounts return
+  409 `account_blocked`), `POST /api/platform/accounts/{id}/block` keeps
+  role/can_create/station assignments while deleting sessions and revoking
+  pending reset tokens (idempotent when already blocked),
+  `POST /api/platform/accounts/{id}/unblock` restores login without restoring
+  old sessions/reset tokens, `DELETE /api/platform/accounts/{id}` hard-deletes
+  credentials, sessions, reset tokens, assignments, idempotency keys and
+  account links while preserving technical audit/invitation history, freeing
+  the username and leaving stations/media/on-air untouched, and
+  `POST /api/platform/accounts/{id}/reset-password` issues a reset link
+  (blocked → 409 `account_blocked`). All mutations require current `revision`
+  (stale → 409 `revision_conflict` with `detail.current`); deleting an account
+  with an in-flight station creation returns 409 `account_busy`.
+  Legacy `accounts.revoked_at` rows are treated as blocked accounts; idempotent
+  startup/migration cleanup removes leftover sessions/reset tokens without
+  deleting the account or inventing lost assignments.
 
 ## Invitations and password reset
 

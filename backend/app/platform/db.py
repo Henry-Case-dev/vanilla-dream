@@ -343,6 +343,19 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
     for name, ddl in ops_additions.items():
         if name not in ops_columns:
             conn.execute(f"ALTER TABLE platform_operations ADD COLUMN {name} {ddl}")
+    # Legacy ``revoked_at`` accounts are blocked accounts now: keep the row and
+    # its saved assignments, but make sure no session or pending reset token
+    # survives. Idempotent; never deletes historical accounts automatically.
+    conn.execute(
+        "DELETE FROM sessions WHERE account_id IN "
+        "(SELECT id FROM accounts WHERE revoked_at IS NOT NULL)"
+    )
+    conn.execute(
+        "UPDATE password_reset_tokens SET revoked_at = "
+        "(SELECT a.revoked_at FROM accounts a WHERE a.id = password_reset_tokens.account_id) "
+        "WHERE used_at IS NULL AND revoked_at IS NULL AND account_id IN "
+        "(SELECT id FROM accounts WHERE revoked_at IS NOT NULL)"
+    )
 
 
 def init_db(settings) -> None:

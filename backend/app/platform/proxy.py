@@ -258,6 +258,64 @@ def _safe_header_value(value: str) -> str:
     return encoded.decode("latin-1")
 
 
+class _AccessRevoked(Exception):
+    """Raised while forwarding a request body after the ACL was revoked."""
+
+
+async def _guard_chunks(
+    source,
+    check_allowed: Callable[[], bool] | None,
+    check_interval: float,
+    *,
+    stop_on_denied: bool,
+    check_each_chunk: bool = False,
+):
+    """Yield chunks while re-checking access even when the source is silent."""
+    if check_allowed is None:
+        async for chunk in source:
+            yield chunk
+        return
+    if not await asyncio.to_thread(check_allowed):
+        if stop_on_denied:
+            return
+        raise _AccessRevoked()
+    last_check = time.monotonic()
+    iterator = source.__aiter__()
+    pending = asyncio.ensure_future(iterator.__anext__())
+    try:
+        while True:
+            remaining = max(0.0, check_interval - (time.monotonic() - last_check))
+            done, _ = await asyncio.wait({pending}, timeout=remaining)
+            if not done:
+                last_check = time.monotonic()
+                if not await asyncio.to_thread(check_allowed):
+                    if stop_on_denied:
+                        return
+                    raise _AccessRevoked()
+                continue
+            try:
+                chunk = pending.result()
+            except StopAsyncIteration:
+                break
+            pending = None
+            if check_each_chunk or time.monotonic() - last_check >= check_interval:
+                last_check = time.monotonic()
+                if not await asyncio.to_thread(check_allowed):
+                    if stop_on_denied:
+                        return
+                    raise _AccessRevoked()
+            yield chunk
+            pending = asyncio.ensure_future(iterator.__anext__())
+    finally:
+        if pending is not None:
+            if not pending.done():
+                pending.cancel()
+            try:
+                await pending
+            except BaseException:  # noqa: BLE001 - cleanup only
+                pass
+
+
 async def proxy_station_request(
     request: Request,
     station_row,
@@ -274,12 +332,31 @@ async def proxy_station_request(
     headers = copy_request_headers(request, station_row)
     method = request.method.upper()
     client = _client_for(request.app, "station", STREAM_TIMEOUT)
+    if check_allowed is not None and not await asyncio.to_thread(check_allowed):
+        await client.aclose()
+        return JSONResponse(
+            {"detail": {"code": "forbidden", "message": "Доступ отозван."}},
+            status_code=403,
+        )
     body_stream = None
+    body_access_revoked = False
     if method not in ("GET", "HEAD", "OPTIONS"):
         async def _body_iter():
-            async for chunk in request.stream():
-                if chunk:
-                    yield chunk
+            nonlocal body_access_revoked
+            guarded = _guard_chunks(
+                request.stream(),
+                check_allowed,
+                check_interval,
+                stop_on_denied=False,
+                check_each_chunk=True,
+            )
+            try:
+                async for chunk in guarded:
+                    if chunk:
+                        yield chunk
+            except _AccessRevoked:
+                body_access_revoked = True
+                raise
 
         body_stream = _body_iter()
     try:
@@ -290,11 +367,24 @@ async def proxy_station_request(
             content=body_stream,
         )
         upstream = await client.send(upstream_request, stream=True)
+    except _AccessRevoked:
+        await client.aclose()
+        return JSONResponse(
+            {"detail": {"code": "forbidden", "message": "Доступ отозван."}},
+            status_code=403,
+        )
     except Exception:  # noqa: BLE001 - unavailable station backend
         await client.aclose()
         return JSONResponse(
             {"detail": {"code": "station_unavailable", "message": "Станция временно недоступна."}},
             status_code=502,
+        )
+    if body_access_revoked:
+        await upstream.aclose()
+        await client.aclose()
+        return JSONResponse(
+            {"detail": {"code": "forbidden", "message": "Доступ отозван."}},
+            status_code=403,
         )
 
     content_type = upstream.headers.get("content-type", "")
@@ -323,17 +413,16 @@ async def proxy_station_request(
     response_status = upstream.status_code
 
     async def _stream_generator():
-        last_check = time.monotonic()
+        guarded = _guard_chunks(
+            upstream.aiter_raw(),
+            check_allowed,
+            check_interval,
+            stop_on_denied=True,
+        )
         try:
-            if check_allowed is not None and not await asyncio.to_thread(check_allowed):
-                return
             if is_sse and sse_transform is not None:
                 buffer = ""
-                async for chunk in upstream.aiter_raw():
-                    if check_allowed is not None and time.monotonic() - last_check >= check_interval:
-                        last_check = time.monotonic()
-                        if not await asyncio.to_thread(check_allowed):
-                            break
+                async for chunk in guarded:
                     buffer += chunk.decode("utf-8", errors="replace")
                     while "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
@@ -343,11 +432,7 @@ async def proxy_station_request(
                 if buffer:
                     yield buffer.encode("utf-8")
             else:
-                async for chunk in upstream.aiter_raw():
-                    if check_allowed is not None and time.monotonic() - last_check >= check_interval:
-                        last_check = time.monotonic()
-                        if not await asyncio.to_thread(check_allowed):
-                            break
+                async for chunk in guarded:
                     if chunk:
                         yield chunk
         except asyncio.CancelledError:

@@ -362,8 +362,20 @@ def test_admin_proxy_acl_csrf_headers_streaming_and_blocked_global(tmp_path):
         finally:
             conn.close()
         owner_headers = as_user(env, OWNER_USERNAME, OWNER_PASSWORD)
-        revoked = env.client.delete(
-            f"/api/platform/accounts/{admin_id}", headers=owner_headers
+        # Account block invalidates sessions entirely.
+        conn = db.open_db(env.settings)
+        try:
+            admin_revision = int(
+                conn.execute(
+                    "SELECT revision FROM accounts WHERE id = ?", (admin_id,)
+                ).fetchone()["revision"]
+            )
+        finally:
+            conn.close()
+        revoked = env.client.post(
+            f"/api/platform/accounts/{admin_id}/block",
+            headers=owner_headers,
+            json={"revision": admin_revision},
         )
         assert revoked.status_code == 200
         # Reuse the revoked admin's original session cookie explicitly.

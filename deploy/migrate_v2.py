@@ -244,6 +244,18 @@ def init_platform_schema(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE platform_operations ADD COLUMN {name} {ddl}"
             )
+    # Mirror db._migrate_locked: legacy revoked accounts are blocked accounts,
+    # not deleted ones. Drop leftover sessions/reset links idempotently.
+    conn.execute(
+        "DELETE FROM sessions WHERE account_id IN "
+        "(SELECT id FROM accounts WHERE revoked_at IS NOT NULL)"
+    )
+    conn.execute(
+        "UPDATE password_reset_tokens SET revoked_at = "
+        "(SELECT a.revoked_at FROM accounts a WHERE a.id = password_reset_tokens.account_id) "
+        "WHERE used_at IS NULL AND revoked_at IS NULL AND account_id IN "
+        "(SELECT id FROM accounts WHERE revoked_at IS NOT NULL)"
+    )
     conn.execute(f"PRAGMA user_version = {PLATFORM_SCHEMA_VERSION}")
     conn.commit()
 
