@@ -145,7 +145,10 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   synchronized across devices and never a source of rights or broadcast state).
   Existing working stations and admins get no automatic onboarding; a compact
   voluntary «Первый запуск» link remains in empty states and explicitly resumes
-  the guided path even after a skip, completion or station deletion.
+  the guided path (and a new station's one-time upload dialog) even after a
+  skip, completion or station deletion. Empty All stations keeps one primary
+  create action; owner-created stations open the library with its upload dialog
+  without the guide block.
 - **Calm admin ergonomics.** The working panel uses calmer surfaces and clearer
   hierarchy without changing the dark palette, purple accent, large artwork or
   section structure. The Overview cover stays 288×288 on desktop with a square
@@ -156,9 +159,11 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   preview, show inherited values contextually and keep a quiet clean state with
   active Save/Cancel plus dirty status only when changed; ordinary admins get
   no redundant single-tab strip. Library bulk actions do not shift the table,
-  disabled and empty schedule states are distinct, playlist cards and the
-  bottom dock stay consistent, and keyboard focus, touch targets, reduced
-  motion and 320 px mobile layouts are covered.
+  disabled schedule shows saved rules with one primary enable action and a
+  separate add action, all four schedule states stay distinct, playlist cards
+  and the bottom dock stay consistent, and keyboard focus, touch targets
+  (including a 24 px / 44 px coarse First launch link), reduced motion and
+  320 px mobile layouts are covered.
 - **Defaults and overrides.** Platform defaults for bitrate, schedule timezone
   and default transition are inherited by stations unless overridden locally.
   Changing a default updates only inheriting stations and warns when a bitrate

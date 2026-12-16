@@ -1,12 +1,14 @@
 # Release 2.1.3 — первый эфир и спокойная эргономика админки
 
-- **Кандидат (код):** `249baa198b61b4213204be7596d4f39c1efcff5d` — FLOW
+- **Кандидат (код):** `be259b61c2b44eb334da564650b5e22cffe0d76c` — FLOW
   `d29d70e54c7b4de74aafd1180f7fde5517f200a5` (`feat(frontend): guide first
-  broadcast from invite to on-air`) + VISUAL `249baa1` (`feat(frontend): calm
-  visual ergonomics across admin panel`).
+  broadcast from invite to on-air`) + VISUAL
+  `249baa198b61b4213204be7596d4f39c1efcff5d` (`feat(frontend): calm visual
+  ergonomics across admin panel`) + FIX `be259b6` (`fix(frontend): address
+  onboarding 15 review findings`), база `831d7dc` (docs/release-коммит 2.1.3,
+  `VERSION=2.1.3`). Финальный evidence-коммит будет поверх `be259b6`.
 - **База:** 2.1.2, deployed `4f43acc77dc2a76578ef9ad908e3f7139512bc48` /
-  evidence `55d82d25317f5b7758b05f11438d4fa083141b7c`. Финальный
-  evidence/docs/version-коммит будет поверх `249baa1`.
+  evidence `55d82d25317f5b7758b05f11438d4fa083141b7c`.
 - **Утверждённое ТЗ:** [`plans/VD-RADIO-ONBOARDING-15.md`](../../plans/VD-RADIO-ONBOARDING-15.md)
   (в allowlist репозитория).
 - **Версия:** `2.1.3` синхронно в `VERSION`, `backend/app/__init__.py`,
@@ -50,8 +52,9 @@
   устойчивому station ID (не по slug), переименование сохраняет, удаление
   станции очищает. Это только UI-состояние: не синхронизируется между
   устройствами и не является источником прав или состояния эфира.
-- Тесты: `frontend/tests/onboarding15.spec.ts` (14 сценариев),
-  `frontend/tests/unit/onboarding.test.ts`; расширен `frontend/tests/mock-server.mjs`
+- Тесты: `frontend/tests/onboarding15.spec.ts` (20 сценариев после FIX
+  `be259b6`; на FLOW-кандидате было 14), `frontend/tests/unit/onboarding.test.ts`;
+  расширен `frontend/tests/mock-server.mjs`
   отдельными библиотеками/состоянием/запуском не-primary станций и серверной
   идемпотентностью создания без изменения существующих mock-контролов.
 
@@ -77,26 +80,86 @@
   системный плейлист помечен один раз, owner-only движок не виден admin
   (`.pb-engine`/owner-блок = 0), reduced-motion/focus/touch и мобильная
   раскладка 320 без overflow.
-- Тесты: `frontend/tests/visual15-ui.spec.ts` (5 сценариев), обновлённые
-  существующие Playwright-спеки и mock.
+- Тесты: `frontend/tests/visual15-ui.spec.ts` (6 сценариев после FIX
+  `be259b6`; на VISUAL-кандидате `249baa1` было 5), обновлённые существующие
+  Playwright-спеки и mock.
 
-## Фактические проверки (на кодовых кандидатах; не перепроверялись на docs/version-коммите)
+
+## Независимое ревью 831d7dc и исправления 8 замечаний (`be259b6`)
+
+Независимое ревью кандидата `831d7dc` выявило 8 замечаний; все исправлены в
+`be259b6` (`frontend/src/lib/onboarding.ts`, `auth.tsx`,
+`create-station-flow.tsx`, `admin/AllStationsPage.tsx`,
+`admin/LibraryPage.tsx`, `admin/SettingsPage.tsx`, `admin/InviteAcceptPage.tsx`,
+`admin/SchedulePage.tsx`, `styles/pages.css`, mock и тесты). Backend, engine,
+ACL и DNS не менялись.
+
+1. **Добровольное возобновление после skip/completed.** Явный «Первый запуск»
+   в пустой медиатеке и на пустой странице «Все станции» теперь реактивирует
+   сопровождаемый путь для skipped/completed аккаунта или станции, а создание
+   новой станции после возобновления открывает `library?upload=1` со штатным
+   окном загрузки; обычное создание следующей станции курс повторно не
+   запускает. Добавлены `resumed`, `resumeAccountOnboarding`,
+   `resumeStationOnboarding` и сценарии для Library/AllStations.
+2. **Удаление станции из Настроек очищает scoped onboarding state.**
+   `SettingsPage` в `onDeleted` определяет `stationId` (из аргумента, списка
+   станций/слога или текущего state) и вызывает `clearStationOnboardingState`,
+   поэтому удаление из Настроек ведёт себя так же, как из «Все станции»;
+   добавлен Playwright-сценарий повторного onboarding после такого удаления.
+3. **Явная привязка курса к станции/аккаунту.** `shouldShowStationOnboarding`
+   показывает блок только у станции с активной записью; аккаунт-prime сам по
+   себе не навязывает курс существующим назначенным станциям. Владелец не
+   получает авто-prime/авто-открытие диалога создания; новая станция владельца
+   по-прежнему ведёт в `library?upload=1` без блока курса. Опытный
+   администратор не получает повторный курс при создании следующей станции.
+4. **Одна primary-кнопка «Создать радио» на AllStationsPage.** Header-действие
+   рендерится только при `canCreate && stations.length > 0`; в пустом
+   onboarding-состоянии остаётся одна основная кнопка создания (плюс
+   добровольный «Первый запуск»), без дубля в шапке.
+5. **Touch target «Первый запуск».** `.first-broadcast__link` получил
+   минимальные 24×24 CSS px, а при `pointer: coarse` — 44×44 px; добавлена
+   проверка в `visual15-ui.spec.ts` для Library и AllStations.
+6. **Выключенное расписание с сохранёнными правилами.** При выключенном
+   расписании панель сохранённых правил остаётся видимой с пояснением, что они
+   не применяются, primary-действие — единственное «Включить расписание»,
+   «Добавить» остаётся secondary; различаются 4 состояния (выключено/включено
+   × нет правил/есть правила), недельная/дневная сетки показываются только при
+   включённом расписании с правилами.
+7. **InviteAcceptPage: сеть vs отсутствие сессии.** Ошибка проверки сессии
+   разделена на `network` (честное сообщение и кнопка «Повторить проверку») и
+   `unauthenticated` (`authenticated: false` — сообщение о не установленной/
+   истёкшей сессии и ссылка «Войти» на `/admin/login`, без retry-цикла и без
+   повторного onboarding-приглашения); transport-сбой ловится отдельно.
+8. **Mock отмены загрузки соответствует синхронному backend.** `readRawComplete`
+   различает полное получение тела и обрыв: при полном теле импорт завершается
+   на сервере даже после закрытия клиентского ответа (как синхронный backend),
+   при неполном — импорт не начинается. UI не показывает оптимистичный успех
+   или следующий шаг до подтверждения сервером; обновлённые тесты проверяют,
+   что после отмены и refresh виден фактический результат импорта.
+
+## Фактические проверки (на кодовых кандидатах; не перепроверялись на evidence/version-коммите)
 
 | Проверка | Результат |
 | --- | --- |
-| FLOW unit (`vitest`, 23 файла) | **257 passed / 23 files** |
-| FLOW Playwright | полный прогон **243 passed** на FLOW-кандидате до финальной косметической правки; `onboarding15.spec.ts` содержит **14** тестов |
-| VISUAL typecheck (`tsc --noEmit`) | clean |
-| VISUAL unit | **257 passed / 23 files** |
-| VISUAL build (`vite build` после `tsc`) | clean |
-| VISUAL Playwright | **248 passed** (`243` существующих + `5` `visual15-ui`) |
+| FLOW unit (`vitest`, 23 файла) — история | **257 passed / 23 files** |
+| FLOW Playwright — история | полный прогон **243 passed** на FLOW-кандидате до финальной косметической правки; `onboarding15.spec.ts` содержал **14** тестов |
+| VISUAL `249baa1` typecheck | clean |
+| VISUAL `249baa1` unit | **257 passed / 23 files** |
+| VISUAL `249baa1` build | clean |
+| VISUAL `249baa1` Playwright — история | **248 passed** (`243` существующих + `5` `visual15-ui`) |
+| FIX `be259b6` typecheck (`tsc --noEmit`) | **clean** |
+| FIX `be259b6` unit | **260 passed / 23 files** |
+| FIX `be259b6` build (`vite build` после `tsc`) | **clean** |
+| FIX `be259b6` Playwright | **255 passed**: `onboarding15.spec.ts` — **20**, `visual15-ui.spec.ts` — **6** (остальные существующие сценарии сохранены) |
 | Backend | код не менялся относительно 2.1.2 `4f43acc`; актуальны **1107 passed / 20 files** и hosted CI базы. Полный прогон/CI на итоговом дереве после push ещё не выполнялся |
 
 ### Визуальные метрики до/после
 
 Снято локально на mock-стенде `tests/mock-server.mjs` (Chromium): baseline —
-`main` `55d82d2`, `2026-12-15T22:28:51Z`; after — кандидат `249baa1`,
-`2026-12-15T23:34:13Z`. Полные данные:
+`main` `55d82d2`, `2026-12-15T22:28:51Z`; after — **предыдущий визуальный
+кандидат `249baa1`**, `2026-12-15T23:34:13Z` (для `be259b6` это исторические
+метрики; свежие скриншоты и финальные метрики снимет независимый render).
+Полные данные:
 [`onboarding-15/baseline-metrics.json`](onboarding-15/baseline-metrics.json),
 [`onboarding-15/after/after-metrics.json`](onboarding-15/after/after-metrics.json).
 
@@ -128,8 +191,11 @@
 - [`onboarding-15/baseline-shots/`](onboarding-15/baseline-shots/) — **27 PNG**
   (в тексте `baseline-audit.md` указано «26 PNG», фактически в каталоге 27
   файлов; все перечисленные в отчёте снимки на месте).
-- [`onboarding-15/after/shots/`](onboarding-15/after/shots/) — **30 PNG**;
-  `after-metrics.json` и `capture.mjs` — в `onboarding-15/after/`.
+- [`onboarding-15/after/shots/`](onboarding-15/after/shots/) — **30 PNG** от
+  VISUAL-кандидата `249baa1`; `after-metrics.json` и `capture.mjs` — в
+  `onboarding-15/after/`. Для FIX-кандидата `be259b6` свежие скриншоты и
+  финальные метрики будут добавлены независимым render; текущие after-файлы
+  являются предыдущей визуальной базой, а не пересъёмкой `be259b6`.
 - Файлы baseline/after скопированы побайтно (SHA-256 сверен при копировании),
   секретов в evidence нет: только mock-идентификаторы и локальные адреса.
 
@@ -144,6 +210,12 @@
 - **Onboarding-предпочтение:** только `localStorage` в конкретном браузере;
   синхронизации между устройствами нет, это UI-состояние, а не источник прав
   или эфирного состояния.
+- **Независимое ревью/финальный render/CI:** ревью `831d7dc` дало 8 замечаний,
+  исправленных в `be259b6`; независимое ревью `be259b6`, финальный
+  rendered/browser прогон с новыми скриншотами и метриками для `be259b6`,
+  hosted CI и production live приёмка ещё предстоит. Предыдущие проверки
+  кандидатов (`243`/`248` и пр.) и after-снимки/metrics `249baa1` остаются
+  историей.
 - **Backend/engine/ACL/DNS:** не менялись относительно 2.1.2 (`4f43acc`);
   backend-тесты и hosted CI заново на этом frontend-only кандидате не
   запускались. Финальный полный прогон/CI — на итоговом дереве после push.
