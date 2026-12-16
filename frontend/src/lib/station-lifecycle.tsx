@@ -585,6 +585,25 @@ function operationToastKey(scope: LifecycleErrorScope): string {
   return `lifecycle:${scope}`;
 }
 
+/**
+ * Ошибки broadcast/source/pending-cancel показываются постоянным inline-блоком
+ * на странице действия (BroadcastAction, playlist-action-error, SourceControl,
+ * PendingSwitchPanel). Toast остаётся только для коротких команд без
+ * постоянного inline-места (skip, снятие override), чтобы не дублировать одну
+ * ошибку в двух местах.
+ */
+function shouldToastLifecycleError(
+  scope: LifecycleErrorScope,
+  kind: LifecycleError['kind'],
+): boolean {
+  return scope === 'command' && kind !== 'forbidden';
+}
+
+function lifecycleErrorToastText(error: LifecycleError): string {
+  const ids = Array.from(new Set(error.diagnosticIds.filter(Boolean)));
+  return ids.length > 0 ? `${error.message} (ID: ${ids.join(' / ')})` : error.message;
+}
+
 const OPERATION_ERROR_FALLBACKS: Record<string, string> = {
   engine_start_failed: 'Не удалось запустить движок. Проверьте службу и журнал.',
   engine_stop_failed: 'Не удалось остановить движок. Проверьте службу и журнал.',
@@ -790,7 +809,7 @@ function mapLifecycleError(
     }
     if (caught.status === 422) {
       return {
-        message: errorMessage(caught),
+        message: safeErrorText(caught.message) || 'Данные не прошли проверку',
         scope,
         kind: 'validation',
         retryable: false,
@@ -800,7 +819,7 @@ function mapLifecycleError(
     }
     if (caught.status === 507) {
       return {
-        message: `Недостаточно свободного места на диске. ${errorMessage(caught)}`,
+        message: 'Недостаточно свободного места на диске.',
         scope,
         kind: 'disk',
         retryable: Boolean(options.retryable),
@@ -820,7 +839,7 @@ function mapLifecycleError(
       };
     }
     return {
-      message: errorMessage(caught),
+      message: safeErrorText(caught.message) || 'Не удалось выполнить операцию эфира.',
       scope,
       kind: 'server',
       retryable: Boolean(options.retryable),
@@ -1378,8 +1397,10 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           isTimeoutAbort(caught));
       if (shouldReconcile) reconcile(targetSlug, targetId);
       updateError(mapped);
-      if (scope !== 'pending-cancel' && mapped.kind !== 'forbidden') {
-        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+      if (shouldToastLifecycleError(scope, mapped.kind)) {
+        toast.notify('error', lifecycleErrorToastText(mapped), {
+          key: operationToastKey(scope),
+        });
       }
       return mapped;
     },
@@ -1427,7 +1448,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       updatePending(null);
       const mapped = mapOperationFailure(failedOperation, scope);
       updateError(mapped);
-      toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+      if (shouldToastLifecycleError(scope, mapped.kind)) {
+        toast.notify('error', lifecycleErrorToastText(mapped), {
+          key: operationToastKey(scope),
+        });
+      }
       reconcile(pending.stationSlug, pending.stationId);
     };
 
@@ -1563,7 +1588,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         clearTimer();
         updatePending(null);
         updateError(mapped);
-        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        if (shouldToastLifecycleError(scope, mapped.kind)) {
+          toast.notify('error', lifecycleErrorToastText(mapped), {
+            key: operationToastKey(scope),
+          });
+        }
         reconcile(pending.stationSlug, pending.stationId);
       }
       return;
@@ -1634,7 +1663,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         clearTimer();
         updatePending(null);
         updateError(mapped);
-        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        if (shouldToastLifecycleError(scope, mapped.kind)) {
+          toast.notify('error', lifecycleErrorToastText(mapped), {
+            key: operationToastKey(scope),
+          });
+        }
         reconcile(pending.stationSlug, pending.stationId);
       }
     }
@@ -1758,7 +1791,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
         updatePending(null);
         const mapped = mapOperationFailure(failedOp, scope);
         updateError(mapped);
-        toast.notify('error', mapped.message, { key: operationToastKey(scope) });
+        if (shouldToastLifecycleError(scope, mapped.kind)) {
+          toast.notify('error', lifecycleErrorToastText(mapped), {
+            key: operationToastKey(scope),
+          });
+        }
         reconcile(targetSlug, targetId);
         return false;
       }
@@ -2056,9 +2093,6 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
             };
             updatePending(null);
             updateError(mapped);
-            toast.notify('error', recoveryNotice.message, {
-              key: operationToastKey('broadcast'),
-            });
           } else {
             toast.notify(recoveryNotice.kind, recoveryNotice.message, {
               key: operationToastKey('broadcast'),
@@ -2100,9 +2134,6 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           updatePending(null);
           const mapped = mapOperationFailure(failedOp, 'broadcast');
           updateError(mapped);
-          toast.notify('error', mapped.message, {
-            key: operationToastKey('broadcast'),
-          });
           reconcile(targetSlug, targetId);
           return;
         }
@@ -2134,7 +2165,6 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           };
           updatePending(null);
           updateError(mapped);
-          toast.notify('error', message, { key: operationToastKey('broadcast') });
           reconcile(targetSlug, targetId);
           return;
         }
@@ -2331,7 +2361,6 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
           const message =
             options.failedMessage ??
             'Изменение сохранено, но движок не подтвердил применение';
-          if (options.notice) setNotice(message);
           const mapped: LifecycleError = {
             message,
             scope: options.scope,
@@ -2342,9 +2371,11 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
             operationId: result.operationId ?? null,
           };
           updateError(mapped);
-          toast.notify('error', message, {
-            key: operationToastKey(options.scope),
-          });
+          if (shouldToastLifecycleError(options.scope, mapped.kind)) {
+            toast.notify('error', lifecycleErrorToastText(mapped), {
+              key: operationToastKey(options.scope),
+            });
+          }
           reconcile(targetSlug, targetId);
           return false;
         }
@@ -2448,7 +2479,9 @@ export function StationLifecycleProvider({ children }: { children: ReactNode }) 
       'clear-override',
       (signal) => api.admin.station.clearOverride({ slug: targetSlug, signal, revision }),
       {
-        scope: 'source',
+        // Снятие override не имеет постоянного inline-блока на всех страницах
+        // (ManualOverrideBanner есть и в плейлисте), поэтому остаётся toast.
+        scope: 'command',
         successMessage: 'Временное переключение завершено',
         pendingMessage: 'Завершение переключения сохранено, применяется движком…',
         failedMessage: 'Завершение переключения сохранено, но движок не подтвердил применение',

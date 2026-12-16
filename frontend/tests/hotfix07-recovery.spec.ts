@@ -137,8 +137,9 @@ test('blocked по исчерпанному бюджету показывает 
     blocked: 'exhausted',
   });
 
-  await expect(toast(page, 'error')).toContainText('Восстановление остановлено');
-  await expect(page.locator('.toast')).not.toContainText(OLD_SUCCESS);
+  await expect(page.locator('.playlist-action-error')).toContainText('Восстановление остановлено');
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('.toast', { hasText: OLD_SUCCESS })).toHaveCount(0);
   await expect(page.locator('.playlist-head__actions .playlist-air-btn')).toHaveText(
     /^Повторить запуск$/,
   );
@@ -166,8 +167,11 @@ test('failed (502 engine_restart_failed) показывает ошибку и п
   const button = await openSilentSource(page);
   await button.click();
 
-  await expect(toast(page, 'error')).toContainText('Не удалось перезапустить движок');
-  await expect(page.locator('.toast')).not.toContainText(OLD_SUCCESS);
+  await expect(page.locator('.playlist-action-error')).toContainText(
+    'Не удалось перезапустить движок',
+  );
+  await expect(page.locator('.toast--error')).toHaveCount(0);
+  await expect(page.locator('.toast', { hasText: OLD_SUCCESS })).toHaveCount(0);
   // Состояние перечитано: страница показывает подтверждённую ошибку эфира.
   await expect(page.locator('.playlist-error-marker')).toContainText('Ошибка эфира', {
     timeout: 6000,

@@ -2044,6 +2044,15 @@ input[type='checkbox'] {
   align-items: flex-start;
 }
 
+.broadcast-action__error-id,
+.playlist-action-error__id,
+.source-control__error-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 640px) {
   .btn.broadcast-btn {
     height: 46px;
