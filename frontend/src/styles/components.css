@@ -2105,7 +2105,9 @@ input[type='checkbox'] {
 
   .overview-actions .overview-public-link {
     width: 100%;
+    min-width: 0;
     height: 44px;
+    min-height: 44px;
     justify-content: center;
   }
 }

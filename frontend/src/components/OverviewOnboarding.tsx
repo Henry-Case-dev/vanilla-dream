@@ -131,17 +131,9 @@ export function OverviewOnboarding({
           </div>
           <p className="first-broadcast__title">Ваше радио в эфире</p>
           <p className="first-broadcast__desc">
-            Публичный плеер откроется в новой вкладке и не изменит текущее вещание.
+            Публичный плеер открывается кнопкой «Публичный плеер» вверху.
           </p>
           <div className="first-broadcast__inline-actions first-broadcast__inline-actions--wrap">
-            <a
-              className="btn btn--primary btn--sm"
-              href={`/${encodeURIComponent(stationSlug)}/`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Открыть публичный плеер
-            </a>
             <Button
               variant="secondary"
               size="sm"
@@ -220,7 +212,7 @@ export function OverviewOnboarding({
           </div>
           <p className="first-broadcast__title">Добавьте музыку</p>
           <p className="first-broadcast__desc">
-            Загрузите хотя бы один трек, чтобы запустить эфир.
+            Добавьте музыку, чтобы запустить эфир.
           </p>
           <div className="first-broadcast__inline-actions">
             <Link className="btn btn--primary btn--sm" to={stationUrl(stationSlug, '/library')}>
@@ -265,16 +257,16 @@ export function OverviewOnboarding({
             Ждём подтверждения эфира от сервера.
           </p>
         ) : broadcastError ? (
-          <p className="first-broadcast__desc" role="alert">
-            {broadcastError.message}
+          <p className="first-broadcast__desc">
+            Повторите запуск кнопкой вверху.
           </p>
         ) : sourceUnavailable ? (
           <p className="first-broadcast__desc">
-            В выбранном источнике нет доступной музыки. Загрузите треки или выберите другой источник.
+            Нет музыки для эфира. Загрузите треки или выберите другой источник.
           </p>
         ) : maintenance ? (
           <p className="first-broadcast__desc">
-            Службы станции временно остановлены владельцем. Управление эфиром вернётся после восстановления.
+            Станция на обслуживании. Эфир вернётся после восстановления служб.
           </p>
         ) : unknownState ? (
           <p className="first-broadcast__desc">
@@ -296,11 +288,6 @@ export function OverviewOnboarding({
               Выбрать источник
             </a>
           </div>
-        )}
-        {broadcastError && !lifecycle.forbidden && !lifecycle.missing && (
-          <p className="first-broadcast__desc">
-            Повторите запуск или остановите эфир штатными кнопками вверху.
-          </p>
         )}
       </div>
       <IconButton

@@ -531,8 +531,9 @@ test('ordinary admin has no owner engine block in the DOM and makes no owner API
     return { borderLeftWidth: style.borderLeftWidth, paddingLeft: style.paddingLeft };
   });
   expect(airStyles.borderLeftWidth).toBe('0px');
-  await expect(page.getByRole('button', { name: /службы станции/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /Перезапустить радиоплатформу/ })).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: /Управление службами|Запустить движок|Остановить движок|Перезапустить движок/ }),
+  ).toHaveCount(0);
 
   // Admin can still manage own broadcast through the product action.
   const mainRequests: string[] = [];
@@ -575,15 +576,14 @@ test('owner engine controls act on services only, warn about target and preserve
   await expect(engineBlock).toBeVisible();
   await expect(engineBlock).toContainText('Движок');
   await expect(page.locator('[data-testid="owner-engine-status"]')).toContainText('Работает');
-  const startServices = page.getByRole('button', {
-    name: 'Запустить службы станции «Vanilla Dream Radio»',
-  });
-  const stopServices = page.getByRole('button', {
-    name: 'Остановить службы станции «Vanilla Dream Radio»',
-  });
-  const restartServices = page.getByRole('button', {
-    name: 'Восстановить службы станции «Vanilla Dream Radio»',
-  });
+  const startServices = page.getByRole('button', { name: 'Запустить движок', exact: true });
+  const stopServices = page.getByRole('button', { name: 'Остановить движок', exact: true });
+  const restartServices = page.getByRole('button', { name: 'Перезапустить движок', exact: true });
+  await expect(page.locator('.pb-engine__buttons')).toHaveAttribute(
+    'aria-label',
+    'Управление службами станции',
+  );
+  await expect(page.getByRole('button', { name: 'Управление службами' })).toBeVisible();
   await expect(startServices).toBeVisible();
   await expect(stopServices).toBeVisible();
   await expect(restartServices).toBeVisible();
@@ -605,9 +605,8 @@ test('owner engine controls act on services only, warn about target and preserve
   });
   await expect(stopDialog).toBeVisible();
   await expect(stopDialog).toContainText('Целевая станция: Vanilla Dream Radio');
-  await expect(stopDialog).toContainText('Другие станции не затрагиваются');
-  await expect(stopDialog).toContainText('backend');
-  await expect(stopDialog).toContainText('gateway');
+  await expect(stopDialog).toContainText('Эфир прекратится, другие станции не затронуты');
+  await expect(stopDialog).toContainText('Настройки и очередь сохранятся');
   await stopDialog.getByRole('button', { name: 'Остановить службы' }).click();
   await expect(stopDialog).toHaveCount(0, { timeout: 8000 });
   expect(requests.some((path) => path.includes('/services/stop'))).toBe(true);
@@ -672,14 +671,14 @@ test('owner engine controls act on services only, warn about target and preserve
   );
   await restartServices.click();
   const restartDialog = page.getByRole('dialog', {
-    name: 'Восстановить службы станции «Vanilla Dream Radio»?',
+    name: 'Перезапустить службы станции «Vanilla Dream Radio»?',
   });
   await expect(restartDialog).toBeVisible();
   await expect(restartDialog).toContainText('Целевая станция: Vanilla Dream Radio');
-  await expect(restartDialog).toContainText('Возможен перерыв');
-  await expect(restartDialog).toContainText('Настройки, очередь, режим');
-  await expect(restartDialog).toContainText('Намеренно остановленный эфир не будет запущен');
-  await restartDialog.getByRole('button', { name: 'Восстановить службы' }).click();
+  await expect(restartDialog).toContainText('Возможен короткий перерыв эфира');
+  await expect(restartDialog).toContainText('Настройки и очередь сохранятся');
+  await expect(restartDialog).toContainText('Остановленный эфир не запустится сам');
+  await restartDialog.getByRole('button', { name: 'Перезапустить службы' }).click();
   await expect(restartDialog).toHaveCount(0, { timeout: 8000 });
   expect(requests.some((path) => path.includes('/services/restart'))).toBe(true);
   expect(requests.some((path) => path.endsWith('/station/start'))).toBe(false);
@@ -700,8 +699,8 @@ test('owner global radio restart waits for durable operation and services, handl
   await mock(page, '/api/mock/restart-mode?hold=1');
 
   await page.goto('/admin/stations/vanilla-dream');
-  await page.getByRole('button', { name: /Меню служб станции/ }).click();
-  await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
+  await page.getByRole('button', { name: 'Управление службами', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Перезапустить платформу' }).click();
   const dialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Все радиостанции');
@@ -753,8 +752,8 @@ test('owner global radio restart waits for durable operation and services, handl
 
   // 409/idempotent active operation: show existing operation, do not launch a second.
   await mock(page, '/api/mock/restart-mode?hold=1');
-  await page.getByRole('button', { name: /Меню служб станции/ }).click();
-  await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
+  await page.getByRole('button', { name: 'Управление службами', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Перезапустить платформу' }).click();
   const conflictDialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   const existingResponse = await page.request.post(
     `${BASE}/api/platform/services/radio/restart`,
@@ -786,8 +785,8 @@ test('owner global radio restart waits for durable operation and services, handl
 
   // Older/non-idempotent gateway 409 with an active operation also shows it.
   await mock(page, '/api/mock/restart-mode?hold=1');
-  await page.getByRole('button', { name: /Меню служб станции/ }).click();
-  await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
+  await page.getByRole('button', { name: 'Управление службами', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Перезапустить платформу' }).click();
   const legacyDialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   const legacyActive = (await (
     await page.request.post(`${BASE}/api/platform/services/radio/restart`, {
@@ -832,8 +831,8 @@ test('owner global radio restart waits for durable operation and services, handl
 
   // Durable failure exposes error id and recovery check, never fake success.
   await mock(page, '/api/mock/restart-mode?hold=1');
-  await page.getByRole('button', { name: /Меню служб станции/ }).click();
-  await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
+  await page.getByRole('button', { name: 'Управление службами', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Перезапустить платформу' }).click();
   const failedDialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   await failedDialog
     .getByRole('button', { name: 'Перезапустить всю радиоплатформу' })
@@ -855,8 +854,8 @@ test('owner global radio restart waits for durable operation and services, handl
 
   // Submit error keeps diagnostic ids without secrets.
   await mock(page, '/api/mock/restart-mode?hold=1');
-  await page.getByRole('button', { name: /Меню служб станции/ }).click();
-  await page.getByRole('menuitem', { name: 'Перезапустить радиоплатформу' }).click();
+  await page.getByRole('button', { name: 'Управление службами', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Перезапустить платформу' }).click();
   const errorDialog = page.getByRole('dialog', { name: 'Перезапустить радиоплатформу?' });
   await page.route('**/api/platform/services/radio/restart', (route) =>
     route.fulfill({

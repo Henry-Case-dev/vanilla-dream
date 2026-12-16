@@ -7,7 +7,6 @@ import {
   Library,
   ListMusic,
   LogOut,
-  Radio,
   Settings,
   UserRound,
 } from 'lucide-react';
@@ -302,7 +301,6 @@ function AdminShell() {
   });
 
   const showPlayer = Boolean(activeSlug && !unavailable);
-  const publicHref = activeSlug ? `/${encodeURIComponent(activeSlug)}/` : '/';
 
   const accountItems = [
     {
@@ -452,12 +450,6 @@ function AdminShell() {
               icon={UserRound}
               items={accountItems}
             />
-          </div>
-          <div className="sidebar__footer-links">
-            <Link to={publicHref} className="sidebar__footer-link">
-              <Radio size={14} aria-hidden="true" />
-              Публичный плеер
-            </Link>
           </div>
         </div>
         )}

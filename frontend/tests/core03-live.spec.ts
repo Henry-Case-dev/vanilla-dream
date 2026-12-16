@@ -47,14 +47,18 @@ test('local player shows connecting/reconnecting, can cancel and never changes t
   await page.request.get(`${BASE}/api/mock/station?desired=playing`);
   await page.goto('/admin');
   const local = page.locator('.pb-local .icon-btn').first();
-  await expect(local).toHaveAttribute('title', /Слушать эфир локально/);
+  const status = page.locator('.pb-local__status');
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(local).toHaveAttribute('title', 'Слушать эфир');
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
   await local.click();
-  await expect(page.locator('.pb-local__label')).toContainText(/Подключение|Переподключение/, {
+  await expect(status).toContainText(/Подключение|Переподключение/, {
     timeout: 5000,
   });
   await expect(local).toHaveAttribute('title', 'Отменить подключение');
   await local.click();
-  await expect(page.locator('.pb-local__label')).toHaveText('Локально');
+  await expect(status).toHaveText('');
+  await expect(local).toHaveAttribute('title', 'Слушать эфир');
   await expect(page.locator('.pb-air__text')).toHaveText('В эфире');
 });
 

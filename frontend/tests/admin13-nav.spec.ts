@@ -88,7 +88,9 @@ test('sidebar keeps only primary sections, playlists and account on desktop and 
   await expect(page.locator('.sidebar__playlists .sidebar__playlist')).not.toHaveCount(0);
   await expect(page.locator('.sidebar__account-name')).toHaveText('owner');
   await expect(page.locator('.sidebar__account-role')).toHaveText('Владелец');
-  await expect(page.locator('.sidebar__footer-link')).toHaveText('Публичный плеер');
+  await expect(page.locator('.sidebar__footer-link')).toHaveCount(0);
+  await expect(page.locator('.sidebar__footer-links')).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Публичный плеер' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Все станции' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Администраторы' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Платформа' })).toHaveCount(0);
@@ -404,9 +406,12 @@ test('selected station and local audio survive switching between Station, Platfo
   expect(await page.evaluate(() => sessionStorage.getItem('vd.admin.station'))).toBe('second-radio');
 
   const local = page.locator('.pb-local .icon-btn').first();
-  await expect(local).toHaveAttribute('title', /Слушать эфир локально/);
+  await expect(local).toHaveAttribute('title', 'Слушать эфир');
+  await expect(local).toHaveAttribute('aria-label', 'Слушать эфир');
   await local.click();
-  await expect(page.locator('.pb-local__label')).toHaveText('Локально', { timeout: 15_000 });
+  await expect(local).toHaveClass(/is-active/, { timeout: 15_000 });
+  await expect(page.locator('.pb-local__status')).toHaveText('');
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
   await expect(page.locator('audio')).toHaveCount(1);
   await expect
     .poll(async () =>
@@ -426,7 +431,9 @@ test('selected station and local audio survive switching between Station, Platfo
     await expect(page.getByText(marker).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Текущая станция: Второе радио' })).toBeVisible();
     await expect(page.locator('.player-bar')).toBeVisible();
-    await expect(page.locator('.pb-local__label')).toHaveText('Локально');
+    await expect(page.locator('.pb-local__status')).toHaveText('');
+    await expect(page.locator('.player-bar')).not.toContainText('Локально');
+    await expect(page.locator('.pb-local .icon-btn').first()).toHaveClass(/is-active/);
     await expect(page.locator('audio')).toHaveCount(1);
     await expect
       .poll(async () =>

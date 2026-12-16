@@ -403,9 +403,14 @@ test('invitation without stations + can_create completes first broadcast path ex
   expect(state.status).toBe('on_air');
 
   const finalBlock = page.locator('.first-broadcast');
-  const publicLink = finalBlock.getByRole('link', { name: 'Открыть публичный плеер' });
-  await expect(publicLink).toHaveAttribute('href', '/first-radio/');
-  await expect(publicLink).toHaveAttribute('target', '_blank');
+  // AMEND-1: единственная кнопка публичного плеера — в шапке Обзора,
+  // в onboarding остались только копирование ссылки и завершение.
+  await expect(finalBlock.getByRole('link', { name: 'Открыть публичный плеер' })).toHaveCount(0);
+  await expect(finalBlock.getByRole('link', { name: 'Публичный плеер' })).toHaveCount(0);
+  const publicLinks = page.locator('main.main').getByRole('link', { name: 'Публичный плеер' });
+  await expect(publicLinks).toHaveCount(1);
+  await expect(publicLinks).toHaveAttribute('href', '/first-radio/');
+  await expect(finalBlock).toContainText('Публичный плеер открывается кнопкой');
   await expect(finalBlock.getByRole('button', { name: 'Готово' })).toBeVisible();
 
   const copyButton = finalBlock.getByRole('button', { name: 'Скопировать ссылку на эфир' });
@@ -415,12 +420,6 @@ test('invitation without stations + can_create completes first broadcast path ex
     `${BASE}/first-radio/radio.mp3`,
   );
 
-  const popupPromise = context.waitForEvent('page');
-  await publicLink.click();
-  const popup = await popupPromise;
-  await popup.waitForLoadState('domcontentloaded');
-  expect(new URL(popup.url()).pathname).toBe('/first-radio/');
-  await popup.close();
   expect((await stationState(page, 'first-radio')).status).toBe('on_air');
   await expect(page).toHaveURL(/\/admin\/stations\/first-radio$/);
 

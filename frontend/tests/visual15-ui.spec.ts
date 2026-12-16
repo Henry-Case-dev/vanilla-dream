@@ -537,6 +537,10 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   await page.goto('/admin/stations/vanilla-dream');
   await expect(page.locator('.pb-engine')).toHaveCount(1);
   await expect(page.locator('.pb-air')).toContainText(/В эфире/i);
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
+  await expect(page.getByRole('button', { name: 'Запустить движок', exact: true })).toBeVisible();
+  await expect(page.locator('.pb-local__status')).toHaveText('');
+  await expect(page.locator('main.main').getByRole('link', { name: 'Публичный плеер' })).toHaveCount(1);
   await page.request.get(
     `${BASE}/api/mock/set-user?username=ops&role=admin&can_create=0&stations=vanilla-dream`,
   );
@@ -545,6 +549,8 @@ test('library bulk actions do not shift layout, empty state is honest, and sched
   await expect(page.locator('.pb-engine')).toHaveCount(0);
   await expect(page.locator('.pb-air')).toContainText(/В эфире/i);
   await expect(page.locator('.pb-air button')).toHaveCount(0);
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
+  await expect(page.locator('main.main').getByRole('link', { name: 'Публичный плеер' })).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 

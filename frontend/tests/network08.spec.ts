@@ -756,10 +756,11 @@ test('station about settings: draft logo, metadata, slug warning, visibility and
   const row = page.locator('.station-row').filter({ hasText: 'Сиреневый берег' });
   await expect(row).toContainText('Скрыто');
   await page.goto('/admin/stations/new-wave');
-  await expect(page.locator('main.main').getByRole('link', { name: 'Публичный плеер' })).toHaveAttribute(
-    'href',
-    '/new-wave/',
-  );
+  const overviewPublic = page.locator('main.main').getByRole('link', { name: 'Публичный плеер' });
+  await expect(overviewPublic).toHaveCount(1);
+  await expect(overviewPublic).toHaveAttribute('href', '/new-wave/');
+  await expect(page.locator('.sidebar').getByRole('link', { name: 'Публичный плеер' })).toHaveCount(0);
+  await expect(page.locator('.sidebar__footer-link')).toHaveCount(0);
   await expect(page.locator('.links-panel a[href$="/new-wave/radio.mp3"]')).toHaveCount(1);
 });
 

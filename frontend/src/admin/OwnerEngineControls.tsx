@@ -52,9 +52,9 @@ function engineView(
   }
   const backendStatus = station.backend?.status ?? 'unknown';
   const engineStatus = station.engine?.status ?? 'unknown';
-  const detail = `Станция «${station.name}»: backend ${unitLabel(backendStatus)}, движок ${unitLabel(engineStatus)}`;
+  const detail = `Службы станции: сервер ${unitLabel(backendStatus)}, движок ${unitLabel(engineStatus)}`;
   if (station.maintenance) {
-    return { label: 'Обслуживание', tone: 'pending', detail: `${detail}. Техническое обслуживание.` };
+    return { label: 'Обслуживание', tone: 'pending', detail: `${detail}. Обслуживание.` };
   }
   if (
     backendStatus === 'failed' ||
@@ -128,6 +128,14 @@ export function OwnerEngineControls({
   const anyBusy = ops.stationBusy !== null;
   const targetName = station?.name ?? stationName;
   const canOperate = Boolean(stationId) && !anyBusy;
+  const actionLabel = (action: StationServiceAction, name: string): string => {
+    if (!stationId) return 'Станция не выбрана';
+    if (anyBusy && busyForStation !== action) return 'Выполняется другая операция';
+    return name;
+  };
+  const startLabel = actionLabel('start', 'Запустить движок');
+  const stopLabel = actionLabel('stop', 'Остановить движок');
+  const restartLabel = actionLabel('restart', 'Перезапустить движок');
 
   const describeError = (error: PlatformActionError): string => {
     const ids = errorIds(error.diagnosticIds);
@@ -149,9 +157,12 @@ export function OwnerEngineControls({
     if (!outcome.ok) {
       const error =
         outcome.error ??
-        ({ message: `Не удалось выполнить операцию служб станции «${targetName}».`, diagnosticIds: [] } as PlatformActionError);
-      if (options.fromDialog) setDialogError(error);
-      toast.notify('error', describeError(error));
+        ({ message: 'Не удалось выполнить операцию служб.', diagnosticIds: [] } as PlatformActionError);
+      if (options.fromDialog) {
+        setDialogError(error);
+      } else {
+        toast.notify('error', describeError(error));
+      }
       return false;
     }
     const result = outcome.result;
@@ -186,11 +197,11 @@ export function OwnerEngineControls({
   const dialogTitle =
     dialogAction === 'stop'
       ? `Остановить службы станции «${targetName}»?`
-      : `Восстановить службы станции «${targetName}»?`;
+      : `Перезапустить службы станции «${targetName}»?`;
   const dialogDescription =
     dialogAction === 'stop'
-      ? 'Техническая остановка служб выбранной станции. Другие станции не затронуты.'
-      : 'Технический перезапуск служб выбранной станции с сохранением настроек и очереди.';
+      ? 'Эфир станции прекратится, другие станции не затронуты.'
+      : 'Короткий перерыв эфира станции, другие станции не затронуты.';
   const dialogBusy =
     busyForStation !== null && busyForStation === dialogAction;
 
@@ -200,7 +211,7 @@ export function OwnerEngineControls({
         <span className="pb-engine__label">Движок</span>
         <span
           className={`pb-engine__status pb-engine__status--${status.tone}`}
-          title={status.detail}
+          title={status.label}
           data-testid="owner-engine-status"
         >
           <span
@@ -219,11 +230,11 @@ export function OwnerEngineControls({
         </span>
       </div>
 
-      <div className="pb-engine__buttons" role="group" aria-label="Техническое управление службами станции">
+      <div className="pb-engine__buttons" role="group" aria-label="Управление службами станции">
         <IconButton
           icon={Power}
-          label={`Запустить службы станции «${targetName}»`}
-          title={`Технический запуск необходимых служб станции «${targetName}» (эфир и программа сами не запускаются)`}
+          label={startLabel}
+          title={startLabel}
           tone="accent"
           loading={busyForStation === 'start'}
           disabled={!canOperate}
@@ -232,8 +243,8 @@ export function OwnerEngineControls({
         />
         <IconButton
           icon={Square}
-          label={`Остановить службы станции «${targetName}»`}
-          title={`Техническая остановка служб станции «${targetName}». Другие станции не затронуты.`}
+          label={stopLabel}
+          title={stopLabel}
           loading={busyForStation === 'stop'}
           disabled={!canOperate}
           onClick={() => openDialog('stop')}
@@ -241,25 +252,30 @@ export function OwnerEngineControls({
         />
         <IconButton
           icon={RotateCw}
-          label={`Восстановить службы станции «${targetName}»`}
-          title={`Перезапустить движок и службы станции «${targetName}» с сохранением настроек, очереди, режима и намерения вещать`}
+          label={restartLabel}
+          title={restartLabel}
           loading={busyForStation === 'restart'}
           disabled={!canOperate}
           onClick={() => openDialog('restart')}
           data-testid="owner-engine-restart"
         />
         <MenuButton
-          label={`Меню служб станции «${targetName}»`}
+          label="Управление службами"
           icon={MoreHorizontal}
           items={[
             {
               label: ops.operationActive
-                ? 'Перезапуск радиоплатформы выполняется…'
-                : 'Перезапустить радиоплатформу',
+                ? 'Перезапуск платформы выполняется…'
+                : 'Перезапустить платформу',
               icon: RotateCw,
               danger: true,
               separatorBefore: true,
               disabled: ops.operationActive || anyBusy,
+              hint: ops.operationActive
+                ? 'Перезапуск уже выполняется'
+                : anyBusy
+                  ? 'Выполняется другая операция'
+                  : undefined,
               onSelect: () => setGlobalOpen(true),
             },
           ]}
@@ -288,7 +304,7 @@ export function OwnerEngineControls({
               disabled={!stationId || dialogBusy}
               onClick={() => void confirmDialog()}
             >
-              {dialogAction === 'stop' ? 'Остановить службы' : 'Восстановить службы'}
+              {dialogAction === 'stop' ? 'Остановить службы' : 'Перезапустить службы'}
             </Button>
           </div>
         }
@@ -300,24 +316,22 @@ export function OwnerEngineControls({
           {dialogAction === 'stop' ? (
             <>
               <p>
-                Службы станции «{targetName}» будут остановлены: backend станции остановится,
-                движок и вещание этой станции прекратятся. Другие станции не затрагиваются.
+                Остановятся службы станции «{targetName}». Эфир прекратится, другие станции не
+                затронуты.
               </p>
               <p>
-                Восстановление остаётся доступно через gateway: кнопка «Запустить службы» или
-                «Восстановить службы» этой зоны либо страница Настройки → Платформа → Службы.
-                Сохранённое намерение вещать не меняется.
+                Запустить службы снова можно кнопкой «Запустить движок». Настройки и очередь
+                сохранятся.
               </p>
             </>
           ) : (
             <>
               <p>
-                Будут перезапущены backend и движок станции «{targetName}». Возможен перерыв
-                эфира этой станции на несколько секунд; другие станции не затрагиваются.
+                Перезапустятся службы станции «{targetName}». Возможен короткий перерыв эфира,
+                другие станции не затронуты.
               </p>
               <p>
-                Настройки, очередь, режим и ранее установленное намерение вещать сохраняются.
-                Намеренно остановленный эфир не будет запущен без явного действия владельца.
+                Настройки и очередь сохранятся. Остановленный эфир не запустится сам.
               </p>
             </>
           )}

@@ -123,16 +123,16 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   await expect(launchPrimary).toBeEnabled();
   await expect(launchPrimary).toHaveClass(/broadcast-btn--stop/);
 
-  // Нижние настройки перешли на подтверждённый новый источник.
-  await expect(
-    page.locator('.player-bar .icon-btn[aria-label*="Утренний свет"]').first(),
-  ).toBeVisible();
+  // Нижние настройки перешли на подтверждённый новый источник (p2: shuffle off, repeat none).
+  const bottomShuffle = page.locator('.player-bar .pb-controls .icon-btn').first();
+  const bottomRepeat = page.locator('.player-bar .pb-controls .icon-btn').nth(1);
+  await expect(bottomShuffle).toHaveAttribute('aria-label', 'Включить перемешивание');
+  await expect(bottomRepeat).toHaveAttribute('aria-label', 'Без повтора');
 
   // Ручная вставка не перехватывает управление.
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/tracks/t9/queue`);
-  await expect(
-    page.locator('.player-bar .icon-btn[aria-label*="Утренний свет"]').first(),
-  ).toBeVisible();
+  await expect(bottomShuffle).toHaveAttribute('aria-label', 'Включить перемешивание');
+  await expect(bottomRepeat).toHaveAttribute('aria-label', 'Без повтора');
   await page.request.post(`${BASE}/api/admin/stations/vanilla-dream/tracks/t9/play-next`);
   await page.request.get(`${BASE}/api/mock/advance`);
   const live = (await (await page.request.get(`${BASE}/api/public/stations/vanilla-dream/now-playing`)).json()) as {
@@ -140,9 +140,8 @@ test('playlist page distinguishes active, pending, selected and in-flight withou
   };
   expect(live.source.kind).toBe('manual');
   expect(live.source.playlist_id).toBeNull();
-  await expect(
-    page.locator('.player-bar .icon-btn[aria-label*="Утренний свет"]').first(),
-  ).toBeVisible();
+  await expect(bottomShuffle).toHaveAttribute('aria-label', 'Включить перемешивание');
+  await expect(bottomRepeat).toHaveAttribute('aria-label', 'Без повтора');
 
   // Остановленная станция: выбранный плейлист запускается зелёной кнопкой.
   await page.request.get(`${BASE}/api/mock/station?desired=stopped`);
@@ -272,9 +271,10 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
 
   const initial = (await playlists(page)).find((item) => item.id === 'p1');
   expect(initial?.shuffle).toBe(true);
-  await expect(shuffleButton).toHaveAttribute('aria-label', /Выключить перемешивание «Ночной сиреневый»/);
+  await expect(shuffleButton).toHaveAttribute('aria-label', 'Выключить перемешивание');
+  await expect(shuffleButton).toHaveAttribute('title', 'Выключить перемешивание');
   await shuffleButton.click();
-  await expect(shuffleButton).toHaveAttribute('aria-label', /Включить перемешивание «Ночной сиреневый»/);
+  await expect(shuffleButton).toHaveAttribute('aria-label', 'Включить перемешивание');
   await expect
     .poll(async () => (await playlists(other)).find((item) => item.id === 'p1')?.shuffle)
     .toBe(false);
@@ -324,7 +324,8 @@ test('bottom shuffle/repeat share stored settings with cards/pages, survive rapi
   // Rotация управляет повтором: нижняя кнопка disabled, страница редактирует.
   await page.request.get(`${BASE}/api/mock/program?playlist=p3&mode=playlist`);
   await expect(repeatButton).toBeDisabled();
-  await expect(repeatButton).toHaveAttribute('title', 'Повтор определяется ротацией');
+  await expect(repeatButton).toHaveAttribute('title', 'Повтор задаёт ротация');
+  await expect(repeatButton).toHaveAttribute('aria-label', 'Повтор задаёт ротация');
   await page.goto('/admin/stations/vanilla-dream/playlists/p3');
   const pageRepeat = page
     .locator('.playlist-head__actions')

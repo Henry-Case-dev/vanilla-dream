@@ -25,14 +25,19 @@ import { stationUrl } from '../lib/routes';
 import type { RepeatMode } from '../lib/types';
 import { OwnerEngineControls } from './OwnerEngineControls';
 
-function repeatTooltip(mode: RepeatMode, target: string | null): string {
-  const where = target ? ` «${target}»` : '';
-  if (mode === 'none') return `Без повтора${where}. Включить повтор плейлиста`;
-  if (mode === 'all') return `Повтор плейлиста${where}. Включить повтор трека`;
-  return `Повтор трека${where}. Выключить повтор`;
+function repeatStateLabel(mode: RepeatMode): string {
+  if (mode === 'all') return 'Повтор плейлиста';
+  if (mode === 'one') return 'Повтор трека';
+  return 'Без повтора';
 }
 
-function localLabel(audio: ReturnType<typeof useAudio>, canPlay: boolean): string {
+function repeatActionTitle(mode: RepeatMode): string {
+  if (mode === 'none') return 'Включить повтор плейлиста';
+  if (mode === 'all') return 'Включить повтор трека';
+  return 'Выключить повтор';
+}
+
+function localStatusText(audio: ReturnType<typeof useAudio>): string {
   switch (audio.state) {
     case 'connecting':
       return 'Подключение…';
@@ -46,11 +51,20 @@ function localLabel(audio: ReturnType<typeof useAudio>, canPlay: boolean): strin
       return 'Нажмите Play';
     case 'unavailable':
       return 'Поток недоступен';
-    case 'playing':
-      return 'Локально';
     default:
-      return canPlay ? 'Локально' : 'Недоступно';
+      return '';
   }
+}
+
+function localUnavailableLabel(reason: string | null): string {
+  if (reason) {
+    if (reason.includes('отозван')) return 'Доступ к станции отозван';
+    if (reason.includes('удалена') || reason.includes('недоступна')) return 'Станция недоступна';
+    if (reason.includes('запустите')) return 'Сначала запустите эфир';
+    if (reason.includes('ссылка') || reason.includes('поток')) return 'Поток недоступен';
+    if (reason.includes('данные')) return 'Нет данных об эфире';
+  }
+  return 'Поток недоступен';
 }
 
 /**
@@ -80,23 +94,28 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
   const repeatMode: RepeatMode = program?.repeatMode ?? 'none';
   const shuffle = program?.shuffle ?? false;
   const repeatGovernedBy = program?.repeatGovernedBy ?? state?.repeatGovernedBy ?? null;
-  const repeatDisabledReason =
-    repeatGovernedBy === 'rotation'
-      ? 'Повтор определяется ротацией'
-      : !state
-        ? 'Состояние источника ещё не получено'
-        : !programId
-          ? 'Источник эфира не определён'
-          : !program
-            ? 'Загрузка настроек плейлиста…'
-            : null;
-  const shuffleDisabledReason = !state
-    ? 'Состояние источника ещё не получено'
+
+  const globalBlockReason = lifecycle.forbidden
+    ? 'Доступ к станции отозван'
+    : lifecycle.missing
+      ? 'Станция не найдена'
+      : null;
+  const pendingReason =
+    lifecycle.pending !== null || lifecycle.commandBusy('skip')
+      ? 'Состояние уточняется'
+      : null;
+  const settingsDataReason = !state
+    ? 'Нет данных об эфире'
     : !programId
-      ? 'Источник эфира не определён'
+      ? 'Источник не выбран'
       : !program
-        ? 'Загрузка настроек плейлиста…'
+        ? 'Загружаем настройки…'
         : null;
+  const repeatDisabledReason =
+    globalBlockReason ??
+    (repeatGovernedBy === 'rotation' ? 'Повтор задаёт ротация' : settingsDataReason) ??
+    pendingReason;
+  const shuffleDisabledReason = globalBlockReason ?? settingsDataReason ?? pendingReason;
 
   const lastAudioError = useRef<string | null>(null);
   useEffect(() => {
@@ -124,20 +143,23 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
   const localBusy = audio.state === 'connecting' || audio.state === 'reconnecting';
   const localFailure = audio.state === 'unavailable';
   const canPressLocal = audio.canPlay || audio.state === 'station_off';
-  const localTitle =
+  const localUnavailable =
     !audio.canPlay && audio.intent === 'idle'
-      ? audio.unavailableReason ?? 'Локальное прослушивание недоступно'
-      : (audio.state === 'station_off' || audio.state === 'buffering') && audio.intent !== 'idle'
-        ? 'Остановить локальное прослушивание'
-        : audio.state === 'blocked'
-          ? 'Нажмите Play, чтобы продолжить'
-          : localBusy
-            ? 'Отменить подключение'
-            : localFailure
-              ? 'Переподключиться к потоку'
-              : audio.playing
-                ? 'Остановить локальное прослушивание'
-                : 'Слушать эфир локально (эфир не меняется)';
+      ? localUnavailableLabel(audio.unavailableReason)
+      : null;
+  const localTitle =
+    localUnavailable ??
+    ((audio.state === 'station_off' || audio.state === 'buffering') && audio.intent !== 'idle'
+      ? 'Остановить прослушивание'
+      : audio.state === 'blocked'
+        ? 'Продолжить воспроизведение'
+        : localBusy
+          ? 'Отменить подключение'
+          : localFailure
+            ? 'Повторить подключение'
+            : audio.playing
+              ? 'Остановить прослушивание'
+              : 'Слушать эфир');
 
   const localClick = () => {
     if (localBusy) {
@@ -151,20 +173,30 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
     void audio.toggle();
   };
 
-  const playTargetName = program?.name ?? null;
   // Пропуск реально возможен только для подтверждённого текущего трека:
   // желаемое состояние «playing» само по себе ещё не доказывает вещание.
   const canSkip = desired === 'playing' && station?.status === 'on_air';
   const skipBusy = lifecycle.commandBusy('skip');
   const controlBlocked =
     lifecycle.forbidden || lifecycle.missing || lifecycle.pending !== null;
-  const skipLabel = !canSkip
-    ? desired === 'playing'
-      ? 'Эфир ещё не подтверждён'
-      : 'Сначала запустите эфир'
-    : lifecycle.control.kind === 'unknown'
-      ? 'Состояние эфира уточняется'
-      : 'Пропустить трек для всех слушателей';
+  const skipReason = globalBlockReason
+    ? globalBlockReason
+    : !canSkip
+      ? desired === 'playing'
+        ? 'Эфир ещё не подтверждён'
+        : 'Сначала запустите эфир'
+      : lifecycle.control.kind === 'unknown' || pendingReason
+        ? 'Состояние уточняется'
+        : skipBusy
+          ? 'Состояние уточняется'
+          : null;
+  const skipLabel = skipReason ?? 'Следующий трек';
+
+  const shuffleLabel =
+    shuffleDisabledReason ?? (shuffle ? 'Выключить перемешивание' : 'Включить перемешивание');
+  const repeatLabel = repeatDisabledReason ?? repeatStateLabel(repeatMode);
+  const repeatTitle = repeatDisabledReason ?? repeatActionTitle(repeatMode);
+  const localStatus = localStatusText(audio);
 
   return (
     <footer
@@ -180,16 +212,16 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
           <Cover src={track?.coverUrl} alt={track ? `Обложка: ${track.title}` : 'Нет текущего трека'} size="sm" />
         </Link>
         <div className="pb-track__text">
-          <span className="pb-track__title" title={track?.title ?? undefined}>
+          <span className="pb-track__title" title={track?.title ?? statusView.shortLabel}>
             {track?.title ?? statusView.label}
           </span>
-          <span className="pb-track__artist" title={track?.artist ?? statusView.detail}>
+          <span className="pb-track__artist" title={track?.artist ?? statusView.shortLabel}>
             {showStationName && station?.name ? `${station.name} · ` : ''}
             {track?.artist ?? statusView.shortLabel}
           </span>
         </div>
         {audio.playing && (
-          <span className="pb-track__eq" title="Локальное прослушивание">
+          <span className="pb-track__eq" title="Играет локально">
             <Equalizer />
           </span>
         )}
@@ -199,36 +231,26 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
         <div className="pb-controls">
           <IconButton
             icon={Shuffle}
-            label={
-              shuffleDisabledReason ??
-              (shuffle
-                ? `Выключить перемешивание${playTargetName ? ` «${playTargetName}»` : ''}`
-                : `Включить перемешивание${playTargetName ? ` «${playTargetName}»` : ''}`)
-            }
-            title={
-              shuffleDisabledReason ??
-              (shuffle
-                ? `Выключить перемешивание${playTargetName ? ` «${playTargetName}»` : ''}`
-                : `Включить перемешивание${playTargetName ? ` «${playTargetName}»` : ''}`)
-            }
+            label={shuffleLabel}
+            title={shuffleLabel}
             active={shuffle && Boolean(program)}
             disabled={
               Boolean(shuffleDisabledReason) ||
               controlBlocked ||
-              lifecycle.commandBusy('skip')
+              skipBusy
             }
             loading={Boolean(programId && settings.busy(programId, 'shuffle'))}
             onClick={() => void toggleShuffle()}
           />
           <IconButton
             icon={repeatMode === 'one' ? Repeat1 : Repeat}
-            label={repeatDisabledReason ?? repeatTooltip(repeatMode, playTargetName)}
-            title={repeatDisabledReason ?? repeatTooltip(repeatMode, playTargetName)}
+            label={repeatLabel}
+            title={repeatTitle}
             active={repeatMode !== 'none' && Boolean(program) && repeatGovernedBy !== 'rotation'}
             disabled={
               Boolean(repeatDisabledReason) ||
               controlBlocked ||
-              lifecycle.commandBusy('skip')
+              skipBusy
             }
             loading={Boolean(programId && settings.busy(programId, 'repeat'))}
             onClick={() => void cycleRepeat()}
@@ -263,7 +285,14 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
             disabled={!canPressLocal && !audio.playing && audio.state !== 'station_off'}
             onClick={localClick}
           />
-          <span className="pb-local__label">{localLabel(audio, audio.canPlay)}</span>
+          <span
+            className="pb-local__status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {localStatus}
+          </span>
           <VolumeControl
             className="pb-volume"
             value={audio.volume}
@@ -276,7 +305,7 @@ export function PlayerBar({ showStationName = false }: { showStationName?: boole
       <div className={`pb-air ${isOwner ? 'pb-air--owner' : 'pb-air--status-only'}`.trim()}>
         <span
           className="pb-air__label"
-          title={isOwner ? statusView.detail : undefined}
+          title={statusView.shortLabel}
           aria-live="polite"
         >
           <span className={`dot ${statusDotClass(statusView.tone)}`} aria-hidden="true" />

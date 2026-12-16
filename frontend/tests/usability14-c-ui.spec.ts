@@ -128,7 +128,11 @@ test('C-1 deleted station in open admin tab stops audio, hides controls and send
   await page.goto('/admin/stations/vanilla-dream');
   await expect(page.getByRole('heading', { name: 'Vanilla Dream Radio' })).toBeVisible();
   await page.locator('.pb-local .icon-btn').first().click();
-  await expect(page.locator('.pb-local__label')).toHaveText('Локально', { timeout: 15_000 });
+  await expect(page.locator('.pb-local .icon-btn').first()).toHaveClass(/is-active/, {
+    timeout: 15_000,
+  });
+  await expect(page.locator('.pb-local__status')).toHaveText('');
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
   await expect
     .poll(async () =>
       page.locator('audio').evaluate((element: HTMLAudioElement) => element.currentSrc || element.src),
@@ -215,7 +219,11 @@ test('C-1 revoked station access closes controls, stops audio and offers a safe 
   await page.goto('/admin/stations/vanilla-dream');
   await expect(page.getByRole('heading', { name: 'Vanilla Dream Radio' })).toBeVisible();
   await page.locator('.pb-local .icon-btn').first().click();
-  await expect(page.locator('.pb-local__label')).toHaveText('Локально', { timeout: 15_000 });
+  await expect(page.locator('.pb-local .icon-btn').first()).toHaveClass(/is-active/, {
+    timeout: 15_000,
+  });
+  await expect(page.locator('.pb-local__status')).toHaveText('');
+  await expect(page.locator('.player-bar')).not.toContainText('Локально');
 
   await request.get(`${BASE}/api/mock/set-user?role=admin&username=ops&stations=other-radio`);
   await page.locator('.sidebar').getByRole('link', { name: 'Настройки' }).click();

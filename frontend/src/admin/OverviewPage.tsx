@@ -622,6 +622,8 @@ export function OverviewPage() {
     <Link
       className="btn btn--ghost btn--md overview-public-link"
       to={stationSlug ? `/${encodeURIComponent(stationSlug)}/` : '/'}
+      title="Публичный плеер"
+      data-testid="overview-public-link"
     >
       Публичный плеер
     </Link>
