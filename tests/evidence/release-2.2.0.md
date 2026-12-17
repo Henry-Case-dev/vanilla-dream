@@ -135,15 +135,25 @@
   — `READY_TO_SHIP`, visual_review passed после исправлений (фокус combobox в
   Modal, прокрутка активной опции после фильтра, mobile safe-area, tablet 768
   и расширенное покрытие).
+- **Объединённый финальный кандидат:** `f5d7613ee54515c56c4d00d779118654d709837f`
+  — `READY_TO_SHIP` (компоненты без изменений логики, контракты backend↔frontend
+  совпадают, визуал/настройки/диск не затронуты сверх scope, документация
+  честная, секретов нет). Два последующих production-хотфикса транспорта
+  провайдеров (`f626ccbfbfca27aa28c0f831759a8e312671b315` и
+  `4f199874c3a8441b9be9b1cc6152979f2f81f1a2`) прошли отдельное независимое
+  ревью `READY_TO_SHIP`; deployed production = `4f19987`.
 
 ## Локальные детерминированные проверки
 
 - **Backend:** `cd backend && ../.venv/bin/python -m pytest -q` →
-  **1213 passed, 20 skipped** (559.38 s), включая
+  **1215 passed, 20 skipped** (529.99 s) на финальном коде с двумя
+  production-хотфиксами транспорта (`f626ccb`, `4f19987`; ранее на `f5d7613`
+  было 1213 passed/20 skipped), включая
   `tests/test_media_enrichment_{backend,matching,worker,platform,migration_deploy,review_fixes}.py`
-  (**70 passed** повторно после финального исправления). Ни один тест не
-  зависит от сети или реальных ключей; провайдеры проверяются через
-  детерминированные transport/fpcalc/clock fixtures.
+  и регрессии multi-address fallback/pinned TLS; 49 targeted-тестов после
+  последнего хотфикса. Ни один тест не зависит от сети или реальных ключей;
+  провайдеры проверяются через детерминированные transport/fpcalc/clock
+  fixtures.
 - **Frontend:** `npm run typecheck` — OK; `npm run test:unit` — **297 passed**
   (28 files); `npm run build` — OK; `npm run test:e2e` — **322 passed**
   (12.3 min) после восстановления детерминированного порядка моковой
