@@ -1,0 +1,638 @@
+"""Station-side enrichment configuration, credentials cache and worker manager."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Callable
+
+from .. import db
+from ..config import Settings
+from ..util import to_iso
+
+LOGGER = logging.getLogger("vdradio.enrichment")
+
+PLATFORM_CONFIG_SETTING = "_platform_enrichment_config"
+PLATFORM_EPOCH_SETTING = "_platform_enrichment_epoch"
+
+
+@dataclass
+class EnrichmentConfig:
+    station_id: str = "local"
+    config_epoch: str = "local:0"
+    global_auto_enabled: bool = True
+    station_auto_enabled: bool = True
+    global_audio_enabled: bool = True
+    station_audio_enabled: bool = True
+    inherit_stored_global: bool = True
+    station_inherit_key: bool = True
+    inheritance_confirmed: bool = False
+    global_user_key_configured: bool = False
+    own_key_configured: bool = False
+    inheritance_effective: bool = False
+    key_source: str = "none"
+    key_status: str = "not_connected"
+    app_key: str = ""
+    user_key: str = ""
+    credentials_error: str | None = None
+    platform_managed: bool = False
+    raw: dict = field(default_factory=dict)
+
+    @property
+    def auto_enabled(self) -> bool:
+        return bool(self.global_auto_enabled and self.station_auto_enabled)
+
+    @property
+    def manual_allowed(self) -> bool:
+        return bool(self.global_auto_enabled)
+
+    @property
+    def audio_recognition_enabled(self) -> bool:
+        return bool(self.global_audio_enabled and self.station_audio_enabled)
+
+    @property
+    def app_key_configured(self) -> bool:
+        return bool(self.app_key)
+
+    @property
+    def fingerprint_available(self) -> bool:
+        return bool(self.audio_recognition_enabled and self.app_key and self.user_key)
+
+    def public(self) -> dict:
+        return {
+            "station_auto_enabled": self.station_auto_enabled,
+            "station_audio_enabled": self.station_audio_enabled,
+            "station_inherit_key": self.station_inherit_key,
+            "auto_enabled": self.auto_enabled,
+            "audio_recognition_enabled": self.audio_recognition_enabled,
+            "audio_available": self.fingerprint_available,
+            "global_auto_enabled": self.global_auto_enabled,
+            "global_audio_enabled": self.global_audio_enabled,
+            "inherit_global": self.inherit_stored_global,
+            "inheritance_confirmed": self.inheritance_confirmed,
+            "inheritance_effective": self.inheritance_effective,
+            "global_user_key_configured": self.global_user_key_configured,
+            "own_key_configured": self.own_key_configured,
+            "app_key_configured": self.app_key_configured,
+            "key_source": self.key_source,
+            "key_status": self.key_status,
+            "config_epoch": self.config_epoch,
+            "platform_managed": self.platform_managed,
+        }
+
+
+def _bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _station_setting(conn: sqlite3.Connection, key: str, default: str) -> str:
+    try:
+        return db.get_setting(conn, key, default)
+    except sqlite3.Error:
+        return default
+
+
+def _decrypt_local_key(settings: Settings, token: str | None) -> str:
+    if not token:
+        return ""
+    try:
+        from ..platform.crypto import decrypt_secret, load_platform_secret
+
+        return decrypt_secret(load_platform_secret(settings), token)
+    except Exception:  # noqa: BLE001 - corrupt key material is unavailable, never fatal
+        return ""
+
+
+class EnrichmentManager:
+    """Per-station in-memory runtime for config, credentials and background work."""
+
+    def __init__(self, settings: Settings, clock, *, app=None) -> None:
+        self.settings = settings
+        self.clock = clock
+        self.app = app
+        self.instance_id = uuid.uuid4().hex
+        self.transport = None
+        self.fpcalc_runner = None
+        self.credentials_fetcher: Callable | None = None
+        self.fingerprint_slot = None
+        self._credentials_cache: dict = {}
+        self._credentials_lock = threading.Lock()
+        self._remote_limiter = None
+        self.provider_state: dict[str, dict] = {}
+        from .providers import SHARED_RATE_LIMITER
+
+        self.rate_limiter = SHARED_RATE_LIMITER
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._tick_lock = threading.Lock()
+        self._started = False
+
+    # -- config ------------------------------------------------------------
+
+    def platform_managed(self) -> bool:
+        return bool(getattr(self.settings, "platform_mode", False))
+
+    def _standalone_config(self, conn: sqlite3.Connection, settings: Settings) -> EnrichmentConfig:
+        station_auto = _bool(_station_setting(conn, "enrichment_auto_enabled", "1"), True)
+        station_audio = _bool(_station_setting(conn, "enrichment_audio_enabled", "1"), True)
+        station_inherit = _bool(_station_setting(conn, "enrichment_inherit_key", "1"), True)
+        inherit_confirmed = bool(
+            getattr(settings, "acoustid_inheritance_confirmed", False)
+        )
+        global_user_key = str(getattr(settings, "acoustid_user_key", "") or "")
+        app_key = str(getattr(settings, "acoustid_app_key", "") or "")
+        own_token = _station_setting(conn, "enrichment_own_key_encrypted", "")
+        own_configured = bool(own_token)
+        own_key = _decrypt_local_key(settings, own_token)
+        global_configured = bool(global_user_key)
+        inheritance_effective = bool(
+            station_inherit and inherit_confirmed and global_configured
+        )
+        if own_configured:
+            key_source = "own"
+            user_key = own_key
+            key_status = "own"
+        elif inheritance_effective:
+            key_source = "inherited"
+            user_key = global_user_key
+            key_status = "inherited"
+        else:
+            key_source = "none"
+            user_key = ""
+            key_status = "not_connected"
+        epoch_value = _station_setting(conn, "_enrichment_local_epoch", "0")
+        config = EnrichmentConfig(
+            station_id=str(getattr(settings, "station_id", "") or "local"),
+            config_epoch=f"local:{epoch_value}",
+            global_auto_enabled=True,
+            station_auto_enabled=station_auto,
+            global_audio_enabled=True,
+            station_audio_enabled=station_audio,
+            inherit_stored_global=True,
+            station_inherit_key=station_inherit,
+            inheritance_confirmed=inherit_confirmed,
+            global_user_key_configured=global_configured,
+            own_key_configured=own_configured,
+            inheritance_effective=inheritance_effective,
+            key_source=key_source,
+            key_status=key_status,
+            app_key=app_key,
+            user_key=user_key,
+            platform_managed=False,
+        )
+        return config
+
+    def _platform_public_config(self, conn: sqlite3.Connection) -> dict:
+        raw = _station_setting(conn, PLATFORM_CONFIG_SETTING, "")
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _fetch_remote_credentials(self, config: EnrichmentConfig) -> dict:
+        if self.credentials_fetcher is not None:
+            return self.credentials_fetcher(config) or {}
+        base = str(getattr(self.settings, "platform_base_url", "") or "").rstrip("/")
+        token = str(getattr(self.settings, "platform_internal_token", "") or "")
+        station_id = str(getattr(self.settings, "station_id", "") or "")
+        if not base or not token or not station_id:
+            return {"error": "unavailable"}
+        url = f"{base}/api/internal/platform/enrichment/credentials"
+        body = json.dumps({"station_id": station_id}).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-VD-Platform-Token": token,
+                "X-VD-Station-Id": station_id,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                raw = response.read(65536)
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+            return {"error": "invalid_response"}
+        except Exception as exc:  # noqa: BLE001 - never log tokens/keys
+            LOGGER.warning("enrichment credentials fetch failed: %s", type(exc).__name__)
+            return {"error": "unavailable"}
+
+    def resolve_config(
+        self,
+        conn: sqlite3.Connection,
+        settings: Settings | None = None,
+        *,
+        force_credentials: bool = False,
+    ) -> EnrichmentConfig:
+        settings = settings or self.settings
+        if not self.platform_managed():
+            return self._standalone_config(conn, settings)
+        raw = self._platform_public_config(conn)
+        epoch = str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0"))
+
+        def _parse(raw_map: dict) -> dict:
+            station_auto = _bool(raw_map.get("station_auto_enabled"), True)
+            station_audio = _bool(raw_map.get("station_audio_enabled"), True)
+            station_inherit = _bool(raw_map.get("station_inherit_key"), True)
+            global_auto = _bool(raw_map.get("global_auto_enabled"), True)
+            global_audio = _bool(raw_map.get("global_audio_enabled"), True)
+            inherit_global = _bool(raw_map.get("inherit_global"), True)
+            confirmed = _bool(raw_map.get("inheritance_confirmed"), False)
+            global_key_configured = _bool(raw_map.get("global_user_key_configured"), False)
+            own_configured = _bool(raw_map.get("own_key_configured"), False)
+            inheritance_effective = bool(
+                station_inherit
+                and inherit_global
+                and confirmed
+                and global_key_configured
+                and global_auto
+            )
+            key_source = str(raw_map.get("key_source") or "none")
+            if own_configured:
+                key_source = "own"
+            elif inheritance_effective:
+                key_source = "inherited"
+            else:
+                key_source = "none"
+            return {
+                "station_auto": station_auto,
+                "station_audio": station_audio,
+                "station_inherit": station_inherit,
+                "global_auto": global_auto,
+                "global_audio": global_audio,
+                "inherit_global": inherit_global,
+                "confirmed": confirmed,
+                "global_key_configured": global_key_configured,
+                "own_configured": own_configured,
+                "inheritance_effective": inheritance_effective,
+                "key_source": key_source,
+            }
+
+        parsed = _parse(raw)
+        credentials: dict = {}
+        with self._credentials_lock:
+            cached = self._credentials_cache.get(epoch)
+        if cached is not None and not force_credentials:
+            credentials = dict(cached)
+        else:
+            from .worker import fetch_credentials_cached
+
+            credentials = fetch_credentials_cached(self, conn, epoch, raw, settings)
+        remote_epoch = str(credentials.get("config_epoch") or "")
+        if remote_epoch and remote_epoch != epoch and not credentials.get("error"):
+            # Existing station/gateway restarted before a push: accept the
+            # authoritative public flags/epoch returned with the credentials.
+            updated_raw = dict(raw)
+            for key in (
+                "station_auto_enabled",
+                "station_audio_enabled",
+                "station_inherit_key",
+                "global_auto_enabled",
+                "global_audio_enabled",
+                "inherit_global",
+                "inheritance_confirmed",
+                "global_user_key_configured",
+                "own_key_configured",
+                "key_source",
+                "app_key_configured",
+                "audio_available",
+            ):
+                if key in credentials:
+                    updated_raw[key] = credentials[key]
+            if "key_source" not in updated_raw or updated_raw.get("key_source") == "none":
+                if credentials.get("key_source"):
+                    updated_raw["key_source"] = credentials["key_source"]
+            updated_raw["config_epoch"] = remote_epoch
+            with db.transaction(conn):
+                db.set_setting(
+                    conn,
+                    PLATFORM_CONFIG_SETTING,
+                    json.dumps(updated_raw, ensure_ascii=False),
+                )
+                db.set_setting(conn, PLATFORM_EPOCH_SETTING, remote_epoch)
+                from .store import invalidate_config_epoch
+
+                invalidate_config_epoch(
+                    conn, settings, self.clock.now(), remote_epoch
+                )
+            epoch = remote_epoch
+            raw = updated_raw
+            parsed = _parse(raw)
+            self.cache_credentials(epoch, credentials)
+        elif remote_epoch and remote_epoch != epoch:
+            credentials = {"error": "config_changed"}
+        error = credentials.get("error")
+        station_auto = parsed["station_auto"]
+        station_audio = parsed["station_audio"]
+        station_inherit = parsed["station_inherit"]
+        global_auto = parsed["global_auto"]
+        global_audio = parsed["global_audio"]
+        inherit_global = parsed["inherit_global"]
+        confirmed = parsed["confirmed"]
+        global_key_configured = parsed["global_key_configured"]
+        own_configured = parsed["own_configured"]
+        inheritance_effective = parsed["inheritance_effective"]
+        key_source = parsed["key_source"]
+        if "global_auto_enabled" in credentials and isinstance(credentials["global_auto_enabled"], bool):
+            global_auto = credentials["global_auto_enabled"]
+        if "global_audio_enabled" in credentials and isinstance(credentials["global_audio_enabled"], bool):
+            global_audio = credentials["global_audio_enabled"]
+        if "inherit_global" in credentials and isinstance(credentials["inherit_global"], bool):
+            inherit_global = credentials["inherit_global"]
+        if "inheritance_confirmed" in credentials and isinstance(credentials["inheritance_confirmed"], bool):
+            confirmed = credentials["inheritance_confirmed"]
+        if "station_auto_enabled" in credentials and isinstance(credentials["station_auto_enabled"], bool):
+            station_auto = credentials["station_auto_enabled"]
+        if "station_audio_enabled" in credentials and isinstance(credentials["station_audio_enabled"], bool):
+            station_audio = credentials["station_audio_enabled"]
+        if "global_user_key_configured" in credentials and isinstance(credentials["global_user_key_configured"], bool):
+            global_key_configured = credentials["global_user_key_configured"]
+        if "own_key_configured" in credentials and isinstance(credentials["own_key_configured"], bool):
+            own_configured = credentials["own_key_configured"]
+        if credentials.get("key_source"):
+            key_source = str(credentials["key_source"])
+        if credentials.get("ok") is not None:
+            inheritance_effective = bool(
+                credentials.get("inheritance_effective", inheritance_effective)
+            )
+        if not global_auto and key_source == "inherited":
+            # Inherited lookup is not effective while automatic processing is off.
+            inheritance_effective = False
+            key_source = "none"
+        app_key = str(credentials.get("app_key") or "")
+        user_key = str(credentials.get("user_key") or "")
+        if key_source == "none":
+            user_key = ""
+        key_status = "own" if key_source == "own" else (
+            "inherited" if key_source == "inherited" else "not_connected"
+        )
+        own_configured = bool(own_configured or key_source == "own")
+        return EnrichmentConfig(
+            station_id=str(getattr(settings, "station_id", "") or "local"),
+            config_epoch=epoch,
+            global_auto_enabled=global_auto,
+            station_auto_enabled=station_auto,
+            global_audio_enabled=global_audio,
+            station_audio_enabled=station_audio,
+            inherit_stored_global=inherit_global,
+            station_inherit_key=station_inherit,
+            inheritance_confirmed=confirmed,
+            global_user_key_configured=global_key_configured,
+            own_key_configured=own_configured,
+            inheritance_effective=inheritance_effective,
+            key_source=key_source,
+            key_status=key_status,
+            app_key=app_key,
+            user_key=user_key,
+            credentials_error=error,
+            platform_managed=True,
+            raw=raw,
+        )
+
+    def cache_credentials(self, epoch: str, credentials: dict) -> None:
+        with self._credentials_lock:
+            # Keep only the current epoch's raw keys in memory.
+            self._credentials_cache = {str(epoch): dict(credentials)}
+
+    def clear_credentials(self, epoch: str | None = None) -> None:
+        with self._credentials_lock:
+            if epoch is None:
+                self._credentials_cache.clear()
+            else:
+                self._credentials_cache.pop(str(epoch), None)
+
+    def current_epoch(self, conn: sqlite3.Connection, settings: Settings | None = None) -> str:
+        settings = settings or self.settings
+        if not self.platform_managed():
+            return f"local:{_station_setting(conn, '_enrichment_local_epoch', '0')}"
+        raw = self._platform_public_config(conn)
+        return str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0"))
+
+    def apply_platform_payload(
+        self,
+        conn: sqlite3.Connection,
+        payload: dict,
+        now: datetime,
+        *,
+        settings: Settings | None = None,
+    ) -> dict:
+        """Store gateway-pushed public enrichment config and invalidate old work."""
+
+        if not isinstance(payload, dict):
+            payload = {}
+        epoch = str(payload.get("config_epoch") or "")
+        stored = {
+            key: payload.get(key)
+            for key in (
+                "station_auto_enabled",
+                "station_audio_enabled",
+                "station_inherit_key",
+                "global_auto_enabled",
+                "global_audio_enabled",
+                "inherit_global",
+                "inheritance_confirmed",
+                "global_user_key_configured",
+                "own_key_configured",
+                "inheritance_effective",
+                "key_source",
+                "key_status",
+                "config_epoch",
+                "app_key_configured",
+            )
+        }
+        with db.transaction(conn):
+            db.set_setting(conn, PLATFORM_CONFIG_SETTING, json.dumps(stored, ensure_ascii=False))
+            if epoch:
+                db.set_setting(conn, PLATFORM_EPOCH_SETTING, epoch)
+            from .store import invalidate_config_epoch
+
+            invalidate_config_epoch(conn, settings or self.settings, now, epoch or self.current_epoch(conn, settings))
+        self.clear_credentials()
+        self.provider_state.clear()
+        self.wake()
+        return stored
+
+    def bump_local_epoch(self, conn: sqlite3.Connection, now: datetime) -> str:
+        current = 0
+        try:
+            current = int(_station_setting(conn, "_enrichment_local_epoch", "0") or 0)
+        except ValueError:
+            current = 0
+        epoch = str(current + 1)
+        db.set_setting(conn, "_enrichment_local_epoch", epoch)
+        from .store import invalidate_config_epoch
+
+        invalidate_config_epoch(conn, self.settings, now, f"local:{epoch}")
+        self.clear_credentials()
+        self.provider_state.clear()
+        self.wake()
+        return f"local:{epoch}"
+
+    def mark_provider_unavailable(self, provider: str, epoch: str, code: str) -> None:
+        self.provider_state[provider] = {"epoch": str(epoch), "code": str(code)}
+
+    def provider_unavailable(self, provider: str, epoch: str) -> str | None:
+        state = self.provider_state.get(provider)
+        if state and str(state.get("epoch")) == str(epoch):
+            return str(state.get("code") or "provider_unavailable")
+        return None
+
+
+    def public_config_view(self, conn: sqlite3.Connection, settings: Settings | None = None) -> dict:
+        """Secret-free config view that never performs network I/O."""
+
+        settings = settings or self.settings
+        if not self.platform_managed():
+            return self._standalone_config(conn, settings).public()
+        raw = self._platform_public_config(conn)
+        station_auto = _bool(raw.get("station_auto_enabled"), True)
+        station_audio = _bool(raw.get("station_audio_enabled"), True)
+        station_inherit = _bool(raw.get("station_inherit_key"), True)
+        global_auto = _bool(raw.get("global_auto_enabled"), True)
+        global_audio = _bool(raw.get("global_audio_enabled"), True)
+        inherit_global = _bool(raw.get("inherit_global"), True)
+        confirmed = _bool(raw.get("inheritance_confirmed"), False)
+        global_key = _bool(raw.get("global_user_key_configured"), False)
+        own_key = _bool(raw.get("own_key_configured"), False)
+        inheritance_effective = bool(
+            station_inherit and inherit_global and confirmed and global_key and global_auto
+        )
+        key_source = str(raw.get("key_source") or "")
+        if own_key:
+            key_source = "own"
+        elif inheritance_effective:
+            key_source = "inherited"
+        elif key_source not in ("own", "inherited"):
+            key_source = "none"
+        key_status = "own" if key_source == "own" else (
+            "inherited" if key_source == "inherited" else "not_connected"
+        )
+        app_key_configured = _bool(raw.get("app_key_configured"), bool(getattr(settings, "acoustid_app_key", "")))
+        audio_available_raw = raw.get("audio_available")
+        if audio_available_raw is None:
+            audio_available = bool(
+                global_audio and station_audio and app_key_configured
+                and (own_key or inheritance_effective)
+            )
+        else:
+            audio_available = _bool(audio_available_raw, False)
+        effective_auto = bool(global_auto and station_auto)
+        effective_audio = bool(global_audio and station_audio)
+        return {
+            "station_auto_enabled": station_auto,
+            "station_audio_enabled": station_audio,
+            "station_inherit_key": station_inherit,
+            "inherit_user_key": station_inherit,
+            "inherit_user_key_effective": inheritance_effective,
+            "user_key_configured": own_key,
+            "station": {
+                "auto_enabled": station_auto,
+                "audio_recognition_enabled": station_audio,
+                "inherit_user_key": station_inherit,
+            },
+            "effective": {
+                "auto_enabled": effective_auto,
+                "audio_recognition_enabled": effective_audio,
+                "inheritance_effective": inheritance_effective,
+                "key_status": key_status,
+                "audio_available": bool(audio_available),
+                "config_epoch": str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0")),
+            },
+            "auto_enabled": effective_auto,
+            "audio_recognition_enabled": effective_audio,
+            "audio_available": bool(audio_available),
+            "global_auto_enabled": global_auto,
+            "global_audio_enabled": global_audio,
+            "inherit_global": inherit_global,
+            "inheritance_confirmed": confirmed,
+            "inheritance_effective": inheritance_effective,
+            "global_user_key_configured": global_key,
+            "own_key_configured": own_key,
+            "app_key_configured": app_key_configured,
+            "key_source": key_source,
+            "key_status": key_status,
+            "config_epoch": str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0")),
+            "platform_managed": True,
+        }
+
+    def public_status(self, conn: sqlite3.Connection, settings: Settings | None = None) -> dict:
+        return self.public_config_view(conn, settings)
+
+    # -- worker lifecycle --------------------------------------------------
+
+    def worker_enabled(self) -> bool:
+        flag = getattr(self.settings, "enrichment_worker_enabled", None)
+        if flag is None:
+            return bool(getattr(self.settings, "platform_mode", False))
+        return bool(flag)
+
+    def start(self) -> None:
+        if self._started or not self.worker_enabled():
+            return
+        self._started = True
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._loop, name="vd-enrichment-worker", daemon=True
+        )
+        self._thread.start()
+
+    def _loop(self) -> None:
+        poll = max(0.05, float(getattr(self.settings, "enrichment_poll_seconds", 2.0) or 2.0))
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 - worker loop must survive one bad pass
+                LOGGER.exception("enrichment worker tick failed")
+            self._wake.wait(timeout=poll)
+            self._wake.clear()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+        self._thread = None
+        self._started = False
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def tick(self, *, limit: int = 1) -> bool:
+        """Process bounded due work; returns True when any job was handled."""
+
+        from .worker import worker_tick
+
+        if not self._tick_lock.acquire(blocking=False):
+            return False
+        try:
+            return worker_tick(self, limit=limit)
+        finally:
+            self._tick_lock.release()

@@ -232,6 +232,11 @@ def init_platform_schema(conn: sqlite3.Connection) -> None:
         ("maintenance", "INTEGER NOT NULL DEFAULT 0"),
         ("maintenance_since", "TEXT"),
         ("maintenance_reason", "TEXT"),
+        ("acoustid_user_key_encrypted", "TEXT"),
+        ("enrichment_auto_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("enrichment_audio_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("enrichment_inherit_key", "INTEGER NOT NULL DEFAULT 1"),
+        ("enrichment_config_epoch", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in station_columns:
             conn.execute(f"ALTER TABLE stations ADD COLUMN {name} {ddl}")

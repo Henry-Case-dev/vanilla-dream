@@ -106,6 +106,13 @@ provision_python() {
   "$PYTHON_BIN" -IB "$script" "$@"
 }
 
+ensure_fpcalc_available() {
+  command -v fpcalc >/dev/null 2>&1 && return 0
+  [[ -z "$prefix" ]] || return 0
+  command -v apt-get >/dev/null 2>&1 || return 0
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libchromaprint-tools >/dev/null 2>&1 || true
+}
+
 if (($# < 1)); then
   die "usage: vd-stationctl <start|stop|restart|status|provision|deprovision|fix-ownership|sync-icecast> ..."
 fi
@@ -130,6 +137,7 @@ PY
 auto_provision() {
   local id="$1" env_path="$ETC_DIR/stations/$1/env"
   if [[ ! -f "$env_path" ]]; then
+    ensure_fpcalc_available
     provision_python ensure-from-platform \
       --id "$id" --etc-dir "$ETC_DIR" --station-root "$STATION_ROOT" \
       --env-file "$ETC_DIR/env" --platform-secret "$PLATFORM_SECRET"
@@ -430,6 +438,7 @@ case "$action" in
     id="$1"; slug="$2"; port="$3"; name="$4"
     validate_id "$id"; validate_slug "$slug"; validate_port "$port"; validate_name "$name"
     require_root
+    ensure_fpcalc_available
     # Provisioning creates dirs/user/env/config and enables the station unit
     # only; it never starts the station backend or the encoder/engine.
     provision_python ensure \

@@ -26,6 +26,7 @@ from .registry import recover_pending_creations, recover_pending_deletions
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_invitations import router as invitations_router
+from .routes_enrichment import router as enrichment_router
 from .routes_platform import router as platform_router
 from .routes_public import router as public_router
 from .runtime import make_runner
@@ -155,12 +156,16 @@ def create_platform_app(
         settings_getter=lambda: app.state.settings,
     )
     app.state.backup_manager = BackupManager(app)
+    from app.enrichment.providers import RateLimiter
+
+    app.state.enrichment_limiter = RateLimiter()
 
     app.add_middleware(OriginPolicy, error=_asgi_error)
 
     app.include_router(auth_router)
     app.include_router(invitations_router)
     app.include_router(platform_router)
+    app.include_router(enrichment_router)
     app.include_router(admin_router)
     app.include_router(public_router)
     app.include_router(internal_router)

@@ -531,6 +531,7 @@ async def platform_effective_settings(
     metadata = _parse_effective_metadata(payload)
     slug_update = _parse_effective_slug(payload)
     anu_present, anu_mode, anu_key, anu_url = _parse_effective_anu(payload)
+    enrichment_payload = payload.get("enrichment") if isinstance(payload.get("enrichment"), dict) else None
     settings = state.settings
     replace_preview: dict = {}
     if slug_update is not None and slug_update != settings.station_slug:
@@ -635,6 +636,14 @@ async def platform_effective_settings(
 
     old_settings = state.settings
     new_key: str | None = None
+    if enrichment_payload is not None:
+        prior_raw = previous.get("_platform_enrichment_config", "")
+        try:
+            prior_obj = json.loads(prior_raw) if prior_raw else {}
+        except (TypeError, ValueError):
+            prior_obj = {}
+        if prior_obj != enrichment_payload:
+            changed.append("enrichment")
     if anu_present:
         new_key = anu_key or ""
         old_mode = previous.get("_platform_effective_anu_mode", "")
@@ -677,6 +686,14 @@ async def platform_effective_settings(
             randomness.activate_anu_key(effective_settings, new_key)
         else:
             randomness.deactivate_anu_key()
+    if enrichment_payload is not None:
+        manager = getattr(state, "enrichment", None)
+        if manager is not None:
+            manager.settings = effective_settings
+            manager.apply_platform_payload(
+                conn, enrichment_payload, now, settings=effective_settings
+            )
+            manager.wake()
 
     desired = state.station.desired(conn)
     if bitrate_changed:
@@ -720,6 +737,13 @@ async def platform_effective_settings(
         "applied": applied,
         "applied_fields": changed,
         "changed": changed,
+        "enrichment": (
+            {
+                "config_epoch": enrichment_payload.get("config_epoch")
+                if enrichment_payload is not None
+                else current.get("_platform_enrichment_epoch", ""),
+            }
+        ),
         "bitrate_changed": bitrate_changed,
         "restart_required": bool(restart_required),
         "engine_restarted": False,

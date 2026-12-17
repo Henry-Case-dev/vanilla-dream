@@ -650,6 +650,7 @@ def _insert_track(
     now: datetime,
     duplicate_kind: str | None = None,
     duplicate_of: str | None = None,
+    settings: Settings | None = None,
 ) -> sqlite3.Row:
     """Insert a previously staged file and its cover reference."""
 
@@ -691,7 +692,25 @@ def _insert_track(
             stamp,
         ),
     )
-    return conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    from .enrichment import store as enrichment_store
+
+    enrichment_store.on_upload_provenance(
+        conn,
+        track_id,
+        now,
+        title_from_filename=not str(tags.get("title") or "").strip(),
+    )
+    if settings is not None:
+        enrichment_store.on_track_saved(
+            conn,
+            settings,
+            track_id,
+            now,
+            kind="auto",
+            priority=enrichment_store.AUTO_PRIORITY_UPLOAD,
+        )
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -965,6 +984,7 @@ def receive_upload(
                             size,
                             meta,
                             now,
+                            settings=settings,
                         )
                         conn.execute(
                             "INSERT INTO pending_uploads(id, batch_id, filename, temp_path, ext, "
@@ -1362,6 +1382,7 @@ def _decide_impl(
                     now,
                     duplicate_kind=row["reason"],
                     duplicate_of=row["match_track_id"],
+                    settings=settings,
                 )
                 metadata["saved_track_id"] = track["id"]
                 conn.execute(
@@ -1772,6 +1793,15 @@ def _switch_track_file(
                 "Трек заменён новым аудиофайлом",
                 {"track_id": target_id, "old_path": old_path},
                 at=stamp,
+            )
+            from .enrichment import store as enrichment_store
+
+            enrichment_store.on_track_replaced(
+                conn,
+                settings,
+                target_id,
+                now,
+                title_from_filename=False if "title" in updates else None,
             )
             # Ownership boundary: recorded on the shared staging record so a
             # caller interrupted after commit keeps the new file.

@@ -52,6 +52,22 @@ log() { printf '\n== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 # BEGIN TESTABLE HELPERS
+
+# Optional Chromaprint helper for media enrichment. Never restart Icecast or
+# stations and never fail a release deploy when the package is unavailable.
+ensure_fpcalc_package() {
+  command -v fpcalc >/dev/null 2>&1 && return 0
+  if [[ "${EUID:-$(id -u)}" -ne 0 ]] || ! command -v apt-get >/dev/null 2>&1; then
+    log "WARNING: fpcalc is unavailable; audio recognition stays disabled"
+    return 0
+  fi
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libchromaprint-tools >/dev/null 2>&1; then
+    return 0
+  fi
+  log "WARNING: could not install libchromaprint-tools; audio recognition stays disabled"
+  return 0
+}
+
 # A restart is required only when the engine is already active and the engine
 # script/unit actually changed. Frontend/backend-only releases and a stopped
 # station must not touch the engine.
@@ -815,6 +831,7 @@ if [[ "$FRONTEND_REQUESTED" == "1" ]]; then
   vdr_harden_tree "$FRONTEND_ROOT" || die "could not normalize frontend stage permissions"
 fi
 
+ensure_fpcalc_package
 log "Staging and validating configuration"
 STAGE="$(mktemp -d "$APP_DIR/.config-stage.XXXXXX")"
 # The runtime user runs `liquidsoap --check` on the staged file; make the

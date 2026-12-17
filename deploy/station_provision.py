@@ -836,7 +836,13 @@ def ensure_station(
     }
     if public_origins:
         env["VD_PUBLIC_ORIGINS"] = public_origins
-    for key in ("VD_ANU_API_URL", "VD_ANU_MONTHLY_QUOTA", "VD_LFDR_API_URL", "VD_FFMPEG_PATH"):
+    for key in (
+        "VD_ANU_API_URL",
+        "VD_ANU_MONTHLY_QUOTA",
+        "VD_LFDR_API_URL",
+        "VD_FFMPEG_PATH",
+        "VD_FPCALC_PATH",
+    ):
         if platform.get(key):
             env[key] = platform[key]
     _write_atomic(station_env, _render_env(env), 0o640)

@@ -264,3 +264,151 @@ station (see [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md)). Exports and
 downloads are never shared across stations; full-station backups (`full` type,
 off by default) are a separate owner-only feature described in
 [`PLATFORM.md`](PLATFORM.md).
+
+## Metadata enrichment (2.2.0)
+
+The station backend runs a durable in-process enrichment worker that quietly
+fills missing display tags and finds real track covers for incomplete tracks.
+It never runs in the upload/replace/playback/readiness critical path and never
+modifies original audio bytes, `source_*` tags, playlists, queue, schedule or
+station settings. Complete tracks (display title, artist and a real existing
+extracted/custom cover) are skipped before any request: no external call, no
+fingerprint, no job, proposal, state row, cover or `updated_at` change. Album,
+year and genre are optional and never trigger enrichment by themselves.
+
+### Eligibility and provenance
+
+- Complete means effective display `title`, `artist` and a real local cover
+  (custom or extracted file; playlist auto covers never count). A referenced
+  cover file that is missing/unreadable is treated as damaged, not as absent,
+  and background enrichment will not overwrite it silently.
+- A title generated as a filename fallback is considered missing only when
+  new uploads recorded explicit `title=filename` provenance. Legacy rows with
+  a non-empty title are treated conservatively as present.
+- Lazy per-track state in `enrichment_state` records manual/cleared fields and
+  protected values only for tracks that are actually processed or edited; old
+  library rows receive no mass provenance UPDATE.
+- Editing/clearing/reverting/removing cover via the existing editor marks
+  manual/cleared provenance and protects the value from automatic restoration.
+  Explicit manual search from the track editor can resume/unprotect missing
+  fields for that track only.
+- After automatic or manual enrichment applies changes, public/player/exports
+  use the new display fields and cover normally; exported `original` files and
+  downloaded `tags` metadata reflect the same catalog without re-encoding.
+
+### Worker, queue and API
+
+- `enrichment_jobs` is a durable SQLite queue with one idempotent job per
+  `station_id + track_id + input_version`, a stable bounded backfill cursor,
+  leases with restart recovery, priority (manual > upload > backfill) and
+  exponential backoff with `Retry-After`. Periodically a bounded reconciliation
+  restores missed jobs and hides stale proposals; complete/rejected/no-match
+  tracks are not repeatedly searched externally.
+- New uploads enqueue only after successful promotion/save and final duplicate
+  decision; pending/skipped/rejected/error/cancelled uploads are excluded, and
+  the upload response never waits for external network.
+- Replacement invalidates old proposals/fingerprint/work and evaluates the new
+  file version; deletion cancels its work and removes staged previews.
+- Stage order is eligibility → MusicBrainz/local → optional Chromaprint via
+  `fpcalc` + AcoustID → Cover Art Archive → auto-apply or open proposal. At
+  most 5 plausible candidate variants are stored; wait for a user decision is
+  a separate proposal state that does not hold the worker.
+- Automatic apply happens only for an unambiguous confirmed recording/release
+  and only fills missing data (never overwrites existing values; a cover-only
+  gap applies only a cover). Any version/artist/duration conflict or ambiguous
+  recordings/releases block automatic changes and produce a proposal with
+  Russian reasons («Отличается версия трека», «Несколько изданий»,
+  «Отличается исполнитель», «Отличается длительность») and no confidence
+  percentage. Strong fingerprints never override version/duration conflicts;
+  release-group fronts are separate candidates, not automatic surrogates.
+- External cover images are fetched HTTPS-only from trusted MusicBrainz/CAA
+  hosts (`coverartarchive.org`/`archive.org`), with each redirect revalidated,
+  DNS/IP checked against private/loopback/link-local addresses, bounded
+  redirects/time/bytes/pixels, real JPEG/PNG/WebP decoding via the existing
+  Pillow cover pipeline, and disk-ledger reserved staging. Downloaded previews
+  are served only from authenticated station-admin preview endpoints and do
+  not touch library/public covers until applied. No AcoustID submit is ever
+  made; keys/fingerprints/audio are never logged or returned.
+
+Station admin endpoints (proxied through `/api/admin/stations/<slug>/...`):
+`GET /tracks` accepts `has_proposal=1|true` and returns additive
+`proposal: {id, actions}` per item plus top-level `proposal_tracks_total`;
+`GET /tracks/{id}/enrichment` returns `{track, proposal, version,
+config_epoch, enrichment}` where an open proposal contains
+`{id, reasons, source_label, release_url, actions, candidates, changes,
+conflicts, conflict_fields, version}` and each candidate has
+`{id, tags:{title,artist,album,year,genre}, duration, version_label,
+release_title, release_year, cover:{preview_url,available,kind}, changes,
+conflicts, reasons}`; `POST /tracks/{id}/enrichment/search` (body `{}` or
+`{title?, artist?, album?, unprotect?, resume?}`) enqueues a priority manual
+search and returns `202 {state:"searching"}` (or `200 {state:"open", proposal}`
+when an open proposal can be shown; complete tracks return `409
+not_available`); `POST .../apply` accepts `{proposal_id, candidate_id,
+expected_version, actions:{tags?: true | {fields:[...], values?}, cover?:
+bool}}` with optional `Idempotency-Key`, applies only selected changes
+atomically with optimistic version/epoch checks (`409 stale_conflict`,
+`proposal_stale`, `cover_unavailable`, `422 no_changes`), closes the proposal
+and persists unselected parts so they are not auto-repeated;
+`POST .../reject` accepts `{proposal_id, expected_version, scope?:
+"all"|"tags"|"cover"}`; `POST .../undo` reverts the last auto-applied
+improvement only while applied values/cover remain current and protects the
+restored values from re-auto-fill; `GET
+/tracks/{id}/enrichment/candidates/{cid}/cover` serves the private preview;
+`GET /enrichment/status` reports compact station diagnostics without secrets.
+Closing the selection window without applying/rejecting keeps the proposal.
+
+### Settings and effective credentials
+
+Platform owner endpoints (owner-only; mutations require CSRF):
+`GET /api/platform/enrichment` returns masked config/status/diagnostics (never
+raw keys), `PUT /api/platform/enrichment` updates `{auto_enabled,
+audio_recognition_enabled, inherit_user_key}` (optional `config_epoch` for
+optimistic concurrency, increments `config_epoch`, pushes effective settings
+to all stations), `PUT /api/platform/enrichment/user-key {user_key}` stores
+the global AcoustID user key encrypted with the platform secret,
+`DELETE /api/platform/enrichment/user-key` removes it, and `POST
+/api/platform/enrichment/user-key/check {user_key}` validates format only
+without saving or contacting the provider. The AcoustID application key is
+supplied server-side through deployment env `VD_ACOUSTID_APP_KEY` (never in
+Git, frontend, logs or responses); `.env.example` contains placeholders only.
+
+Inheritance is a server policy, not onboarding: a station uses its own
+encrypted AcoustID user key when configured (priority; an invalid own key is
+not silently replaced by the shared key — delete/switch explicitly), else it
+may use the global owner user key only when the global inheritance toggle is
+on, a global key is configured, the station allows inheritance, global
+automatic processing is enabled, and the operator explicitly confirmed
+provider-policy acceptance with `VD_ACOUSTID_INHERITANCE_CONFIRMED=1`.
+Default confirmation is off; the API exposes honest statuses
+(`disabled`/`unconfirmed`/`no_key`/`available`, station
+`own`/`inherited`/`not_connected`) and `audio_available`. Global policy
+overrides station settings: disabling global auto stops new automatic work
+(including queued jobs) immediately; disabling audio recognition skips only
+fingerprint lookups while MusicBrainz/CAA continue; disabling inheritance
+stops inherited lookups immediately and stations with own keys keep working
+while AcoustID is globally allowed. Every configuration change bumps
+`config_epoch`; station runtimes receive the public effective payload through
+`/api/internal/station/effective-settings`, store no raw keys, fetch effective
+keys in memory from the platform via the per-station HMAC-authenticated
+`/api/internal/platform/enrichment/credentials` endpoint, and discard stale
+lease/results whose epoch no longer matches. Station settings are part of the
+existing platform station config payload (`enrichment` object) and are editable
+through `PUT /api/admin/stations/<slug>/config` with additive fields
+(`enrichment` object or `enrichment_auto`/`enrichment_auto_enabled`,
+`enrichment_audio`/`enrichment_audio_recognition_enabled`,
+`enrichment_inherit_key`, `acoustid_user_key` set/replace,
+`acoustid_user_key_action: "delete"|"inherit"`). Standalone station endpoints
+`GET/PUT /api/admin/enrichment/settings` use the same effective model from env
+/ local encrypted storage.
+
+Shared provider limits are conservative across the installation: MusicBrainz
+at most 1 request/s (gateway `/internal/platform/enrichment/permit` plus local
+limiter), AcoustID conservative 1/s global cap (within 3/s per user key),
+moderate CAA concurrency, one CPU fingerprint (`fpcalc`, bounded timeout, low
+priority, process/global lock) at a time. Missing `fpcalc`
+(`libchromaprint-tools` installed best-effort by deploy scripts) or missing
+keys degrade only the fingerprint step; provider auth errors defer work for the
+current config epoch without hot loops and resume after a settings change.
+Staging previews are bounded and cleaned when proposals are applied/rejected,
+tracks deleted, or after staleness; staging uses the existing disk ledger and
+never bypasses free-space quotas.

@@ -59,6 +59,7 @@ missing=()
 command -v icecast2 >/dev/null || missing+=(icecast2)
 command -v liquidsoap >/dev/null || missing+=(liquidsoap)
 command -v ffmpeg >/dev/null || missing+=(ffmpeg)
+command -v fpcalc >/dev/null || missing+=(libchromaprint-tools)
 if [[ ${#missing[@]} -gt 0 ]]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
 fi

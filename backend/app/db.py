@@ -17,7 +17,7 @@ from .config import (
     Settings,
 )
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -203,6 +203,7 @@ def _migrate_locked(conn: sqlite3.Connection, previous_version: int) -> None:
     _migrate_exports_v6(conn, previous_version)
     _migrate_deletion_v7(conn, previous_version)
     _migrate_operations_v8(conn, previous_version)
+    _migrate_enrichment_v9(conn, previous_version)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -340,6 +341,91 @@ def _migrate_operations_v8(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_playback_operations_idem "
         "ON playback_operations(idempotency_key) "
         "WHERE idempotency_key IS NOT NULL AND idempotency_key != ''"
+    )
+    _ = previous_version
+
+
+def _migrate_enrichment_v9(
+    conn: sqlite3.Connection, previous_version: int = 9
+) -> None:
+    """Additive 2.2.0 enrichment tables/indexes.
+
+    No existing tracks row, setting, relation or timestamp is modified. Lazy
+    provenance/state rows are created only when a track is actually processed
+    or edited.
+    """
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_state ("
+        "track_id TEXT PRIMARY KEY, input_version TEXT NOT NULL DEFAULT '', "
+        "provenance TEXT NOT NULL DEFAULT '{}', protected_fields TEXT NOT NULL DEFAULT '[]', "
+        "suppressed_parts TEXT NOT NULL DEFAULT '[]', processing TEXT NOT NULL DEFAULT 'idle', "
+        "last_error TEXT, error_class TEXT, last_search_at TEXT, last_release_mbid TEXT, "
+        "created_at TEXT, updated_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_jobs ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, station_id TEXT NOT NULL DEFAULT '', "
+        "track_id TEXT NOT NULL, input_version TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, "
+        "kind TEXT NOT NULL DEFAULT 'auto', priority INTEGER NOT NULL DEFAULT 0, "
+        "state TEXT NOT NULL DEFAULT 'queued', lease_owner TEXT, lease_expires_at TEXT, "
+        "attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, "
+        "next_run_at TEXT, config_epoch TEXT NOT NULL DEFAULT '', "
+        "search_refinement TEXT NOT NULL DEFAULT '{}', error_code TEXT, error_class TEXT, "
+        "created_at TEXT, updated_at TEXT, started_at TEXT, finished_at TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_jobs_pick ON enrichment_jobs(state, next_run_at, priority DESC, id ASC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_jobs_track ON enrichment_jobs(track_id)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_proposals ("
+        "id TEXT PRIMARY KEY, track_id TEXT NOT NULL, input_version TEXT NOT NULL, "
+        "config_epoch TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open', "
+        "reasons TEXT NOT NULL DEFAULT '[]', source_label TEXT, release_url TEXT, "
+        "actions TEXT NOT NULL DEFAULT '[]', rejected_parts TEXT NOT NULL DEFAULT '[]', "
+        "conflicts TEXT NOT NULL DEFAULT '[]', created_at TEXT, updated_at TEXT, decided_at TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_proposals_track ON enrichment_proposals(track_id, state)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_proposals_state ON enrichment_proposals(state)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_candidates ("
+        "id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL, track_id TEXT NOT NULL, "
+        "position INTEGER NOT NULL DEFAULT 0, title TEXT, artist TEXT, album TEXT, genre TEXT, "
+        "year INTEGER, duration REAL, version_label TEXT, release_title TEXT, release_year INTEGER, "
+        "recording_mbid TEXT, release_mbid TEXT, release_group_mbid TEXT, cover_rel_path TEXT, "
+        "cover_kind TEXT, cover_available INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', "
+        "created_at TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_candidates_proposal ON enrichment_candidates(proposal_id, position)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_decisions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, proposal_id TEXT, "
+        "candidate_id TEXT, input_version TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, "
+        "scope TEXT NOT NULL DEFAULT 'all', detail TEXT NOT NULL DEFAULT '{}', "
+        "idempotency_key TEXT, created_at TEXT)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_enrichment_decisions_idem "
+        "ON enrichment_decisions(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != ''"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_enrichment_decisions_track ON enrichment_decisions(track_id, input_version)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrichment_undo ("
+        "track_id TEXT PRIMARY KEY, proposal_id TEXT, candidate_id TEXT, "
+        "input_version TEXT NOT NULL DEFAULT '', file_sha256 TEXT, "
+        "snapshot TEXT NOT NULL DEFAULT '{}', active INTEGER NOT NULL DEFAULT 1, "
+        "created_at TEXT, updated_at TEXT)"
     )
     _ = previous_version
 

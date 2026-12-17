@@ -101,6 +101,9 @@ class PlatformSettings:
     service_inspector: object = None
     disk_usage: object = None
     provision_socket: str = ""
+    acoustid_app_key: str = ""
+    acoustid_user_key: str = ""
+    acoustid_inheritance_confirmed: bool = False
 
     def __post_init__(self) -> None:
         seed = normalize_public_base(
@@ -301,6 +304,11 @@ class PlatformSettings:
             dns_registration_file=Path(
                 _env("VD_DNS_REGISTRATION_FILE", "/var/lib/vanilla-dream-dns/registration.json")
                 or "/var/lib/vanilla-dream-dns/registration.json"
+            ),
+            acoustid_app_key=_env("VD_ACOUSTID_APP_KEY", "") or "",
+            acoustid_user_key=_env("VD_ACOUSTID_USER_KEY", "") or "",
+            acoustid_inheritance_confirmed=_env_bool(
+                "VD_ACOUSTID_INHERITANCE_CONFIRMED", False
             ),
         )
 

@@ -758,3 +758,52 @@ async def disk_reset_internal_alias(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     return await _serve_disk_reset(request, conn)
+
+
+@router.post("/internal/platform/enrichment/credentials")
+@router.post("/api/internal/platform/enrichment/credentials", include_in_schema=False)
+async def enrichment_credentials_internal(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    """Resolve effective AcoustID credentials for one authenticated station.
+
+    Raw keys are returned only over loopback to the station runtime and are
+    never logged or persisted by the gateway response path.
+    """
+
+    body = await _read_json_optional(request)
+    claimed = _resolve_claimed_station(request, body.get("station_id"))
+    station_row = _authenticate_station(request, conn, claimed)
+    from . import enrichment as enrichment_service
+
+    return enrichment_service.resolve_credentials(
+        conn, request.app.state.settings, station_row
+    )
+
+
+@router.post("/internal/platform/enrichment/permit")
+@router.post("/api/internal/platform/enrichment/permit", include_in_schema=False)
+async def enrichment_permit_internal(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+):
+    """Global installation-wide provider rate limiter permit."""
+
+    body = await _read_json_optional(request)
+    claimed = _resolve_claimed_station(request, body.get("station_id"))
+    _authenticate_station(request, conn, claimed)
+    provider = str(body.get("provider") or "").strip().lower()
+    if provider not in ("musicbrainz", "acoustid", "coverart"):
+        raise ApiError(422, "invalid_provider", "Неизвестный источник.")
+    limiter = getattr(request.app.state, "enrichment_limiter", None)
+    if limiter is None:
+        from app.enrichment.providers import RateLimiter
+
+        limiter = RateLimiter()
+        request.app.state.enrichment_limiter = limiter
+    wait = float(limiter.wait_seconds(provider))
+    return {
+        "ok": True,
+        "provider": provider,
+        "allowed": wait <= 0,
+        "wait_seconds": wait,
+    }

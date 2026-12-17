@@ -90,7 +90,12 @@ CREATE TABLE IF NOT EXISTS stations (
     last_lifecycle_error TEXT,
     maintenance INTEGER NOT NULL DEFAULT 0,
     maintenance_since TEXT,
-    maintenance_reason TEXT
+    maintenance_reason TEXT,
+    acoustid_user_key_encrypted TEXT,
+    enrichment_auto_enabled INTEGER NOT NULL DEFAULT 1,
+    enrichment_audio_enabled INTEGER NOT NULL DEFAULT 1,
+    enrichment_inherit_key INTEGER NOT NULL DEFAULT 1,
+    enrichment_config_epoch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS station_admins (

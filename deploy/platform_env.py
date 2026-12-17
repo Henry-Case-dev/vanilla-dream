@@ -55,6 +55,8 @@ DEFAULTS = (
     ("VD_PUBLIC_ORIGINS", "https://vanilla-dream.cc.cd,https://vanilladream.duckdns.org"),
     ("VD_SECURE_COOKIES", "1"),
     ("VD_SCHEDULER_TICK", "1.0"),
+    ("VD_ACOUSTID_INHERITANCE_CONFIRMED", "0"),
+    ("VD_ACOUSTID_APP_KEY", ""),
 )
 
 SECRET_DEFAULTS = {

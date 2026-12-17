@@ -441,12 +441,16 @@ def effective_settings(conn, settings, row, qrng) -> dict:
         "last_used_source": anu_status.get("last_used_source"),
         "last_used_at": anu_status.get("last_used_at"),
     }
+    from . import enrichment
+
+    enrichment_view = enrichment.station_view(conn, settings, row)
     return {
         "bitrate": bitrate,
         "schedule_timezone": timezone_name,
         "default_transition": transition,
         "stream_name": row["stream_name"] or row["name"],
         "anu": anu_view,
+        "enrichment": enrichment_view,
     }
 
 
@@ -473,6 +477,7 @@ def runtime_effective_payload(conn, settings, row, qrng) -> dict:
         "default_transition": eff["default_transition"],
         "transition": eff["default_transition"],
         "anu": eff["anu"],
+        "enrichment": eff["enrichment"],
         "public_base_url": base,
         "public_origins": list(resolved["allowlist"]),
         "urls": station_urls(base, row["slug"]),
@@ -506,6 +511,7 @@ def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dic
         "default_transition": eff["default_transition"],
         "stream_name": eff["stream_name"],
         "anu": eff["anu"],
+        "enrichment": eff["enrichment"],
     }
     defaults_view = {
         "bitrate": defaults["bitrate"],
@@ -529,6 +535,7 @@ def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dic
             "effective": effective_view,
             "defaults": defaults_view,
             "anu": eff["anu"],
+            "enrichment": eff["enrichment"],
         }
     )
     return {
@@ -565,6 +572,7 @@ def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dic
                 "allowed": list(TRANSITIONS),
             },
             "anu": eff["anu"],
+            "enrichment": eff["enrichment"],
         },
         "effective": effective_view,
         "defaults": defaults_view,
@@ -572,6 +580,7 @@ def config_payload(conn, settings, row, qrng, *, base: str | None = None) -> dic
         "urls": station["urls"],
         "origins": station["origins"],
         "anu": eff["anu"],
+        "enrichment": eff["enrichment"],
     }
 
 
@@ -1701,6 +1710,17 @@ def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datet
         "anu_api_key",
         "anu_key",
         "idempotency_key",
+        "enrichment",
+        "enrichment_auto",
+        "enrichment_auto_enabled",
+        "enrichment_audio",
+        "enrichment_audio_recognition_enabled",
+        "enrichment_inherit_key",
+        "acoustid_user_key",
+        "acoustid_key",
+        "user_key",
+        "acoustid_user_key_action",
+        "clear_acoustid_user_key",
     }
     unknown = sorted(set(body) - allowed)
     if unknown:
@@ -1862,6 +1882,146 @@ def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datet
                     {"anu_api_key": "Обязательное поле."},
                 )
 
+    # Enrichment station settings (additive; global policy still wins).
+    enrichment_present = False
+    nested_enrichment = body.get("enrichment")
+    if nested_enrichment is not None and not isinstance(nested_enrichment, dict):
+        raise ApiError(422, "invalid_enrichment", "Некорректные настройки поиска.")
+    nested = nested_enrichment or {}
+    nested_allowed = {
+        "auto_enabled",
+        "auto",
+        "audio_recognition_enabled",
+        "audio",
+        "inherit_user_key",
+        "inherit",
+        "enrichment_auto",
+        "enrichment_auto_enabled",
+        "enrichment_audio",
+        "enrichment_audio_recognition_enabled",
+        "enrichment_inherit_key",
+        "acoustid_user_key",
+        "user_key",
+        "acoustid_key",
+        "acoustid_user_key_action",
+        "clear_user_key",
+    }
+    nested_unknown = sorted(set(nested) - nested_allowed)
+    if nested_unknown:
+        raise ApiError(
+            422,
+            "unknown_setting",
+            "Неизвестный параметр настроек.",
+            {key: "Неизвестный параметр." for key in nested_unknown},
+        )
+
+    def _first_present(*keys, source=None):
+        sources = [body, nested] if source is None else [source]
+        for src in sources:
+            for key in keys:
+                if key in src and src is not None:
+                    return key, src[key]
+        return None, None
+
+    def _parse_switch(value, field: str) -> int:
+        if isinstance(value, bool):
+            return 1 if value else 0
+        if isinstance(value, int) and value in (0, 1):
+            return value
+        raise ApiError(
+            422,
+            "invalid_enrichment",
+            "Некорректное значение переключателя поиска.",
+            {field: "Некорректное значение."},
+        )
+
+    for body_key, nested_key, column in (
+        (
+            ("enrichment_auto", "enrichment_auto_enabled"),
+            ("auto_enabled", "auto", "enrichment_auto", "enrichment_auto_enabled"),
+            "enrichment_auto_enabled",
+        ),
+        (
+            ("enrichment_audio", "enrichment_audio_recognition_enabled"),
+            ("audio_recognition_enabled", "audio", "enrichment_audio", "enrichment_audio_recognition_enabled"),
+            "enrichment_audio_enabled",
+        ),
+        (
+            ("enrichment_inherit_key",),
+            ("inherit_user_key", "inherit", "enrichment_inherit_key"),
+            "enrichment_inherit_key",
+        ),
+    ):
+        found = False
+        value = None
+        for key in body_key:
+            if key in body:
+                value = body[key]
+                found = True
+                break
+        if not found:
+            for key in nested_key:
+                if key in nested:
+                    value = nested[key]
+                    found = True
+                    break
+        if found:
+            values[column] = _parse_switch(value, column)
+            enrichment_present = True
+
+    # Optional own AcoustID user key: set/replace/delete, always explicit.
+    action = None
+    for key in ("acoustid_user_key_action",):
+        if key in body and body.get(key) is not None:
+            action = str(body.get(key)).strip().lower()
+    if action is None and nested.get("acoustid_user_key_action") is not None:
+        action = str(nested.get("acoustid_user_key_action")).strip().lower()
+    clear_flag = bool(body.get("clear_acoustid_user_key")) or bool(
+        nested.get("clear_user_key")
+    )
+    if action in ("clear", "delete", "remove") or clear_flag:
+        values["acoustid_user_key_encrypted"] = None
+        enrichment_present = True
+    elif action == "inherit":
+        values["acoustid_user_key_encrypted"] = None
+        values["enrichment_inherit_key"] = 1
+        enrichment_present = True
+    elif action not in (None, "", "set", "replace"):
+        raise ApiError(422, "invalid_acoustid_key_action", "Некорректное действие с ключом AcoustID.")
+    key_present = False
+    candidate_key = None
+    for src in (body, nested):
+        if not isinstance(src, dict):
+            continue
+        for key in ("acoustid_user_key", "user_key", "acoustid_key"):
+            if key in src:
+                candidate_key = src[key]
+                key_present = True
+                break
+        if key_present:
+            break
+    if key_present and not (clear_flag or action in ("clear", "delete", "remove", "inherit")):
+        if not isinstance(candidate_key, str):
+            raise ApiError(422, "invalid_acoustid_key", "Некорректный ключ AcoustID.")
+        text = candidate_key.strip()
+        if not text:
+            raise ApiError(
+                422,
+                "acoustid_key_missing",
+                "Введите ключ AcoustID или очистите его явным действием.",
+                {"acoustid_user_key": "Обязательное поле."},
+            )
+        if len(text) > 256 or any(ord(ch) < 32 for ch in text):
+            raise ApiError(422, "invalid_acoustid_key", "Ключ AcoustID слишком длинный.")
+        from .crypto import encrypt_secret, load_platform_secret
+
+        values["acoustid_user_key_encrypted"] = encrypt_secret(
+            load_platform_secret(settings), text
+        )
+        enrichment_present = True
+    if enrichment_present:
+        values["_enrichment_changed"] = True
+
     new_slug = None
     if "slug" in body:
         requested_slug = validate_slug(str(body.get("slug") or ""))
@@ -1901,6 +2061,7 @@ def update_station_config(
             exc.extra["current"] = current
         raise
     new_slug = values.pop("_new_slug", None)
+    enrichment_changed = bool(values.pop("_enrichment_changed", False))
     if not values:
         payload = config_payload(conn, settings, station_row, qrng)
         payload["slug_changed"] = False
@@ -1933,10 +2094,15 @@ def update_station_config(
         if "anu_key_encrypted" in values or "anu_mode" in values:
             old_own_key = qrng.decrypt_key(station_row["anu_key_encrypted"])
         assignments = ", ".join(f"{key} = ?" for key in values)
+        extra_assignment = (
+            ", enrichment_config_epoch = COALESCE(enrichment_config_epoch, 0) + 1"
+            if enrichment_changed
+            else ""
+        )
         params = list(values.values())
         conn.execute(
-            f"UPDATE stations SET {assignments}, revision = revision + 1, updated_at = ? "
-            "WHERE id = ?",
+            f"UPDATE stations SET {assignments}, revision = revision + 1{extra_assignment}, "
+            "updated_at = ? WHERE id = ?",
             (*params, now_text, station_row["id"]),
         )
         if new_slug is not None:

@@ -1956,6 +1956,9 @@ def _purge_track_detailed(
         from . import queue_engine
 
         queue_engine.bump_queue_revision(conn)
+    from .enrichment import store as enrichment_store
+
+    enrichment_store.cancel_track(conn, settings, track_id, now or utcnow())
     conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
     conn.execute(
         "DELETE FROM settings WHERE key = ?",
@@ -2160,6 +2163,9 @@ def delete_track(
         },
         at=stamp,
     )
+    from .enrichment import store as enrichment_store
+
+    enrichment_store.cancel_track(conn, settings, track_id, now)
     conn.commit()
     # The physical purge happens only after the rebuilt queue is confirmed by
     # the engine (or immediately when the station is stopped).
@@ -2224,6 +2230,10 @@ def bulk_delete(
         {"marked": marked, "current": current},
         at=stamp,
     )
+    from .enrichment import store as enrichment_store
+
+    for track_id in marked:
+        enrichment_store.cancel_track(conn, settings, track_id, now)
     conn.commit()
     return {
         "marked": marked,

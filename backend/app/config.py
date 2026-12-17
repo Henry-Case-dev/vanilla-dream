@@ -152,6 +152,14 @@ class Settings:
     platform_qrng_url: str = ""
     platform_disk_url: str = ""
     api_unit: str = ""
+    # Enrichment (AcoustID app key is server-side only; never returned/logged).
+    acoustid_app_key: str = ""
+    acoustid_user_key: str = ""
+    acoustid_inheritance_confirmed: bool = False
+    enrichment_worker_enabled: bool | None = None
+    fpcalc_path: str = ""
+    enrichment_poll_seconds: float = 2.0
+    enrichment_reconcile_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if self.station_id and not _STATION_ID_RE.fullmatch(self.station_id):
@@ -376,6 +384,21 @@ class Settings:
             platform_base_url=platform_base_url,
             platform_qrng_url=_env("VD_PLATFORM_QRNG_URL", "") or "",
             platform_disk_url=_env("VD_PLATFORM_DISK_URL", "") or "",
+            acoustid_app_key=_env("VD_ACOUSTID_APP_KEY", "") or "",
+            acoustid_user_key=_env("VD_ACOUSTID_USER_KEY", "") or "",
+            acoustid_inheritance_confirmed=_env_bool(
+                "VD_ACOUSTID_INHERITANCE_CONFIRMED", False
+            ),
+            enrichment_worker_enabled=(
+                _env_bool("VD_ENRICHMENT_WORKER_ENABLED", True)
+                if os.environ.get("VD_ENRICHMENT_WORKER_ENABLED") not in (None, "")
+                else None
+            ),
+            fpcalc_path=_env("VD_FPCALC_PATH", "") or "",
+            enrichment_poll_seconds=_env_float("VD_ENRICHMENT_POLL_SECONDS", 2.0),
+            enrichment_reconcile_seconds=_env_float(
+                "VD_ENRICHMENT_RECONCILE_SECONDS", 60.0
+            ),
         )
 
     def ensure_directories(self) -> None:

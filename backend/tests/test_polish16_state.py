@@ -130,7 +130,7 @@ def test_operation_table_migration_preserves_existing_db_and_is_idempotent(setti
         preserved = db.get_setting(conn, "keep_me")
     finally:
         conn.close()
-    assert version == db.SCHEMA_VERSION == 8
+    assert version == db.SCHEMA_VERSION == 9
     assert {"operation_id", "kind", "phase", "accepted_revision", "required_applied_revision",
             "result_revision", "error_code", "error_message", "superseded_by",
             "idempotency_key"} <= columns
@@ -140,7 +140,7 @@ def test_operation_table_migration_preserves_existing_db_and_is_idempotent(setti
     db.init_db(settings)
     conn = db.open_db(settings)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
         assert db.get_setting(conn, "keep_me") == "yes"
     finally:
         conn.close()

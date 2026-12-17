@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_admin, api_internal, api_public, auth, db, exports, media, queue_engine, randomness, uploads
+from .enrichment.runtime import EnrichmentManager
 from .upload_space import UploadSpaceMiddleware
 from .config import Settings
 from .public_origins import OriginPolicy
@@ -280,12 +281,18 @@ async def lifespan(app: FastAPI):
         conn.close()
 
     scheduler: SchedulerLoop = app.state.scheduler
+    enrichment_manager = getattr(app.state, "enrichment", None)
+    if enrichment_manager is not None:
+        enrichment_manager.settings = app.state.settings
+        enrichment_manager.start()
     if settings.scheduler_enabled:
         scheduler.task = asyncio.create_task(scheduler.run(), name="vd-scheduler")
     try:
         yield
     finally:
         app.state.shutdown_event.set()
+        if enrichment_manager is not None:
+            enrichment_manager.stop()
         scheduler.stop()
         if scheduler.task is not None:
             try:
@@ -331,6 +338,7 @@ def create_app(
     app.state.scheduler = SchedulerLoop(
         app.state, settings, clock, station, engine, icecast
     )
+    app.state.enrichment = EnrichmentManager(settings, clock, app=app)
 
     app.add_middleware(UploadSpaceMiddleware)
     app.add_middleware(OriginPolicy, error=_error)

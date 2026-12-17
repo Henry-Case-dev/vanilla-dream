@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
 from . import api_exports, db, dns_status, exports, media, playback_operations, playlists, queue_engine, randomness, scheduler, uploads
+from .enrichment import api as enrichment_api, store as enrichment_store
 from .auth import get_conn, require_csrf, require_session
 from .config import (
     SUPPORTED_BITRATES,
@@ -691,6 +692,7 @@ def list_tracks(
     order: str = "desc",
     limit: int = 50,
     offset: int = 0,
+    has_proposal: str = "",
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     settings = _settings(request)
@@ -700,30 +702,45 @@ def list_tracks(
     direction = "ASC" if str(order).lower() == "asc" else "DESC"
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
-    where = "WHERE pending_delete = 0"
+    base_where = "WHERE pending_delete = 0"
     params: list = []
     text = (q or "").strip().lower()
     if text:
         escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
-        where += (
+        base_where += (
             " AND (py_lower(title) LIKE ? ESCAPE '\\' OR py_lower(COALESCE(artist, '')) LIKE ? ESCAPE '\\' "
             "OR py_lower(COALESCE(album, '')) LIKE ? ESCAPE '\\')"
         )
         params.extend([pattern, pattern, pattern])
+    proposal_exists = (
+        "EXISTS (SELECT 1 FROM enrichment_proposals ep WHERE ep.track_id = tracks.id "
+        "AND ep.state = 'open' AND ep.actions NOT IN ('[]', ''))"
+    )
+    proposal_tracks_total = conn.execute(
+        f"SELECT COUNT(DISTINCT id) AS count FROM tracks {base_where} AND {proposal_exists}",
+        params,
+    ).fetchone()["count"]
+    where = base_where
+    if str(has_proposal or "").strip().lower() in ("1", "true", "yes", "on"):
+        where += f" AND {proposal_exists}"
     total = conn.execute(f"SELECT COUNT(*) AS count FROM tracks {where}", params).fetchone()["count"]
     rows = conn.execute(
         f"SELECT * FROM tracks {where} ORDER BY {column} {direction}, rowid ASC LIMIT ? OFFSET ?",
         (*params, limit, offset),
     ).fetchall()
     counts = playlist_membership_counts(conn, [row["id"] for row in rows])
+    proposals = enrichment_api.proposal_map(conn, rows, settings=settings)
+    items = []
+    for row in rows:
+        item = track_payload(row, settings, playlists_count=counts.get(str(row["id"]), 0))
+        item["proposal"] = proposals.get(str(row["id"]))
+        items.append(item)
     return {
-        "items": [
-            track_payload(row, settings, playlists_count=counts.get(str(row["id"]), 0))
-            for row in rows
-        ],
+        "items": items,
         "total": int(total or 0),
         "library": db.library_totals(conn),
+        "proposal_tracks_total": int(proposal_tracks_total or 0),
     }
 
 
@@ -986,8 +1003,21 @@ def patch_track(
     conn: sqlite3.Connection = Depends(get_conn),
     session: dict = Depends(require_csrf),
 ):
-    row = media.update_metadata(conn, track_id, body or {}, _now(request))
-    return {"track": track_payload(row, _settings(request), include_source=True)}
+    settings = _settings(request)
+    now = _now(request)
+    data = body or {}
+    row = media.update_metadata(conn, track_id, data, now)
+    changed_fields = {
+        key: row[key]
+        for key in ("title", "artist", "album", "genre", "year")
+        if isinstance(data, dict) and key in data
+    }
+    if changed_fields:
+        enrichment_store.on_manual_edit(
+            conn, settings, track_id, fields=changed_fields, cover_action=None, now=now
+        )
+        conn.commit()
+    return {"track": track_payload(row, settings, include_source=True)}
 
 
 @router.put("/tracks/{track_id}")
@@ -1010,16 +1040,29 @@ def put_track_atomic(
     if album is not None:
         fields["album"] = album
     cover_stream = cover.file if cover is not None else None
+    settings = _settings(request)
+    now = _now(request)
     row = media.update_track_atomic(
         conn,
-        _settings(request),
+        settings,
         track_id,
         fields,
         cover_stream,
         cover_action,
-        _now(request),
+        now,
     )
-    return {"track": track_payload(row, _settings(request), include_source=True)}
+    if fields or cover_action in ("replace", "revert"):
+        changes = {key: row[key] for key in fields if key in row.keys()}
+        enrichment_store.on_manual_edit(
+            conn,
+            settings,
+            track_id,
+            fields=changes,
+            cover_action=cover_action if cover_action in ("replace", "revert") else None,
+            now=now,
+        )
+        conn.commit()
+    return {"track": track_payload(row, settings, include_source=True)}
 
 
 def _track_path_hint(conn: sqlite3.Connection, track_id: str) -> str | None:
@@ -1314,9 +1357,13 @@ def upload_track_cover(
         raise ApiError(404, "track_not_found", "Трек не найден.")
     name = media.save_custom_cover(settings, track_id, file.file)
     old = row["custom_cover_path"]
+    now = _now(request)
     conn.execute(
         "UPDATE tracks SET custom_cover_path = ?, updated_at = ? WHERE id = ?",
-        (name, to_iso(_now(request)), track_id),
+        (name, to_iso(now), track_id),
+    )
+    enrichment_store.on_manual_edit(
+        conn, settings, track_id, fields={}, cover_action="replace", now=now
     )
     conn.commit()
     if old and old != name:
@@ -1338,10 +1385,14 @@ def delete_track_cover(
     ).fetchone()
     if row is None:
         raise ApiError(404, "track_not_found", "Трек не найден.")
+    now = _now(request)
     media.remove_custom_cover(settings, row["custom_cover_path"])
     conn.execute(
         "UPDATE tracks SET custom_cover_path = NULL, updated_at = ? WHERE id = ?",
-        (to_iso(_now(request)), track_id),
+        (to_iso(now), track_id),
+    )
+    enrichment_store.on_manual_edit(
+        conn, settings, track_id, fields={}, cover_action="revert", now=now
     )
     conn.commit()
     updated = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
@@ -1420,6 +1471,7 @@ def _manual_add(request: Request, conn, track_id: str, mode: str, skip: bool) ->
 
 
 router.include_router(api_exports.router)
+router.include_router(enrichment_api.router)
 
 
 @router.post("/tracks/{track_id}/play-now")

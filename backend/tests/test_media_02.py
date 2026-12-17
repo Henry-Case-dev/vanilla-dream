@@ -1310,7 +1310,7 @@ def test_migration_v2_preserves_rows_relations_and_drops_unique(settings):
     finally:
         conn.close()
 
-    assert version == db.SCHEMA_VERSION == 8
+    assert version == db.SCHEMA_VERSION == 9
     assert track["path"] == "legacy.mp3"
     assert track["title"] == "Legacy"
     assert track["cover_path"] == "old-1.jpg"

@@ -134,7 +134,7 @@ All additive columns/tables are applied idempotently on startup and by
 default 3 GiB disk reserve are preserved unchanged.
 
 Station runtime databases remain independent SQLite files
-(`stations/<station_id>/app.db`, station schema 8). The platform registry never
+(`stations/<station_id>/app.db`, station schema 9). The platform registry never
 stores a station's tracks, playlists, queue or media. A per-station convenience
 `station.json` mirrors id/slug/name/port/paths for `station_provision.py`.
 
@@ -998,3 +998,52 @@ converts the old single station into the ordinary first platform station:
   HTTPS/public-routes, restoring only the radio site file on failure. E2E/local
   tests use deterministic fakes and never call production ANU quota or
   production services.
+
+## Media enrichment settings (2.2.0)
+
+The platform gateway owns global AcoustID/enrichment policy and the encrypted
+global user key; station runtimes hold no raw keys at rest. See
+[`MEDIA_LIBRARY.md`](MEDIA_LIBRARY.md) for the full contract. Summary:
+
+- Env: `VD_ACOUSTID_APP_KEY` (server-side application key, placeholder only in
+  `.env.example`, never committed/logged), optional `VD_ACOUSTID_USER_KEY`
+  operator seed fallback, `VD_ACOUSTID_INHERITANCE_CONFIRMED=0|1` (explicit
+  provider-policy confirmation gate; default off means shared-user-key
+  inheritance is stored but not effective). `deploy/platform_env.py` adds
+  `VD_ACOUSTID_INHERITANCE_CONFIRMED=0` without overwriting operator keys.
+  Deploy scripts ensure `libchromaprint-tools` (`fpcalc`) best-effort without
+  restarting Icecast or stations.
+- Owner API: `GET /api/platform/enrichment` (masked config + aggregated
+  diagnostics), `PUT /api/platform/enrichment` (`auto_enabled`,
+  `audio_recognition_enabled`, `inherit_user_key`; optional `config_epoch`,
+  pushes effective settings to all stations), `PUT/DELETE
+  /api/platform/enrichment/user-key`, `POST
+  /api/platform/enrichment/user-key/check` (format check only, never saves).
+  All responses are masked/boolean; audit rows never contain key material.
+- Station config: `GET/PUT /api/admin/stations/<slug>/config` gain an additive
+  `enrichment` object (station toggles/status/effective flags/config_epoch)
+  and accept additive enrichment fields plus own-key set/replace/
+  `acoustid_user_key_action: "delete"|"inherit"`. Existing config/unknown
+  field validation and ACL/CSRF/revision rules are unchanged. Global policy
+  overrides station policy; disabling stops new/queued lookups immediately.
+  Own station keys are stored encrypted in `stations.acoustid_user_key_encrypted`
+  using `platform.secret` (outside DB/backups) and take priority; deleting the
+  own key is the explicit switch to inheritance.
+- Internal: station runtimes receive public effective `enrichment` config in
+  the existing effective-settings push and resolve raw keys in memory via
+  per-station HMAC-authenticated `POST
+  /api/internal/platform/enrichment/credentials`; provider permits come from
+  `POST /api/internal/platform/enrichment/permit`. Config epoch changes
+  invalidate leases/proposals/results; late responses from a disabled epoch are
+  discarded.
+- Platform DB additive columns on `stations`: `acoustid_user_key_encrypted`,
+  `enrichment_auto_enabled`, `enrichment_audio_enabled`,
+  `enrichment_inherit_key`, `enrichment_config_epoch`; global values live in
+  `platform_settings` (`enrichment_auto_enabled`,
+  `enrichment_audio_recognition_enabled`, `enrichment_inherit_user_key`,
+  `enrichment_global_user_key_encrypted`, `enrichment_config_epoch`).
+- Station DB schema version is `9` with additive `enrichment_state`,
+  `enrichment_jobs`, `enrichment_proposals`, `enrichment_candidates`,
+  `enrichment_decisions`, `enrichment_undo` tables; existing tracks rows are
+  never mass-updated by migration. Backups keep the station DB tables and
+  sanitized backups strip `_platform*` settings (keys/config are re-applied).
