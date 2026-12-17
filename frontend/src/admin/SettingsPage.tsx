@@ -26,6 +26,7 @@ import { Modal } from '../components/Modal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { StationLogo } from '../components/StationLogo';
 import { TimezoneSelect } from '../components/TimezoneSelect';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useToast } from '../components/Toasts';
 import { useLive } from '../lib/live';
 import { useResource } from '../lib/hooks';
@@ -1095,12 +1096,12 @@ export function SettingsPage() {
                 </option>
               )}
             </SelectField>
-            <SelectField
+            <SearchableSelect
               label="Плейлист по умолчанию"
-              className="settings-source-select"
+              selectClassName="settings-source-select"
               value={defaultPlaylistId}
-              onChange={(event) => {
-                setDefaultPlaylistId(event.target.value);
+              onChange={(value) => {
+                setDefaultPlaylistId(value);
                 setDefaultPlaylistTouched(true);
                 setBroadcastState((previous) =>
                   previous.state === 'saved' || previous.state === 'error'
@@ -1110,21 +1111,22 @@ export function SettingsPage() {
               }}
               disabled={broadcastState.state === 'saving' || !oldSettings.data}
               hint="Если ротация и расписание не задают источник"
-            >
-              <option value="">Вся медиатека (автоматически)</option>
-              {defaultPlaylistId &&
+              options={[
+                { value: '', label: 'Вся медиатека (автоматически)' },
+                ...(defaultPlaylistId &&
                 playlists.data &&
-                !playlists.data.some((playlist) => playlist.id === defaultPlaylistId) && (
-                  <option value={defaultPlaylistId}>Плейлист недоступен</option>
-                )}
-              {(playlists.data ?? [])
-                .filter((playlist) => !playlist.system)
-                .map((playlist) => (
-                  <option key={playlist.id} value={playlist.id}>
-                    {playlist.name}
-                  </option>
-                ))}
-            </SelectField>
+                !playlists.data.some((playlist) => playlist.id === defaultPlaylistId)
+                  ? [{ value: defaultPlaylistId, label: 'Плейлист недоступен' }]
+                  : []),
+                ...(playlists.data ?? [])
+                  .filter((playlist) => !playlist.system)
+                  .map((playlist) => ({
+                    value: playlist.id,
+                    label: playlist.name,
+                    aliases: [playlist.id],
+                  })),
+              ]}
+            />
             <SelectField
               label="Переход по умолчанию"
               value={

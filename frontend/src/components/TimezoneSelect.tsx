@@ -1,6 +1,7 @@
-import { useId, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { useMemo } from 'react';
 import { timeZoneOptions } from '../lib/format';
+import { SearchableSelect } from './SearchableSelect';
+import type { SearchableOption } from './SearchableSelect';
 
 const DEFAULT_SENTINEL = '__default__';
 
@@ -16,7 +17,30 @@ interface TimezoneSelectProps {
   id?: string;
 }
 
-/** Поисковый select часового пояса: первый пункт — наследование default. */
+export function buildTimezoneOptions(
+  zones: string[],
+  value: string | null,
+  allowDefault: boolean,
+  defaultLabel?: string | null,
+): SearchableOption[] {
+  const options: SearchableOption[] = [];
+  if (allowDefault) {
+    options.push({
+      value: DEFAULT_SENTINEL,
+      label: defaultLabel ? `По умолчанию — ${defaultLabel}` : 'По умолчанию',
+      aliases: ['default', 'по умолчанию', defaultLabel ?? ''],
+    });
+  }
+  if (value !== null && value !== '' && !zones.includes(value)) {
+    options.push({ value, label: value });
+  }
+  for (const zone of zones) {
+    options.push({ value: zone, label: zone });
+  }
+  return options;
+}
+
+/** Поисковый combobox часового пояса: первый пункт — наследование default. */
 export function TimezoneSelect({
   label,
   value,
@@ -28,73 +52,27 @@ export function TimezoneSelect({
   error,
   id,
 }: TimezoneSelectProps) {
-  const generated = useId();
-  const fieldId = id ?? generated;
-  const [query, setQuery] = useState('');
   const zones = useMemo(() => timeZoneOptions(), []);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return zones;
-    return zones.filter((zone) => zone.toLowerCase().includes(needle));
-  }, [zones, query]);
-  const selectedValue = value === null ? DEFAULT_SENTINEL : value;
-  const optionZones = useMemo(() => {
-    if (selectedValue === DEFAULT_SENTINEL || filtered.includes(selectedValue)) return filtered;
-    return [selectedValue, ...filtered];
-  }, [filtered, selectedValue]);
-  const selectOptions = allowDefault
-    ? optionZones
-    : optionZones;
+  const options = useMemo(
+    () => buildTimezoneOptions(zones, value, allowDefault, defaultLabel),
+    [zones, value, allowDefault, defaultLabel],
+  );
+  const selectedValue = value === null ? (allowDefault ? DEFAULT_SENTINEL : '') : value;
 
   return (
-    <div className={`field ${error ? 'field--error' : ''}`.trim()}>
-      <label className="field__label" htmlFor={fieldId}>
-        {label}
-      </label>
-      <div className="tz-select">
-        <div className="tz-select__search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            placeholder="Поиск часового пояса"
-            aria-label={`Поиск: ${label}`}
-            disabled={disabled}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
-        <select
-          id={fieldId}
-          className={`select ${error ? 'input--error' : ''}`.trim()}
-          value={selectedValue}
-          disabled={disabled}
-          onChange={(event) => {
-            const next = event.target.value;
-            onChange(next === DEFAULT_SENTINEL ? null : next);
-          }}
-        >
-          {allowDefault && (
-            <option value={DEFAULT_SENTINEL}>
-              {defaultLabel ? `По умолчанию — ${defaultLabel}` : 'По умолчанию'}
-            </option>
-          )}
-          {selectOptions.map((zone) => (
-            <option key={zone} value={zone}>
-              {zone}
-            </option>
-          ))}
-          {!allowDefault && selectedValue !== DEFAULT_SENTINEL && !selectOptions.includes(selectedValue) && (
-            <option value={selectedValue}>{selectedValue}</option>
-          )}
-        </select>
-      </div>
-      {error ? (
-        <span className="field__error" role="alert">
-          {error}
-        </span>
-      ) : hint ? (
-        <span className="field__hint">{hint}</span>
-      ) : null}
-    </div>
+    <SearchableSelect
+      label={label}
+      value={selectedValue}
+      onChange={(next) => onChange(next === DEFAULT_SENTINEL ? null : next)}
+      options={options}
+      id={id}
+      hint={hint}
+      error={error}
+      disabled={disabled}
+      alwaysSearchable
+      searchPlaceholder="Найти часовой пояс"
+      searchLabel={`Поиск: ${label}`}
+      placeholder={selectedValue || undefined}
+    />
   );
 }

@@ -17,6 +17,7 @@ import {
   TextField,
 } from '../components/ui';
 import { ConfirmDialog, Modal } from '../components/Modal';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { applyErrorText } from '../components/ApplyOutcomeNotice';
@@ -997,19 +998,21 @@ export function BackupsCard({
         }
       >
         <div className="form-grid">
-          <SelectField
+          <SearchableSelect
             label="Станция"
             value={createStationId}
-            onChange={(event) => setCreateStationId(event.target.value)}
+            onChange={setCreateStationId}
             disabled={createBusy}
-          >
-            {stations.length === 0 && <option value="">Нет станций</option>}
-            {stations.map((station) => (
-              <option key={backupStationKey(station)} value={backupStationKey(station)}>
-                {station.name}
-              </option>
-            ))}
-          </SelectField>
+            options={
+              stations.length === 0
+                ? [{ value: '', label: 'Нет станций' }]
+                : stations.map((station) => ({
+                    value: backupStationKey(station),
+                    label: station.name,
+                    aliases: [station.slug, station.id].filter(Boolean),
+                  }))
+            }
+          />
           <SelectField
             label="Тип копии"
             value={createType}

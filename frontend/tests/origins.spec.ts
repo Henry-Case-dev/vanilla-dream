@@ -267,7 +267,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768], [390, 844]]) {
     state = 'ready';
     await update.click();
     await expect(card.locator('.domain-row')).toHaveCount(3);
-    const draft = page.getByLabel('Поиск: Часовой пояс расписания по умолчанию');
+    const draft = page.getByLabel('API-ключ', { exact: true });
     await draft.fill('Черновик');
     await expect(card.locator('.domains-section--providers')).toContainText('не проверено');
     await expect(card).not.toContainText('0 из 3');

@@ -20,6 +20,7 @@ import {
   TextField,
 } from '../components/ui';
 import { ConfirmDialog, Modal } from '../components/Modal';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { useLive } from '../lib/live';
@@ -844,20 +845,26 @@ export function SchedulePage() {
             <option value="playlist">Конкретный плейлист</option>
           </SelectField>
 
-          <SelectField
+          <SearchableSelect
             label="Плейлист"
             value={form.playlistId}
-            onChange={(event) => setForm({ ...form, playlistId: event.target.value })}
+            onChange={(value) => setForm({ ...form, playlistId: value })}
             disabled={form.useRotation}
             hint={form.useRotation ? 'Для ротации плейлист не выбирается' : undefined}
-          >
-            <option value="">Выберите плейлист</option>
-            {(playlists.data ?? []).map((playlist) => (
-              <option key={playlist.id} value={playlist.id}>
-                {playlist.name}
-              </option>
-            ))}
-          </SelectField>
+            options={[
+              { value: '', label: 'Выберите плейлист' },
+              ...(playlists.data ?? []).map((playlist) => ({
+                value: playlist.id,
+                label: playlist.name,
+                aliases: [playlist.id],
+              })),
+              ...(form.playlistId &&
+              playlists.data &&
+              !playlists.data.some((playlist) => playlist.id === form.playlistId)
+                ? [{ value: form.playlistId, label: 'Плейлист недоступен' }]
+                : []),
+            ]}
+          />
 
           <TextField
             label="Начало"

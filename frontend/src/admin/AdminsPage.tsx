@@ -15,6 +15,7 @@ import { Modal } from '../components/Modal';
 import { CopyButton } from '../components/CopyButton';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { MenuButton } from '../components/Menu';
+import { matchesSearchQuery } from '../components/SearchableSelect';
 import { useToast } from '../components/Toasts';
 import { api, ApiError, errorMessage, normalizeAdminAccount } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -140,11 +141,9 @@ function StationPicker({
 }) {
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return stations;
-    return stations.filter(
-      (station) =>
-        station.name.toLowerCase().includes(needle) || station.slug.toLowerCase().includes(needle),
+    if (!query.trim()) return stations;
+    return stations.filter((station) =>
+      matchesSearchQuery([station.name, station.slug], query),
     );
   }, [stations, query]);
   const allSelected = stations.length > 0 && stations.every((station) => selected.has(stationKey(station)));

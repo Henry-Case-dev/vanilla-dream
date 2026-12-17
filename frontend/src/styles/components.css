@@ -421,6 +421,166 @@
   border-color: rgba(229, 139, 158, 0.6);
 }
 
+/* Поисковый селектор: закрытый вид совпадает с .select, поиск только в popup. */
+.searchable-select__trigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  line-height: normal;
+}
+
+.searchable-select__value {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchable-select__popup {
+  position: fixed;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+}
+
+.searchable-select__search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  margin: 6px 6px 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+}
+
+.searchable-select__search:focus-within {
+  border-color: var(--accent-line);
+  box-shadow: var(--focus-ring);
+}
+
+.searchable-select__search input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.searchable-select__list {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+
+.searchable-select__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.searchable-select__option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchable-select__option svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.searchable-select__option:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+}
+
+.searchable-select__option.is-active {
+  background: var(--accent-selected);
+  color: #eadcff;
+}
+
+.searchable-select__option.is-selected {
+  color: var(--text-primary);
+  font-weight: 560;
+}
+
+.searchable-select__option.is-selected.is-active {
+  color: #eadcff;
+}
+
+.searchable-select__option.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.searchable-select__option.is-disabled:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.searchable-select__empty {
+  padding: 14px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .searchable-select__option {
+    min-height: 44px;
+    padding: 10px;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searchable-select__trigger,
+  .searchable-select__search,
+  .searchable-select__option {
+    transition: none;
+  }
+}
+
 .input--mini {
   width: 62px;
   height: 28px;

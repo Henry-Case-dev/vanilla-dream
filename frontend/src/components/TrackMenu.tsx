@@ -9,8 +9,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Button, SelectField } from './ui';
+import { Button } from './ui';
 import { MenuButton } from './Menu';
+import { SearchableSelect } from './SearchableSelect';
 import { Modal } from './Modal';
 import { useToast } from './Toasts';
 import { useLive } from '../lib/live';
@@ -111,14 +112,19 @@ function AddToPlaylistDialog({
       {playlists.loading && !playlists.data ? (
         <p className="muted">Загружаем плейлисты…</p>
       ) : (
-        <SelectField label="Плейлист" value={target} onChange={(event) => setTarget(event.target.value)}>
-          <option value="">Выберите плейлист</option>
-          {(playlists.data ?? []).map((playlist) => (
-            <option key={playlist.id} value={playlist.id}>
-              {playlist.name}
-            </option>
-          ))}
-        </SelectField>
+        <SearchableSelect
+          label="Плейлист"
+          value={target}
+          onChange={setTarget}
+          options={[
+            { value: '', label: 'Выберите плейлист' },
+            ...(playlists.data ?? []).map((playlist) => ({
+              value: playlist.id,
+              label: playlist.name,
+              aliases: [playlist.id],
+            })),
+          ]}
+        />
       )}
       {submitError && (
         <p className="form-error" role="alert">

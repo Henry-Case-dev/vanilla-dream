@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronUp, Plus, Radio, Search } from 'lucide-react';
+import { isCoarsePointer, matchesSearchQuery } from '../components/SearchableSelect';
 import { StationLogo } from '../components/StationLogo';
 import { describeStationStatus, statusDotClass } from '../lib/status';
 import { stationUrl } from '../lib/routes';
@@ -33,14 +35,17 @@ export function StationSelector({
 }: StationSelectorProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [position, setPosition] = useState<{
     top: number;
     left: number;
     width: number;
     maxHeight: number;
   } | null>(null);
+  const listboxId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
   const current = currentSlug
     ? stations.find((station) => station.slug === currentSlug) ?? null
@@ -50,22 +55,32 @@ export function StationSelector({
     (current?.desired === 'stopped' ? 'off' : current?.desired === 'playing' ? 'on_air' : undefined);
   const statusView = describeStationStatus(currentStatusValue, currentReason);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return stations;
-    return stations.filter(
-      (station) =>
-        station.name.toLowerCase().includes(needle) || station.slug.toLowerCase().includes(needle),
+  const filterStations = (value: string) => {
+    if (!value.trim()) return stations;
+    return stations.filter((station) =>
+      matchesSearchQuery([station.name, station.slug], value),
     );
-  }, [stations, query]);
+  };
+
+  const filtered = useMemo(
+    () => filterStations(query),
+    // filterStations closes over stations; the explicit dependencies keep filtering local.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stations, query],
+  );
+  const resolvedActiveIndex =
+    activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : -1;
+  const activeOptionId =
+    resolvedActiveIndex >= 0 ? `${listboxId}-opt-${resolvedActiveIndex}` : undefined;
 
   const close = () => {
     setOpen(false);
     setPosition(null);
     setQuery('');
+    setActiveIndex(-1);
   };
 
-  const openMenu = () => {
+  const openMenu = (initialQuery = '') => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     const width = Math.min(Math.max(rect.width, MENU_WIDTH), window.innerWidth - 16);
@@ -81,8 +96,85 @@ export function StationSelector({
       width,
       maxHeight: Math.max(160, window.innerHeight - top - 8),
     });
+    const nextFiltered = filterStations(initialQuery);
+    const currentIndex = nextFiltered.findIndex((station) => station.slug === currentSlug);
+    setQuery(initialQuery);
+    setActiveIndex(currentIndex >= 0 ? currentIndex : nextFiltered.length > 0 ? 0 : -1);
     setOpen(true);
   };
+
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    const nextFiltered = filterStations(value);
+    const currentIndex = nextFiltered.findIndex((station) => station.slug === currentSlug);
+    setActiveIndex(currentIndex >= 0 ? currentIndex : nextFiltered.length > 0 ? 0 : -1);
+  };
+
+  const moveActive = (direction: 1 | -1) => {
+    if (filtered.length === 0) {
+      setActiveIndex(-1);
+      return;
+    }
+    let index = resolvedActiveIndex;
+    if (index === -1) index = direction > 0 ? -1 : 0;
+    setActiveIndex((index + direction + filtered.length) % filtered.length);
+  };
+
+  const activateStation = (station: StationSummary) => {
+    close();
+    if (station.slug !== currentSlug) onSelect(station.slug);
+  };
+
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLElement>): boolean => {
+    if (event.nativeEvent.isComposing) return false;
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault();
+        moveActive(1);
+        return true;
+      case 'ArrowUp':
+        event.preventDefault();
+        moveActive(-1);
+        return true;
+      case 'Home':
+        event.preventDefault();
+        setActiveIndex(filtered.length > 0 ? 0 : -1);
+        return true;
+      case 'End':
+        event.preventDefault();
+        setActiveIndex(filtered.length > 0 ? filtered.length - 1 : -1);
+        return true;
+      case 'Enter': {
+        event.preventDefault();
+        const station = resolvedActiveIndex >= 0 ? filtered[resolvedActiveIndex] : undefined;
+        if (station) activateStation(station);
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    if (stations.length > 5 && !isCoarsePointer()) {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, stations.length]);
+
+  useEffect(() => {
+    if (!open || resolvedActiveIndex < 0) return;
+    const list = menuRef.current?.querySelector<HTMLElement>('.station-menu__list');
+    if (!list) return;
+    const item = list.querySelector<HTMLElement>(
+      `[data-option-index="${resolvedActiveIndex}"]`,
+    );
+    if (!item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < listRect.top) list.scrollTop -= listRect.top - itemRect.top;
+    else if (itemRect.bottom > listRect.bottom) list.scrollTop += itemRect.bottom - listRect.bottom;
+  }, [open, resolvedActiveIndex]);
 
   useEffect(() => {
     if (!open) return;
@@ -120,8 +212,48 @@ export function StationSelector({
         className={`station-selector__trigger ${open ? 'is-open' : ''}`.trim()}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open ? activeOptionId : undefined}
         aria-label={current ? `Текущая станция: ${current.name}` : 'Выберите радио'}
         onClick={() => (open ? close() : openMenu())}
+        onKeyDown={(event) => {
+          if (open) {
+            if (handleMenuKeyDown(event)) return;
+            if (
+              event.key.length === 1 &&
+              event.key !== ' ' &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              if (stations.length > 5) searchRef.current?.focus({ preventScroll: true });
+              updateQuery(query + event.key);
+            }
+            return;
+          }
+          if (event.nativeEvent.isComposing) return;
+          if (
+            event.key === 'ArrowDown' ||
+            event.key === 'ArrowUp' ||
+            event.key === 'Enter' ||
+            event.key === ' '
+          ) {
+            event.preventDefault();
+            openMenu();
+            return;
+          }
+          if (
+            event.key.length === 1 &&
+            event.key !== ' ' &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey
+          ) {
+            event.preventDefault();
+            openMenu(event.key);
+          }
+        }}
       >
         {current ? (
           <StationLogo icon={current.icon} color={current.color} size={32} />
@@ -163,23 +295,35 @@ export function StationSelector({
               <div className="station-menu__search">
                 <Search size={15} aria-hidden="true" />
                 <input
+                  ref={searchRef}
                   type="search"
                   value={query}
                   placeholder="Поиск по названию или адресу"
                   aria-label="Поиск радиостанции"
-                  onChange={(event) => setQuery(event.target.value)}
-                  autoFocus
+                  aria-autocomplete="list"
+                  aria-controls={listboxId}
+                  aria-activedescendant={activeOptionId}
+                  onChange={(event) => updateQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    handleMenuKeyDown(event);
+                  }}
                 />
               </div>
             )}
-            <div className="station-menu__list" role="listbox" aria-label="Доступные радиостанции">
+            <div
+              className="station-menu__list"
+              id={listboxId}
+              role="listbox"
+              aria-label="Доступные радиостанции"
+            >
               {filtered.length === 0 ? (
                 <p className="station-menu__empty">
                   {stations.length === 0 ? 'Нет доступных станций' : 'Ничего не найдено'}
                 </p>
               ) : (
-                filtered.map((station) => {
+                filtered.map((station, index) => {
                   const active = station.slug === currentSlug;
+                  const highlighted = index === resolvedActiveIndex;
                   const itemStatus = active && currentStatusValue
                     ? statusView
                     : describeStationStatus(
@@ -189,10 +333,14 @@ export function StationSelector({
                   return (
                     <a
                       key={station.slug}
+                      id={`${listboxId}-opt-${index}`}
+                      data-option-index={index}
                       role="option"
                       aria-selected={active}
                       href={stationUrl(station.slug)}
-                      className={`station-menu__item ${active ? 'is-active' : ''}`.trim()}
+                      className={`station-menu__item ${active ? 'is-active' : ''} ${
+                        highlighted ? 'is-highlighted' : ''
+                      }`.trim()}
                       onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
                           close();

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Hand, Radio } from 'lucide-react';
-import { Button, SelectField } from './ui';
+import { Button } from './ui';
 import { Modal } from './Modal';
+import { SearchableSelect } from './SearchableSelect';
 import { PendingSwitchPanel } from './PendingSwitchPanel';
 import { useLive } from '../lib/live';
 import { useStationLifecycle } from '../lib/station-lifecycle';
@@ -60,18 +61,19 @@ export function TemporarySwitchDialog({
       }
     >
       <div className="form-grid">
-        <SelectField
+        <SearchableSelect
           label="Плейлист"
           value={playlistId}
-          onChange={(event) => setPlaylistId(event.target.value)}
-        >
-          <option value="">Выберите плейлист</option>
-          {(settings.playlists ?? []).map((playlist) => (
-            <option key={playlist.id} value={playlist.id}>
-              {playlist.name}
-            </option>
-          ))}
-        </SelectField>
+          onChange={setPlaylistId}
+          options={[
+            { value: '', label: 'Выберите плейлист' },
+            ...(settings.playlists ?? []).map((playlist) => ({
+              value: playlist.id,
+              label: playlist.name,
+              aliases: [playlist.id],
+            })),
+          ]}
+        />
         <div className="source-scope" role="radiogroup" aria-label="Длительность переключения">
           <button
             type="button"
@@ -157,26 +159,30 @@ export function SourceControl({ compact = false }: { compact?: boolean }) {
           <span className="source-control__label">
             <Radio size={14} aria-hidden="true" /> Плейлист
           </span>
-          <SelectField
+          <SearchableSelect
             label="Источник эфира"
             hideLabel
-            className="source-control__select"
+            selectClassName="source-control__select"
             value={targetId}
-            onChange={(event) => choosePlaylist(event.target.value)}
+            onChange={(value) => choosePlaylist(value)}
             disabled={disabled || options.length === 0}
-          >
-            {!state ? (
-              <option value="">Загрузка состояния…</option>
-            ) : options.length === 0 ? (
-              <option value="">{settings.loading ? 'Загрузка плейлистов…' : 'Плейлисты недоступны'}</option>
-            ) : (
-              options.map((playlist) => (
-                <option key={playlist.id} value={playlist.id}>
-                  {playlist.name}
-                </option>
-              ))
-            )}
-          </SelectField>
+            options={
+              !state
+                ? [{ value: '', label: 'Загрузка состояния…' }]
+                : options.length === 0
+                  ? [
+                      {
+                        value: '',
+                        label: settings.loading ? 'Загрузка плейлистов…' : 'Плейлисты недоступны',
+                      },
+                    ]
+                  : options.map((playlist) => ({
+                      value: playlist.id,
+                      label: playlist.name,
+                      aliases: [playlist.id],
+                    }))
+            }
+          />
         </div>
 
         <div className="source-control__field">

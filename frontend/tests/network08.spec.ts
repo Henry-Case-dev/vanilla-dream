@@ -798,15 +798,27 @@ test('station broadcast and schedule overrides show inherited defaults and reset
   expect(config.effective.bitrate).toBe(128);
 
   const timezone = schedule.getByLabel('Часовой пояс', { exact: true });
-  await expect(timezone.locator('option').first()).toHaveText('По умолчанию — Asia/Magadan');
-  await timezone.selectOption('Europe/Moscow');
+  await expect(timezone).toHaveRole('combobox');
+  await timezone.click();
+  const timezoneList = page.getByRole('listbox');
+  await expect(timezoneList.getByRole('option').first()).toHaveText('По умолчанию — Asia/Magadan');
+  const timezoneSearch = page.getByRole('searchbox', { name: 'Поиск: Часовой пояс' });
+  await expect(timezoneSearch).toBeFocused();
+  await timezoneSearch.fill('Europe/Moscow');
+  await expect(timezoneList.getByRole('option')).toHaveCount(1);
+  await timezoneList.getByRole('option', { name: 'Europe/Moscow', exact: true }).click();
+  await expect(timezoneList).toBeHidden();
   await schedule.getByRole('button', { name: 'Сохранить расписание' }).click();
   await expect(schedule.locator('.save-state')).toHaveText('Сохранено');
   config = await stationConfig(page);
   expect(config.overrides.timezone).toBe('Europe/Moscow');
   expect(config.effective.timezone).toBe('Europe/Moscow');
   // Сброс timezone не затрагивает другие поля override.
-  await timezone.selectOption('__default__');
+  await timezone.click();
+  const resetList = page.getByRole('listbox');
+  await page.getByRole('searchbox', { name: 'Поиск: Часовой пояс' }).fill('По умолчанию');
+  await resetList.getByRole('option', { name: /^По умолчанию/ }).click();
+  await expect(resetList).toBeHidden();
   await schedule.getByRole('button', { name: 'Сохранить расписание' }).click();
   await expect.poll(async () => (await stationConfig(page)).overrides.timezone).toBeNull();
   config = await stationConfig(page);
@@ -1363,7 +1375,15 @@ test('platform defaults inherit to stations and resources/services show actual d
   await expect(bitrate).toHaveValue('128');
   await bitrate.selectOption('160');
   const timezone = defaults.getByLabel('Часовой пояс расписания по умолчанию', { exact: true });
-  await timezone.selectOption('Europe/Moscow');
+  await timezone.click();
+  await page
+    .getByRole('searchbox', { name: 'Поиск: Часовой пояс расписания по умолчанию' })
+    .fill('Europe/Moscow');
+  await page
+    .getByRole('listbox')
+    .getByRole('option', { name: 'Europe/Moscow', exact: true })
+    .click();
+  await expect(page.getByRole('listbox')).toBeHidden();
   await defaults.getByLabel('Переход по умолчанию').selectOption('immediate');
   const impact = defaults.locator('.defaults-impact');
   await expect(impact).toContainText('Будет затронуто станций: 1');

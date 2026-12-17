@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Eye, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { Button, Chip, IconButton, Panel, SelectField, Switch } from '../components/ui';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useToast } from '../components/Toasts';
 import { applyErrorText } from '../components/ApplyOutcomeNotice';
@@ -487,24 +488,25 @@ export function RotationPanel() {
           )}
 
           <div className="rotation-add">
-            <SelectField
+            <SearchableSelect
               label="Добавить плейлист"
               value={addPlaylistId}
-              onChange={(event) => setAddPlaylistId(event.target.value)}
+              onChange={setAddPlaylistId}
               disabled={saving}
               hint={
                 availablePlaylists.length === 0
                   ? 'Все плейлисты уже добавлены'
                   : undefined
               }
-            >
-              <option value="">Выберите плейлист</option>
-              {availablePlaylists.map((playlist) => (
-                <option key={playlist.id} value={playlist.id}>
-                  {playlist.name}
-                </option>
-              ))}
-            </SelectField>
+              options={[
+                { value: '', label: 'Выберите плейлист' },
+                ...availablePlaylists.map((playlist) => ({
+                  value: playlist.id,
+                  label: playlist.name,
+                  aliases: [playlist.id],
+                })),
+              ]}
+            />
             <Button variant="secondary" icon={Plus} onClick={addItem} disabled={!addPlaylistId || saving}>
               Добавить
             </Button>
