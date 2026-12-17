@@ -13,6 +13,8 @@ interface ModalProps {
   footer?: ReactNode;
   size?: 'sm' | 'md' | 'lg';
   closeLabel?: string;
+  /** Куда вернуть фокус, если элемент-источник исчез из DOM (например, после применения). */
+  fallbackFocus?: () => HTMLElement | null;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -20,7 +22,6 @@ const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
   'input:not([disabled]):not([type="hidden"]):not([type="file"]):not(.visually-hidden)',
   'select:not([disabled])',
-  '[role="combobox"]:not([disabled])',
   'textarea:not([disabled])',
   '[contenteditable="true"]',
   '[tabindex]:not([tabindex="-1"])',
@@ -29,6 +30,7 @@ const FOCUSABLE_SELECTOR = [
 const BODY_FIELD_SELECTOR = [
   'input:not([type="hidden"]):not([type="file"]):not([disabled]):not(.visually-hidden)',
   'select:not([disabled])',
+  '[role="combobox"]:not([disabled])',
   'textarea:not([disabled])',
   '[contenteditable="true"]',
 ].join(', ');
@@ -72,15 +74,18 @@ export function Modal({
   footer,
   size = 'md',
   closeLabel = 'Закрыть',
+  fallbackFocus,
 }: ModalProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const fallbackFocusRef = useRef(fallbackFocus);
   const focusInitialised = useRef(false);
   const openerRef = useRef<HTMLElement | null>(null);
   const modalId = useRef<symbol>(Symbol('modal')).current;
 
   onCloseRef.current = onClose;
+  fallbackFocusRef.current = fallbackFocus;
 
   useEffect(() => {
     if (!open) {
@@ -151,11 +156,26 @@ export function Modal({
       const opener = openerRef.current;
       openerRef.current = null;
       focusInitialised.current = false;
+      const fallback = () => fallbackFocusRef.current?.() ?? null;
       if (opener && opener.isConnected) {
         try {
           opener.focus();
         } catch {
-          /* элемент мог стать недоступным — это не ошибка диалога */
+          const target = fallback();
+          try {
+            target?.focus();
+          } catch {
+            /* элемент мог стать недоступным — это не ошибка диалога */
+          }
+        }
+      } else {
+        const target = fallback();
+        if (target && target.isConnected) {
+          try {
+            target.focus();
+          } catch {
+            /* элемент мог стать недоступным — это не ошибка диалога */
+          }
         }
       }
     };

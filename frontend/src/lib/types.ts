@@ -377,6 +377,161 @@ export interface NowPlaying {
 export type DuplicateKind = 'content' | 'tags' | 'possible';
 export type TrackCoverKind = 'custom' | 'file' | 'none';
 
+export type EnrichmentAction = 'tags' | 'cover';
+export type EnrichmentTagField = 'title' | 'artist' | 'album' | 'genre' | 'year';
+
+export interface TrackProposalSummary {
+  id: string;
+  actions: EnrichmentAction[];
+}
+
+export interface EnrichmentTagChange {
+  from: string | number | null;
+  to: string | number | null;
+  missing: boolean;
+  kind: string | null;
+}
+
+export interface EnrichmentCandidateTags {
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  year: number | null;
+  genre: string | null;
+}
+
+export interface EnrichmentCandidateCover {
+  previewUrl: string | null;
+  available: boolean;
+  kind: string | null;
+}
+
+export interface EnrichmentCandidate {
+  id: string;
+  tags: EnrichmentCandidateTags;
+  duration: number | null;
+  versionLabel: string | null;
+  releaseTitle: string | null;
+  releaseYear: number | null;
+  cover: EnrichmentCandidateCover | null;
+  changes: Partial<Record<EnrichmentTagField, EnrichmentTagChange>>;
+  conflicts: string[];
+  conflictFields: string[];
+  reasons: string[];
+}
+
+export interface EnrichmentProposal {
+  id: string;
+  trackId: string;
+  reasons: string[];
+  sourceLabel: string | null;
+  releaseUrl: string | null;
+  actions: EnrichmentAction[];
+  candidates: EnrichmentCandidate[];
+  changes: string[];
+  conflicts: string[];
+  conflictFields: string[];
+  version: string | null;
+  expectedVersion: string | null;
+}
+
+export interface TrackEnrichmentConfigInfo {
+  autoEnabled: boolean;
+  audioRecognitionEnabled: boolean;
+  audioAvailable: boolean;
+  inheritanceEffective: boolean;
+  inheritanceConfirmed: boolean;
+  globalUserKeyConfigured: boolean;
+  ownKeyConfigured: boolean;
+  appKeyConfigured: boolean;
+  keySource: string;
+}
+
+export interface TrackEnrichmentInfo {
+  version: string | null;
+  complete: boolean;
+  missing: string[];
+  protected: string[];
+  actionable: string[];
+  damagedCover: boolean;
+  status: string;
+  canSearch: boolean;
+  canUndo: boolean;
+  audioAvailable: boolean;
+  configEpoch: string | null;
+  lastSearchAt: string | null;
+  keyStatus: string;
+  config: TrackEnrichmentConfigInfo;
+}
+
+export interface TrackEnrichmentResponse {
+  track: Track;
+  proposal: EnrichmentProposal | null;
+  version: string;
+  configEpoch: string | null;
+  enrichment: TrackEnrichmentInfo;
+}
+
+export interface EnrichmentSearchResponse {
+  state: string;
+  proposal: EnrichmentProposal | null;
+  track: Track | null;
+  version: string;
+  configEpoch: string | null;
+}
+
+export interface EnrichmentMutationResponse {
+  track: Track | null;
+  proposal: EnrichmentProposal | null;
+  version: string;
+}
+
+export interface StationEnrichmentSettings {
+  autoEnabled: boolean;
+  audioEnabled: boolean;
+  inheritUserKey: boolean;
+  ownKeyConfigured: boolean;
+  keyMode: string;
+  keySource: string;
+  keyStatus: string;
+  globalAutoEnabled: boolean;
+  globalAudioEnabled: boolean;
+  inheritGlobal: boolean;
+  inheritUserKeyEffective: boolean;
+  inheritanceConfirmed: boolean;
+  inheritanceStatus: string;
+  inheritanceEffective: boolean;
+  globalUserKeyConfigured: boolean;
+  appKeyConfigured: boolean;
+  effectiveAutoEnabled: boolean;
+  effectiveAudioRecognitionEnabled: boolean;
+  audioAvailable: boolean;
+  configEpoch: string;
+}
+
+export interface StationEnrichmentPatch {
+  auto_enabled?: boolean;
+  audio_recognition_enabled?: boolean;
+  inherit_user_key?: boolean;
+  acoustid_user_key?: string;
+  acoustid_user_key_action?: 'replace' | 'set' | 'delete' | 'clear' | 'inherit';
+}
+
+export interface PlatformEnrichmentState {
+  autoEnabled: boolean;
+  audioRecognitionEnabled: boolean;
+  inheritUserKey: boolean;
+  inheritUserKeyEffective: boolean;
+  inheritanceConfirmed: boolean;
+  inheritanceStatus: string;
+  appKeyConfigured: boolean;
+  globalUserKeyConfigured: boolean;
+  userKeyConfigured: boolean;
+  audioAvailable: boolean;
+  configEpoch: string;
+  raw: Record<string, unknown>;
+}
+
 export interface Track {
   id: string;
   title: string;
@@ -398,12 +553,15 @@ export interface Track {
   sourceFilename: string | null;
   createdAt: string | null;
   playlistsCount: number | null;
+  proposal?: TrackProposalSummary | null;
 }
 
 export interface TrackPage {
   items: Track[];
   total: number;
   library: { count: number; bytes: number };
+  /** Количество треков с открытыми предложениями (не кандидатов), с учётом q. */
+  proposalTracksTotal: number;
 }
 
 export type TrackSortField = 'title' | 'artist' | 'album' | 'duration' | 'created';
@@ -414,6 +572,7 @@ export interface TrackQuery {
   order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  hasProposal?: boolean;
 }
 
 export type PlaylistCoverKind = 'custom' | 'auto' | 'none';
@@ -1237,6 +1396,7 @@ export interface StationConfig {
   defaults: StationConfigEffective | null;
   originRoles?: OriginRoles;
   anu: StationAnuStatus;
+  enrichment: StationEnrichmentSettings | null;
   runtimeApply: RuntimeApplyResult | null;
   applyResults: ApplyResultsSummary | null;
   raw: Record<string, unknown>;
@@ -1256,6 +1416,7 @@ export interface StationConfigPatch {
   transition?: string | null;
   anu_mode?: AnuMode;
   anu_key?: string;
+  enrichment?: StationEnrichmentPatch;
   revision?: number;
 }
 

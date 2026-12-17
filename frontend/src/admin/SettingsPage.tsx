@@ -43,8 +43,9 @@ import {
   transitionLabel,
 } from '../lib/format';
 import { validateSlug } from '../lib/slugs';
-import type { RuntimeApplyResult, StationConfig } from '../lib/types';
+import type { RuntimeApplyResult, StationConfig, StationConfigPatch } from '../lib/types';
 import { QuantumSettingsCard } from './QuantumSettingsCard';
+import { StationEnrichmentCard } from './EnrichmentSettingsCard';
 import { DeleteStationDialog } from './DeleteStationDialog';
 import { SettingsLayout } from './SettingsLayout';
 import { compactDiagnosticIds, describeService } from '../lib/service-diagnostics';
@@ -663,6 +664,33 @@ export function SettingsPage() {
 
   const useSharedAnu = async () => {
     return saveAnuConfig({ anu_mode: 'inherit' });
+  };
+
+  // Теги и обложки сохраняются отдельным действием с той же ревизией станции.
+  const saveEnrichmentConfig = async (
+    patch: StationConfigPatch,
+  ): Promise<RuntimeApplyResult | null> => {
+    if (!configRef.current) return null;
+    const revision = configRef.current.revision;
+    try {
+      const next = await api.stations.updateConfig(slug, { ...patch, revision });
+      if (!mounted.current) return null;
+      loadSeq.current += 1;
+      applyServerConfig(next);
+      notifyDataChanged();
+      reloadLive();
+      return next.runtimeApply;
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        await loadConfig(true);
+        throw new ApiError(
+          409,
+          'revision_conflict',
+          'Настройки станции изменились. Данные обновлены — повторите сохранение.',
+        );
+      }
+      throw caught;
+    }
   };
 
   const refreshAll = () => {
@@ -1301,6 +1329,15 @@ export function SettingsPage() {
           stationStopped={stationApplyStopped}
           disabled={false}
         />
+
+        {config.enrichment && (
+          <StationEnrichmentCard
+            key={slug}
+            enrichment={config.enrichment}
+            onSave={saveEnrichmentConfig}
+            onRefresh={() => void loadConfig(true)}
+          />
+        )}
 
         <Panel className="settings-panel">
           <div className="panel-head">

@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Tags,
   Trash2,
   Upload,
   X,
@@ -61,6 +62,11 @@ import type { BulkDeleteSummary } from '../lib/delete-feedback';
 import { UploadDialog } from './UploadDialog';
 import { DecisionsDialog } from './DecisionsDialog';
 import { TrackEditorDialog } from './TrackEditorDialog';
+import {
+  TrackEnrichmentDialog,
+  enrichmentButtonLabel,
+} from './TrackEnrichmentDialog';
+import type { EnrichmentResolveInfo } from './TrackEnrichmentDialog';
 import { ExportDialog } from './ExportDialog';
 
 const PAGE_SIZE = 50;
@@ -111,6 +117,7 @@ export function LibraryPage() {
   const [sort, setSort] = useState<TrackSortField>('created');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [pageIndex, setPageIndex] = useState(0);
+  const [hasProposalFilter, setHasProposalFilter] = useState(false);
 
   const tracks = useResource(
     () =>
@@ -120,8 +127,9 @@ export function LibraryPage() {
         order,
         limit: PAGE_SIZE,
         offset: pageIndex * PAGE_SIZE,
+        hasProposal: hasProposalFilter || undefined,
       }),
-    [query, sort, order, pageIndex],
+    [query, sort, order, pageIndex, hasProposalFilter],
   );
   const reloadTracks = useRef(tracks.reload);
   reloadTracks.current = tracks.reload;
@@ -132,12 +140,47 @@ export function LibraryPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   useEffect(() => {
     setSelected(new Set());
-  }, [query, sort, order, pageIndex]);
+  }, [query, sort, order, pageIndex, hasProposalFilter]);
   useEffect(() => {
     setPageIndex(0);
-  }, [query, sort, order]);
+  }, [query, sort, order, hasProposalFilter]);
 
   const [editTrack, setEditTrack] = useState<Track | null>(null);
+  const [enrichmentTrack, setEnrichmentTrack] = useState<Track | null>(null);
+  const lastEnrichmentTrackId = useRef<string | null>(null);
+  const openEnrichment = (track: Track) => {
+    lastEnrichmentTrackId.current = track.id;
+    setEnrichmentTrack(track);
+  };
+  const enrichmentFallbackFocus = () => {
+    const id = lastEnrichmentTrackId.current;
+    if (id) {
+      try {
+        const row = document.querySelector<HTMLElement>(
+          `.track-table tr[data-track-id="${CSS.escape(id)}"]`,
+        );
+        const neighbor =
+          row?.querySelector<HTMLElement>('.col-menu .icon-btn') ??
+          row?.querySelector<HTMLElement>('.track-enrich-btn');
+        if (neighbor) return neighbor;
+      } catch {
+        /* fallback ниже */
+      }
+    }
+    return (
+      document.querySelector<HTMLElement>('.library-filter') ??
+      document.querySelector<HTMLElement>('.toolbar .search-field input')
+    );
+  };
+  const handleEnrichmentResolved = async (info: EnrichmentResolveInfo) => {
+    if (info.kind === 'stale') {
+      void tracks.reload(true);
+      return;
+    }
+    await tracks.reload(true);
+    if (info.kind === 'applied') toast.notify('success', 'Трек обновлён');
+    setEnrichmentTrack(null);
+  };
   const [deleteTarget, setDeleteTarget] = useState<Track | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkMode, setBulkMode] = useState<'after' | 'now'>('after');
@@ -504,6 +547,8 @@ export function LibraryPage() {
   };
 
   const total = tracks.data?.total ?? 0;
+  const proposalTracksTotal = tracks.data?.proposalTracksTotal ?? 0;
+  const showProposalFilter = hasProposalFilter || proposalTracksTotal > 0;
   const shownFrom = total === 0 ? 0 : pageIndex * PAGE_SIZE + 1;
   const shownTo = Math.min(pageIndex * PAGE_SIZE + pageItems.length, total);
   const hasNext = pageIndex * PAGE_SIZE + PAGE_SIZE < total;
@@ -637,6 +682,21 @@ export function LibraryPage() {
           />
         </div>
         <div className="toolbar__sort">
+          {showProposalFilter && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={Tags}
+              className={`library-filter ${hasProposalFilter ? 'is-selected' : ''}`.trim()}
+              aria-pressed={hasProposalFilter}
+              onClick={() => setHasProposalFilter((value) => !value)}
+            >
+              С вариантами
+              {proposalTracksTotal > 0 && (
+                <span className="library-filter__count">{formatCount(proposalTracksTotal)}</span>
+              )}
+            </Button>
+          )}
           <SelectField
             label="Сортировка"
             hideLabel
@@ -708,7 +768,22 @@ export function LibraryPage() {
         ) : tracks.error && !tracks.data ? (
           <ErrorState message={tracks.error} onRetry={() => void tracks.reload()} />
         ) : pageItems.length === 0 ? (
-          query ? (
+          hasProposalFilter ? (
+            <EmptyState
+              icon={Tags}
+              title="Нет треков с вариантами"
+              description={query ? `По запросу «${query}» ничего не найдено.` : undefined}
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setHasProposalFilter(false)}
+                >
+                  Сбросить фильтр
+                </Button>
+              }
+            />
+          ) : query ? (
             <EmptyState
               icon={Search}
               title="Ничего не найдено"
@@ -788,8 +863,15 @@ export function LibraryPage() {
                   {pageItems.map((track) => {
                     const isSelected = selected.has(track.id);
                     const isPreview = previewTrack?.id === track.id;
+                    const proposalActions = track.proposal?.actions ?? [];
+                    const proposalLabel =
+                      proposalActions.length > 0 ? enrichmentButtonLabel(proposalActions) : null;
                     return (
-                      <tr key={track.id} className={isSelected ? 'is-selected' : undefined}>
+                      <tr
+                        key={track.id}
+                        data-track-id={track.id}
+                        className={isSelected ? 'is-selected' : undefined}
+                      >
                         <td className="col-check">
                           <input
                             type="checkbox"
@@ -823,6 +905,20 @@ export function LibraryPage() {
                                 {track.title}
                               </span>
                               {track.isDuplicate && <DuplicateBadge kind={track.duplicateKind} />}
+                              {proposalLabel && (
+                                <button
+                                  type="button"
+                                  className="track-enrich-btn"
+                                  aria-label={proposalLabel}
+                                  title={proposalLabel}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openEnrichment(track);
+                                  }}
+                                >
+                                  <Tags size={14} aria-hidden="true" />
+                                </button>
+                              )}
                             </span>
                             <span className="track-cell__sub">
                               {track.artist ?? '—'}
@@ -923,6 +1019,26 @@ export function LibraryPage() {
           void tracks.reload(true);
           notifyDataChanged();
         }}
+        onEnrichmentChanged={(kind, updated) => {
+          if (kind === 'stale' || kind === 'applied' || kind === 'rejected') {
+            void tracks.reload(true);
+          }
+          if (kind === 'applied' && updated) {
+            setEditTrack(updated);
+          }
+          if (kind === 'rejected' || kind === 'stale') {
+            setEditTrack((current) => (current ? { ...current, proposal: null } : current));
+          }
+        }}
+        enrichmentFallbackFocus={enrichmentFallbackFocus}
+      />
+
+      <TrackEnrichmentDialog
+        open={enrichmentTrack !== null}
+        track={enrichmentTrack}
+        onClose={() => setEnrichmentTrack(null)}
+        onResolved={handleEnrichmentResolved}
+        fallbackFocus={enrichmentFallbackFocus}
       />
 
       <UploadDialog

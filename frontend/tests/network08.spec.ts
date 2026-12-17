@@ -1362,6 +1362,7 @@ test('platform defaults inherit to stations and resources/services show actual d
   );
   expect(headings).toEqual([
     'Настройки по умолчанию',
+    'Поиск тегов и обложек',
     'Квантовое перемешивание',
     'Домены и доступность',
     'Ресурсы сервера',

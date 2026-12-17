@@ -42,6 +42,7 @@ import type {
 import { bytesToGib, gibToBytes } from '../lib/disk-space';
 import { DomainsCard } from './DomainsCard';
 import { PlatformAnuCard } from './PlatformAnuCard';
+import { PlatformEnrichmentCard } from './PlatformEnrichmentCard';
 import { BackupsCard } from './BackupsCard';
 import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { SettingsLayout } from './SettingsLayout';
@@ -920,6 +921,7 @@ export function PlatformPage() {
             void resources.reload(true);
           }}
         />
+        <PlatformEnrichmentCard refreshToken={refreshToken} />
         <PlatformAnuCard refreshToken={refreshToken} />
         <DomainsCard refreshToken={refreshToken} />
         <ResourcesCard

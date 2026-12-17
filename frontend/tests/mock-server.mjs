@@ -313,6 +313,7 @@ const state = {
     deleteSyncFail: false,
     sharedDelete: false,
   },
+  enrichment: makeEnrichmentState(),
 };
 
 const byId = new Map(tracks.map((track) => [track.id, track]));
@@ -492,6 +493,7 @@ function resetMock() {
     deleteSyncFail: false,
     sharedDelete: false,
   };
+  state.enrichment = makeEnrichmentState();
   resetRandomness();
 }
 
@@ -860,6 +862,575 @@ function userPlaylistCount(trackId) {
 
 function trackWithCounts(track) {
   return { ...withVersionedCover(track), playlists_count: userPlaylistCount(track.id) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Обогащение метаданных (детерминированный mock)                     */
+/* ------------------------------------------------------------------ */
+
+function makeEnrichmentState() {
+  return {
+    autoEnabled: true,
+    audioRecognitionEnabled: true,
+    inheritUserKey: true,
+    inheritConfirmed: true,
+    globalUserKeyConfigured: true,
+    appKeyConfigured: true,
+    configEpoch: '1',
+    proposals: new Map(),
+    versions: new Map(),
+    statusByTrack: new Map(),
+    searchJobs: new Map(),
+    searchOutcome: 'proposal',
+    searchDelayMs: 250,
+    undo: new Map(),
+    coverFailIds: new Set(),
+    applyFailure: null,
+    sequence: 0,
+    idempotent: new Map(),
+  };
+}
+
+function enrichmentVersion(trackId) {
+  const current = state.enrichment.versions.get(trackId);
+  if (current) return current;
+  const version = `${trackId}-v1`;
+  state.enrichment.versions.set(trackId, version);
+  return version;
+}
+
+function bumpEnrichmentVersion(trackId) {
+  // Последовательная версия без случайности: тесты детерминированы.
+  const current = state.enrichment.versions.get(trackId) || `${trackId}-v0`;
+  const match = /-v(\d+)$/.exec(current);
+  const number = match ? Number(match[1]) + 1 : 2;
+  const value = `${trackId}-v${number}`;
+  state.enrichment.versions.set(trackId, value);
+  return value;
+}
+
+function enrichmentViewForGlobal() {
+  const g = state.enrichment;
+  const inheritEffective = Boolean(
+    g.inheritUserKey && g.inheritConfirmed && g.globalUserKeyConfigured && g.autoEnabled,
+  );
+  let inheritanceStatus = 'available';
+  if (!g.inheritUserKey) inheritanceStatus = 'disabled';
+  else if (!g.inheritConfirmed) inheritanceStatus = 'unconfirmed';
+  else if (!g.globalUserKeyConfigured) inheritanceStatus = 'no_key';
+  const audioAvailable = Boolean(
+    g.audioRecognitionEnabled && g.appKeyConfigured && inheritEffective,
+  );
+  return {
+    auto_enabled: g.autoEnabled,
+    audio_recognition_enabled: g.audioRecognitionEnabled,
+    inherit_user_key: g.inheritUserKey,
+    inherit_user_key_effective: inheritEffective,
+    inheritance_confirmed: g.inheritConfirmed,
+    inheritance_status: inheritanceStatus,
+    app_key_configured: g.appKeyConfigured,
+    global_user_key_configured: g.globalUserKeyConfigured,
+    user_key_configured: g.globalUserKeyConfigured,
+    audio_available: audioAvailable,
+    config_epoch: g.configEpoch,
+  };
+}
+
+function platformEnrichmentPayload() {
+  const config = enrichmentViewForGlobal();
+  return {
+    ok: true,
+    config,
+    ...config,
+    inheritance: {
+      stored: config.inherit_user_key,
+      confirmed: config.inheritance_confirmed,
+      effective: config.inherit_user_key_effective,
+      status: config.inheritance_status,
+      global_user_key_configured: config.global_user_key_configured,
+    },
+    status: {
+      audio_recognition_enabled: config.audio_recognition_enabled,
+      audio_available: config.audio_available,
+      app_key_configured: config.app_key_configured,
+      global_user_key_configured: config.global_user_key_configured,
+      inheritance_status: config.inheritance_status,
+      config_epoch: config.config_epoch,
+    },
+    diagnostics: {
+      totals: {
+        stations: allStations().length,
+        proposals_open: state.enrichment.proposals.size,
+        proposal_tracks_total: state.enrichment.proposals.size,
+        jobs_queued: 0,
+        jobs_processing: 0,
+        jobs_deferred: 0,
+        jobs_error: 0,
+        jobs_complete: 0,
+        jobs_no_match: 0,
+      },
+      stations: [],
+    },
+  };
+}
+
+function stationEnrichmentView(station) {
+  const g = state.enrichment;
+  const view = enrichmentViewForGlobal();
+  const stationAuto = station.enrichmentAutoEnabled ?? true;
+  const stationAudio = station.enrichmentAudioEnabled ?? true;
+  const stationInherit = station.enrichmentInheritKey ?? true;
+  const ownConfigured = Boolean(station.enrichmentOwnKeyConfigured);
+  const inheritEffective = Boolean(
+    stationInherit && view.inherit_user_key_effective,
+  );
+  let keySource = 'none';
+  let keyStatus = 'not_connected';
+  if (ownConfigured) {
+    keySource = 'own';
+    keyStatus = 'own';
+  } else if (inheritEffective) {
+    keySource = 'inherited';
+    keyStatus = 'inherited';
+  }
+  const autoEnabled = Boolean(view.auto_enabled && stationAuto);
+  const audioEnabled = Boolean(view.audio_recognition_enabled && stationAudio);
+  const audioAvailable = Boolean(
+    audioEnabled &&
+      view.app_key_configured &&
+      (ownConfigured || inheritEffective),
+  );
+  const stationEpoch = Number(station.enrichmentConfigEpoch || 0);
+  return {
+    station_auto_enabled: stationAuto,
+    station_audio_enabled: stationAudio,
+    station_inherit_key: stationInherit,
+    own_key_configured: ownConfigured,
+    key_mode: ownConfigured ? 'own' : stationInherit ? 'inherit' : 'none',
+    key_source: keySource,
+    key_status: keyStatus,
+    global_auto_enabled: view.auto_enabled,
+    global_audio_enabled: view.audio_recognition_enabled,
+    inherit_global: view.inherit_user_key,
+    inherit_user_key_effective: view.inherit_user_key_effective,
+    inheritance_confirmed: view.inheritance_confirmed,
+    inheritance_status: view.inheritance_status,
+    inheritance_effective: inheritEffective,
+    global_user_key_configured: view.global_user_key_configured,
+    app_key_configured: view.app_key_configured,
+    auto_enabled: autoEnabled,
+    audio_recognition_enabled: audioEnabled,
+    audio_available: audioAvailable,
+    config_epoch: `${view.config_epoch}:${stationEpoch}`,
+  };
+}
+
+function serializeEnrichmentProposal(proposal) {
+  if (!proposal || proposal.state !== 'open') return null;
+  const rejected = new Set(proposal.rejectedParts || []);
+  const actions = (proposal.actions || []).filter((action) => !rejected.has(action));
+  if (actions.length === 0) return null;
+  const version = enrichmentVersion(proposal.trackId);
+  return {
+    id: proposal.id,
+    track_id: proposal.trackId,
+    reasons: proposal.reasons || [],
+    source_label: proposal.sourceLabel || null,
+    release_url: proposal.releaseUrl || null,
+    actions,
+    candidates: (proposal.candidates || []).map((candidate) => {
+      const changes =
+        rejected.has('tags')
+          ? {}
+          : candidate.changes || {};
+      return {
+        id: candidate.id,
+        tags: candidate.tags || {
+          title: null,
+          artist: null,
+          album: null,
+          year: null,
+          genre: null,
+        },
+        duration: candidate.duration ?? null,
+        version_label: candidate.versionLabel ?? candidate.version_label ?? null,
+        release_title: candidate.releaseTitle ?? candidate.release_title ?? null,
+        release_year: candidate.releaseYear ?? candidate.release_year ?? null,
+        cover: {
+          preview_url:
+            rejected.has('cover') || !candidate.cover?.available
+              ? null
+              : `/api/admin/tracks/${proposal.trackId}/enrichment/candidates/${candidate.id}/cover`,
+          available: Boolean(!rejected.has('cover') && candidate.cover?.available),
+          kind: rejected.has('cover') ? null : candidate.cover?.kind ?? null,
+        },
+        changes,
+        conflicts: candidate.conflicts || [],
+        conflict_fields: candidate.conflictFields || [],
+        reasons: candidate.reasons || [],
+      };
+    }),
+    changes: proposal.changes || [],
+    conflicts: proposal.conflicts || [],
+    conflict_fields: proposal.conflictFields || [],
+    version,
+    expected_version: version,
+  };
+}
+
+function enrichmentProposalSummary(trackId) {
+  const proposal = state.enrichment.proposals.get(trackId);
+  const serialized = serializeEnrichmentProposal(proposal);
+  if (!serialized) return null;
+  return { id: serialized.id, actions: serialized.actions };
+}
+
+function enrichmentMissingForTrack(track) {
+  const missing = [];
+  if (!String(track.title || '').trim()) missing.push('title');
+  if (!String(track.artist || '').trim()) missing.push('artist');
+  if (!track.cover_url) missing.push('cover');
+  return missing;
+}
+
+function enrichmentProposalTrackPayload(track) {
+  return {
+    ...trackWithCounts(track),
+    proposal: enrichmentProposalSummary(track.id),
+  };
+}
+
+function advanceEnrichmentSearch(trackId) {
+  const g = state.enrichment;
+  const job = g.searchJobs.get(trackId);
+  if (!job) return;
+  if (Date.now() < job.readyAt) return;
+  g.searchJobs.delete(trackId);
+  if (job.outcome === 'no_match') {
+    g.statusByTrack.set(trackId, 'no_match');
+    return;
+  }
+  if (job.outcome === 'error') {
+    g.statusByTrack.set(trackId, 'error');
+    return;
+  }
+  const track = byId.get(trackId);
+  if (!track) {
+    g.statusByTrack.set(trackId, 'no_match');
+    return;
+  }
+  const proposal = createEnrichmentSearchProposal(track, job.refinement || {});
+  if (proposal) {
+    g.proposals.set(trackId, proposal);
+    g.statusByTrack.set(trackId, 'proposal');
+  } else {
+    g.statusByTrack.set(trackId, 'no_match');
+  }
+}
+
+function buildEnrichmentChange(track, field, to, forceMissing = false) {
+  const rawFrom = track[field];
+  const missing =
+    forceMissing ||
+    rawFrom === null ||
+    rawFrom === undefined ||
+    String(rawFrom).trim() === '';
+  return {
+    from: rawFrom ?? null,
+    to,
+    missing,
+    kind: missing ? 'missing' : 'replace',
+  };
+}
+
+function createEnrichmentSearchProposal(track, refinement = {}) {
+  const title = String(refinement.title || '').trim() || track.title || 'Название';
+  const artist =
+    String(refinement.artist || '').trim() || track.artist || 'Неизвестный исполнитель';
+  const album =
+    String(refinement.album || '').trim() || track.album || 'Альбом';
+  const year = track.year ?? 2024;
+  const genre = track.genre || 'Ambient';
+  const changes = {};
+  if (String(track.title || '') !== title) {
+    changes.title = buildEnrichmentChange(track, 'title', title);
+  }
+  if (String(track.artist || '') !== artist) {
+    changes.artist = buildEnrichmentChange(track, 'artist', artist);
+  }
+  if (String(track.album || '') !== album) {
+    changes.album = buildEnrichmentChange(track, 'album', album);
+  }
+  const coverAvailable = !track.cover_url;
+  const actions = [];
+  if (Object.keys(changes).length > 0) actions.push('tags');
+  if (coverAvailable) actions.push('cover');
+  if (actions.length === 0) return null;
+  const sequence = ++state.enrichment.sequence;
+  const candidateId = `ec_search_${track.id}_${sequence}`;
+  return {
+    id: `ep_search_${track.id}_${sequence}`,
+    trackId: track.id,
+    state: 'open',
+    actions,
+    rejectedParts: [],
+    reasons: [],
+    sourceLabel: coverAvailable
+      ? 'MusicBrainz · Cover Art Archive'
+      : 'MusicBrainz',
+    releaseUrl: `https://musicbrainz.org/release/mock-${track.id}`,
+    conflicts: [],
+    conflictFields: [],
+    changes: Object.keys(changes),
+    candidates: [
+      {
+        id: candidateId,
+        tags: { title, artist, album, genre, year },
+        duration: track.duration ?? 187,
+        versionLabel: null,
+        releaseTitle: album,
+        releaseYear: year,
+        cover: { available: coverAvailable, kind: coverAvailable ? 'release' : null },
+        changes,
+        conflicts: [],
+        conflictFields: [],
+        reasons: [],
+      },
+    ],
+  };
+}
+
+function seedEnrichmentProposals() {
+  const g = state.enrichment;
+  g.proposals.clear();
+  g.versions.clear();
+  g.statusByTrack.clear();
+  g.searchJobs.clear();
+  g.undo.clear();
+  const t1 = byId.get('t1');
+  const t2 = byId.get('t2');
+  const t3 = byId.get('t3');
+  if (t1) {
+    const candidate1 = {
+      id: 'ec_t1_1',
+      tags: {
+        title: 'Ночной трамвай (Slowed)',
+        artist: 'Vanilla Dream',
+        album: 'Ночные волны (Deluxe)',
+        year: 2024,
+        genre: 'Ambient',
+      },
+      duration: (t1.duration ?? 180) + 12,
+      versionLabel: 'Slowed',
+      releaseTitle: 'Ночные волны (Deluxe)',
+      releaseYear: 2024,
+      cover: { available: true, kind: 'release' },
+      changes: {
+        title: buildEnrichmentChange(t1, 'title', 'Ночной трамвай (Slowed)'),
+        album: buildEnrichmentChange(t1, 'album', 'Ночные волны (Deluxe)'),
+        year: buildEnrichmentChange(t1, 'year', 2024),
+      },
+      conflicts: ['version_mismatch'],
+      conflictFields: ['title'],
+      reasons: ['Отличается версия трека'],
+    };
+    const candidate2 = {
+      id: 'ec_t1_2',
+      tags: {
+        title: 'Ночной трамвай',
+        artist: 'Vanilla Dream',
+        album: 'Ночные волны (Remaster)',
+        year: 2026,
+        genre: 'Ambient',
+      },
+      duration: t1.duration ?? 180,
+      versionLabel: 'Original',
+      releaseTitle: 'Ночные волны',
+      releaseYear: 2020,
+      cover: { available: true, kind: 'release' },
+      changes: {
+        album: buildEnrichmentChange(t1, 'album', 'Ночные волны (Remaster)'),
+      },
+      conflicts: ['multiple_editions'],
+      conflictFields: ['cover', 'album'],
+      reasons: ['Несколько изданий'],
+    };
+    const candidate3 = {
+      id: 'ec_t1_3',
+      tags: {
+        title: 'Ночной трамвай (Live)',
+        artist: 'Vanilla Dream',
+        album: 'Концерт',
+        year: 2025,
+        genre: 'Ambient',
+      },
+      duration: (t1.duration ?? 180) + 40,
+      versionLabel: 'Live',
+      releaseTitle: 'Live',
+      releaseYear: 2025,
+      cover: { available: false, kind: null },
+      changes: {
+        title: buildEnrichmentChange(t1, 'title', 'Ночной трамвай (Live)'),
+        album: buildEnrichmentChange(t1, 'album', 'Концерт'),
+        year: buildEnrichmentChange(t1, 'year', 2025),
+      },
+      conflicts: ['duration_mismatch'],
+      conflictFields: [],
+      reasons: ['Отличается длительность'],
+    };
+    g.proposals.set('t1', {
+      id: 'ep_t1',
+      trackId: 't1',
+      state: 'open',
+      actions: ['tags', 'cover'],
+      rejectedParts: [],
+      reasons: ['Отличается версия трека', 'Несколько изданий'],
+      sourceLabel: 'MusicBrainz · Cover Art Archive',
+      releaseUrl: 'https://musicbrainz.org/release/mock-release-t1',
+      conflicts: ['version_mismatch', 'multiple_editions'],
+      conflictFields: ['title', 'cover', 'album'],
+      changes: ['title', 'album', 'year'],
+      candidates: [candidate1, candidate2, candidate3],
+    });
+    g.statusByTrack.set('t1', 'proposal');
+  }
+  if (t2) {
+    const candidate = {
+      id: 'ec_t2_1',
+      tags: {
+        title: t2.title,
+        artist: t2.artist,
+        album: t2.album,
+        year: 2024,
+        genre: t2.genre,
+      },
+      duration: t2.duration,
+      versionLabel: 'Single',
+      releaseTitle: 'Тихий сигнал — Single',
+      releaseYear: 2024,
+      cover: { available: true, kind: 'release' },
+      changes: {},
+      conflicts: [],
+      conflictFields: [],
+      reasons: [],
+    };
+    g.proposals.set('t2', {
+      id: 'ep_t2',
+      trackId: 't2',
+      state: 'open',
+      actions: ['cover'],
+      rejectedParts: [],
+      reasons: [],
+      sourceLabel: 'Cover Art Archive',
+      releaseUrl: null,
+      conflicts: [],
+      conflictFields: [],
+      changes: [],
+      candidates: [candidate],
+    });
+    g.statusByTrack.set('t2', 'proposal');
+  }
+  if (t3) {
+    t3.artist = null;
+    t3.album = null;
+    t3.cover_url = null;
+    t3.cover_kind = 'none';
+    const candidate = {
+      id: 'ec_t3_1',
+      tags: {
+        title: 'Полночь на кухне (версия)',
+        artist: 'Полночь',
+        album: 'Кухня',
+        year: t3.year ?? 2026,
+        genre: t3.genre,
+      },
+      duration: t3.duration,
+      versionLabel: null,
+      releaseTitle: 'Кухня',
+      releaseYear: 2024,
+      cover: { available: false, kind: null },
+      changes: {
+        title: buildEnrichmentChange(t3, 'title', 'Полночь на кухне (версия)'),
+        artist: buildEnrichmentChange(t3, 'artist', 'Полночь', true),
+        album: buildEnrichmentChange(t3, 'album', 'Кухня', true),
+      },
+      conflicts: [],
+      conflictFields: [],
+      reasons: [],
+    };
+    g.proposals.set('t3', {
+      id: 'ep_t3',
+      trackId: 't3',
+      state: 'open',
+      actions: ['tags'],
+      rejectedParts: [],
+      reasons: ['Отличается исполнитель'],
+      sourceLabel: 'MusicBrainz',
+      releaseUrl: 'https://musicbrainz.org/release/mock-release-t3',
+      conflicts: [],
+      conflictFields: [],
+      changes: ['title', 'artist', 'album'],
+      candidates: [candidate],
+    });
+    g.statusByTrack.set('t3', 'proposal');
+  }
+}
+
+function trackEnrichmentGetPayload(track) {
+  const g = state.enrichment;
+  advanceEnrichmentSearch(track.id);
+  const missing = enrichmentMissingForTrack(track);
+  const proposal = serializeEnrichmentProposal(g.proposals.get(track.id));
+  const job = g.searchJobs.get(track.id);
+  let status = g.statusByTrack.get(track.id) || 'idle';
+  if (job) status = 'processing';
+  else if (proposal) status = 'proposal';
+  const globalView = enrichmentViewForGlobal();
+  const stationView = stationEnrichmentView(state.station);
+  const complete = missing.length === 0 && !proposal;
+  return {
+    track: trackWithCounts(track),
+    proposal,
+    version: enrichmentVersion(track.id),
+    config_epoch: stationView.config_epoch,
+    enrichment: {
+      version: enrichmentVersion(track.id),
+      complete,
+      missing,
+      protected: [],
+      actionable: missing,
+      damaged_cover: false,
+      status,
+      can_search: !complete && globalView.auto_enabled,
+      search_available: !complete && globalView.auto_enabled,
+      can_undo: g.undo.has(track.id),
+      audio_available: stationView.audio_available,
+      config_epoch: stationView.config_epoch,
+      last_search_at: null,
+      key_status: stationView.key_status,
+      config: {
+        auto_enabled: stationView.auto_enabled,
+        audio_recognition_enabled: stationView.audio_recognition_enabled,
+        audio_available: stationView.audio_available,
+        inheritance_effective: stationView.inheritance_effective,
+        inheritance_confirmed: stationView.inheritance_confirmed,
+        global_user_key_configured: stationView.global_user_key_configured,
+        own_key_configured: stationView.own_key_configured,
+        app_key_configured: stationView.app_key_configured,
+        key_source: stationView.key_source,
+      },
+    },
+  };
+}
+
+function candidateCoverSvg(seed) {
+  const hue = Array.from(String(seed)).reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 360;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 35% 30%)"/><stop offset="1" stop-color="#141019"/></linearGradient></defs>
+<rect width="600" height="600" fill="url(#g)"/>
+<g stroke="#d6c2ff" stroke-width="4" stroke-linecap="round" opacity="0.8">
+<circle cx="300" cy="300" r="120" fill="none"/><path d="M210 310h180"/><path d="M235 350h130"/>
+</g></svg>`;
 }
 
 function playlistPayload(id) {
@@ -2206,9 +2777,11 @@ function stationConfigPayload(station) {
       timezone: eff.timezone,
       transition: eff.transition,
       anu: stationAnuPayload(station),
+      enrichment: stationEnrichmentView(station),
     },
     defaults: { bitrate: defaults.bitrate, timezone: defaults.schedule_timezone, transition: defaults.default_transition },
     anu: stationAnuPayload(station),
+    enrichment: stationEnrichmentView(station),
   };
 }
 
@@ -2737,6 +3310,131 @@ const server = http.createServer(async (req, res) => {
   }
   if (route === '/api/mock/requests') {
     return json(res, 200, { requests: stateMedia.requests });
+  }
+  if (route === '/api/mock/enrichment') {
+    const params = url.searchParams;
+    const g = state.enrichment;
+    if (params.get('seed') === '1') seedEnrichmentProposals();
+    if (params.get('incomplete') === '1') {
+      const t1 = byId.get('t1');
+      const t2 = byId.get('t2');
+      const t5 = byId.get('t5');
+      if (t1) t1.artist = null;
+      if (t2) {
+        t2.cover_url = null;
+        t2.cover_kind = 'none';
+      }
+      if (t5) {
+        t5.artist = null;
+        t5.album = null;
+        t5.cover_url = null;
+        t5.cover_kind = 'none';
+      }
+      g.versions.clear();
+    }
+    if (params.get('incomplete') === 'tags') {
+      const t1 = byId.get('t1');
+      if (t1) t1.artist = null;
+      g.versions.clear();
+    }
+    if (params.get('incomplete') === 'both') {
+      const t5 = byId.get('t5');
+      if (t5) {
+        t5.artist = null;
+        t5.album = null;
+        t5.cover_url = null;
+        t5.cover_kind = 'none';
+      }
+      g.versions.clear();
+    }
+    if (params.get('clear') === '1') {
+      g.proposals.clear();
+      g.statusByTrack.clear();
+      g.searchJobs.clear();
+      g.undo.clear();
+    }
+    if (params.has('global')) {
+      const mode = params.get('global');
+      g.autoEnabled = true;
+      g.audioRecognitionEnabled = true;
+      g.inheritUserKey = mode !== 'disabled';
+      g.inheritConfirmed = mode !== 'unconfirmed';
+      g.globalUserKeyConfigured = !['no_key', 'disabled'].includes(mode);
+      g.appKeyConfigured = mode !== 'no_appkey';
+    }
+    if (params.has('auto_enabled')) g.autoEnabled = params.get('auto_enabled') === '1';
+    if (params.has('audio_enabled')) {
+      g.audioRecognitionEnabled = params.get('audio_enabled') === '1';
+    }
+    if (params.has('inherit') && !params.has('global')) {
+      g.inheritUserKey = params.get('inherit') === '1';
+    }
+    if (params.has('confirmed')) g.inheritConfirmed = params.get('confirmed') === '1';
+    if (params.has('global_key')) {
+      g.globalUserKeyConfigured = params.get('global_key') === '1';
+    }
+    if (params.has('app_key')) {
+      g.appKeyConfigured = params.get('app_key') === '1';
+    }
+    if (params.has('station_own')) {
+      state.station.enrichmentOwnKeyConfigured = params.get('station_own') === '1';
+    }
+    if (params.has('station_inherit')) {
+      state.station.enrichmentInheritKey = params.get('station_inherit') === '1';
+    }
+    if (params.has('station_auto')) {
+      state.station.enrichmentAutoEnabled = params.get('station_auto') === '1';
+    }
+    if (params.has('station_audio')) {
+      state.station.enrichmentAudioEnabled = params.get('station_audio') === '1';
+    }
+    if (params.has('search')) {
+      const outcome = params.get('search');
+      g.searchOutcome = ['proposal', 'no_match', 'error'].includes(outcome) ? outcome : 'proposal';
+    }
+    if (params.has('search_delay_ms')) {
+      const value = Number(params.get('search_delay_ms'));
+      g.searchDelayMs = Number.isFinite(value) && value >= 0 ? value : 0;
+    }
+    if (params.has('apply_fail')) {
+      const value = params.get('apply_fail');
+      g.applyFailure = ['stale_conflict', 'cover_unavailable', 'error'].includes(value)
+        ? value
+        : null;
+    }
+    if (params.has('cover_fail')) {
+      const value = params.get('cover_fail');
+      if (!value) g.coverFailIds.clear();
+      else value.split(',').filter(Boolean).forEach((id) => g.coverFailIds.add(id));
+    }
+    if (params.has('fail_cover_once')) {
+      if (params.get('fail_cover_once') === '1') g.applyFailure = 'cover_unavailable';
+    }
+    if (params.has('undo')) {
+      const trackId = params.get('undo') || 't1';
+      const track = byId.get(trackId);
+      if (track) {
+        if (params.get('undo') === '0') {
+          g.undo.delete(trackId);
+        } else {
+          const firstTitle = track.title;
+          const nextTitle = `${firstTitle} (авто)`;
+          track.title = nextTitle;
+          track.updated_at = nowIso();
+          g.undo.set(trackId, {
+            fields: { title: { before: firstTitle, after: nextTitle } },
+            cover: null,
+          });
+        }
+      }
+    }
+    return json(res, 200, {
+      ok: true,
+      proposals: Array.from(g.proposals.keys()),
+      global: enrichmentViewForGlobal(),
+      station: stationEnrichmentView(state.station),
+      versions: Object.fromEntries(g.versions),
+    });
   }
   if (route === '/api/mock/c') {
     const params = url.searchParams;
@@ -3615,6 +4313,95 @@ const server = http.createServer(async (req, res) => {
     if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
     if (state.mockUser.role !== 'owner') {
       return json(res, 403, { detail: { code: 'forbidden', message: 'Доступно только владельцу' } });
+    }
+    if (route === '/api/platform/enrichment' && req.method === 'GET') {
+      return json(res, 200, platformEnrichmentPayload());
+    }
+    if (route === '/api/platform/enrichment' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const g = state.enrichment;
+      if (
+        body.config_epoch !== undefined &&
+        body.config_epoch !== null &&
+        String(body.config_epoch) !== String(g.configEpoch)
+      ) {
+        return json(res, 409, {
+          detail: {
+            code: 'revision_conflict',
+            message: 'Настройки поиска уже изменились. Обновите форму.',
+            current: enrichmentViewForGlobal(),
+          },
+        });
+      }
+      if ('auto_enabled' in body) g.autoEnabled = Boolean(body.auto_enabled);
+      if ('audio_recognition_enabled' in body) {
+        g.audioRecognitionEnabled = Boolean(body.audio_recognition_enabled);
+      }
+      if ('inherit_user_key' in body) g.inheritUserKey = Boolean(body.inherit_user_key);
+      g.configEpoch = String(Number(g.configEpoch || 0) + 1);
+      return json(res, 200, {
+        ...platformEnrichmentPayload(),
+        affected_stations: allStations().map((station) => ({
+          id: station.id,
+          slug: station.slug,
+          name: station.name,
+        })),
+        affected_count: allStations().length,
+        apply_results: { status: 'applied', items: [], affected: allStations().length },
+      });
+    }
+    if (route === '/api/platform/enrichment/user-key' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const key = String(body.user_key ?? body.acoustid_user_key ?? '').trim();
+      if (!key) {
+        return json(res, 422, {
+          detail: {
+            code: 'acoustid_key_missing',
+            message: 'Введите ключ AcoustID.',
+            fields: { user_key: 'Обязательное поле.' },
+          },
+        });
+      }
+      state.enrichment.globalUserKeyConfigured = true;
+      state.enrichment.configEpoch = String(Number(state.enrichment.configEpoch || 0) + 1);
+      return json(res, 200, {
+        ...platformEnrichmentPayload(),
+        ok: true,
+        saved: true,
+        affected_stations: allStations().map((station) => ({
+          id: station.id,
+          slug: station.slug,
+          name: station.name,
+        })),
+        affected_count: allStations().length,
+      });
+    }
+    if (route === '/api/platform/enrichment/user-key' && req.method === 'DELETE') {
+      state.enrichment.globalUserKeyConfigured = false;
+      state.enrichment.configEpoch = String(Number(state.enrichment.configEpoch || 0) + 1);
+      return json(res, 200, {
+        ...platformEnrichmentPayload(),
+        ok: true,
+        deleted: true,
+        affected_stations: allStations().map((station) => ({
+          id: station.id,
+          slug: station.slug,
+          name: station.name,
+        })),
+        affected_count: allStations().length,
+      });
+    }
+    if (route === '/api/platform/enrichment/user-key/check' && req.method === 'POST') {
+      const body = await readBody(req);
+      const key = String(body.user_key ?? body.acoustid_user_key ?? body.key ?? '').trim();
+      return json(res, 200, {
+        ok: Boolean(key),
+        format_valid: Boolean(key),
+        online_checked: false,
+        saved: false,
+        configured: Boolean(state.enrichment.globalUserKeyConfigured),
+        message: key ? 'Формат ключа корректен.' : 'Введите ключ AcoustID.',
+      });
     }
     if (route === '/api/platform/defaults' && req.method === 'GET') {
       return json(res, 200, {
@@ -4615,6 +5402,64 @@ const server = http.createServer(async (req, res) => {
         station.anu_key = String(body.anu_key);
         station.anu_last_error = null;
       }
+      {
+        const enr = body.enrichment && typeof body.enrichment === 'object' ? body.enrichment : {};
+        const pickIncoming = (...keys) => {
+          for (const key of keys) {
+            if (Object.prototype.hasOwnProperty.call(enr, key)) return { found: true, value: enr[key] };
+          }
+          for (const key of keys) {
+            if (Object.prototype.hasOwnProperty.call(body, key)) return { found: true, value: body[key] };
+          }
+          return { found: false, value: undefined };
+        };
+        const auto = pickIncoming('auto_enabled', 'enrichment_auto', 'enrichment_auto_enabled');
+        if (auto.found) station.enrichmentAutoEnabled = Boolean(auto.value);
+        const audio = pickIncoming(
+          'audio_recognition_enabled',
+          'enrichment_audio',
+          'enrichment_audio_recognition_enabled',
+        );
+        if (audio.found) station.enrichmentAudioEnabled = Boolean(audio.value);
+        const inherit = pickIncoming('inherit_user_key', 'enrichment_inherit_key');
+        if (inherit.found) station.enrichmentInheritKey = Boolean(inherit.value);
+        const actionPick = pickIncoming('acoustid_user_key_action');
+        const action = actionPick.found ? String(actionPick.value || '').trim().toLowerCase() : '';
+        const clearFlag = Boolean(body.clear_acoustid_user_key) || Boolean(enr.clear_user_key);
+        const keyPick = pickIncoming('acoustid_user_key', 'user_key', 'acoustid_key');
+        if (action === 'inherit') {
+          station.enrichmentOwnKeyConfigured = false;
+          station.enrichmentInheritKey = true;
+        } else if (
+          action === 'delete' ||
+          action === 'clear' ||
+          action === 'remove' ||
+          clearFlag
+        ) {
+          station.enrichmentOwnKeyConfigured = false;
+        } else if (keyPick.found) {
+          if (typeof keyPick.value !== 'string' || !keyPick.value.trim()) {
+            return json(res, 422, {
+              detail: {
+                code: 'acoustid_key_missing',
+                message: 'Введите ключ AcoustID или очистите его явным действием.',
+                fields: { acoustid_user_key: 'Обязательное поле.' },
+              },
+            });
+          }
+          station.enrichmentOwnKeyConfigured = true;
+        }
+        if (
+          auto.found ||
+          audio.found ||
+          inherit.found ||
+          action ||
+          clearFlag ||
+          keyPick.found
+        ) {
+          station.enrichmentConfigEpoch = Number(station.enrichmentConfigEpoch || 0) + 1;
+        }
+      }
       if (isPrimaryStation(station)) {
         if ('name' in body) state.settings.station_name = station.name;
         if ('description' in body) state.settings.station_description = station.description || '';
@@ -4875,6 +5720,9 @@ const server = http.createServer(async (req, res) => {
         const offset = Number(url.searchParams.get('offset') || 0);
         const sort = url.searchParams.get('sort') || 'created';
         const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+        const hasProposalFilter = ['1', 'true', 'yes', 'on'].includes(
+          String(url.searchParams.get('has_proposal') || '').toLowerCase(),
+        );
         const active = stationActiveLocalTracks(station);
         let filtered = active.filter(
           (track) => !q || `${track.title} ${track.artist ?? ''} ${track.album ?? ''}`.toLowerCase().includes(q),
@@ -4903,10 +5751,22 @@ const server = http.createServer(async (req, res) => {
             : String(left).localeCompare(String(right), 'ru');
           return order === 'asc' ? result : -result;
         });
+        const proposalTracksTotal = filtered.filter((track) =>
+          Boolean(enrichmentProposalSummary(track.id)),
+        ).length;
+        if (hasProposalFilter) {
+          filtered = filtered.filter((track) => Boolean(enrichmentProposalSummary(track.id)));
+        }
         return json(res, 200, {
-          items: filtered.slice(offset, offset + limit).map(trackWithCounts),
+          items: filtered
+            .slice(offset, offset + limit)
+            .map((track) => ({
+              ...trackWithCounts(track),
+              proposal: enrichmentProposalSummary(track.id),
+            })),
           total: filtered.length,
           library: { count: active.length, bytes: tracksBytes(active) },
+          proposal_tracks_total: proposalTracksTotal,
         });
       }
       if (restPath.startsWith('/tracks/') || restPath.startsWith('/uploads/') || restPath.startsWith('/uploads/batch/')) {
@@ -4932,16 +5792,57 @@ const server = http.createServer(async (req, res) => {
       const q = (url.searchParams.get('q') || '').toLowerCase();
       const limit = Number(url.searchParams.get('limit') || 50);
       const offset = Number(url.searchParams.get('offset') || 0);
-      const filtered = tracks.filter(
+      const sort = url.searchParams.get('sort') || 'created';
+      const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+      const hasProposalFilter = ['1', 'true', 'yes', 'on'].includes(
+        String(url.searchParams.get('has_proposal') || '').toLowerCase(),
+      );
+      let filtered = tracks.filter(
         (track) =>
           !track.pending_delete &&
           (!q || `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(q)),
       );
+      filtered = [...filtered].sort((a, b) => {
+        let left;
+        let right;
+        if (sort === 'title') {
+          left = a.title;
+          right = b.title;
+        } else if (sort === 'artist') {
+          left = a.artist ?? '';
+          right = b.artist ?? '';
+        } else if (sort === 'album') {
+          left = a.album ?? '';
+          right = b.album ?? '';
+        } else if (sort === 'duration') {
+          left = a.duration ?? 0;
+          right = b.duration ?? 0;
+        } else {
+          left = a.created_at ?? '';
+          right = b.created_at ?? '';
+        }
+        const result = typeof left === 'number' && typeof right === 'number'
+          ? left - right
+          : String(left).localeCompare(String(right), 'ru');
+        return order === 'asc' ? result : -result;
+      });
+      const proposalTracksTotal = filtered.filter((track) =>
+        Boolean(enrichmentProposalSummary(track.id)),
+      ).length;
+      if (hasProposalFilter) {
+        filtered = filtered.filter((track) => Boolean(enrichmentProposalSummary(track.id)));
+      }
       const active = activeTracks();
       return json(res, 200, {
-        items: filtered.slice(offset, offset + limit).map(trackWithCounts),
+        items: filtered
+          .slice(offset, offset + limit)
+          .map((track) => ({
+            ...trackWithCounts(track),
+            proposal: enrichmentProposalSummary(track.id),
+          })),
         total: filtered.length,
         library: { count: active.length, bytes: tracksBytes(active) },
+        proposal_tracks_total: proposalTracksTotal,
       });
     }
     if (route === '/api/admin/tracks/ids') {
@@ -5709,6 +6610,348 @@ const server = http.createServer(async (req, res) => {
         shared_files: sharedFiles,
       });
     }
+    const enrichmentCoverMatch = route.match(
+      /^\/api\/admin\/tracks\/([^/]+)\/enrichment\/candidates\/([^/]+)\/cover$/,
+    );
+    if (enrichmentCoverMatch && req.method === 'GET') {
+      const trackId = decodeURIComponent(enrichmentCoverMatch[1]);
+      const candidateId = decodeURIComponent(enrichmentCoverMatch[2]);
+      const proposal = state.enrichment.proposals.get(trackId);
+      const candidate = proposal?.candidates?.find((item) => item.id === candidateId);
+      if (!proposal || proposal.state !== 'open' || !candidate?.cover?.available) {
+        return json(res, 404, { detail: { code: 'cover_not_found', message: 'Обложка не найдена.' } });
+      }
+      if (state.enrichment.coverFailIds.has(candidateId)) {
+        return json(res, 404, { detail: { code: 'cover_not_found', message: 'Обложка не найдена.' } });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': 'private, max-age=0, no-store',
+      });
+      return res.end(candidateCoverSvg(candidateId));
+    }
+
+    const enrichmentGetMatch = route.match(/^\/api\/admin\/tracks\/([^/]+)\/enrichment$/);
+    if (enrichmentGetMatch && req.method === 'GET') {
+      const trackId = decodeURIComponent(enrichmentGetMatch[1]);
+      const track = byId.get(trackId);
+      if (!track || track.pending_delete) {
+        return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден.' } });
+      }
+      return json(res, 200, trackEnrichmentGetPayload(track));
+    }
+
+    const enrichmentSearchMatch = route.match(/^\/api\/admin\/tracks\/([^/]+)\/enrichment\/search$/);
+    if (enrichmentSearchMatch && req.method === 'POST') {
+      const trackId = decodeURIComponent(enrichmentSearchMatch[1]);
+      const track = byId.get(trackId);
+      if (!track || track.pending_delete) {
+        return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден.' } });
+      }
+      const body = await readBody(req);
+      const g = state.enrichment;
+      if (!g.autoEnabled) {
+        return json(res, 409, {
+          detail: { code: 'enrichment_disabled', message: 'Поиск тегов и обложек отключён в настройках.' },
+        });
+      }
+      advanceEnrichmentSearch(trackId);
+      const refinement = {};
+      for (const key of ['title', 'artist', 'album']) {
+        if (typeof body[key] === 'string' && body[key].trim()) refinement[key] = body[key].trim();
+      }
+      const existing = serializeEnrichmentProposal(g.proposals.get(trackId));
+      if (Object.keys(refinement).length === 0 && existing) {
+        return json(res, 200, {
+          state: 'open',
+          proposal: existing,
+          track: trackWithCounts(track),
+          version: enrichmentVersion(trackId),
+          config_epoch: stationEnrichmentView(state.station).config_epoch,
+        });
+      }
+      if (enrichmentMissingForTrack(track).length === 0) {
+        g.proposals.delete(trackId);
+        return json(res, 409, {
+          detail: {
+            code: 'not_available',
+            message: 'Трек уже полностью заполнен. Поиск не требуется.',
+          },
+        });
+      }
+      g.proposals.delete(trackId);
+      g.statusByTrack.set(trackId, 'processing');
+      g.searchJobs.set(trackId, {
+        readyAt: Date.now() + Math.max(0, Number(g.searchDelayMs || 0)),
+        outcome: g.searchOutcome || 'proposal',
+        refinement,
+      });
+      return json(res, 202, {
+        state: 'searching',
+        proposal: null,
+        track: trackWithCounts(track),
+        version: enrichmentVersion(trackId),
+        config_epoch: stationEnrichmentView(state.station).config_epoch,
+      });
+    }
+
+    const enrichmentApplyMatch = route.match(/^\/api\/admin\/tracks\/([^/]+)\/enrichment\/apply$/);
+    if (enrichmentApplyMatch && req.method === 'POST') {
+      const trackId = decodeURIComponent(enrichmentApplyMatch[1]);
+      const track = byId.get(trackId);
+      if (!track || track.pending_delete) {
+        return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден.' } });
+      }
+      const body = await readBody(req);
+      const g = state.enrichment;
+      const idempotencyKey = req.headers['idempotency-key'] || body.idempotency_key || null;
+      if (idempotencyKey && g.idempotent.has(String(idempotencyKey))) {
+        const stored = g.idempotent.get(String(idempotencyKey));
+        if (
+          stored.proposal_id === body.proposal_id &&
+          stored.candidate_id === body.candidate_id &&
+          stored.track_id === trackId
+        ) {
+          return json(res, 200, { ...stored.response, idempotent: true });
+        }
+        return json(res, 409, {
+          detail: { code: 'idempotency_conflict', message: 'Ключ запроса уже использован.' },
+        });
+      }
+      const proposal = g.proposals.get(trackId);
+      if (!proposal || proposal.state !== 'open' || proposal.id !== String(body.proposal_id || '')) {
+        return json(res, 409, {
+          detail: {
+            code: 'proposal_stale',
+            message: 'Предложение уже изменилось. Обновите данные.',
+            track: trackWithCounts(track),
+            proposal: serializeEnrichmentProposal(proposal),
+            version: enrichmentVersion(trackId),
+          },
+        });
+      }
+      if (g.applyFailure === 'stale_conflict') {
+        g.applyFailure = null;
+        track.title = `${track.title} (изменено)`;
+        track.updated_at = nowIso();
+        bumpEnrichmentVersion(trackId);
+        return json(res, 409, {
+          detail: {
+            code: 'stale_conflict',
+            message: 'Данные трека уже изменились. Обновите окно.',
+            track: trackWithCounts(track),
+            proposal: serializeEnrichmentProposal(proposal),
+            version: enrichmentVersion(trackId),
+          },
+        });
+      }
+      if (g.applyFailure === 'error') {
+        g.applyFailure = null;
+        return json(res, 500, {
+          detail: { code: 'enrichment_error', message: 'Не удалось сохранить изменения.' },
+        });
+      }
+      if (String(body.expected_version || '') !== enrichmentVersion(trackId)) {
+        return json(res, 409, {
+          detail: {
+            code: 'stale_conflict',
+            message: 'Данные трека уже изменились. Обновите окно.',
+            track: trackWithCounts(track),
+            proposal: serializeEnrichmentProposal(proposal),
+            version: enrichmentVersion(trackId),
+          },
+        });
+      }
+      const candidate = (proposal.candidates || []).find(
+        (item) => item.id === String(body.candidate_id || ''),
+      );
+      if (!candidate) {
+        return json(res, 404, { detail: { code: 'candidate_not_found', message: 'Вариант не найден.' } });
+      }
+      const actions = body.actions && typeof body.actions === 'object' ? body.actions : {};
+      const appliedFields = [];
+      let coverApplied = false;
+      const selectedFields = [];
+      if (actions.tags && typeof actions.tags === 'object' && Array.isArray(actions.tags.fields)) {
+        for (const field of actions.tags.fields) {
+          if (!['title', 'artist', 'album', 'genre', 'year'].includes(field)) {
+            return json(res, 422, { detail: { code: 'invalid_change', message: 'Недопустимое поле тега.' } });
+          }
+          const change = candidate.changes?.[field];
+          if (!change) {
+            return json(res, 422, {
+              detail: { code: 'invalid_change', message: 'Поле не предлагается этим вариантом.' },
+            });
+          }
+          selectedFields.push(field);
+        }
+      }
+      for (const field of selectedFields) {
+        const change = candidate.changes[field];
+        const value = change?.to ?? candidate.tags?.[field] ?? null;
+        if (field === 'year') {
+          const year = Number(value);
+          if (Number.isFinite(year)) {
+            track.year = year;
+            appliedFields.push(field);
+          }
+        } else if (value !== null && value !== undefined && String(value).trim() !== '') {
+          track[field] = String(value);
+          appliedFields.push(field);
+        }
+      }
+      if (actions.cover) {
+        if (g.applyFailure === 'cover_unavailable') {
+          g.applyFailure = null;
+          g.coverFailIds.add(candidate.id);
+          return json(res, 409, {
+            detail: { code: 'cover_unavailable', message: 'Обложка варианта недоступна.' },
+          });
+        }
+        if (
+          !candidate.cover?.available ||
+          g.coverFailIds.has(candidate.id) ||
+          (proposal.rejectedParts || []).includes('cover')
+        ) {
+          return json(res, 409, {
+            detail: { code: 'cover_unavailable', message: 'Обложка варианта недоступна.' },
+          });
+        }
+        track.cover_url = COVER;
+        track.cover_kind = 'custom';
+        track.can_revert_cover = true;
+        coverApplied = true;
+      }
+      if (appliedFields.length === 0 && !coverApplied) {
+        return json(res, 409, { detail: { code: 'no_changes', message: 'Нет изменений для применения.' } });
+      }
+      track.updated_at = nowIso();
+      g.proposals.delete(trackId);
+      g.statusByTrack.set(trackId, enrichmentMissingForTrack(track).length === 0 ? 'complete' : 'idle');
+      const version = bumpEnrichmentVersion(trackId);
+      const response = {
+        track: trackWithCounts(track),
+        proposal: null,
+        version,
+        applied: {
+          fields: appliedFields,
+          cover: coverApplied,
+          scope:
+            appliedFields.length > 0 && coverApplied
+              ? 'all'
+              : appliedFields.length > 0
+                ? 'tags'
+                : 'cover',
+        },
+      };
+      if (idempotencyKey) {
+        g.idempotent.set(String(idempotencyKey), {
+          track_id: trackId,
+          proposal_id: String(body.proposal_id || ''),
+          candidate_id: String(body.candidate_id || ''),
+          response,
+        });
+      }
+      return json(res, 200, response);
+    }
+
+    const enrichmentRejectMatch = route.match(/^\/api\/admin\/tracks\/([^/]+)\/enrichment\/reject$/);
+    if (enrichmentRejectMatch && req.method === 'POST') {
+      const trackId = decodeURIComponent(enrichmentRejectMatch[1]);
+      const track = byId.get(trackId);
+      if (!track || track.pending_delete) {
+        return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден.' } });
+      }
+      const body = await readBody(req);
+      const g = state.enrichment;
+      const proposal = g.proposals.get(trackId);
+      if (!proposal || proposal.state !== 'open' || proposal.id !== String(body.proposal_id || '')) {
+        return json(res, 409, {
+          detail: {
+            code: 'proposal_stale',
+            message: 'Предложение уже изменилось. Обновите данные.',
+            track: trackWithCounts(track),
+            proposal: serializeEnrichmentProposal(proposal),
+            version: enrichmentVersion(trackId),
+          },
+        });
+      }
+      if (String(body.expected_version || '') !== enrichmentVersion(trackId)) {
+        return json(res, 409, {
+          detail: {
+            code: 'stale_conflict',
+            message: 'Данные трека уже изменились. Обновите окно.',
+            track: trackWithCounts(track),
+            proposal: serializeEnrichmentProposal(proposal),
+            version: enrichmentVersion(trackId),
+          },
+        });
+      }
+      const scope = ['tags', 'cover'].includes(body.scope) ? body.scope : 'all';
+      if (scope === 'all') {
+        proposal.rejectedParts = ['tags', 'cover'];
+        proposal.actions = [];
+        g.proposals.delete(trackId);
+        g.statusByTrack.set(trackId, 'rejected');
+      } else {
+        proposal.rejectedParts = Array.from(new Set([...(proposal.rejectedParts || []), scope]));
+        proposal.actions = (proposal.actions || []).filter((action) => action !== scope);
+        if (proposal.actions.length === 0) {
+          g.proposals.delete(trackId);
+          g.statusByTrack.set(trackId, 'rejected');
+        } else {
+          g.statusByTrack.set(trackId, 'proposal');
+        }
+      }
+      const updated = g.proposals.get(trackId) || null;
+      return json(res, 200, {
+        track: trackWithCounts(track),
+        proposal: serializeEnrichmentProposal(updated),
+        version: enrichmentVersion(trackId),
+      });
+    }
+
+    const enrichmentUndoMatch = route.match(/^\/api\/admin\/tracks\/([^/]+)\/enrichment\/undo$/);
+    if (enrichmentUndoMatch && req.method === 'POST') {
+      const trackId = decodeURIComponent(enrichmentUndoMatch[1]);
+      const track = byId.get(trackId);
+      if (!track || track.pending_delete) {
+        return json(res, 404, { detail: { code: 'track_not_found', message: 'Трек не найден.' } });
+      }
+      const g = state.enrichment;
+      const undo = g.undo.get(trackId);
+      if (!undo) {
+        return json(res, 409, { detail: { code: 'undo_unavailable', message: 'Отменять нечего.' } });
+      }
+      for (const [field, info] of Object.entries(undo.fields || {})) {
+        if (track[field] !== info.after) {
+          return json(res, 409, {
+            detail: { code: 'stale_conflict', message: 'Данные уже изменились. Отмена недоступна.' },
+          });
+        }
+      }
+      for (const [field, info] of Object.entries(undo.fields || {})) {
+        track[field] = info.before;
+      }
+      if (undo.cover) {
+        if (track.cover_url !== undo.cover.after) {
+          return json(res, 409, {
+            detail: { code: 'stale_conflict', message: 'Обложка уже изменилась. Отмена недоступна.' },
+          });
+        }
+        track.cover_url = undo.cover.before;
+        track.cover_kind = undo.cover.beforeKind;
+      }
+      track.updated_at = nowIso();
+      g.undo.delete(trackId);
+      const version = bumpEnrichmentVersion(trackId);
+      return json(res, 200, {
+        track: trackWithCounts(track),
+        proposal: null,
+        version,
+      });
+    }
+
     if (/^\/api\/admin\/tracks\/[^/]+$/.test(route) && (req.method === 'PUT' || req.method === 'PATCH')) {
       let patch;
       const track = byId.get(route.split('/').pop());

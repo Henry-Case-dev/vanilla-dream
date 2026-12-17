@@ -55,8 +55,12 @@ import type {
   DomainRegistration,
   HiddenPrimaryStatus,
   DuplicateKind,
+  EnrichmentMutationResponse,
+  EnrichmentSearchResponse,
+  EnrichmentTagField,
   EffectiveSource,
   OverrideInfo,
+  PlatformEnrichmentState,
   PendingSource,
   PlaybackMode,
   PlaylistUpdateResult,
@@ -129,6 +133,7 @@ import type {
   StationSyncInfo,
   Track,
   TrackComparison,
+  TrackEnrichmentResponse,
   TrackCoverKind,
   TrackIdPage,
   TrackPage,
@@ -158,6 +163,13 @@ import {
   updateOriginPoolFromPayload,
 } from './origins';
 import { safeErrorText } from './error-text';
+import {
+  normalizeEnrichmentProposal,
+  normalizePlatformEnrichment,
+  normalizeProposalSummary,
+  normalizeStationEnrichment,
+  normalizeTrackEnrichmentInfo,
+} from './enrichment';
 
 /* ------------------------------------------------------------------ */
 /* Типы-помощники для разбора ответов                                  */
@@ -628,6 +640,7 @@ function normalizeTrack(raw: unknown): Track | null {
     sourceFilename: asStringOrNull(raw.source_filename),
     createdAt: asStringOrNull(raw.created_at),
     playlistsCount: asNumber(raw.playlists_count),
+    ...('proposal' in raw ? { proposal: normalizeProposalSummary(raw.proposal) } : {}),
   };
 }
 
@@ -2681,6 +2694,9 @@ export function normalizeStationConfig(raw: unknown, fallbackSlug = ''): Station
     defaults,
     originRoles: rolesFromSource(merged),
     anu: normalizeStationAnu(root, merged, effectiveRaw),
+    enrichment: normalizeStationEnrichment(
+      root.enrichment ?? config.enrichment ?? effectiveRaw.enrichment ?? data.enrichment,
+    ),
     runtimeApply: normalizeRuntimeApply(
       pickField(root, 'runtime_apply', 'runtimeApply') ?? pickField(data, 'runtime_apply', 'runtimeApply'),
     ),
@@ -4452,6 +4468,7 @@ async function tracksList(query: TrackQuery = {}): Promise<TrackPage> {
       order: query.order,
       limit: query.limit,
       offset: query.offset,
+      has_proposal: query.hasProposal ? '1' : undefined,
     },
   });
   const data = requireObject(raw, 'список треков');
@@ -4461,6 +4478,9 @@ async function tracksList(query: TrackQuery = {}): Promise<TrackPage> {
     return track;
   });
   const libraryObj = requireObject(data.library, 'library в списке треков');
+  const proposalTracksRaw =
+    data.proposal_tracks_total ?? data.proposalTracksTotal ?? data.proposal_tracks;
+  const proposalTracksTotal = asNumber(proposalTracksRaw) ?? 0;
   return {
     items,
     total: requireNumber(data.total, 'total треков'),
@@ -4468,6 +4488,7 @@ async function tracksList(query: TrackQuery = {}): Promise<TrackPage> {
       count: requireNumber(libraryObj.count, 'library.count'),
       bytes: requireNumber(libraryObj.bytes, 'library.bytes'),
     },
+    proposalTracksTotal: Math.max(0, Math.trunc(proposalTracksTotal)),
   };
 }
 
@@ -4753,6 +4774,170 @@ async function trackPlayNext(id: string): Promise<void> {
 
 async function trackEnqueue(id: string): Promise<void> {
   await request<unknown>(stationAdminPath(`/tracks/${encodeURIComponent(id)}/queue`), { method: 'POST' });
+}
+
+/* ------------------------------------------------------------------ */
+/* Обогащение метаданных                                               */
+/* ------------------------------------------------------------------ */
+
+function normalizeEnrichmentGet(raw: unknown): TrackEnrichmentResponse {
+  const data = requireObject(raw, 'состояние поиска тегов и обложек');
+  const track = normalizeTrack(data.track);
+  if (!track) throw contractError('трек в состоянии поиска');
+  const info = normalizeTrackEnrichmentInfo(data.enrichment);
+  const version = asStringOrNull(data.version) ?? info.version ?? '';
+  return {
+    track,
+    proposal: normalizeEnrichmentProposal(data.proposal, track.id, version),
+    version,
+    configEpoch: asStringOrNull(data.config_epoch ?? data.configEpoch) ?? info.configEpoch,
+    enrichment: info,
+  };
+}
+
+function normalizeEnrichmentSearch(raw: unknown, trackId: string): EnrichmentSearchResponse {
+  const data = requireObject(raw, 'результат поиска тегов и обложек');
+  const track = normalizeTrack(data.track);
+  const version = asStringOrNull(data.version) ?? '';
+  return {
+    state: asString(data.state, 'searching'),
+    proposal: normalizeEnrichmentProposal(data.proposal, trackId, version),
+    track,
+    version,
+    configEpoch: asStringOrNull(data.config_epoch ?? data.configEpoch),
+  };
+}
+
+function normalizeEnrichmentMutation(raw: unknown, trackId: string): EnrichmentMutationResponse {
+  const data = requireObject(raw, 'результат изменения поиска тегов и обложек');
+  const track = normalizeTrack(data.track);
+  const version = asStringOrNull(data.version) ?? '';
+  return {
+    track,
+    proposal: normalizeEnrichmentProposal(data.proposal, trackId, version),
+    version,
+  };
+}
+
+async function trackEnrichmentGet(id: string): Promise<TrackEnrichmentResponse> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/tracks/${encodeURIComponent(id)}/enrichment`),
+  );
+  return normalizeEnrichmentGet(raw);
+}
+
+async function trackEnrichmentSearch(
+  id: string,
+  refinement: { title?: string; artist?: string; album?: string } = {},
+): Promise<EnrichmentSearchResponse> {
+  const body: Record<string, string> = {};
+  for (const key of ['title', 'artist', 'album'] as const) {
+    const value = refinement[key];
+    if (typeof value === 'string' && value.trim()) body[key] = value.trim();
+  }
+  const raw = await request<unknown>(
+    stationAdminPath(`/tracks/${encodeURIComponent(id)}/enrichment/search`),
+    { method: 'POST', body },
+  );
+  return normalizeEnrichmentSearch(raw, id);
+}
+
+export interface EnrichmentApplyRequest {
+  proposalId: string;
+  candidateId: string;
+  expectedVersion: string;
+  actions: {
+    tags?: { fields: EnrichmentTagField[] };
+    cover?: true;
+  };
+  idempotencyKey?: string;
+}
+
+async function trackEnrichmentApply(
+  id: string,
+  input: EnrichmentApplyRequest,
+): Promise<EnrichmentMutationResponse> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/tracks/${encodeURIComponent(id)}/enrichment/apply`),
+    {
+      method: 'POST',
+      headers: input.idempotencyKey ? { 'Idempotency-Key': input.idempotencyKey } : undefined,
+      body: {
+        proposal_id: input.proposalId,
+        candidate_id: input.candidateId,
+        expected_version: input.expectedVersion,
+        actions: input.actions,
+      },
+    },
+  );
+  return normalizeEnrichmentMutation(raw, id);
+}
+
+async function trackEnrichmentReject(
+  id: string,
+  proposalId: string,
+  expectedVersion: string,
+  scope: 'all' | 'tags' | 'cover' = 'all',
+): Promise<EnrichmentMutationResponse> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/tracks/${encodeURIComponent(id)}/enrichment/reject`),
+    {
+      method: 'POST',
+      body: { proposal_id: proposalId, expected_version: expectedVersion, scope },
+    },
+  );
+  return normalizeEnrichmentMutation(raw, id);
+}
+
+async function trackEnrichmentUndo(id: string): Promise<EnrichmentMutationResponse> {
+  const raw = await request<unknown>(
+    stationAdminPath(`/tracks/${encodeURIComponent(id)}/enrichment/undo`),
+    { method: 'POST', body: {} },
+  );
+  return normalizeEnrichmentMutation(raw, id);
+}
+
+/** Станционный аутентифицированный preview обложки кандидата (без внешнего URL). */
+export function enrichmentCandidateCoverUrl(trackId: string, candidateId: string): string {
+  return stationAdminPath(
+    `/tracks/${encodeURIComponent(trackId)}/enrichment/candidates/${encodeURIComponent(candidateId)}/cover`,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Обогащение платформы (владелец)                                     */
+/* ------------------------------------------------------------------ */
+
+async function platformEnrichmentGet(): Promise<PlatformEnrichmentState> {
+  return normalizePlatformEnrichment(await request<unknown>('/api/platform/enrichment'));
+}
+
+async function platformEnrichmentUpdate(patch: {
+  auto_enabled?: boolean;
+  audio_recognition_enabled?: boolean;
+  inherit_user_key?: boolean;
+  config_epoch?: string;
+}): Promise<PlatformEnrichmentState> {
+  const raw = await request<unknown>('/api/platform/enrichment', {
+    method: 'PUT',
+    body: patch,
+  });
+  return normalizePlatformEnrichment(raw);
+}
+
+async function platformEnrichmentSaveKey(userKey: string): Promise<PlatformEnrichmentState> {
+  const raw = await request<unknown>('/api/platform/enrichment/user-key', {
+    method: 'PUT',
+    body: { user_key: userKey },
+  });
+  return normalizePlatformEnrichment(raw);
+}
+
+async function platformEnrichmentRemoveKey(): Promise<PlatformEnrichmentState> {
+  const raw = await request<unknown>('/api/platform/enrichment/user-key', {
+    method: 'DELETE',
+  });
+  return normalizePlatformEnrichment(raw);
 }
 
 /* ------------------------------------------------------------------ */
@@ -5565,6 +5750,12 @@ export const api = {
       remove: platformAnuDelete,
       check: platformAnuCheck,
     },
+    enrichment: {
+      get: platformEnrichmentGet,
+      update: platformEnrichmentUpdate,
+      saveKey: platformEnrichmentSaveKey,
+      removeKey: platformEnrichmentRemoveKey,
+    },
     applyEffectiveSettings: platformEffectiveSettingsApply,
     domains: platformDomainsGet,
     resources: platformResourcesGet,
@@ -5619,6 +5810,14 @@ export const api = {
       playNow: trackPlayNow,
       playNext: trackPlayNext,
       enqueue: trackEnqueue,
+      enrichment: {
+        get: trackEnrichmentGet,
+        search: trackEnrichmentSearch,
+        apply: trackEnrichmentApply,
+        reject: trackEnrichmentReject,
+        undo: trackEnrichmentUndo,
+        coverUrl: enrichmentCandidateCoverUrl,
+      },
     },
     uploads: {
       get: uploadBatchGet,

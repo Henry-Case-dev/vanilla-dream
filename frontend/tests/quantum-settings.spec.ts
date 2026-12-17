@@ -132,6 +132,7 @@ test('inherit not configured: own-key draft, show/hide, single check+save and no
     'Вещание',
     'Расписание',
     'Квантовое перемешивание',
+    'Теги и обложки',
     'Хранилище',
     'Службы станции',
     'Опасные действия',
