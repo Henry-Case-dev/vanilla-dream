@@ -495,6 +495,7 @@ class EnrichmentManager:
                 "key_status",
                 "config_epoch",
                 "app_key_configured",
+                "audio_available",
             )
         }
         with db.transaction(conn):
@@ -583,9 +584,16 @@ class EnrichmentManager:
         app_key_configured = _bool(raw.get("app_key_configured"), bool(getattr(settings, "acoustid_app_key", "")))
         audio_available_raw = raw.get("audio_available")
         if audio_available_raw is None:
+            # Legacy payload without an explicit availability flag: when both
+            # an own key and inheritance are present we cannot know whether
+            # the own token was usable, so do not claim availability.
+            ambiguous_key = own_key and inheritance_effective
             audio_available = bool(
-                global_audio and station_audio and app_key_configured
+                global_audio
+                and station_audio
+                and app_key_configured
                 and (own_key or inheritance_effective)
+                and not ambiguous_key
             )
         else:
             audio_available = _bool(audio_available_raw, False)

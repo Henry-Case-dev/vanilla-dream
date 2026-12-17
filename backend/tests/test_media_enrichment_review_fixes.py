@@ -1465,6 +1465,26 @@ def test_missed_push_station_opt_out_and_stored_own_key_status(tmp_path):
             assert creds_own["user_key"] == ""
             assert creds_own["inheritance_effective"] is True
             assert creds_own["audio_available"] is False
+            push_view = platform_enrichment.station_view(
+                conn, penv.settings, row
+            )
+            assert push_view["audio_available"] is False
+        finally:
+            conn.close()
+        # A normal push at the same epoch must preserve the honest False
+        # instead of recomputing True from own_key_configured + inheritance.
+        conn = station_db.open_db(runtime_settings)
+        try:
+            stored_push = manager.apply_platform_payload(
+                conn, push_view, penv.clock.now(), settings=runtime_settings
+            )
+            assert stored_push["audio_available"] is False
+            view_after_push = manager.public_config_view(conn, runtime_settings)
+            assert view_after_push["own_key_configured"] is True
+            assert view_after_push["inheritance_effective"] is True
+            assert view_after_push["key_source"] == "own"
+            assert view_after_push["audio_available"] is False
+            assert view_after_push["effective"]["audio_available"] is False
         finally:
             conn.close()
         manager.credentials_fetcher = lambda config: creds_own
