@@ -177,26 +177,29 @@ def test_fallback_title_provenance_and_manual_clear_protection(env, admin):
     transport = FakeTransport()
     transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", json_response({"recordings": [mb_recording(title="Fallback", artist="Artist")]}))
     configure_enrichment(env, transport)
-    # File name fallback title is only missing when provenance was recorded.
+    # Proven filename fallback is recorded lazily as missing, but filename text
+    # alone is not proof and does not auto-fill/overwrite anything.
     track = upload(env, "Fallback", artist=None, cover=False)
     state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
     assert json.loads(state["provenance"]) == {"title": "filename"}
     drain(env)
     after = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
-    assert after["artist"] == "Artist"
     assert after["title"] == "Fallback"
-    # Manual clear of artist is protected from background auto-fill.
+    assert after["artist"] is None
+    assert after["custom_cover_path"] is None
+    # Manual clear of artist on a normal track is protected from background auto-fill.
+    normal = upload(env, "ClearProtect", title="ClearMe", artist="Artist", cover=True)
     env.clock.advance(1)
-    cleared = env.client.patch(f"/api/admin/tracks/{track['id']}", json={"artist": ""})
+    cleared = env.client.patch(f"/api/admin/tracks/{normal['id']}", json={"artist": ""})
     assert cleared.status_code == 200
-    state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
+    state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (normal["id"],))[0]
     assert "artist" in json.loads(state["protected_fields"])
     assert json.loads(state["provenance"]).get("artist") == "manual_cleared"
     env.clock.advance(30)
     transport.calls.clear()
     drain(env)
     assert transport.calls == []
-    still = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    still = rows(env, "SELECT * FROM tracks WHERE id=?", (normal["id"],))[0]
     assert still["artist"] is None
     # Legacy row without provenance and non-empty title is conservative.
     conn = db.open_db(env.settings)

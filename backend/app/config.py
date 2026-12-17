@@ -160,6 +160,7 @@ class Settings:
     fpcalc_path: str = ""
     enrichment_poll_seconds: float = 2.0
     enrichment_reconcile_seconds: float = 60.0
+    enrichment_credentials_ttl: float = 30.0
 
     def __post_init__(self) -> None:
         if self.station_id and not _STATION_ID_RE.fullmatch(self.station_id):
@@ -398,6 +399,9 @@ class Settings:
             enrichment_poll_seconds=_env_float("VD_ENRICHMENT_POLL_SECONDS", 2.0),
             enrichment_reconcile_seconds=_env_float(
                 "VD_ENRICHMENT_RECONCILE_SECONDS", 60.0
+            ),
+            enrichment_credentials_ttl=_env_float(
+                "VD_ENRICHMENT_CREDENTIALS_TTL", 30.0
             ),
         )
 

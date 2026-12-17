@@ -569,7 +569,7 @@ def _sanitize_station_db(source: Path, destination: Path) -> None:
             dst.execute(
                 "DELETE FROM settings WHERE key LIKE '\\_qrng%' ESCAPE '\\' "
                 "OR key LIKE '\\_platform%' ESCAPE '\\' "
-                "OR key IN ('admin_password_set')"
+                "OR key IN ('admin_password_set', 'enrichment_own_key_encrypted')"
             )
         if "sessions" in tables:
             dst.execute("DELETE FROM sessions")

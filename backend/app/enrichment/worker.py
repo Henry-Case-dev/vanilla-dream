@@ -48,6 +48,71 @@ class JobRetired(Exception):
     """The job or its track disappeared/changed while external work ran."""
 
 
+def _job_still_owned(
+    conn: sqlite3.Connection, manager: EnrichmentManager, job_id: int
+) -> bool:
+    row = conn.execute(
+        "SELECT state, lease_owner FROM enrichment_jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    return bool(
+        row is not None
+        and str(row["state"]) in ("processing", "staging")
+        and str(row["lease_owner"] or "") == manager.instance_id
+    )
+
+
+def _set_owned_job(
+    conn: sqlite3.Connection,
+    manager: EnrichmentManager,
+    job_id: int,
+    now: datetime,
+    **kwargs,
+) -> bool:
+    changed = _set_job(
+        conn,
+        job_id,
+        now,
+        expect_owner=manager.instance_id,
+        **kwargs,
+    )
+    return changed > 0
+
+
+def _provider_error(
+    code: str, category: str, provider: str, config_epoch: str
+) -> providers.ProviderError:
+    exc = providers.ProviderError(code, category)
+    exc.provider = provider
+    exc.config_epoch = config_epoch
+    return exc
+
+
+def _provider_call(
+    manager: EnrichmentManager,
+    config: EnrichmentConfig,
+    provider: str,
+    fn,
+    *args,
+    **kwargs,
+):
+    state = manager.provider_unavailable_state(provider, config.config_epoch)
+    if state:
+        raise _provider_error(
+            str(state.get("code") or "provider_auth"),
+            str(state.get("category") or ERROR_AUTH),
+            provider,
+            config.config_epoch,
+        )
+    try:
+        return fn(*args, **kwargs)
+    except providers.ProviderError as exc:
+        if not getattr(exc, "provider", None):
+            exc.provider = provider
+        if not getattr(exc, "config_epoch", None):
+            exc.config_epoch = config.config_epoch
+        raise
+
+
 def _assert_job_live(
     conn: sqlite3.Connection,
     manager: EnrichmentManager,
@@ -81,11 +146,13 @@ def fetch_credentials_cached(
     epoch: str,
     raw: dict,
     settings: Settings,
+    *,
+    force: bool = False,
 ) -> dict:
-    with manager._credentials_lock:
-        cached = manager._credentials_cache.get(str(epoch))
+    if not force:
+        cached = manager.cached_credentials(str(epoch), force=False)
         if cached is not None:
-            return dict(cached)
+            return cached
     provisional = EnrichmentConfig(
         station_id=str(getattr(settings, "station_id", "") or "local"),
         config_epoch=str(epoch),
@@ -97,6 +164,10 @@ def fetch_credentials_cached(
         result = {"error": "invalid_response"}
     if "config_epoch" not in result and "error" not in result:
         result["config_epoch"] = str(epoch)
+    if result.get("error"):
+        # Never cache transient platform/credential errors indefinitely.
+        manager.clear_credentials(str(epoch))
+        return dict(result)
     manager.cache_credentials(str(epoch), result)
     return dict(result)
 
@@ -121,7 +192,9 @@ def _set_job(
     attempts: int | None = None,
     config_epoch: str | None = None,
     finished: bool = False,
-) -> None:
+    expect_owner: str | None = None,
+    expect_states: tuple[str, ...] | None = None,
+) -> int:
     stamp = _now_iso(now)
     assignments = [
         "state = ?",
@@ -150,10 +223,19 @@ def _set_job(
         values.append(stamp)
     elif state in ("queued", "leased", "processing", "staging"):
         assignments.append("finished_at = NULL")
-    conn.execute(
-        f"UPDATE enrichment_jobs SET {', '.join(assignments)} WHERE id = ?",
-        (*values, job_id),
+    where = "id = ?"
+    where_values: list = [job_id]
+    if expect_owner is not None:
+        where += " AND lease_owner = ? AND state IN ('processing', 'staging')"
+        where_values.append(str(expect_owner))
+    elif expect_states:
+        where += " AND state IN (" + ",".join("?" for _ in expect_states) + ")"
+        where_values.extend(expect_states)
+    cursor = conn.execute(
+        f"UPDATE enrichment_jobs SET {', '.join(assignments)} WHERE {where}",
+        (*values, *where_values),
     )
+    return int(cursor.rowcount or 0)
 
 
 def _finish_track_state(
@@ -191,13 +273,23 @@ def _schedule_provider_failure(
     *,
     code: str | None = None,
     error_class: str | None = None,
+    provider: str | None = None,
+    config_epoch: str | None = None,
 ) -> None:
     error_code = code or exc.code
     category = error_class or exc.category
     job_id = int(job["id"])
+    provider_name = provider or getattr(exc, "provider", None)
+    epoch = (
+        config_epoch
+        or getattr(exc, "config_epoch", None)
+        or str(job["config_epoch"] or "")
+    )
+    if category in (ERROR_AUTH, ERROR_CONFIG) and provider_name:
+        manager.mark_provider_unavailable(
+            str(provider_name), str(epoch), error_code, category
+        )
     if category == ERROR_AUTH:
-        if exc.code in ("provider_auth", "user_key_required", "invalid_key"):
-            manager.mark_provider_unavailable("acoustid", str(job["config_epoch"] or ""), error_code)
         _finish_track_state(conn, str(job["track_id"]), now, "deferred", error=error_code, error_class=category)
         _set_job(
             conn,
@@ -275,8 +367,52 @@ def _ensure_epoch(
     conn: sqlite3.Connection,
     settings: Settings,
     config: EnrichmentConfig,
+    *,
+    kind: str = "auto",
 ) -> None:
     if manager.current_epoch(conn, settings) != config.config_epoch:
+        raise ConfigChanged()
+    if manager.platform_managed():
+        _revalidate_config(manager, conn, settings, config, kind)
+        if manager.current_epoch(conn, settings) != config.config_epoch:
+            raise ConfigChanged()
+
+
+def _revalidate_config(
+    manager: EnrichmentManager,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    config: EnrichmentConfig,
+    kind: str,
+) -> None:
+    if not manager.platform_managed():
+        return
+    try:
+        resolved = manager.resolve_config(conn, settings, force_credentials=True)
+    except Exception as exc:  # noqa: BLE001 - config recheck failure is transient
+        raise _provider_error(
+            "credentials_unavailable", ERROR_TRANSIENT, "platform", config.config_epoch
+        ) from exc
+    if resolved.credentials_error == "config_changed":
+        raise ConfigChanged()
+    if resolved.credentials_error in ("unavailable", "invalid_response"):
+        raise _provider_error(
+            "credentials_unavailable", ERROR_TRANSIENT, "platform", config.config_epoch
+        )
+    if (
+        resolved.config_epoch != config.config_epoch
+        or resolved.auto_enabled != config.auto_enabled
+        or resolved.manual_allowed != config.manual_allowed
+        or resolved.audio_recognition_enabled != config.audio_recognition_enabled
+        or resolved.app_key != config.app_key
+        or resolved.user_key != config.user_key
+        or resolved.key_source != config.key_source
+    ):
+        raise ConfigChanged()
+    if kind == "manual":
+        if not resolved.manual_allowed:
+            raise ConfigChanged()
+    elif not resolved.auto_enabled:
         raise ConfigChanged()
 
 
@@ -286,11 +422,24 @@ def _rate_gate(
     settings: Settings,
     config: EnrichmentConfig,
     provider: str,
+    *,
+    kind: str = "auto",
 ) -> None:
-    _ensure_epoch(manager, conn, settings, config)
+    _ensure_epoch(manager, conn, settings, config, kind=kind)
+    if provider == "acoustid" and (
+        not config.audio_recognition_enabled
+        or not config.app_key
+        or not config.user_key
+    ):
+        raise ConfigChanged()
     wait = manager.rate_limiter.wait_seconds(provider)
     if wait > 0:
-        raise RateLimited(wait)
+        if wait <= 2.5:
+            time.sleep(wait)
+            _ensure_epoch(manager, conn, settings, config, kind=kind)
+            wait = manager.rate_limiter.wait_seconds(provider)
+        if wait > 0:
+            raise RateLimited(wait)
     if config.platform_managed:
         base = str(getattr(settings, "platform_base_url", "") or "").rstrip("/")
         token = str(getattr(settings, "platform_internal_token", "") or "")
@@ -299,29 +448,61 @@ def _rate_gate(
             import urllib.request
 
             body = json.dumps({"station_id": station_id, "provider": provider}).encode("utf-8")
-            request = urllib.request.Request(
-                f"{base}/api/internal/platform/enrichment/permit",
-                data=body,
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "X-VD-Platform-Token": token,
-                    "X-VD-Station-Id": station_id,
-                },
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=5.0) as response:
-                    parsed = json.loads(response.read(65536).decode("utf-8"))
-            except Exception as exc:  # noqa: BLE001
-                raise providers.ProviderError("provider_unavailable", ERROR_TRANSIENT) from exc
-            if isinstance(parsed, dict):
+
+            def _permit() -> dict:
+                request = urllib.request.Request(
+                    f"{base}/api/internal/platform/enrichment/permit",
+                    data=body,
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "X-VD-Platform-Token": token,
+                        "X-VD-Station-Id": station_id,
+                    },
+                )
                 try:
-                    remote_wait = float(parsed.get("wait_seconds") or 0.0)
-                except (TypeError, ValueError):
-                    remote_wait = 0.0
+                    with urllib.request.urlopen(request, timeout=5.0) as response:
+                        parsed = json.loads(response.read(65536).decode("utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    raise providers.ProviderError(
+                        "provider_unavailable", ERROR_TRANSIENT
+                    ) from exc
+                return parsed if isinstance(parsed, dict) else {}
+
+            parsed = _permit()
+            try:
+                remote_wait = float(parsed.get("wait_seconds") or 0.0)
+            except (TypeError, ValueError):
+                remote_wait = 0.0
+            if remote_wait > 0:
+                if remote_wait <= 2.5:
+                    time.sleep(remote_wait)
+                    _ensure_epoch(manager, conn, settings, config, kind=kind)
+                    parsed = _permit()
+                    try:
+                        remote_wait = float(parsed.get("wait_seconds") or 0.0)
+                    except (TypeError, ValueError):
+                        remote_wait = 0.0
                 if remote_wait > 0:
                     raise RateLimited(remote_wait)
+
+def _needs_mb_details(recording: dict) -> bool:
+    if not str(recording.get("title") or "").strip() or not str(recording.get("artist") or "").strip():
+        return True
+    releases = [rel for rel in (recording.get("releases") or []) if isinstance(rel, dict)]
+    if not releases:
+        return True
+    for rel in releases:
+        if rel.get("placeholder"):
+            return True
+        if not str(rel.get("title") or "").strip():
+            return True
+        if not str(rel.get("release_mbid") or rel.get("id") or "").strip():
+            return True
+        if not str(rel.get("release_group_mbid") or "").strip():
+            return True
+    return False
 
 
 def _identifiers(settings: Settings, row) -> dict:
@@ -572,12 +753,28 @@ def worker_tick(manager: EnrichmentManager, *, limit: int = 1) -> bool:
             db.set_setting(conn, "_enrichment_last_epoch", epoch)
             conn.commit()
         _reconcile_proposals(manager, conn, settings, now, epoch)
-        store.cleanup_staging(settings, now)
+        store.cleanup_staging(settings, now, conn=conn)
         conn.commit()
         try:
             config = manager.resolve_config(conn, settings)
         except Exception:  # noqa: BLE001 - config resolution must not stop cleanup
             config = EnrichmentConfig(config_epoch=epoch)
+        if config.platform_managed and not config.credentials_error:
+            # Platform recovered: resume work deferred only by missing
+            # credentials without waiting for a config-epoch change.
+            conn.execute(
+                "UPDATE enrichment_jobs SET state = 'queued', next_run_at = NULL, "
+                "error_code = NULL, error_class = NULL, config_epoch = ?, updated_at = ? "
+                "WHERE state IN ('queued', 'deferred') "
+                "AND error_code = 'credentials_unavailable'",
+                (config.config_epoch, _now_iso(now)),
+            )
+            conn.execute(
+                "UPDATE enrichment_state SET processing = 'queued', updated_at = ? "
+                "WHERE processing = 'deferred' AND track_id IN ("
+                "SELECT track_id FROM enrichment_jobs WHERE state = 'queued')",
+                (_now_iso(now),),
+            )
         _backfill_batch(manager, conn, settings, now, config)
         conn.commit()
     finally:
@@ -627,6 +824,7 @@ def _claim_and_process(manager: EnrichmentManager) -> bool:
         claimed = conn.execute(
             "SELECT * FROM enrichment_jobs WHERE id = ?", (job["id"],)
         ).fetchone()
+        job_id = int(claimed["id"])
         try:
             _process_job(manager, conn, settings, claimed, now)
         except ConfigChanged:
@@ -635,32 +833,25 @@ def _claim_and_process(manager: EnrichmentManager) -> bool:
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            current_epoch = manager.current_epoch(conn, settings)
-            _set_job(
-                conn,
-                int(claimed["id"]),
-                now,
-                state="queued",
-                config_epoch=current_epoch,
-            )
-            conn.commit()
+            if _job_still_owned(conn, manager, job_id):
+                current_epoch = manager.current_epoch(conn, settings)
+                _set_owned_job(
+                    conn, manager, job_id, now,
+                    state="queued", config_epoch=current_epoch,
+                )
+                conn.commit()
         except JobRetired as exc:
             _cleanup_staged(
                 settings,
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            existing_job = conn.execute(
-                "SELECT id FROM enrichment_jobs WHERE id = ?", (claimed["id"],)
-            ).fetchone()
-            if existing_job is not None:
-                _set_job(
-                    conn,
-                    int(claimed["id"]),
-                    now,
-                    state="cancelled",
-                    error_code=str(exc),
-                    finished=True,
+            # Optimistic cancellation: never touch a job re-leased/reassigned
+            # to another worker or already closed.
+            if _job_still_owned(conn, manager, job_id):
+                _set_owned_job(
+                    conn, manager, job_id, now,
+                    state="cancelled", error_code=str(exc), finished=True,
                 )
                 conn.commit()
         except RateLimited as exc:
@@ -669,61 +860,98 @@ def _claim_and_process(manager: EnrichmentManager) -> bool:
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            _set_job(
-                conn,
-                int(claimed["id"]),
-                now,
-                state="queued",
-                next_run_at=_add_seconds(now, exc.wait_seconds),
-            )
-            conn.commit()
+            if _job_still_owned(conn, manager, job_id):
+                _set_owned_job(
+                    conn, manager, job_id, now,
+                    state="queued", next_run_at=_add_seconds(now, exc.wait_seconds),
+                )
+                conn.commit()
         except providers.ProviderError as exc:
             _cleanup_staged(
                 settings,
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            _schedule_provider_failure(conn, manager, claimed, now, exc)
-            conn.commit()
+            if _job_still_owned(conn, manager, job_id):
+                _schedule_provider_failure(
+                    conn,
+                    manager,
+                    claimed,
+                    now,
+                    exc,
+                    provider=getattr(exc, "provider", None),
+                    config_epoch=(
+                        getattr(exc, "config_epoch", None)
+                        or getattr(manager, "_current_job_epoch", None)
+                    ),
+                )
+                conn.commit()
         except ApiError as exc:
             _cleanup_staged(
                 settings,
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            code = exc.code or "enrichment_error"
-            category = ERROR_TRANSIENT if exc.status_code == 507 else ERROR_PERMANENT
-            _finish_track_state(
-                conn, str(claimed["track_id"]), now, "error" if category == ERROR_PERMANENT else "deferred",
-                error=code, error_class=category,
-            )
-            _set_job(
-                conn,
-                int(claimed["id"]),
-                now,
-                state="error" if category == ERROR_PERMANENT else "deferred",
-                error_code=code,
-                error_class=category,
-                next_run_at="" if category == ERROR_PERMANENT else _add_seconds(now, 60),
-                finished=True,
-            )
-            conn.commit()
+            if _job_still_owned(conn, manager, job_id):
+                code = exc.code or "enrichment_error"
+                category = ERROR_TRANSIENT if exc.status_code == 507 else ERROR_PERMANENT
+                _finish_track_state(
+                    conn, str(claimed["track_id"]), now,
+                    "error" if category == ERROR_PERMANENT else "deferred",
+                    error=code, error_class=category,
+                )
+                _set_owned_job(
+                    conn,
+                    manager,
+                    job_id,
+                    now,
+                    state="error" if category == ERROR_PERMANENT else "deferred",
+                    error_code=code,
+                    error_class=category,
+                    next_run_at="" if category == ERROR_PERMANENT else _add_seconds(now, 60),
+                    finished=True,
+                )
+                conn.commit()
         except sqlite3.Error:
-            LOGGER.warning("enrichment job failed with sqlite error", exc_info=True)
-            conn.rollback()
+            LOGGER.warning("enrichment job failed with sqlite error", exc_info=False)
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             _cleanup_staged(
                 settings,
                 list(getattr(manager, "_current_staged_paths", []) or []),
                 getattr(manager, "_current_proposal_id", None),
             )
-            _set_job(
-                conn,
-                int(claimed["id"]),
-                now,
-                state="queued",
-                next_run_at=_add_seconds(now, 10),
+            if _job_still_owned(conn, manager, job_id):
+                _set_owned_job(
+                    conn, manager, job_id, now,
+                    state="queued", next_run_at=_add_seconds(now, 10),
+                )
+                conn.commit()
+        except Exception as exc:  # noqa: BLE001 - never leave a job processing forever
+            LOGGER.error(
+                "enrichment job failed unexpectedly: %s", type(exc).__name__
             )
-            conn.commit()
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            _cleanup_staged(
+                settings,
+                list(getattr(manager, "_current_staged_paths", []) or []),
+                getattr(manager, "_current_proposal_id", None),
+            )
+            if _job_still_owned(conn, manager, job_id):
+                failure = providers.ProviderError("worker_error", ERROR_TRANSIENT)
+                failure.provider = None
+                failure.config_epoch = getattr(manager, "_current_job_epoch", "")
+                _schedule_provider_failure(
+                    conn, manager, claimed, now, failure,
+                    provider=None,
+                    config_epoch=failure.config_epoch,
+                )
+                conn.commit()
         return True
     finally:
         conn.close()
@@ -745,15 +973,21 @@ def _process_job(
     config = manager.resolve_config(
         conn, settings, force_credentials=bool(manager.platform_managed())
     )
+    manager._current_job_epoch = config.config_epoch
     if config.platform_managed and config.credentials_error == "config_changed":
         raise ConfigChanged()
     if config.platform_managed and config.credentials_error in ("unavailable", "invalid_response"):
+        failure = providers.ProviderError("credentials_unavailable", ERROR_TRANSIENT)
+        failure.provider = None
+        failure.config_epoch = config.config_epoch
         _schedule_provider_failure(
             conn,
             manager,
             job,
             now,
-            providers.ProviderError("provider_unavailable", ERROR_TRANSIENT),
+            failure,
+            provider=None,
+            config_epoch=config.config_epoch,
         )
         conn.commit()
         return
@@ -833,6 +1067,10 @@ def _process_job(
     }
 
     identifiers = _identifiers(settings, row)
+    title_missing = bool(
+        (verdict.title_fallback_missing or "title" in verdict.missing)
+        and not refinement.get("title")
+    )
     search_title = refinement.get("title") or str(row["title"] or "").strip()
     search_artist = refinement.get("artist") or str(row["artist"] or "").strip()
     search_album = refinement.get("album") or str(row["album"] or "").strip()
@@ -848,6 +1086,7 @@ def _process_job(
         isrcs=list(identifiers.get("isrcs") or []),
         recording_mbid=str(identifiers.get("recording_mbid") or ""),
         release_mbid=str(identifiers.get("release_mbid") or ""),
+        title_missing=title_missing,
     )
     client = providers.ProviderClient(
         settings,
@@ -857,72 +1096,92 @@ def _process_job(
         key_source=config.key_source,
     )
     recordings: list[dict] = []
-    _rate_gate(manager, conn, settings, config, "musicbrainz")
+    mb_state = manager.provider_unavailable_state("musicbrainz", config.config_epoch)
+    if mb_state:
+        raise _provider_error(
+            str(mb_state.get("code") or "provider_auth"),
+            str(mb_state.get("category") or ERROR_AUTH),
+            "musicbrainz",
+            config.config_epoch,
+        )
+    _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
     if track_info.recording_mbid:
-        rec = client.lookup_recording(track_info.recording_mbid)
+        rec = _provider_call(
+            manager, config, "musicbrainz", client.lookup_recording, track_info.recording_mbid
+        )
         if rec:
             recordings.append(rec)
     if not recordings and track_info.isrcs:
         for isrc in track_info.isrcs[:2]:
-            _rate_gate(manager, conn, settings, config, "musicbrainz")
-            recordings.extend(client.lookup_isrc(isrc))
+            _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
+            recordings.extend(
+                _provider_call(
+                    manager, config, "musicbrainz", client.lookup_isrc, isrc
+                )
+            )
             if recordings:
                 break
     if not recordings and track_info.release_mbid:
-        _rate_gate(manager, conn, settings, config, "musicbrainz")
-        release_payload = client.lookup_release(track_info.release_mbid)
+        _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
+        release_payload = _provider_call(
+            manager, config, "musicbrainz", client.lookup_release, track_info.release_mbid
+        )
         if release_payload:
             recordings.extend(_recordings_from_release(release_payload))
     if not recordings:
         if search_title or (search_artist and search_album):
-            _rate_gate(manager, conn, settings, config, "musicbrainz")
-            recordings = client.search_recordings(
+            _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
+            recordings = _provider_call(
+                manager,
+                config,
+                "musicbrainz",
+                client.search_recordings,
                 title=search_title,
                 artist=search_artist,
                 album=search_album,
                 limit=5,
             )
-    _ensure_epoch(manager, conn, settings, config)
+    _ensure_epoch(manager, conn, settings, config, kind=kind)
     match_result = matching.match(track_info, recordings)
 
     fingerprint_used = False
     fingerprint_error: str | None = None
     fingerprint_error_class: str | None = None
     fp_recordings: list[dict] = []
-    fp_score: float | None = None
     fp_duration: float | None = None
-    need_fp = (
-        not search_title
-        or not search_artist
-        or match_result.outcome != "confirmed"
-        or bool(match_result.conflicts)
-    )
+    # Fingerprint only helps establish/refine the recording; release-only
+    # ambiguity (e.g. multiple editions) is not resolved by Chromaprint.
+    need_fp = not match_result.recording_confirmed
     if need_fp and config.audio_recognition_enabled:
-        unavailable = manager.provider_unavailable("acoustid", config.config_epoch)
+        unavailable = manager.provider_unavailable_state("acoustid", config.config_epoch)
         if unavailable:
-            fingerprint_error = unavailable
-            fingerprint_error_class = ERROR_AUTH
+            fingerprint_error = str(unavailable.get("code") or "provider_auth")
+            fingerprint_error_class = str(unavailable.get("category") or ERROR_AUTH)
         elif not config.app_key:
             fingerprint_error = "app_key_missing"
             fingerprint_error_class = ERROR_CONFIG
         elif not config.user_key:
             fingerprint_error = "user_key_required"
             fingerprint_error_class = ERROR_AUTH
-            manager.mark_provider_unavailable("acoustid", config.config_epoch, fingerprint_error)
+            manager.mark_provider_unavailable(
+                "acoustid", config.config_epoch, fingerprint_error, ERROR_AUTH
+            )
         else:
             runner = manager.fpcalc_runner
             binary = providers.fpcalc_binary(settings)
             if runner is None and not binary:
                 fingerprint_error = "fpcalc_unavailable"
                 fingerprint_error_class = ERROR_CONFIG
-                manager.mark_provider_unavailable("acoustid", config.config_epoch, fingerprint_error)
+                manager.mark_provider_unavailable(
+                    "acoustid", config.config_epoch, fingerprint_error, ERROR_CONFIG
+                )
             else:
                 try:
                     audio_path = media.resolve_track_path(settings, row)
                     if not audio_path.is_file():
                         raise providers.ProviderError("fpcalc_unavailable", ERROR_CONFIG)
-                    _rate_gate(manager, conn, settings, config, "acoustid")
-                    _ensure_epoch(manager, conn, settings, config)
+                    _rate_gate(manager, conn, settings, config, "acoustid", kind=kind)
+                    _ensure_epoch(manager, conn, settings, config, kind=kind)
                     slot = manager.fingerprint_slot or providers.fingerprint_slot
                     with slot(settings):
                         if runner is not None:
@@ -941,46 +1200,32 @@ def _process_job(
                     if not fingerprint:
                         raise providers.ProviderError("fpcalc_unavailable", ERROR_CONFIG)
                     fingerprint_used = True
-                    fp_recordings = client.lookup_fingerprint(fingerprint, duration_value)
+                    fp_recordings = _provider_call(
+                        manager,
+                        config,
+                        "acoustid",
+                        client.lookup_fingerprint,
+                        fingerprint,
+                        duration_value,
+                    )
                     fp_duration = duration_value
-                    scores = []
-                    for rec in fp_recordings:
-                        try:
-                            if rec.get("score") is not None:
-                                scores.append(float(rec.get("score")))
-                        except (TypeError, ValueError):
-                            pass
-                    fp_score = max(scores) if scores else None
-                    for rec in list(fp_recordings)[:2]:
-                        rid = str(rec.get("recording_mbid") or "")
-                        if not rid:
-                            continue
-                        needs_details = not (rec.get("title") and rec.get("artist") and rec.get("releases"))
-                        if needs_details:
-                            try:
-                                _rate_gate(manager, conn, settings, config, "musicbrainz")
-                            except RateLimited:
-                                continue
-                            details = client.lookup_recording(rid)
-                            if details:
-                                merged = dict(rec)
-                                merged.update({k: v for k, v in details.items() if v not in (None, "", [])})
-                                rec.update(merged)
-                                if details and not any(
-                                    str(item.get("recording_mbid") or "") == rid for item in recordings
-                                ):
-                                    recordings.append(details)
                 except RateLimited:
                     raise
                 except providers.ProviderError as exc:
+                    if getattr(exc, "provider", None) in ("musicbrainz", "platform"):
+                        raise
                     if exc.code in ("provider_auth", "user_key_required", "invalid_key") or exc.category == ERROR_AUTH:
                         fingerprint_error = exc.code
                         fingerprint_error_class = ERROR_AUTH
-                        manager.mark_provider_unavailable("acoustid", config.config_epoch, exc.code)
+                        manager.mark_provider_unavailable(
+                            "acoustid", config.config_epoch, exc.code, ERROR_AUTH
+                        )
                     elif exc.code in ("fpcalc_unavailable", "app_key_missing"):
                         fingerprint_error = exc.code
                         fingerprint_error_class = ERROR_CONFIG
-                        manager.mark_provider_unavailable("acoustid", config.config_epoch, exc.code)
+                        manager.mark_provider_unavailable(
+                            "acoustid", config.config_epoch, exc.code, ERROR_CONFIG
+                        )
                     elif exc.category == ERROR_TRANSIENT:
                         fingerprint_error = exc.code
                         fingerprint_error_class = ERROR_TRANSIENT
@@ -988,14 +1233,66 @@ def _process_job(
                         fingerprint_error = exc.code
                         fingerprint_error_class = ERROR_PERMANENT
     if fp_recordings:
+        by_id = {
+            str(item.get("recording_mbid") or ""): item
+            for item in recordings
+            if str(item.get("recording_mbid") or "")
+        }
+        enriched_fp: list[dict] = []
+        for rec in list(fp_recordings):
+            if not isinstance(rec, dict):
+                continue
+            updated = dict(rec)
+            rid = str(updated.get("recording_mbid") or "")
+            existing = by_id.get(rid)
+            details = None
+            if existing is not None and not _needs_mb_details(existing):
+                details = existing
+            if details is None and rid:
+                _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
+                details = _provider_call(
+                    manager, config, "musicbrainz", client.lookup_recording, rid
+                )
+            if details:
+                merged = dict(updated)
+                merged.update(
+                    {
+                        key: value
+                        for key, value in details.items()
+                        if key not in ("score", "fingerprint")
+                        and value not in (None, "", [])
+                    }
+                )
+                merged["score"] = updated.get("score")
+                merged["fingerprint"] = True
+                updated = merged
+                if existing is not None:
+                    detailed_existing = {**existing, **{k: v for k, v in details.items() if v not in (None, "", [])}}
+                    detailed_existing["fingerprint"] = True
+                    for index, item in enumerate(recordings):
+                        if str(item.get("recording_mbid") or "") == rid:
+                            recordings[index] = detailed_existing
+                            break
+                    by_id[rid] = detailed_existing
+                else:
+                    try:
+                        fp_value = float(updated.get("score"))
+                    except (TypeError, ValueError):
+                        fp_value = 0.0
+                    if fp_value >= 0.85:
+                        recordings.append(updated)
+                        if rid:
+                            by_id[rid] = updated
+            enriched_fp.append(updated)
+        fp_recordings = enriched_fp
         match_result = matching.match(
             track_info,
             recordings,
             fingerprint_recordings=fp_recordings,
-            fingerprint_score=fp_score,
+            fingerprint_score=None,
             fingerprint_duration=fp_duration,
         )
-    _ensure_epoch(manager, conn, settings, config)
+    _ensure_epoch(manager, conn, settings, config, kind=kind)
 
     # If fingerprint was required config/auth/transient and text produced no
     # confirmed recording or plausible candidate, defer without touching data.
@@ -1011,11 +1308,15 @@ def _process_job(
         )
         if fingerprint_error_class == ERROR_TRANSIENT:
             # transient retry with bounded attempts/back-off
-            _schedule_provider_failure(conn, manager, job, now, exc)
+            _schedule_provider_failure(
+                conn, manager, job, now, exc,
+                provider="acoustid", config_epoch=config.config_epoch,
+            )
         else:
             _finish_track_state(conn, track_id, now, "deferred", error=fingerprint_error, error_class=fingerprint_error_class)
             _set_job(conn, job_id, now, state="deferred", error_code=fingerprint_error,
-                     error_class=fingerprint_error_class, next_run_at="", finished=True)
+                     error_class=fingerprint_error_class, next_run_at="",
+                     config_epoch=config.config_epoch, finished=True)
         conn.commit()
         return
 
@@ -1031,6 +1332,7 @@ def _process_job(
     if kind != "manual" and ("cover" in verdict.protected):
         cover_offer_allowed = False
     cover_transient_error = False
+    cover_provider_error: providers.ProviderError | None = None
     enriched: list[dict] = []
     candidates_raw = list(match_result.candidates or [])[:5]
     for index, candidate in enumerate(candidates_raw):
@@ -1045,21 +1347,45 @@ def _process_job(
                 rel = f"{proposal_id}/{index}-{uuid.uuid4().hex[:8]}.jpg"
                 try:
                     raw_bytes = None
-                    if candidate.release_group_only:
-                        _rate_gate(manager, conn, settings, config, "coverart")
-                        raw_bytes = client.fetch_cover("release-group", candidate.release_group_mbid or "")
+                    cover_state = manager.provider_unavailable_state(
+                        "coverart", config.config_epoch
+                    )
+                    if cover_state:
+                        cover_provider_error = _provider_error(
+                            str(cover_state.get("code") or "provider_auth"),
+                            str(cover_state.get("category") or ERROR_AUTH),
+                            "coverart",
+                            config.config_epoch,
+                        )
+                    elif candidate.release_group_only:
+                        _rate_gate(manager, conn, settings, config, "coverart", kind=kind)
+                        raw_bytes = _provider_call(
+                            manager,
+                            config,
+                            "coverart",
+                            client.fetch_cover,
+                            "release-group",
+                            candidate.release_group_mbid or "",
+                        )
                     elif candidate.release_mbid:
-                        _rate_gate(manager, conn, settings, config, "coverart")
-                        raw_bytes = client.fetch_cover("release", candidate.release_mbid)
-                        if raw_bytes is None:
-                            local_bytes = _local_release_cover(
-                                settings, conn, track_id, candidate.release_mbid
-                            )
-                            if local_bytes is not None:
-                                raw_bytes = local_bytes
-                                cover_kind = "local"
+                        _rate_gate(manager, conn, settings, config, "coverart", kind=kind)
+                        raw_bytes = _provider_call(
+                            manager,
+                            config,
+                            "coverart",
+                            client.fetch_cover,
+                            "release",
+                            candidate.release_mbid,
+                        )
+                    if raw_bytes is None and candidate.release_mbid:
+                        local_bytes = _local_release_cover(
+                            settings, conn, track_id, candidate.release_mbid
+                        )
+                        if local_bytes is not None:
+                            raw_bytes = local_bytes
+                            cover_kind = "local"
                     if raw_bytes:
-                        _ensure_epoch(manager, conn, settings, config)
+                        _ensure_epoch(manager, conn, settings, config, kind=kind)
                         providers.stage_cover_bytes(settings, raw_bytes, rel)
                         staged_paths.append(rel)
                         cover_available = True
@@ -1072,11 +1398,16 @@ def _process_job(
                     _cleanup_staged(settings, staged_paths, proposal_id)
                     raise
                 except providers.ProviderError as exc:
+                    if getattr(exc, "provider", None) == "platform":
+                        raise
                     if exc.category == ERROR_TRANSIENT:
                         cover_transient_error = True
                         cover_kind = None
                     elif exc.category in (ERROR_AUTH, ERROR_CONFIG):
-                        # Cover archive has no auth; treat unavailable gracefully
+                        manager.mark_provider_unavailable(
+                            "coverart", config.config_epoch, exc.code, exc.category
+                        )
+                        cover_provider_error = exc
                         cover_kind = None
                     else:
                         cover_kind = None
@@ -1126,7 +1457,7 @@ def _process_job(
 
     # Release-group front art is offered only as a separate, non-automatic
     # candidate when the specific release cover is unavailable.
-    if cover_offer_allowed:
+    if cover_offer_allowed and not cover_provider_error:
         seen_groups = {
             str(item.get("release_group_mbid") or "")
             for item in enriched
@@ -1143,11 +1474,18 @@ def _process_job(
                 continue
             rel = f"{proposal_id}/rg-{uuid.uuid4().hex[:8]}.jpg"
             try:
-                _rate_gate(manager, conn, settings, config, "coverart")
-                raw_bytes = client.fetch_cover("release-group", group_id)
+                _rate_gate(manager, conn, settings, config, "coverart", kind=kind)
+                raw_bytes = _provider_call(
+                    manager,
+                    config,
+                    "coverart",
+                    client.fetch_cover,
+                    "release-group",
+                    group_id,
+                )
                 if not raw_bytes:
                     continue
-                _ensure_epoch(manager, conn, settings, config)
+                _ensure_epoch(manager, conn, settings, config, kind=kind)
                 providers.stage_cover_bytes(settings, raw_bytes, rel)
                 staged_paths.append(rel)
                 seen_groups.add(group_id)
@@ -1197,11 +1535,38 @@ def _process_job(
             except RateLimited:
                 _cleanup_staged(settings, staged_paths, proposal_id)
                 raise
-            except providers.ProviderError:
+            except providers.ProviderError as exc:
+                if getattr(exc, "provider", None) == "platform":
+                    raise
+                if exc.category == ERROR_TRANSIENT:
+                    cover_transient_error = True
+                elif exc.category in (ERROR_AUTH, ERROR_CONFIG):
+                    manager.mark_provider_unavailable(
+                        "coverart", config.config_epoch, exc.code, exc.category
+                    )
+                    cover_provider_error = exc
                 continue
             except ApiError:
                 _cleanup_staged(settings, staged_paths, proposal_id)
                 raise
+
+    if (
+        cover_offer_allowed
+        and cover_provider_error is not None
+        and not any(item["cover_available"] for item in enriched)
+    ):
+        _cleanup_staged(settings, staged_paths, proposal_id)
+        _schedule_provider_failure(
+            conn,
+            manager,
+            job,
+            now,
+            cover_provider_error,
+            provider="coverart",
+            config_epoch=config.config_epoch,
+        )
+        conn.commit()
+        return
 
     if cover_offer_allowed and cover_transient_error and not any(
         item["cover_available"] for item in enriched

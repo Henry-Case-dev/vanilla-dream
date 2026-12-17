@@ -74,7 +74,6 @@ _VERSION_TOKENS = {
     "feat": "feat",
     "featuring": "feat",
     "ft": "feat",
-    "radio": "radio_edit",
     "демо": "demo",
     "demo": "demo",
     "deluxe": "deluxe",
@@ -227,6 +226,7 @@ class TrackInfo:
     isrcs: list[str] = field(default_factory=list)
     recording_mbid: str = ""
     release_mbid: str = ""
+    title_missing: bool = False
 
 
 @dataclass
@@ -375,8 +375,43 @@ def _merge_recordings(raw_recordings: list[dict]) -> list[dict]:
         if raw.get("fingerprint"):
             target["fingerprint"] = True
         for release in raw.get("releases") or []:
-            if isinstance(release, dict):
-                target["releases"].append(release)
+            if not isinstance(release, dict):
+                continue
+            rel_id = str(release.get("release_mbid") or release.get("id") or "").strip()
+            rel_key = rel_id or (
+                f"{normalize_text(release.get('title'))}|{release.get('year') or ''}"
+            )
+            existing_rel = next(
+                (
+                    rel
+                    for rel in target["releases"]
+                    if (
+                        str(rel.get("release_mbid") or rel.get("id") or "").strip()
+                        or f"{normalize_text(rel.get('title'))}|{rel.get('year') or ''}"
+                    )
+                    == rel_key
+                ),
+                None,
+            )
+            if existing_rel is None:
+                target["releases"].append(dict(release))
+                continue
+            existing_incomplete = bool(
+                existing_rel.get("placeholder")
+                or not str(existing_rel.get("title") or "").strip()
+                or not str(existing_rel.get("release_group_mbid") or "").strip()
+            )
+            new_complete = bool(
+                not release.get("placeholder")
+                and str(release.get("title") or "").strip()
+                and str(release.get("release_group_mbid") or "").strip()
+            )
+            if existing_incomplete and new_complete:
+                existing_rel.update(release)
+            else:
+                for key, value in release.items():
+                    if existing_rel.get(key) in (None, "") and value not in (None, ""):
+                        existing_rel[key] = value
     return list(merged.values())
 
 
@@ -393,12 +428,20 @@ def _conflict_fields(conflicts: set[str]) -> set[str]:
     return fields
 
 
+def _rec_key(raw: dict) -> str:
+    mbid = str(raw.get("recording_mbid") or raw.get("id") or "").strip()
+    if mbid:
+        return mbid
+    return f"{normalize_text(raw.get('title'))}|{normalize_artist(raw.get('artist'))}"
+
+
 def _candidate_conflicts(track: TrackInfo, recording: dict, *, release_ambiguous: bool = False) -> tuple[set[str], list[dict]]:
     conflicts: set[str] = set()
-    t_core, t_versions = title_parts(track.title)
+    title_text = "" if track.title_missing else track.title
+    t_core, t_versions = title_parts(title_text)
     c_core, c_versions = title_parts(recording.get("title") or "")
     title_relatable = bool(t_core and c_core and t_core == c_core)
-    if track.title and recording.get("title"):
+    if title_text and recording.get("title"):
         if not title_relatable or t_versions != c_versions:
             conflicts.add("version_mismatch")
     if track.artist and recording.get("artist"):
@@ -424,38 +467,73 @@ def match(
     """Evaluate normalized provider recordings into confirmed/ambiguous/none."""
 
     recordings = _merge_recordings(raw_recordings or [])
-    fp_recordings = _merge_recordings(fingerprint_recordings or [])
-    fp_ids = {
-        str(item.get("recording_mbid") or "").strip()
-        for item in fp_recordings
-        if str(item.get("recording_mbid") or "").strip()
-    }
-    strong_fp = bool(
-        fingerprint_score is not None and float(fingerprint_score) >= 0.85 and fp_ids
-    )
-    # Fingerprint IDs are high-value hints, but the full recording data still
-    # comes from MusicBrainz. Merge any fingerprint-only metadata as candidates.
+    fp_raw = [item for item in (fingerprint_recordings or []) if isinstance(item, dict)]
+    fp_recordings = _merge_recordings(fp_raw)
+    # AcoustID scores belong to individual results/recordings. Never let a
+    # high score on one result promote unrelated weak recordings.
+    fp_scores: dict[str, float] = {}
+    has_individual_scores = False
+    for item in fp_raw:
+        key = _rec_key(item)
+        if not key:
+            continue
+        score = item.get("score")
+        try:
+            score_value = float(score) if score is not None else None
+        except (TypeError, ValueError):
+            score_value = None
+        if score_value is not None:
+            has_individual_scores = True
+            fp_scores[key] = max(fp_scores.get(key, -1.0), score_value)
+    if fingerprint_score is not None:
+        try:
+            global_score = float(fingerprint_score)
+        except (TypeError, ValueError):
+            global_score = None
+        if global_score is not None:
+            # Backward-compatible fallback for callers that only pass one
+            # aggregate score; individual scores always take precedence.
+            if not has_individual_scores:
+                for item in fp_raw:
+                    key = _rec_key(item)
+                    if key:
+                        fp_scores[key] = max(fp_scores.get(key, -1.0), global_score)
+            else:
+                for item in fp_raw:
+                    key = _rec_key(item)
+                    if key and key not in fp_scores:
+                        fp_scores[key] = global_score
+    strong_fp_keys = {key for key, score in fp_scores.items() if score >= 0.85}
+
+    # Fingerprint IDs are high-value hints, but weak fingerprint-only results
+    # must never enter matching as proof. Strong results (or recordings already
+    # returned by MusicBrainz text search) are merged as candidates.
+    raw_keys = {_rec_key(item) for item in (raw_recordings or []) if isinstance(item, dict)}
     by_id = {str(item.get("recording_mbid") or ""): item for item in recordings}
     for item in fp_recordings:
         mid = str(item.get("recording_mbid") or "")
+        key = _rec_key(item)
+        if key not in strong_fp_keys and key not in raw_keys:
+            continue
         if mid and mid not in by_id:
             by_id[mid] = item
             recordings.append(item)
-    if strong_fp:
-        for item in recordings:
-            mid = str(item.get("recording_mbid") or "")
-            if mid in fp_ids:
-                item["fingerprint"] = True
+    for item in recordings:
+        key = _rec_key(item)
+        if key in strong_fp_keys:
+            item["fingerprint"] = True
 
-    track_core, track_versions = title_parts(track.title)
+    title_text = "" if track.title_missing else track.title
+    track_core, track_versions = title_parts(title_text)
     track_isrcs = {normalize_isrc(x) for x in track.isrcs if x}
     plausible: list[tuple[dict, set[str], set[str]]] = []
     for recording in recordings:
         rec_id = str(recording.get("recording_mbid") or "")
+        rec_key = _rec_key(recording)
         rec_core, rec_versions = title_parts(recording.get("title") or "")
         rec_isrcs = {normalize_isrc(x) for x in recording.get("isrcs") or []}
         isrc_hit = bool(track_isrcs and rec_isrcs and track_isrcs & rec_isrcs)
-        fp_hit = bool(strong_fp and rec_id and rec_id in fp_ids)
+        fp_hit = bool(rec_key and rec_key in strong_fp_keys)
         mbid_hit = bool(
             track.recording_mbid
             and rec_id
@@ -465,7 +543,7 @@ def match(
         if not (isrc_hit or fp_hit or mbid_hit or title_hit):
             continue
         conflicts: set[str] = set()
-        if track.title and recording.get("title"):
+        if title_text and recording.get("title"):
             if not title_hit or track_versions != rec_versions:
                 conflicts.add("version_mismatch")
         if track.artist and recording.get("artist"):
@@ -490,8 +568,6 @@ def match(
             conflict_fields=set(),
         )
 
-    # Deduplicate equally good candidates by recording MBID; provider order is
-    # not proof but we still never pick the first of several equally good ones.
     clean = [
         item for item in plausible
         if not (item[1] & {"version_mismatch", "artist_mismatch", "duration_mismatch"})
@@ -502,11 +578,15 @@ def match(
     if len(clean) == 1:
         candidate_recording, conflicts, _ = clean[0]
         rec_id = str(candidate_recording.get("recording_mbid") or "")
+        rec_key = _rec_key(candidate_recording)
         rec_isrcs = {normalize_isrc(x) for x in candidate_recording.get("isrcs") or []}
         isrc_hit = bool(track_isrcs and rec_isrcs and track_isrcs & rec_isrcs)
-        fp_hit = bool(strong_fp and rec_id in fp_ids)
+        fp_hit = bool(rec_key and rec_key in strong_fp_keys)
         mbid_hit = bool(track.recording_mbid and rec_id and track.recording_mbid == rec_id)
-        title_ok = bool(track_core and title_parts(candidate_recording.get("title") or "")[0] == track_core)
+        title_ok = bool(
+            track_core
+            and title_parts(candidate_recording.get("title") or "")[0] == track_core
+        )
         artist_ok = bool(track.artist) and artists_match(
             track.artist, candidate_recording.get("artist") or ""
         )
@@ -515,21 +595,16 @@ def match(
             and candidate_recording.get("duration")
             and duration_compatible(track.duration, _recording_duration(candidate_recording))
         )
-        missing_identity = not track.artist or not track.title
         if isrc_hit or mbid_hit or fp_hit:
             confirmed_recording = candidate_recording
             recording_confirmed = True
         elif title_ok and artist_ok:
-            # Exact title/artist/version plus compatible duration if present.
             if track.duration and candidate_recording.get("duration") and not duration_ok:
                 recording_confirmed = False
             else:
                 confirmed_recording = candidate_recording
                 recording_confirmed = True
         elif title_ok and not track.artist:
-            # Missing artist: require a unique exact title result and either a
-            # compatible duration or matching album release; weak single match
-            # without corroboration is not auto-applied.
             album_ok = False
             if track.album:
                 album_norm = normalize_album(track.album)
@@ -541,9 +616,6 @@ def match(
             if duration_ok or album_ok:
                 confirmed_recording = candidate_recording
                 recording_confirmed = True
-        elif title_ok and track.artist and not track.artist.strip():
-            recording_confirmed = False
-        _ = missing_identity
     elif len(clean) > 1:
         ambiguous_recording = True
 
@@ -568,7 +640,6 @@ def match(
                 selected_releases = matching_releases
                 release_reasons.add("multiple_editions")
             else:
-                # Album tag does not match any release: cover/edition uncertain.
                 selected_releases = releases[:5]
                 release_reasons.add("multiple_editions")
                 release_reasons.add("version_mismatch")
@@ -588,22 +659,19 @@ def match(
         for rel in selected_releases:
             release_mbid = str(rel.get("release_mbid") or rel.get("id") or "").strip() or None
             rg_mbid = str(rel.get("release_group_mbid") or "").strip() or None
-            rel_title = str(rel.get("title") or rec.get("title") or track.title or "").strip() or None
+            rel_title = str(rel.get("title") or "").strip() or None
             rel_year = _release_year(rel)
             release_confirmed_this = bool(release_confirmed and release_mbid)
             conflicts = set(release_reasons)
-            # Release-level artist mismatch conflicts should block auto cover.
             if rel.get("artist") and track.artist and not artists_match(track.artist, rel.get("artist")):
                 conflicts.add("artist_mismatch")
-            for conflict in conflicts:
-                if conflict in ("version_mismatch", "artist_mismatch", "duration_mismatch"):
-                    pass
             candidate_album = album_value or rel_title
+            fallback_title = "" if track.title_missing else (track.title or "")
             candidate = CandidateMatch(
                 recording_mbid=str(rec.get("recording_mbid") or ""),
                 release_mbid=release_mbid,
                 release_group_mbid=rg_mbid,
-                title=str(rec.get("title") or track.title or "").strip(),
+                title=str(rec.get("title") or fallback_title or "").strip(),
                 artist=str(rec.get("artist") or track.artist or "").strip(),
                 album=str(candidate_album).strip() if candidate_album else None,
                 genre=None,
@@ -619,7 +687,6 @@ def match(
                 recording_confirmed=True,
             )
             candidates.append(candidate)
-        # Separate release-group front candidate is never an automatic surrogate.
         if release_group_fronts:
             for candidate in list(candidates):
                 rg = candidate.release_group_mbid
@@ -668,8 +735,6 @@ def match(
             conflict_fields=_conflict_fields(conflicts_all),
         )
 
-    # Recording not confirmed (either multiple equally good results or every
-    # candidate has a blocking conflict): no automatic changes at all.
     candidates = []
     for recording, conflicts, reasons in plausible[:5]:
         rec_versions = title_parts(recording.get("title") or "")[1]
@@ -679,21 +744,23 @@ def match(
             reasons.add("multiple_editions")
         if not releases:
             releases = [{}]
+        fallback_title = "" if track.title_missing else (track.title or "")
         for rel in releases[: max(1, 5 - len(candidates))]:
             release_mbid = str(rel.get("release_mbid") or rel.get("id") or "").strip() or None
+            rel_title = str(rel.get("title") or "").strip() or None
             candidates.append(
                 CandidateMatch(
                     recording_mbid=str(recording.get("recording_mbid") or ""),
                     release_mbid=release_mbid,
                     release_group_mbid=str(rel.get("release_group_mbid") or "").strip() or None,
-                    title=str(recording.get("title") or "").strip(),
+                    title=str(recording.get("title") or fallback_title or "").strip(),
                     artist=str(recording.get("artist") or "").strip(),
                     album=str(rel.get("title") or track.album or "").strip() or None,
                     genre=None,
                     year=_release_year(rel) or track.year,
                     duration=_recording_duration(recording),
                     version_label=_format_version_label(rec_versions),
-                    release_title=str(rel.get("title") or "").strip() or None,
+                    release_title=rel_title,
                     release_year=_release_year(rel),
                     conflicts=set(conflicts),
                     reasons=set(reasons),
@@ -722,7 +789,6 @@ def match(
         conflicts=conflicts_all,
         conflict_fields=_conflict_fields(conflicts_all),
     )
-
 
 def offered_changes(track_row, candidate: CandidateMatch, *, allowed_fields=ALLOWED_TAG_FIELDS) -> dict:
     """Offer only non-empty candidate fields that are missing or differ."""

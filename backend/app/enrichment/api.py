@@ -222,9 +222,13 @@ def proposal_payload(
 
 
 def proposal_map(
-    conn: sqlite3.Connection, rows: list, *, settings=None
+    conn: sqlite3.Connection,
+    rows: list,
+    *,
+    settings=None,
+    current_epoch: str | None = None,
 ) -> dict[str, dict]:
-    """Compact proposal map for GET /tracks, checking current input version."""
+    """Compact proposal map for GET /tracks, checking version/epoch/actions."""
 
     ids = [str(row["id"]) for row in rows]
     if not ids:
@@ -237,12 +241,16 @@ def proposal_map(
     ).fetchall()
     by_track: dict[str, dict] = {}
     row_by_id = {str(row["id"]): row for row in rows}
+    if current_epoch is None:
+        current_epoch = store.current_config_epoch(conn, settings) if settings is not None else None
     for proposal in proposals:
         track_id = str(proposal["track_id"])
         if track_id in by_track:
             continue
         track = row_by_id.get(track_id)
         if track is None:
+            continue
+        if current_epoch is not None and str(proposal["config_epoch"] or "") != str(current_epoch):
             continue
         state = elig.get_state(conn, track_id)
         if elig.compute_version(track, state) != str(proposal["input_version"] or ""):
@@ -274,6 +282,19 @@ def proposal_map(
             continue
         by_track[track_id] = {"id": proposal["id"], "actions": actions}
     return by_track
+
+
+def valid_proposal_track_ids(conn: sqlite3.Connection, settings) -> set[str]:
+    """Track ids whose open proposals pass the same checks as proposal_map."""
+
+    epoch = store.current_config_epoch(conn, settings)
+    rows = conn.execute(
+        "SELECT t.* FROM tracks t JOIN enrichment_proposals p ON p.track_id = t.id "
+        "WHERE p.state = 'open' AND t.pending_delete = 0 GROUP BY t.id"
+    ).fetchall()
+    return set(
+        proposal_map(conn, rows, settings=settings, current_epoch=epoch).keys()
+    )
 
 
 def _track_and_state(conn: sqlite3.Connection, track_id: str):
@@ -349,7 +370,7 @@ def get_track_enrichment(
             "status": (state or {}).get("processing") or "idle",
             "can_search": bool(not verdict.complete and public_config.get("global_auto_enabled", True)),
             "search_available": bool(not verdict.complete and public_config.get("global_auto_enabled", True)),
-            "can_undo": undo is not None,
+            "can_undo": bool(service.can_undo(conn, track_id)),
             "audio_available": bool(public_config.get("audio_available", False)),
             "config_epoch": public_config.get("config_epoch"),
             "last_search_at": (state or {}).get("last_search_at"),
@@ -414,7 +435,9 @@ def search_track_enrichment(
             "not_available",
             "Трек уже полностью заполнен. Поиск не требуется.",
         )
-    config = manager.resolve_config(conn, settings)
+    config = manager.resolve_config(
+        conn, settings, force_credentials=bool(manager.platform_managed())
+    )
     if not config.manual_allowed:
         raise ApiError(
             409,
@@ -436,8 +459,9 @@ def search_track_enrichment(
                     "version": version,
                     "config_epoch": config.config_epoch,
                 }
-    # Explicit manual search unprotects missing fields and clears rejected parts.
-    protected_remove = set(verdict.protected) | ({"cover"} & set(verdict.protected))
+    # Explicit manual search clears previous unprotect/suppression decisions so
+    # the user can reconsider deliberately cleared or unselected fields.
+    protected_remove = set((state or {}).get("protected_fields") or [])
     suppressed_remove = {"tags", "cover"}
     store.update_state(
         conn,
@@ -590,7 +614,9 @@ def _apply_track_enrichment_impl(
             "Трек изменился. Предложение закрыто.",
             extra=_stale_extra(conn, settings, track_id),
         )
-    config = manager.resolve_config(conn, settings)
+    config = manager.resolve_config(
+        conn, settings, force_credentials=bool(manager.platform_managed())
+    )
     if (
         not config.manual_allowed
         or str(proposal_row["config_epoch"] or "") != config.config_epoch
@@ -722,18 +748,20 @@ def _apply_track_enrichment_impl(
             "Предложение уже изменилось. Обновите данные.",
             extra=_stale_extra(conn, settings, track_id),
         ) from exc
-    # Persist the explicit decision for unselected parts so they do not repeat
-    # automatically for the new input version.
+    # Persist explicit decisions for unselected top-level parts AND individual
+    # tag fields so the same version is not auto-searched/filled again.
     proposal_actions = set(_json_list(proposal_row["actions"]))
     remaining_parts = set()
     if scope in ("tags", "cover") and len(proposal_actions) > 1:
         remaining = proposal_actions - ({scope} if scope in proposal_actions else set())
         remaining_parts.update(part for part in remaining if part in ("tags", "cover"))
-    if remaining_parts:
+    offered_fields = set(changes.keys())
+    selected_fields = set(selected.keys())
+    unselected_fields = sorted(offered_fields - selected_fields)
+    residual = bool(remaining_parts or unselected_fields)
+    if residual:
         row_after = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        state_after = elig.get_state(conn, track_id)
-        new_version = elig.compute_version(row_after, state_after)
-        protected_add = set()
+        protected_add = set(unselected_fields)
         if "tags" in remaining_parts:
             for field in ("title", "artist"):
                 value = row_after[field]
@@ -745,9 +773,16 @@ def _apply_track_enrichment_impl(
             now,
             suppressed_add=remaining_parts,
             protected_add=protected_add,
-            processing="idle",
+            processing="rejected",
         )
-        for part in remaining_parts:
+        state_after = elig.get_state(conn, track_id)
+        new_version = elig.compute_version(row_after, state_after)
+        recorded_tags = False
+        for part in sorted(remaining_parts):
+            detail = {"unselected": True}
+            if part == "tags":
+                detail["fields"] = unselected_fields
+                recorded_tags = True
             store.record_decision(
                 conn,
                 track_id=track_id,
@@ -756,7 +791,20 @@ def _apply_track_enrichment_impl(
                 input_version=new_version,
                 action="reject",
                 scope=part,
-                detail={"unselected": True},
+                detail=detail,
+                idempotency_key=None,
+                now=now,
+            )
+        if unselected_fields and not recorded_tags:
+            store.record_decision(
+                conn,
+                track_id=track_id,
+                proposal_id=proposal_id,
+                candidate_id=candidate_id,
+                input_version=new_version,
+                action="reject",
+                scope="tags",
+                detail={"unselected": True, "fields": unselected_fields},
                 idempotency_key=None,
                 now=now,
             )
@@ -966,12 +1014,18 @@ def enrichment_status(
     settings = _settings(request)
     manager = _manager(request)
     config = manager.public_config_view(conn, settings)
-    proposal_rows = conn.execute(
-        "SELECT COUNT(*) AS c FROM enrichment_proposals WHERE state = 'open'"
-    ).fetchone()
-    proposal_tracks = conn.execute(
-        "SELECT COUNT(DISTINCT track_id) AS c FROM enrichment_proposals WHERE state = 'open'"
-    ).fetchone()
+    valid_ids = sorted(valid_proposal_track_ids(conn, settings))
+    if valid_ids:
+        placeholders = ",".join("?" for _ in valid_ids)
+        proposal_rows = conn.execute(
+            "SELECT COUNT(*) AS c FROM enrichment_proposals "
+            f"WHERE state = 'open' AND track_id IN ({placeholders})",
+            valid_ids,
+        ).fetchone()
+        proposal_tracks = {"c": len(valid_ids)}
+    else:
+        proposal_rows = {"c": 0}
+        proposal_tracks = {"c": 0}
     job_rows = conn.execute(
         "SELECT state, COUNT(*) AS c FROM enrichment_jobs GROUP BY state"
     ).fetchall()

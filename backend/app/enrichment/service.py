@@ -278,6 +278,11 @@ def _apply_changes_locked(
             protected_add.add("cover")
         if source == "manual":
             protected_add.update(applied_fields)
+        resolved_release_mbid = (
+            str(last_release_mbid)
+            if new_relative and last_release_mbid
+            else None
+        )
         store.update_state(
             conn,
             track_id,
@@ -285,7 +290,7 @@ def _apply_changes_locked(
             provenance=provenance_delta,
             protected_add=protected_add,
             processing="idle",
-            last_release_mbid=last_release_mbid,
+            last_release_mbid=resolved_release_mbid,
         )
         if proposal_id:
             conn.execute(
@@ -344,6 +349,43 @@ def _apply_changes_locked(
     }
 
 
+def undo_is_current(conn: sqlite3.Connection, track_id: str, undo: dict | None = None, row=None, state: dict | None = None) -> bool:
+    undo = undo if undo is not None else store.get_undo(conn, track_id)
+    if undo is None:
+        return False
+    row = row if row is not None else conn.execute(
+        "SELECT * FROM tracks WHERE id = ? AND pending_delete = 0", (track_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    if str(row["sha256"] or "") != str(undo.get("file_sha256") or ""):
+        return False
+    snapshot = undo.get("snapshot") or {}
+    fields_snapshot = snapshot.get("fields") or {}
+    cover_snapshot = snapshot.get("cover")
+    state = state if state is not None else (get_state(conn, track_id) or {})
+    provenance = state.get("provenance") or {}
+    for field, info in fields_snapshot.items():
+        if field not in ("title", "artist", "album", "genre", "year"):
+            continue
+        if row[field] != info.get("after") or provenance.get(field) == "manual":
+            return False
+    if cover_snapshot:
+        if (
+            str(row["custom_cover_path"] or "") != str(cover_snapshot.get("after_custom") or "")
+            or provenance.get("cover") == "manual"
+        ):
+            return False
+    return True
+
+
+def can_undo(conn: sqlite3.Connection, track_id: str) -> bool:
+    undo = store.get_undo(conn, track_id)
+    if undo is None:
+        return False
+    return undo_is_current(conn, track_id, undo)
+
+
 def undo_auto(conn: sqlite3.Connection, settings: Settings, track_id: str, now: datetime) -> dict:
     """Undo the last auto-applied improvement only if every value is current."""
 
@@ -376,27 +418,14 @@ def _undo_auto_locked(
     fields_snapshot = snapshot.get("fields") or {}
     cover_snapshot = snapshot.get("cover")
     current_state = get_state(conn, track_id) or {}
-    provenance = current_state.get("provenance") or {}
-    for field, info in fields_snapshot.items():
-        if field not in ("title", "artist", "album", "genre", "year"):
-            continue
-        if row[field] != info.get("after") or provenance.get(field) == "manual":
-            raise ApiError(
-                409,
-                "stale_conflict",
-                "Данные уже изменились. Отмена недоступна.",
-            )
+    if not undo_is_current(conn, track_id, undo, row, current_state):
+        raise ApiError(
+            409,
+            "stale_conflict",
+            "Данные уже изменились. Отмена недоступна.",
+        )
     remove_cover_relative = None
     if cover_snapshot:
-        if (
-            str(row["custom_cover_path"] or "") != str(cover_snapshot.get("after_custom") or "")
-            or provenance.get("cover") == "manual"
-        ):
-            raise ApiError(
-                409,
-                "stale_conflict",
-                "Обложка уже изменилась. Отмена недоступна.",
-            )
         remove_cover_relative = cover_snapshot.get("after_custom")
     updates: dict = {}
     for field, info in fields_snapshot.items():
@@ -420,6 +449,7 @@ def _undo_auto_locked(
         provenance=provenance_delta,
         protected_add=protected_add,
         processing="idle",
+        last_release_mbid=None,
     )
     store.clear_undo(conn, track_id, now)
     if undo.get("proposal_id"):

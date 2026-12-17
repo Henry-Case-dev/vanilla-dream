@@ -176,6 +176,7 @@ def test_backup_sanitize_keeps_enrichment_tables_and_removes_platform_state_keys
         settings_keys = {row[0] for row in conn.execute("SELECT key FROM settings").fetchall()}
         assert "station_name" in settings_keys
         assert "_platform_enrichment_config" not in settings_keys
+        assert "enrichment_own_key_encrypted" not in settings_keys
     finally:
         conn.close()
 

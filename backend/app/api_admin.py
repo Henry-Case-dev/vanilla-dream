@@ -713,21 +713,29 @@ def list_tracks(
             "OR py_lower(COALESCE(album, '')) LIKE ? ESCAPE '\\')"
         )
         params.extend([pattern, pattern, pattern])
-    proposal_exists = (
-        "EXISTS (SELECT 1 FROM enrichment_proposals ep WHERE ep.track_id = tracks.id "
-        "AND ep.state = 'open' AND ep.actions NOT IN ('[]', ''))"
+    valid_proposal_ids = sorted(
+        enrichment_api.valid_proposal_track_ids(conn, settings)
     )
-    proposal_tracks_total = conn.execute(
-        f"SELECT COUNT(DISTINCT id) AS count FROM tracks {base_where} AND {proposal_exists}",
-        params,
-    ).fetchone()["count"]
+    if valid_proposal_ids:
+        placeholders = ",".join("?" for _ in valid_proposal_ids)
+        valid_clause = f" AND id IN ({placeholders})"
+        proposal_tracks_total = conn.execute(
+            f"SELECT COUNT(*) AS count FROM tracks {base_where}{valid_clause}",
+            (*params, *valid_proposal_ids),
+        ).fetchone()["count"]
+    else:
+        valid_clause = " AND 0"
+        proposal_tracks_total = 0
     where = base_where
     if str(has_proposal or "").strip().lower() in ("1", "true", "yes", "on"):
-        where += f" AND {proposal_exists}"
-    total = conn.execute(f"SELECT COUNT(*) AS count FROM tracks {where}", params).fetchone()["count"]
+        where += valid_clause
+    query_params = list(params)
+    if has_proposal and valid_proposal_ids and "?" in valid_clause:
+        query_params.extend(valid_proposal_ids)
+    total = conn.execute(f"SELECT COUNT(*) AS count FROM tracks {where}", query_params).fetchone()["count"]
     rows = conn.execute(
         f"SELECT * FROM tracks {where} ORDER BY {column} {direction}, rowid ASC LIMIT ? OFFSET ?",
-        (*params, limit, offset),
+        (*query_params, limit, offset),
     ).fetchall()
     counts = playlist_membership_counts(conn, [row["id"] for row in rows])
     proposals = enrichment_api.proposal_map(conn, rows, settings=settings)

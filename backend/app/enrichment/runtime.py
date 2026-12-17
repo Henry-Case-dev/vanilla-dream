@@ -296,15 +296,11 @@ class EnrichmentManager:
             }
 
         parsed = _parse(raw)
-        credentials: dict = {}
-        with self._credentials_lock:
-            cached = self._credentials_cache.get(epoch)
-        if cached is not None and not force_credentials:
-            credentials = dict(cached)
-        else:
-            from .worker import fetch_credentials_cached
+        from .worker import fetch_credentials_cached
 
-            credentials = fetch_credentials_cached(self, conn, epoch, raw, settings)
+        credentials = fetch_credentials_cached(
+            self, conn, epoch, raw, settings, force=bool(force_credentials)
+        )
         remote_epoch = str(credentials.get("config_epoch") or "")
         if remote_epoch and remote_epoch != epoch and not credentials.get("error"):
             # Existing station/gateway restarted before a push: accept the
@@ -345,6 +341,7 @@ class EnrichmentManager:
             epoch = remote_epoch
             raw = updated_raw
             parsed = _parse(raw)
+            self.provider_state.clear()
             self.cache_credentials(epoch, credentials)
         elif remote_epoch and remote_epoch != epoch:
             credentials = {"error": "config_changed"}
@@ -418,8 +415,39 @@ class EnrichmentManager:
 
     def cache_credentials(self, epoch: str, credentials: dict) -> None:
         with self._credentials_lock:
-            # Keep only the current epoch's raw keys in memory.
-            self._credentials_cache = {str(epoch): dict(credentials)}
+            # Keep only the current epoch's raw keys in memory, with a short TTL.
+            self._credentials_cache = {
+                str(epoch): {
+                    "data": dict(credentials),
+                    "at": float(self.clock.now().timestamp()),
+                }
+            }
+
+    def cached_credentials(self, epoch: str, *, force: bool = False) -> dict | None:
+        ttl = max(0.0, float(getattr(self.settings, "enrichment_credentials_ttl", 30.0) or 0.0))
+        now_ts = float(self.clock.now().timestamp())
+        with self._credentials_lock:
+            entry = self._credentials_cache.get(str(epoch))
+            if entry is None:
+                return None
+            if isinstance(entry, dict) and "data" in entry and "at" in entry:
+                data = dict(entry["data"])
+                at = float(entry.get("at") or 0.0)
+            else:
+                data = dict(entry) if isinstance(entry, dict) else None
+                at = now_ts
+            if data is None:
+                return None
+            if data.get("error"):
+                # Transient/error credentials are never reused from cache.
+                self._credentials_cache.pop(str(epoch), None)
+                return None
+            if force:
+                return None
+            if ttl > 0 and now_ts - at > ttl:
+                self._credentials_cache.pop(str(epoch), None)
+                return None
+            return data
 
     def clear_credentials(self, epoch: str | None = None) -> None:
         with self._credentials_lock:
@@ -495,12 +523,28 @@ class EnrichmentManager:
         self.wake()
         return f"local:{epoch}"
 
-    def mark_provider_unavailable(self, provider: str, epoch: str, code: str) -> None:
-        self.provider_state[provider] = {"epoch": str(epoch), "code": str(code)}
+    def mark_provider_unavailable(
+        self,
+        provider: str,
+        epoch: str,
+        code: str,
+        category: str = "auth",
+    ) -> None:
+        self.provider_state[provider] = {
+            "epoch": str(epoch),
+            "code": str(code),
+            "category": str(category or "auth"),
+        }
 
-    def provider_unavailable(self, provider: str, epoch: str) -> str | None:
+    def provider_unavailable_state(self, provider: str, epoch: str) -> dict | None:
         state = self.provider_state.get(provider)
         if state and str(state.get("epoch")) == str(epoch):
+            return dict(state)
+        return None
+
+    def provider_unavailable(self, provider: str, epoch: str) -> str | None:
+        state = self.provider_unavailable_state(provider, epoch)
+        if state:
             return str(state.get("code") or "provider_unavailable")
         return None
 

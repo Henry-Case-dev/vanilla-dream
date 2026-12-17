@@ -10,10 +10,30 @@ from pathlib import Path
 
 from .. import db
 from ..config import Settings
-from ..util import is_relative_to, to_iso
+from ..util import is_relative_to, parse_iso, to_iso
 from .eligibility import compute_version, cover_is_real, evaluate, get_state
 
 STAGING_TTL_DAYS = 7
+_UNSET = object()
+
+
+def current_config_epoch(conn: sqlite3.Connection, settings: Settings) -> str:
+    try:
+        if getattr(settings, "platform_mode", False):
+            raw = db.get_setting(conn, "_platform_enrichment_config", "")
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                except (TypeError, ValueError):
+                    parsed = {}
+                if isinstance(parsed, dict) and parsed.get("config_epoch"):
+                    return str(parsed["config_epoch"])
+            epoch = db.get_setting(conn, "_platform_enrichment_epoch", "")
+            return str(epoch) if epoch else "platform:0"
+        local = db.get_setting(conn, "_enrichment_local_epoch", "0")
+        return f"local:{local or '0'}"
+    except sqlite3.Error:
+        return "local:0"
 
 
 def enrichment_root(settings: Settings) -> Path:
@@ -60,7 +80,7 @@ def update_state(
     last_error: str | None = None,
     error_class: str | None = None,
     last_search_at: str | None = None,
-    last_release_mbid: str | None = None,
+    last_release_mbid: str | None | object = _UNSET,
     input_version: str | None = None,
 ) -> dict:
     """Lazily upsert one track's enrichment state.
@@ -124,9 +144,9 @@ def update_state(
     if last_search_at is not None:
         assignments.append("last_search_at = ?")
         values.append(last_search_at)
-    if last_release_mbid is not None:
+    if last_release_mbid is not _UNSET:
         assignments.append("last_release_mbid = ?")
-        values.append(last_release_mbid)
+        values.append(str(last_release_mbid) if last_release_mbid else None)
     conn.execute(
         f"UPDATE enrichment_state SET {', '.join(assignments)} WHERE track_id = ?",
         (*values, track_id),
@@ -287,22 +307,60 @@ def delete_staged_files(settings: Settings, proposal_id: str | None = None, rel_
     return removed
 
 
-def cleanup_staging(settings: Settings, now: datetime, *, ttl_days: int = STAGING_TTL_DAYS) -> int:
-    """Bounded cleanup of stale preview directories not referenced by open proposals."""
+def cleanup_staging(
+    settings: Settings,
+    now: datetime,
+    *,
+    ttl_days: int = STAGING_TTL_DAYS,
+    conn: sqlite3.Connection | None = None,
+) -> int:
+    """Bounded cleanup of stale previews; never deletes open-proposal previews."""
 
     root = staging_root(settings)
     if not root.is_dir():
         return 0
     cutoff = now - timedelta(days=ttl_days)
+    referenced: set[str] = set()
+    own_conn = None
+    try:
+        query_conn = conn
+        if query_conn is None:
+            own_conn = db.open_db(settings)
+            query_conn = own_conn
+        try:
+            rows = query_conn.execute(
+                "SELECT c.cover_rel_path FROM enrichment_candidates c "
+                "JOIN enrichment_proposals p ON p.id = c.proposal_id "
+                "WHERE p.state = 'open' AND c.cover_rel_path IS NOT NULL "
+                "AND c.cover_rel_path != ''"
+            ).fetchall()
+        except sqlite3.Error:
+            rows = []
+        for row in rows:
+            value = str(row[0] or "").replace("\\", "/").strip("/")
+            if value:
+                referenced.add(value)
+    finally:
+        if own_conn is not None:
+            own_conn.close()
     removed = 0
     try:
         entries = list(root.iterdir())[:200]
     except OSError:
         return 0
+
+    def _referenced(rel: str) -> bool:
+        rel = rel.replace("\\", "/").strip("/")
+        if rel in referenced:
+            return True
+        prefix = rel + "/"
+        return any(item == rel or item.startswith(prefix) for item in referenced)
+
     for entry in entries:
         if not is_relative_to(entry, root):
             continue
         try:
+            rel_entry = entry.relative_to(root).as_posix()
             if entry.is_dir():
                 newest = entry.stat().st_mtime
                 for child in entry.iterdir():
@@ -311,19 +369,28 @@ def cleanup_staging(settings: Settings, now: datetime, *, ttl_days: int = STAGIN
                     except OSError:
                         pass
                 if datetime.fromtimestamp(newest, tz=now.tzinfo) <= cutoff:
-                    for child in entry.iterdir():
-                        if child.is_file():
-                            child.unlink(missing_ok=True)
-                            removed += 1
-                    entry.rmdir()
+                    for child in list(entry.iterdir()):
+                        if not child.is_file():
+                            continue
+                        rel_child = child.relative_to(root).as_posix()
+                        if _referenced(rel_child):
+                            continue
+                        child.unlink(missing_ok=True)
+                        removed += 1
+                    try:
+                        if not any(entry.iterdir()):
+                            entry.rmdir()
+                    except OSError:
+                        pass
             elif entry.is_file():
+                if _referenced(rel_entry):
+                    continue
                 if datetime.fromtimestamp(entry.stat().st_mtime, tz=now.tzinfo) <= cutoff:
                     entry.unlink(missing_ok=True)
                     removed += 1
         except OSError:
             continue
     return removed
-
 
 def proposal_stage_paths(conn: sqlite3.Connection, proposal_id: str) -> list[str]:
     rows = conn.execute(
@@ -452,15 +519,20 @@ def invalidate_config_epoch(
 
 
 def recover_leases(conn: sqlite3.Connection, now: datetime, lease_owner: str) -> int:
-    """Recover jobs left leased by a crashed/previous worker instance."""
+    """Recover jobs leased by a dead worker or whose lease has expired."""
 
     rows = conn.execute(
-        "SELECT id, lease_owner FROM enrichment_jobs WHERE state IN ('leased', 'processing', 'staging')"
+        "SELECT id, lease_owner, lease_expires_at FROM enrichment_jobs "
+        "WHERE state IN ('leased', 'processing', 'staging')"
     ).fetchall()
     count = 0
     stamp = to_iso(now)
+    now_stamp = stamp or ""
     for row in rows:
-        if row["lease_owner"] != lease_owner:
+        expires = str(row["lease_expires_at"] or "")
+        parsed = parse_iso(expires) if expires else None
+        expired = (parsed is not None and parsed <= now) or not expires
+        if row["lease_owner"] != lease_owner or expired:
             conn.execute(
                 "UPDATE enrichment_jobs SET state = 'queued', lease_owner = NULL, "
                 "lease_expires_at = NULL, next_run_at = NULL, updated_at = ? WHERE id = ?",
@@ -760,6 +832,9 @@ def on_manual_edit(
         protected_add=protected_add,
         protected_remove=protected_remove,
         processing="idle",
+        last_release_mbid=(
+            None if cover_action in ("replace", "revert") else _UNSET
+        ),
     )
     invalidate_track_work(conn, settings, track_id, now, cancel_active=True)
 
@@ -795,5 +870,6 @@ def on_track_replaced(
             processing="idle",
             last_error="",
             error_class="",
+            last_release_mbid=None,
         )
     on_track_saved(conn, settings, track_id, now, kind="auto", priority=AUTO_PRIORITY_UPLOAD)

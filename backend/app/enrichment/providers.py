@@ -634,7 +634,12 @@ class ProviderClient:
                     raw_ids = rec.get("releaseids") or result.get("releaseids") or []
                     if isinstance(raw_ids, list):
                         releases = [
-                            {"release_mbid": str(rel_id), "title": "", "year": None}
+                            {
+                                "release_mbid": str(rel_id),
+                                "title": "",
+                                "year": None,
+                                "placeholder": True,
+                            }
                             for rel_id in raw_ids
                             if rel_id
                         ]
