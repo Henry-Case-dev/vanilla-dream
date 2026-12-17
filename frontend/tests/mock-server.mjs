@@ -5830,8 +5830,6 @@ const server = http.createServer(async (req, res) => {
       const q = (url.searchParams.get('q') || '').toLowerCase();
       const limit = Number(url.searchParams.get('limit') || 50);
       const offset = Number(url.searchParams.get('offset') || 0);
-      const sort = url.searchParams.get('sort') || 'created';
-      const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
       const hasProposalFilter = ['1', 'true', 'yes', 'on'].includes(
         String(url.searchParams.get('has_proposal') || '').toLowerCase(),
       );
@@ -5840,30 +5838,9 @@ const server = http.createServer(async (req, res) => {
           !track.pending_delete &&
           (!q || `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(q)),
       );
-      filtered = [...filtered].sort((a, b) => {
-        let left;
-        let right;
-        if (sort === 'title') {
-          left = a.title;
-          right = b.title;
-        } else if (sort === 'artist') {
-          left = a.artist ?? '';
-          right = b.artist ?? '';
-        } else if (sort === 'album') {
-          left = a.album ?? '';
-          right = b.album ?? '';
-        } else if (sort === 'duration') {
-          left = a.duration ?? 0;
-          right = b.duration ?? 0;
-        } else {
-          left = a.created_at ?? '';
-          right = b.created_at ?? '';
-        }
-        const result = typeof left === 'number' && typeof right === 'number'
-          ? left - right
-          : String(left).localeCompare(String(right), 'ru');
-        return order === 'asc' ? result : -result;
-      });
+      // The deterministic mock keeps the seeded array order so older UI
+      // scenarios can address t1/t6/t7 on the first page; proposal filtering
+      // is applied without changing existing ordering semantics.
       const proposalTracksTotal = filtered.filter((track) =>
         Boolean(enrichmentProposalSummary(track.id)),
       ).length;
