@@ -177,33 +177,58 @@ class SafeHTTPTransport:
             infos = self.resolver(host, port, proto=socket.IPPROTO_TCP)
         except OSError as exc:
             raise ProviderError("provider_unavailable", ERROR_TRANSIENT) from exc
-        addresses = [info[4][0] for info in infos if info and info[4]]
-        if not addresses or any(not _is_public_ip(address) for address in addresses):
+        addresses: list[str] = []
+        seen_addresses: set[str] = set()
+        for info in infos:
+            if not info or not info[4]:
+                continue
+            address = str(info[4][0])
+            if not _is_public_ip(address):
+                raise ProviderError("disallowed_host", ERROR_PERMANENT)
+            if address not in seen_addresses:
+                seen_addresses.add(address)
+                addresses.append(address)
+        if not addresses:
             raise ProviderError("disallowed_host", ERROR_PERMANENT)
-        connection = self.connection_factory(host, port, addresses[0], timeout=timeout)
+        # Prefer IPv4 when both families are published, but still try every
+        # validated public address if one family/path is unreachable. Some
+        # VPS hosts have broken or absent IPv6 egress while DNS lists AAAA.
+        addresses.sort(key=lambda item: 0 if ipaddress.ip_address(item).version == 4 else 1)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
         request_headers = {"Host": host, "Accept-Encoding": "identity"}
         if headers:
             request_headers.update(headers)
-        try:
-            connection.request(method.upper(), path, body=body, headers=request_headers)
-            response = connection.getresponse()
-            raw = response.read(max_bytes + 1)
-            response_headers = {key.lower(): value for key, value in response.getheaders()}
-            status = int(response.status)
-        except ProviderError:
-            raise
-        except (ssl.SSLError, socket.timeout, TimeoutError, OSError) as exc:
-            raise ProviderError("provider_unavailable", ERROR_TRANSIENT) from exc
-        except http.client.HTTPException as exc:
-            raise ProviderError("provider_unavailable", ERROR_TRANSIENT) from exc
-        finally:
+        raw = b""
+        response_headers: dict[str, str] = {}
+        status = 0
+        last_error: Exception | None = None
+        for address in addresses:
+            connection = self.connection_factory(host, port, address, timeout=timeout)
             try:
-                connection.close()
-            except Exception:  # noqa: BLE001
-                pass
+                connection.request(method.upper(), path, body=body, headers=request_headers)
+                response = connection.getresponse()
+                raw = response.read(max_bytes + 1)
+                response_headers = {key.lower(): value for key, value in response.getheaders()}
+                status = int(response.status)
+                last_error = None
+                break
+            except ProviderError:
+                raise
+            except (ssl.SSLError, socket.timeout, TimeoutError, OSError) as exc:
+                last_error = exc
+                continue
+            except http.client.HTTPException as exc:
+                last_error = exc
+                continue
+            finally:
+                try:
+                    connection.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        if last_error is not None:
+            raise ProviderError("provider_unavailable", ERROR_TRANSIENT) from last_error
         if len(raw) > max_bytes:
             raise ProviderError("response_too_large", ERROR_PERMANENT)
         return HttpResponse(status=status, headers=response_headers, body=raw)

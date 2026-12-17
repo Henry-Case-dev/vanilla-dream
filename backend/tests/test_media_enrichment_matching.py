@@ -202,6 +202,79 @@ def test_redirect_to_untrusted_host_rejected_before_request():
     assert len(transport.calls) == 1
 
 
+def test_safe_transport_falls_back_across_public_addresses():
+    import socket
+
+    addresses = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2a01:4f8:c011:f68::1", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("142.132.241.153", 443)),
+    ]
+
+    def fake_resolver(host, port, proto=0):
+        return addresses
+
+    used = []
+
+    class FakeConnection:
+        def __init__(self, host, port, address, *, timeout):
+            self.host = host
+            self.port = port
+            self.address = address
+            self.timeout = timeout
+
+        def request(self, method, path, body=None, headers=None):
+            used.append(self.address)
+            if self.address.startswith("2a01:"):
+                raise OSError("ipv6 unreachable")
+
+        def getresponse(self):
+            class Response:
+                status = 200
+
+                def read(self, limit=None):
+                    return b'{"ok":true}'
+
+                def getheaders(self):
+                    return [("Content-Type", "application/json")]
+
+            return Response()
+
+        def close(self):
+            pass
+
+    transport = providers.SafeHTTPTransport(
+        resolver=fake_resolver, connection_factory=FakeConnection
+    )
+    response = transport.request(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/x?fmt=json",
+        allowed_hosts=("musicbrainz.org",),
+    )
+    assert response.status == 200
+    # IPv4 is preferred and succeeds without touching unreachable IPv6.
+    assert used == ["142.132.241.153"]
+
+    # If the preferred address fails, the next validated public address is used.
+    used.clear()
+
+    class FailFirstConnection(FakeConnection):
+        def request(self, method, path, body=None, headers=None):
+            used.append(self.address)
+            if self.address == "142.132.241.153":
+                raise TimeoutError("v4 timeout")
+
+    transport2 = providers.SafeHTTPTransport(
+        resolver=fake_resolver, connection_factory=FailFirstConnection
+    )
+    response2 = transport2.request(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/x?fmt=json",
+        allowed_hosts=("musicbrainz.org",),
+    )
+    assert response2.status == 200
+    assert used == ["142.132.241.153", "2a01:4f8:c011:f68::1"]
+
+
 def test_safe_transport_rejects_dns_resolving_to_private_address():
     import socket
 
