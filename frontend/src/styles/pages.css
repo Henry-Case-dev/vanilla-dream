@@ -5722,8 +5722,17 @@
   color: var(--accent-hover);
 }
 
+/* На desktop подпись доступна скринридеру, но не дублирует видимые заголовки колонок. */
 .enrich-mobile-label {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
   font-size: 10px;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -6048,7 +6057,7 @@
     transform: translateY(-50%);
   }
 
-  .track-cell__title-row:has(.track-enrich-btn) {
+  .track-cell:has(.track-enrich-btn) {
     padding-right: 44px;
   }
 
@@ -6089,6 +6098,13 @@
   }
 
   .enrich-mobile-label {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
     display: block;
   }
 

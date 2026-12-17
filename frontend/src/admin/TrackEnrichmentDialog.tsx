@@ -782,9 +782,7 @@ function FieldValue({
 }) {
   return (
     <div className={`enrich-field-value ${missing ? 'is-missing' : ''} ${changed ? 'is-changed' : ''}`.trim()}>
-      <span className="enrich-mobile-label" aria-hidden="true">
-        {mobileLabel}
-      </span>
+      <span className="enrich-mobile-label">{mobileLabel}</span>
       <span className="enrich-field-value__text">{value}</span>
     </div>
   );
@@ -839,15 +837,11 @@ function ComparisonGrid({ session }: { session: TrackEnrichmentSession }) {
         <span>Обложка</span>
       </div>
       <div className="enrich-grid__cell enrich-grid__cell--cover">
-        <span className="enrich-mobile-label" aria-hidden="true">
-          Сейчас
-        </span>
+        <span className="enrich-mobile-label">Сейчас</span>
         <EnrichmentCover src={track.coverUrl} alt={`Текущая обложка ${track.title}`} />
       </div>
       <div className="enrich-grid__cell enrich-grid__cell--cover">
-        <span className="enrich-mobile-label" aria-hidden="true">
-          Найдено
-        </span>
+        <span className="enrich-mobile-label">Найдено</span>
         {candidate.cover?.previewUrl && candidate.cover.available ? (
           <EnrichmentCover
             src={enrichmentCandidateCoverUrl(track.id, candidate.id)}
@@ -1209,16 +1203,24 @@ export function EnrichmentDialogFooter({
 }) {
   if (session.status !== 'proposal') {
     return (
-      <div className="enrich-footer">
-        <Button variant="ghost" onClick={onClose} disabled={session.pending}>
+      <div className="enrich-footer" key="enrich-status-footer">
+        <Button
+          key="enrich-close-button"
+          data-enrich-action="close"
+          variant="ghost"
+          onClick={onClose}
+          disabled={session.pending}
+        >
           Закрыть
         </Button>
       </div>
     );
   }
   return (
-    <div className="enrich-footer">
+    <div className="enrich-footer" key="enrich-proposal-footer">
       <Button
+        key="enrich-reject-button"
+        data-enrich-action="reject"
         variant="ghost"
         onClick={session.reject}
         loading={session.rejecting}
@@ -1227,6 +1229,8 @@ export function EnrichmentDialogFooter({
         Оставить как есть
       </Button>
       <Button
+        key="enrich-apply-button"
+        data-enrich-action="apply"
         variant="primary"
         onClick={session.apply}
         loading={session.applying}
@@ -1238,26 +1242,59 @@ export function EnrichmentDialogFooter({
   );
 }
 
-/** Не теряет фокус, когда загрузка/поиск сменяет содержимое открытого окна. */
+/**
+ * Не теряет фокус, когда загрузка/поиск сменяет содержимое открытого окна.
+ * При переходе к готовому предложению фокус явно уходит на безопасный элемент
+ * сравнения (первый доступный checkbox), а не остаётся на кнопке отказа.
+ */
 export function useEnrichmentModalFocus(active: boolean, status: string) {
+  const previousStatus = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      previousStatus.current = null;
+      return;
+    }
+    const previous = previousStatus.current;
+    previousStatus.current = status;
+    const statusChanged = previous !== status;
     const timer = window.setTimeout(() => {
       const panel = document.querySelector<HTMLElement>('.modal__panel');
       if (!panel) return;
       const current = document.activeElement;
-      if (
+      const inside =
         current instanceof HTMLElement &&
         current !== document.body &&
         panel.contains(current) &&
-        current.getClientRects().length > 0
-      ) {
+        current.getClientRects().length > 0;
+      const onReject =
+        current instanceof HTMLElement &&
+        current.closest('[data-enrich-action="reject"]') !== null;
+      if (status === 'proposal' && statusChanged) {
+        const safe =
+          panel.querySelector<HTMLElement>(
+            '.enrich-dialog .enrich-options input[type="checkbox"]:not([disabled])',
+          ) ??
+          panel.querySelector<HTMLElement>(
+            '.enrich-dialog input[type="checkbox"]:not([disabled])',
+          ) ??
+          panel.querySelector<HTMLElement>(
+            '.enrich-dialog button:not([disabled]), .enrich-dialog input:not([disabled]), .enrich-dialog select:not([disabled])',
+          ) ??
+          panel;
+        try {
+          safe.focus();
+        } catch {
+          /* фокус не критичен для работы окна */
+        }
         return;
       }
+      if (inside && !onReject) return;
       const target =
-        panel.querySelector<HTMLElement>('.enrich-dialog input[type="checkbox"]:not([disabled])') ??
-        panel.querySelector<HTMLElement>('.modal__footer button:not([disabled])') ??
-        panel;
+        status === 'proposal'
+          ? (panel.querySelector<HTMLElement>(
+              '.enrich-dialog .enrich-options input[type="checkbox"]:not([disabled])',
+            ) ?? panel)
+          : (panel.querySelector<HTMLElement>('.modal__footer button:not([disabled])') ?? panel);
       try {
         target.focus();
       } catch {

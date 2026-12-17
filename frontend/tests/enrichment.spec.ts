@@ -21,6 +21,16 @@ async function control(request: APIRequestContext, query: string): Promise<void>
   expect(response.status()).toBe(200);
 }
 
+async function dismissToasts(page: Page): Promise<void> {
+  const closes = page.locator('.toast__close');
+  let count = await closes.count();
+  while (count > 0) {
+    await closes.first().click();
+    count -= 1;
+  }
+  await expect(page.locator('.toast')).toHaveCount(0);
+}
+
 async function openLibrary(page: Page): Promise<void> {
   await page.goto('/admin/stations/vanilla-dream/library');
   await expect(page.locator('.track-table tbody tr').first()).toBeVisible();
@@ -206,6 +216,7 @@ test('apply tags and cover together, cover-only, tags-only, reject and close wit
   await expect(page.locator('.library-filter')).toContainText('2');
 
   // Только обложка (t2): безопасный предвыбор и динамичная подпись.
+  await dismissToasts(page);
   const rowT2 = page.locator('tr[data-track-id="t2"]');
   await rowT2.locator('.track-enrich-btn').click();
   dialog = page.getByRole('dialog', { name: 'Теги и обложка' });
@@ -604,6 +615,16 @@ test('responsive dialog, mobile hit area, keyboard focus and visual evidence', a
   const dialog = page.getByRole('dialog', { name: 'Теги и обложка' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Оставить как есть' })).toBeVisible();
+  // На мобильном подписи «Сейчас»/«Найдено» видимы и доступны скринридеру.
+  const mobileLabels = dialog.locator('.enrich-mobile-label');
+  await expect(mobileLabels.first()).toBeVisible();
+  await expect(mobileLabels.first()).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(mobileLabels.filter({ hasText: 'Сейчас' }).first()).toBeVisible();
+  await expect(mobileLabels.filter({ hasText: 'Найдено' }).first()).toBeVisible();
+  await expect(dialog.locator('.enrich-grid__head').first()).toBeHidden();
+  const coverCells = dialog.locator('.enrich-grid__cell--cover');
+  await expect(coverCells.nth(0)).toContainText('Сейчас');
+  await expect(coverCells.nth(1)).toContainText('Найдено');
   const overflow = await dialog.locator('.modal__body').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(overflow).toBe(false);
   const pageOverflow = await page.evaluate(
@@ -672,7 +693,169 @@ test('responsive dialog, mobile hit area, keyboard focus and visual evidence', a
   });
   expect(focusState.notBody).toBe(true);
   expect(focusState.insideRow || focusState.fallback).toBe(true);
+  await dismissToasts(page);
   await shot(page, 'library-resolved-1366.png');
+});
+
+test('focus after proposal loads moves to safe control, never to reject; trap and return hold', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await control(request, 'seed=1');
+  await openLibrary(page);
+  await page.locator('.library-filter').click();
+  await expect(page.locator('.track-table tbody tr')).toHaveCount(3);
+  const rowT1 = page.locator('tr[data-track-id="t1"]');
+  const icon = rowT1.locator('.track-enrich-btn');
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    '**/api/admin/stations/vanilla-dream/tracks/t1/enrichment',
+    async (route) => {
+      if (route.request().method() === 'GET') {
+        await hold;
+        await route.continue();
+        return;
+      }
+      await route.continue();
+    },
+  );
+  try {
+    await icon.click();
+    const dialog = page.getByRole('dialog', { name: 'Теги и обложка' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Загружаем варианты…')).toBeVisible();
+    const loadingFocus = await page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const panel = document.querySelector('.modal__panel');
+      return {
+        inside: Boolean(panel && active && panel.contains(active)),
+        reject: Boolean(active?.closest('[data-enrich-action="reject"]')),
+        close: Boolean(active?.closest('[data-enrich-action="close"]')),
+      };
+    });
+    expect(loadingFocus.inside).toBe(true);
+    expect(loadingFocus.reject).toBe(false);
+    expect(loadingFocus.close).toBe(true);
+
+    release();
+    await expect(dialog.getByText('Вариант 1 из 3')).toBeVisible();
+    await expect(dialog.getByText('Загружаем варианты…')).toHaveCount(0);
+    const tagsCheckbox = dialog.getByRole('checkbox', { name: 'Теги' });
+    await expect(tagsCheckbox).toBeFocused();
+    const loadedFocus = await page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      return {
+        reject: Boolean(active?.closest('[data-enrich-action="reject"]')),
+        text: active?.closest('label')?.textContent?.trim() ?? active?.textContent?.trim() ?? '',
+      };
+    });
+    expect(loadedFocus.reject).toBe(false);
+    expect(loadedFocus.text).not.toContain('Оставить как есть');
+
+    for (let index = 0; index < 10; index += 1) {
+      await page.keyboard.press('Tab');
+      const inside = await page.evaluate(() => {
+        const panel = document.querySelector('.modal__panel');
+        const active = document.activeElement;
+        return Boolean(panel && active && panel.contains(active));
+      });
+      expect(inside).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(icon).toBeFocused();
+  } finally {
+    release();
+    await page.unroute('**/api/admin/stations/vanilla-dream/tracks/t1/enrichment');
+  }
+});
+
+test('long Japanese/Cyrillic labels, mobile 320 truncation before icon and missing cover placeholders', async ({
+  page,
+  request,
+}) => {
+  await control(request, 'seed=1&long=1');
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openLibrary(page);
+  await page.locator('.library-filter').click();
+  await expect(page.locator('.track-table tbody tr')).toHaveCount(3);
+  const rowT1 = page.locator('tr[data-track-id="t1"]');
+  const icon = rowT1.locator('.track-enrich-btn');
+  const box = await icon.boundingBox();
+  expect(box?.width).toBeGreaterThanOrEqual(44);
+  expect(box?.height).toBeGreaterThanOrEqual(44);
+  await expect(rowT1.locator('.track-cell__sub')).toBeVisible();
+  const geometry = await page.evaluate(() => {
+    const row = document.querySelector('tr[data-track-id="t1"]');
+    const sub = row?.querySelector<HTMLElement>('.track-cell__sub');
+    const title = row?.querySelector<HTMLElement>('.track-cell__title');
+    const button = row?.querySelector<HTMLElement>('.track-enrich-btn');
+    if (!sub || !title || !button) return null;
+    const subRect = sub.getBoundingClientRect();
+    const titleRect = title.getBoundingClientRect();
+    const iconRect = button.getBoundingClientRect();
+    const style = getComputedStyle(sub);
+    return {
+      subRight: subRect.right,
+      titleRight: titleRect.right,
+      iconLeft: iconRect.left,
+      subOverflow: sub.scrollWidth > sub.clientWidth,
+      textOverflow: style.textOverflow,
+      whiteSpace: style.whiteSpace,
+      titleTruncated: title.scrollWidth > title.clientWidth,
+    };
+  });
+  expect(geometry).not.toBeNull();
+  expect(geometry!.subRight).toBeLessThanOrEqual(geometry!.iconLeft + 1);
+  expect(geometry!.titleRight).toBeLessThanOrEqual(geometry!.iconLeft + 1);
+  expect(geometry!.subOverflow).toBe(true);
+  expect(geometry!.titleTruncated).toBe(true);
+  expect(geometry!.textOverflow).toBe('ellipsis');
+  expect(geometry!.whiteSpace).toBe('nowrap');
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await shot(page, 'library-mobile-320-long.png');
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await icon.click();
+  const dialog = page.getByRole('dialog', { name: 'Теги и обложка' });
+  await expect(dialog.getByText('Вариант 1 из 3')).toBeVisible();
+  await expect(dialog.getByText(/失焦/).first()).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: 'Теги' })).toBeFocused();
+  expect(
+    await dialog.locator('.modal__body').evaluate((el) => el.scrollWidth > el.clientWidth + 1),
+  ).toBe(false);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await shot(page, 'comparison-long-labels-1366.png');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // Отсутствующая обложка: одинаковые placeholder-квадраты «Сейчас» и «Найдено».
+  await page.locator('tr[data-track-id="t3"] .track-enrich-btn').click();
+  const missingDialog = page.getByRole('dialog', { name: 'Теги и обложка' });
+  await expect(missingDialog.getByText('Сейчас', { exact: true }).first()).toBeVisible();
+  const placeholders = missingDialog.locator(
+    '.enrich-grid .enrich-cover .cover[data-empty="true"]',
+  );
+  await expect(placeholders).toHaveCount(2);
+  await expect(missingDialog.locator('.enrich-grid .enrich-cover img')).toHaveCount(0);
+  const covers = missingDialog.locator('.enrich-grid .enrich-cover');
+  const firstCover = await covers.nth(0).boundingBox();
+  const secondCover = await covers.nth(1).boundingBox();
+  expect(Math.abs((firstCover?.width ?? 0) - (secondCover?.width ?? 0))).toBeLessThanOrEqual(1);
+  expect(Math.abs((firstCover?.width ?? 0) - (firstCover?.height ?? 0))).toBeLessThanOrEqual(1);
+  await shot(page, 'comparison-missing-cover-1366.png');
 });
 
 test('desktop wider viewports visual evidence', async ({ page, request }) => {

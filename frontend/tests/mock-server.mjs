@@ -3347,6 +3347,44 @@ const server = http.createServer(async (req, res) => {
       }
       g.versions.clear();
     }
+    if (params.get('long') === '1') {
+      const t1 = byId.get('t1');
+      if (t1) {
+        t1.title = '失焦 — Очень длинное название трека для проверки обрезки и переноса';
+        t1.artist =
+          'Очень длинное имя исполнителя, которое должно корректно обрезаться до иконки и не заезжать под неё';
+        t1.album =
+          'Очень длинный альбом с японскими и кириллическими символами 夜の電車と長いアルバム名';
+        const proposal = g.proposals.get('t1');
+        if (proposal) {
+          const c1 = proposal.candidates?.[0];
+          if (c1) {
+            c1.tags.title = '失焦 — Расширенное издание (очень длинное название)';
+            c1.tags.artist =
+              'Очень длинное имя исполнителя, которое должно корректно обрезаться до иконки';
+            c1.tags.album =
+              'Очень длинный альбом 夜の電車と長いアルバム名 (Deluxe Edition)';
+            c1.releaseTitle = 'Очень длинный релиз 夜の電車と長いアルバム名';
+            c1.changes.title = buildEnrichmentChange(t1, 'title', c1.tags.title);
+            c1.changes.album = buildEnrichmentChange(t1, 'album', c1.tags.album);
+          }
+          const c2 = proposal.candidates?.[1];
+          if (c2) {
+            c2.tags.album = 'Очень длинный альбом 夜の電車と長いアルバム名 (Remaster)';
+            c2.releaseTitle = 'Очень длинный релиз 夜の電車と長いアルバム名';
+            c2.changes.album = buildEnrichmentChange(t1, 'album', c2.tags.album);
+          }
+          const c3 = proposal.candidates?.[2];
+          if (c3) {
+            c3.tags.title = '失焦 — Концертная версия с очень длинным названием';
+            c3.tags.album = 'Очень длинный концертный альбом 夜の電車';
+            c3.changes.title = buildEnrichmentChange(t1, 'title', c3.tags.title);
+            c3.changes.album = buildEnrichmentChange(t1, 'album', c3.tags.album);
+          }
+        }
+      }
+      g.versions.delete('t1');
+    }
     if (params.get('clear') === '1') {
       g.proposals.clear();
       g.statusByTrack.clear();
