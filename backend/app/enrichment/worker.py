@@ -1245,10 +1245,14 @@ def _process_job(
             updated = dict(rec)
             rid = str(updated.get("recording_mbid") or "")
             existing = by_id.get(rid)
+            try:
+                fp_value = float(updated.get("score"))
+            except (TypeError, ValueError):
+                fp_value = 0.0
             details = None
             if existing is not None and not _needs_mb_details(existing):
                 details = existing
-            if details is None and rid:
+            if details is None and rid and (existing is not None or fp_value >= 0.85):
                 _rate_gate(manager, conn, settings, config, "musicbrainz", kind=kind)
                 details = _provider_call(
                     manager, config, "musicbrainz", client.lookup_recording, rid
@@ -1275,10 +1279,6 @@ def _process_job(
                             break
                     by_id[rid] = detailed_existing
                 else:
-                    try:
-                        fp_value = float(updated.get("score"))
-                    except (TypeError, ValueError):
-                        fp_value = 0.0
                     if fp_value >= 0.85:
                         recordings.append(updated)
                         if rid:

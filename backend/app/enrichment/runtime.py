@@ -369,6 +369,8 @@ class EnrichmentManager:
             station_auto = credentials["station_auto_enabled"]
         if "station_audio_enabled" in credentials and isinstance(credentials["station_audio_enabled"], bool):
             station_audio = credentials["station_audio_enabled"]
+        if "station_inherit_key" in credentials and isinstance(credentials["station_inherit_key"], bool):
+            station_inherit = credentials["station_inherit_key"]
         if "global_user_key_configured" in credentials and isinstance(credentials["global_user_key_configured"], bool):
             global_key_configured = credentials["global_user_key_configured"]
         if "own_key_configured" in credentials and isinstance(credentials["own_key_configured"], bool):

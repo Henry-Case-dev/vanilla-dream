@@ -601,8 +601,8 @@ class ProviderClient:
                 raise ProviderError("user_key_required", ERROR_AUTH)
             if code == 2027 or code == 4:
                 raise ProviderError("invalid_key", ERROR_AUTH)
-            if code in (6, 8, 9, 10, 11):
-                raise ProviderError("provider_rate_limited", ERROR_TRANSIENT)
+            # Codes 6/8/9/10/11 report invalid fingerprint/duration/meta/
+            # recording/release parameters; retrying cannot succeed.
             raise ProviderError("provider_invalid_response", ERROR_PERMANENT)
         results = data.get("results")
         if not isinstance(results, list):

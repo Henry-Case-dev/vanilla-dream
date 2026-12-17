@@ -713,6 +713,12 @@ def list_tracks(
             "OR py_lower(COALESCE(album, '')) LIKE ? ESCAPE '\\')"
         )
         params.extend([pattern, pattern, pattern])
+    want_proposal = str(has_proposal or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     valid_proposal_ids = sorted(
         enrichment_api.valid_proposal_track_ids(conn, settings)
     )
@@ -727,11 +733,11 @@ def list_tracks(
         valid_clause = " AND 0"
         proposal_tracks_total = 0
     where = base_where
-    if str(has_proposal or "").strip().lower() in ("1", "true", "yes", "on"):
-        where += valid_clause
     query_params = list(params)
-    if has_proposal and valid_proposal_ids and "?" in valid_clause:
-        query_params.extend(valid_proposal_ids)
+    if want_proposal:
+        where += valid_clause
+        if valid_proposal_ids:
+            query_params.extend(valid_proposal_ids)
     total = conn.execute(f"SELECT COUNT(*) AS count FROM tracks {where}", query_params).fetchone()["count"]
     rows = conn.execute(
         f"SELECT * FROM tracks {where} ORDER BY {column} {direction}, rowid ASC LIMIT ? OFFSET ?",

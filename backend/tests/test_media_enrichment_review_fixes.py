@@ -489,6 +489,14 @@ def test_weak_acoustid_result_not_promoted_by_other_strong_result(env, admin):
     assert updated["artist"] is None
     assert updated["custom_cover_path"] is None
     assert rows(env, "SELECT COUNT(*) AS c FROM enrichment_undo WHERE track_id=?", (track["id"],))[0]["c"] == 0
+    mb_details = [
+        call["url"]
+        for call in transport.calls
+        if "/ws/2/recording/rec-" in call["url"]
+    ]
+    assert len(mb_details) == 1
+    assert "rec-strong" in mb_details[0]
+    assert all("rec-weak" not in url for url in mb_details)
 
 
 def test_matching_per_recording_fingerprint_scores():
@@ -1051,6 +1059,27 @@ def test_list_proposal_counts_filter_match_validity(env, admin):
     by_id = {item["id"]: item for item in all_items["items"]}
     for hidden in (stale["id"], epoch_stale["id"], rejected["id"], cover_missing["id"]):
         assert by_id[hidden]["proposal"] is None
+    # Explicit false/0 filters must not append proposal ids to a query that
+    # does not use them, and true/1 must keep returning the same valid set.
+    for raw_false in ("0", "false"):
+        response = env.client.get(
+            "/api/admin/tracks",
+            params={"limit": 100, "has_proposal": raw_false},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["total"] == all_items["total"]
+        assert len(body["items"]) == len(all_items["items"])
+        assert body["proposal_tracks_total"] == all_items["proposal_tracks_total"]
+    for raw_true in ("1", "true"):
+        response = env.client.get(
+            "/api/admin/tracks", params={"has_proposal": raw_true}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["total"] == filtered["total"] == 1
+        assert [item["id"] for item in body["items"]] == [valid["id"]]
+        assert body["items"][0]["proposal"] is not None
 
 
 def test_can_undo_reflects_manual_overwrite(env, admin):
@@ -1279,6 +1308,172 @@ def test_matching_radio_token_context_and_provider_failures(tmp_path):
             allowed_hosts=("coverartarchive.org",),
         )
     assert excinfo.value.category == "permanent"
+    # AcoustID request-parameter errors are permanent, not rate limits.
+    for code in (6, 8, 9, 10, 11):
+        acoustid_transport = FakeTransport(
+            [
+                (
+                    "POST",
+                    "https://api.acoustid.org/v2/lookup",
+                    json_response({"status": "fail", "error": {"code": code}}),
+                )
+            ]
+        )
+        client = providers.ProviderClient(
+            settings,
+            transport=acoustid_transport,
+            app_key="a",
+            user_key="u",
+        )
+        with pytest.raises(providers.ProviderError) as excinfo:
+            client.lookup_fingerprint("FP", 100.0)
+        assert excinfo.value.category == "permanent"
+        assert excinfo.value.code == "provider_invalid_response"
+
+
+def test_missed_push_station_opt_out_and_stored_own_key_status(tmp_path):
+    from app import db as station_db
+    from app.enrichment.runtime import EnrichmentManager
+    from app.platform import db as platform_db, enrichment as platform_enrichment
+    from tests.test_platform_support import create_station, platform_env
+
+    with platform_env(
+        tmp_path,
+        acoustid_app_key="app-key-fake",
+        acoustid_inheritance_confirmed=True,
+    ) as penv:
+        station = create_station(penv, name="OptOut", slug="optout")["station"]
+        saved = penv.client.put(
+            "/api/platform/enrichment/user-key",
+            headers=penv.owner_headers,
+            json={"user_key": "global-fake-key"},
+        )
+        assert saved.status_code == 200, saved.text
+        cfg = penv.client.get(
+            f"/api/admin/stations/{station['slug']}/config"
+        ).json()
+        assert cfg["enrichment"]["inheritance_effective"] is True
+        optout = penv.client.put(
+            f"/api/admin/stations/{station['slug']}/config",
+            headers=penv.owner_headers,
+            json={
+                "revision": cfg["revision"],
+                "enrichment": {"inherit_user_key": False},
+            },
+        )
+        assert optout.status_code == 200, optout.text
+        conn = platform_db.open_db(penv.settings)
+        try:
+            row = conn.execute(
+                "SELECT * FROM stations WHERE id=?", (station["id"],)
+            ).fetchone()
+            creds = platform_enrichment.resolve_credentials(
+                conn, penv.settings, row
+            )
+            assert creds["station_inherit_key"] is False
+            assert creds["key_source"] == "none"
+            assert creds["user_key"] == ""
+            assert creds["inheritance_effective"] is False
+            assert creds["own_key_configured"] is False
+        finally:
+            conn.close()
+        # Simulate a station runtime that missed the effective-settings push:
+        # it still stores station_inherit_key=true from an older epoch.
+        runtime_root = tmp_path / "station_runtime"
+        runtime_root.mkdir()
+        runtime_settings = dataclasses.replace(
+            _settings_for_provider(runtime_root),
+            platform_mode=True,
+            station_id=station["id"],
+            enrichment_credentials_ttl=30.0,
+        )
+        station_db.init_db(runtime_settings)
+        manager = EnrichmentManager(runtime_settings, clock=penv.clock)
+        manager.credentials_fetcher = lambda config: creds
+        conn = station_db.open_db(runtime_settings)
+        try:
+            stale_payload = {
+                "config_epoch": "0:0",
+                "station_auto_enabled": True,
+                "station_audio_enabled": True,
+                "station_inherit_key": True,
+                "global_auto_enabled": True,
+                "global_audio_enabled": True,
+                "inherit_global": True,
+                "inheritance_confirmed": True,
+                "global_user_key_configured": True,
+                "own_key_configured": False,
+                "key_source": "inherited",
+                "app_key_configured": True,
+                "audio_available": True,
+            }
+            manager.apply_platform_payload(
+                conn, stale_payload, penv.clock.now(), settings=runtime_settings
+            )
+            resolved = manager.resolve_config(
+                conn, runtime_settings, force_credentials=True
+            )
+            assert resolved.station_inherit_key is False
+            assert resolved.inheritance_effective is False
+            assert resolved.key_source == "none"
+            assert resolved.user_key == ""
+            stored = json.loads(
+                station_db.get_setting(conn, "_platform_enrichment_config")
+            )
+            assert stored["station_inherit_key"] is False
+            assert stored["own_key_configured"] is False
+            assert stored["config_epoch"] == creds["config_epoch"]
+            view = manager.public_config_view(conn, runtime_settings)
+            assert view["station_inherit_key"] is False
+            assert view["inherit_user_key"] is False
+            assert view["inheritance_effective"] is False
+            assert view["key_source"] == "none"
+            assert view["key_status"] == "not_connected"
+            assert view["audio_available"] is False
+        finally:
+            conn.close()
+        # A stored own-key token remains configured even when decryption fails;
+        # runtime must persist that status returned by the gateway.
+        conn = platform_db.open_db(penv.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET acoustid_user_key_encrypted=?, "
+                "enrichment_config_epoch=COALESCE(enrichment_config_epoch, 0) + 1 "
+                "WHERE id=?",
+                ("not-a-valid-encrypted-token", station["id"]),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM stations WHERE id=?", (station["id"],)
+            ).fetchone()
+            creds_own = platform_enrichment.resolve_credentials(
+                conn, penv.settings, row
+            )
+            assert creds_own["own_key_configured"] is True
+            assert creds_own["key_source"] == "own"
+            assert creds_own["user_key"] == ""
+        finally:
+            conn.close()
+        manager.credentials_fetcher = lambda config: creds_own
+        manager.clear_credentials()
+        conn = station_db.open_db(runtime_settings)
+        try:
+            resolved_own = manager.resolve_config(
+                conn, runtime_settings, force_credentials=True
+            )
+            assert resolved_own.own_key_configured is True
+            assert resolved_own.key_source == "own"
+            stored_own = json.loads(
+                station_db.get_setting(conn, "_platform_enrichment_config")
+            )
+            assert stored_own["own_key_configured"] is True
+            assert stored_own["key_source"] == "own"
+            view_own = manager.public_config_view(conn, runtime_settings)
+            assert view_own["own_key_configured"] is True
+            assert view_own["key_source"] == "own"
+            assert view_own["audio_available"] is False
+        finally:
+            conn.close()
 
 
 def test_removed_inherited_key_stops_fingerprint_mid_job_without_push(env, admin):
