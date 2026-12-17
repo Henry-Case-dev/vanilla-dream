@@ -202,6 +202,35 @@ def test_redirect_to_untrusted_host_rejected_before_request():
     assert len(transport.calls) == 1
 
 
+def test_pinned_https_connection_uses_standard_context(monkeypatch):
+    import socket
+
+    created = []
+    wrapped = []
+
+    class FakeSocket:
+        pass
+
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname=None):
+            wrapped.append((sock, server_hostname))
+            return "tls-socket"
+
+    def fake_create_connection(address, timeout):
+        created.append((address, timeout))
+        return FakeSocket()
+
+    monkeypatch.setattr(socket, "create_connection", fake_create_connection)
+    conn = providers._PinnedHTTPSConnection(
+        "musicbrainz.org", 443, "142.132.241.153", timeout=7.0
+    )
+    conn._context = FakeContext()
+    conn.connect()
+    assert created == [(("142.132.241.153", 443), 7.0)]
+    assert conn.sock == "tls-socket"
+    assert wrapped[0][1] == "musicbrainz.org"
+
+
 def test_safe_transport_falls_back_across_public_addresses():
     import socket
 

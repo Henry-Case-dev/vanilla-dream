@@ -139,7 +139,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:  # pragma: no cover - exercised only with real HTTP
         sock = socket.create_connection((self._address, self.port or 443), self.timeout)
-        self.sock = self.context.wrap_socket(sock, server_hostname=self.host)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 class SafeHTTPTransport:
