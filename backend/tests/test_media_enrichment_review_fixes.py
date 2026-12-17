@@ -1436,8 +1436,12 @@ def test_missed_push_station_opt_out_and_stored_own_key_status(tmp_path):
         # runtime must persist that status returned by the gateway.
         conn = platform_db.open_db(penv.settings)
         try:
+            # Even with inheritance explicitly enabled, an unreadable own key
+            # must not silently fall back to the shared key or report audio
+            # recognition as available.
             conn.execute(
                 "UPDATE stations SET acoustid_user_key_encrypted=?, "
+                "enrichment_inherit_key=1, "
                 "enrichment_config_epoch=COALESCE(enrichment_config_epoch, 0) + 1 "
                 "WHERE id=?",
                 ("not-a-valid-encrypted-token", station["id"]),
@@ -1446,12 +1450,21 @@ def test_missed_push_station_opt_out_and_stored_own_key_status(tmp_path):
             row = conn.execute(
                 "SELECT * FROM stations WHERE id=?", (station["id"],)
             ).fetchone()
+            view_invalid_own = platform_enrichment.station_view(
+                conn, penv.settings, row
+            )
+            assert view_invalid_own["own_key_configured"] is True
+            assert view_invalid_own["inheritance_effective"] is True
+            assert view_invalid_own["key_source"] == "own"
+            assert view_invalid_own["audio_available"] is False
             creds_own = platform_enrichment.resolve_credentials(
                 conn, penv.settings, row
             )
             assert creds_own["own_key_configured"] is True
             assert creds_own["key_source"] == "own"
             assert creds_own["user_key"] == ""
+            assert creds_own["inheritance_effective"] is True
+            assert creds_own["audio_available"] is False
         finally:
             conn.close()
         manager.credentials_fetcher = lambda config: creds_own

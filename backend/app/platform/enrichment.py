@@ -170,7 +170,7 @@ def station_view(conn, settings, station_row) -> dict:
     audio_available = bool(
         audio_enabled
         and state["app_key_configured"]
-        and (bool(own_key) or inherit_effective)
+        and (bool(own_key) if own_configured else inherit_effective)
     )
     return {
         "station_auto_enabled": station_auto,
