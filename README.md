@@ -671,9 +671,11 @@ line by hand.
   AcoustID shared user-key inheritance stays disabled until explicit provider
   policy confirmation (`VD_ACOUSTID_INHERITANCE_CONFIRMED=1`); metadata search
   via MusicBrainz/Cover Art Archive and per-station own keys remain available.
-  Semantic enrichment uses external providers and therefore requires a
-  post-deploy live check on a temporary station; the main station is checked
-  read-only as a negative control.
+  Semantic enrichment uses external providers; production acceptance (read-only
+  negative control on the main station and positive checks on a temporary
+  station, including real MusicBrainz/Cover Art Archive and AcoustID auth with
+  the provided keys) passed on deployed `4f19987` (2.2.0) and is recorded in
+  [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee
   against external disk use. Infrastructure database backups exclude music by
