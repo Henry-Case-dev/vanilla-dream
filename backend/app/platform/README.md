@@ -1,6 +1,6 @@
 # Platform gateway (`app.platform`)
 
-The multi-station control plane for Vanilla Dream Radio 2.1.4. It owns the
+The multi-station control plane for Vanilla Dream Radio 2.2.0. It owns the
 platform SQLite registry (`accounts`, sessions, invitations, password resets,
 stations/ACL, defaults/overrides, shared QRNG, backups, resources and routing),
 serves the public station API and station-admin proxy, and never runs inside a

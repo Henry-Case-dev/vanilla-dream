@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.1.4 runs several independent radio stations on one
+Vanilla Dream Radio 2.2.0 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -266,6 +266,23 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   decision; nothing is silently overwritten. Each station has an independent
   library, files, covers, exports and system playlist «Вся медиатека» — equal
   names or hashes in two stations are separate files.
+- **Quiet media enrichment.** Incomplete tracks (missing display title/artist
+  or a real local cover) get background enrichment without blocking upload,
+  playback or the browser: a durable per-station queue uses MusicBrainz,
+  Cover Art Archive and optional Chromaprint/AcoustID (`fpcalc`), fills only
+  missing data on an unambiguous match, and otherwise keeps a compact
+  proposal reachable from one icon in the track row. The comparison window
+  supports independent tags/cover choices, cover-only, tags-only, explicit
+  dismissal and manual re-search; complete tracks are skipped before any
+  request and never modified. AcoustID configuration is server-side with an
+  encrypted owner key, optional per-station own keys and an honest
+  inheritance policy (disabled until operator confirmation); no user
+  onboarding or registration is required. Settings expose only compact
+  switches and masked key actions. See [`docs/MEDIA_LIBRARY.md`](docs/MEDIA_LIBRARY.md).
+- **Keyboard search in long selectors.** Time zones and long dynamic lists
+  (playlists, stations, backups) use one reusable searchable combobox with
+  local Unicode-aware filtering, full keyboard/touch/mobile-safe-area support
+  and preserved existing form semantics; short selects remain unchanged.
 - **Truthful deletion and preview.** Removing a track marks it unavailable
   immediately with durable `pending_delete_reason`/`at`/`mode` and removes it
   from active library views, playlists, future queue positions, exports and
@@ -419,9 +436,9 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.1.4` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
-| Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 8, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
-| Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Caddy, systemd |
+| Release | `2.2.0` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 9, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
+| Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Chromaprint (`fpcalc` via `libchromaprint-tools`), Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
 | Tests | pytest 9.2, httpx 0.28, Vitest 3.2, Playwright 1.64, isolated Python/Node flows |
 | DNS / ops | BIND 9 Hidden Primary, le_dns, 1984 Hosting, DuckDNS reserve, DNSHE tooling, systemd timers |
@@ -501,6 +518,7 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
+[`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md),
 [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md) and the
 POLISH-16 audits/implementation notes in
 [`tests/evidence/polish-16/`](tests/evidence/polish-16/) (owner mandate and
@@ -642,18 +660,20 @@ line by hand.
   accounts without stations: skip/completion is stored only in the browser
   (`localStorage`, scoped by account and immutable station ID) and is not
   synchronized across devices or treated as a source of rights or broadcast
-  state. Release 2.1.4 adds durable playback-operation correlation to the
-  station backend, a separate account block/unblock/delete model in the
-  gateway, and sanitized error boundaries. Production acceptance of the
-  earlier `e021b15` candidate failed the gateway operation contract; the fix
-  in `d554bf6`/`7551949`/`756ee40` passed local rendered/gateway verification
-  (`render-final-6`) and then independent production live recheck on deployed
-  `756ee40` (`VERSION` 2.1.4), including two full invite→station→upload→start
-  cycles, lost response, bitrate restart, engine recovery, accounts, station
-  deletion, both public origins and cleanup. The tag `v2.1.4` will be
-  published on `756ee40` after the evidence commit, and hosted CI for that
-  final evidence commit will be confirmed after push; details and limitations
-  are in [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
+  state. Release 2.2.0 adds quiet background metadata/cover enrichment with a
+  durable worker, MusicBrainz/Cover Art Archive/AcoustID adapters, explicit
+  AcoustID key inheritance policy, compact library proposals and a unified
+  keyboard-searchable long-selector control. Live AcoustID/providers and the
+  production negative/positive acceptance controls are recorded in
+  [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md);
+  earlier 2.1.4 production acceptance remains in
+  [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
+  AcoustID shared user-key inheritance stays disabled until explicit provider
+  policy confirmation (`VD_ACOUSTID_INHERITANCE_CONFIRMED=1`); metadata search
+  via MusicBrainz/Cover Art Archive and per-station own keys remain available.
+  Semantic enrichment uses external providers and therefore requires a
+  post-deploy live check on a temporary station; the main station is checked
+  read-only as a negative control.
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee
   against external disk use. Infrastructure database backups exclude music by

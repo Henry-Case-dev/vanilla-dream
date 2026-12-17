@@ -1,7 +1,7 @@
 # Development and local testing
 
 This document covers the development workspace, isolated local configuration and
-test suites for the 2.1.4 platform and station runtime. Production deployment
+test suites for the 2.2.0 platform and station runtime. Production deployment
 and recovery procedures are in [`RUNBOOK.md`](RUNBOOK.md); platform architecture
 and contracts are in [`PLATFORM.md`](PLATFORM.md); DNS tooling is in
 [`DNS.md`](DNS.md).
@@ -73,8 +73,11 @@ and the premium player/public queue are covered by
 `test_platform_domains_monitor.py`, `test_runtime13_storage.py`,
 `test_public_queue.py`, `test_platform_public_queue.py`, the 2.1.4
 `test_polish16_state.py`/`test_polish16_text.py`/`test_platform_accounts16.py`
-suites, the Playwright `experience12-*`, `admin13-nav.spec.ts`,
-`storage13.spec.ts`, `origins.spec.ts` and `polish16-*` specs; station runtime
+suites, media enrichment and searchable-select suites
+(`test_media_enrichment_*.py`, `enrichment.spec.ts`,
+`searchable-select.spec.ts`) and the Playwright `experience12-*`,
+`admin13-nav.spec.ts`, `storage13.spec.ts`, `origins.spec.ts` and
+`polish16-*` specs; station runtime
 changes are covered by
 `test_network08_runtime.py`, deploy/migration/Caddy/systemd/stationctl/backup_v2
 checks by `test_network08_deploy.py` and `test_deploy_update.py`. No production

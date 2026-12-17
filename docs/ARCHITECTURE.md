@@ -90,7 +90,7 @@ hardcoding or automatic fallback target. The platform works with zero stations.
   records, idempotency keys and audit log. It never stores tracks or media. See
   [Platform](PLATFORM.md#platform-database).
 - **Station data** lives under `/srv/vanilla-dream-radio/stations/<station_id>/`:
-  `app.db` (station schema 8), `music/`, `covers/` (+ `playlists/`), `runtime/`,
+  `app.db` (station schema 9), `music/`, `covers/` (+ `playlists/`), `runtime/`,
   `exports/`, `logs/` and `station.json`. Each station has its own temporary
   directories, queue symlink directory/socket, locks, engine generation,
   history and settings. There is no shared music catalog or global audio
@@ -666,3 +666,16 @@ station and platform data/config permissions are restrictive as described above.
 `deploy/deploy.ps1` builds the frontend, pushes `main` and runs the staged
 release's own `update.sh`; the installed `current/deploy/update.sh` can be an
 older copy, and both install/update refuse a staged SHA mismatch.
+
+## Media enrichment (2.2.0)
+
+Each station runtime owns a small durable in-process enrichment worker and
+additive SQLite queue/proposal tables (station schema 9). It never participates
+in upload, playback, readiness or provisioning critical paths; complete tracks
+are skipped before any job or external request. Provider adapters (MusicBrainz,
+Cover Art Archive, optional Chromaprint/AcoustID) share installation-wide rate
+limits through the gateway, keep keys server-side (platform-secret encryption,
+in-memory station resolution) and treat missing keys/fpcalc as fingerprint-only
+degradation. Contracts and settings are documented in
+[`MEDIA_LIBRARY.md`](MEDIA_LIBRARY.md#metadata-enrichment-220) and
+[`PLATFORM.md`](PLATFORM.md#media-enrichment-settings-220).
