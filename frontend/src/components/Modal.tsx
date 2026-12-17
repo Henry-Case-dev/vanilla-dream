@@ -20,6 +20,7 @@ const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
   'input:not([disabled]):not([type="hidden"]):not([type="file"]):not(.visually-hidden)',
   'select:not([disabled])',
+  '[role="combobox"]:not([disabled])',
   'textarea:not([disabled])',
   '[contenteditable="true"]',
   '[tabindex]:not([tabindex="-1"])',

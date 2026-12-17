@@ -446,7 +446,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  max-width: calc(100vw - 16px);
+  max-width: calc(
+    100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)
+  );
   overflow: hidden;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
@@ -499,7 +501,7 @@
   width: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px;
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
 }
 
 .searchable-select__option {

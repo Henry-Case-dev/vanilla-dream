@@ -90,6 +90,29 @@ export function isSearchableSelectEnabled(
   return alwaysSearchable || optionCount >= threshold;
 }
 
+export function clampSearchableActiveIndex(
+  options: Array<{ value?: string; disabled?: boolean }>,
+  index: number,
+  preferredValue?: string | null,
+): number {
+  if (options.length === 0) return -1;
+  if (preferredValue) {
+    const match = options.findIndex(
+      (option) => option.value === preferredValue && !option.disabled,
+    );
+    if (match >= 0) return match;
+  }
+  if (index < 0) return -1;
+  const start = Math.min(index, options.length - 1);
+  for (let next = start; next < options.length; next += 1) {
+    if (!options[next]?.disabled) return next;
+  }
+  for (let prev = start - 1; prev >= 0; prev -= 1) {
+    if (!options[prev]?.disabled) return prev;
+  }
+  return -1;
+}
+
 export function isCoarsePointer(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -111,35 +134,84 @@ const POPUP_MAX_HEIGHT = 340;
 const POPUP_MARGIN = 8;
 const POPUP_GAP = 6;
 
+interface SafeAreaInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+let safeAreaInsetsCache: SafeAreaInsets | null = null;
+
+function readSafeAreaInsets(force = false): SafeAreaInsets {
+  if (!force && safeAreaInsetsCache) return safeAreaInsetsCache;
+  if (typeof document === 'undefined' || !document.body) {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.setAttribute('data-searchable-safe-area', 'true');
+  probe.style.cssText = [
+    'position: fixed',
+    'visibility: hidden',
+    'pointer-events: none',
+    'padding-top: env(safe-area-inset-top, 0px)',
+    'padding-right: env(safe-area-inset-right, 0px)',
+    'padding-bottom: env(safe-area-inset-bottom, 0px)',
+    'padding-left: env(safe-area-inset-left, 0px)',
+  ].join(';');
+  document.body.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const pixels = (raw: string) => {
+    const value = Number.parseFloat(raw);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  };
+  const insets: SafeAreaInsets = {
+    top: pixels(style.paddingTop),
+    right: pixels(style.paddingRight),
+    bottom: pixels(style.paddingBottom),
+    left: pixels(style.paddingLeft),
+  };
+  probe.remove();
+  safeAreaInsetsCache = insets;
+  return insets;
+}
+
 function computePopupPosition(anchor: HTMLElement): PopupPosition {
   const rect = anchor.getBoundingClientRect();
   const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
   const visual = window.visualViewport;
   const viewTop = visual?.offsetTop ?? 0;
-  const viewBottom = visual ? visual.offsetTop + visual.height : window.innerHeight;
-  const availableWidth = Math.max(120, viewportWidth - POPUP_MARGIN * 2);
+  const viewBottom = visual ? Math.min(viewportHeight, visual.offsetTop + visual.height) : viewportHeight;
+  const safe = readSafeAreaInsets();
+  const marginLeft = POPUP_MARGIN + safe.left;
+  const marginRight = POPUP_MARGIN + safe.right;
+  const marginTop = POPUP_MARGIN + safe.top;
+  const marginBottom = POPUP_MARGIN + safe.bottom;
+  const availableWidth = Math.max(120, viewportWidth - marginLeft - marginRight);
   const width = Math.min(Math.max(rect.width, 220), availableWidth);
   const left = Math.max(
-    POPUP_MARGIN,
-    Math.min(rect.left, Math.max(POPUP_MARGIN, viewportWidth - width - POPUP_MARGIN)),
+    marginLeft,
+    Math.min(rect.left, Math.max(marginLeft, viewportWidth - marginRight - width)),
   );
   const belowTop = rect.bottom + POPUP_GAP;
   const aboveBottom = rect.top - POPUP_GAP;
-  const spaceBelow = Math.max(0, viewBottom - POPUP_MARGIN - belowTop);
-  const spaceAbove = Math.max(0, aboveBottom - (viewTop + POPUP_MARGIN));
+  const spaceBelow = Math.max(0, viewBottom - marginBottom - belowTop);
+  const spaceAbove = Math.max(0, aboveBottom - (viewTop + marginTop));
   const placeAbove =
     spaceBelow < Math.min(200, POPUP_MAX_HEIGHT) && spaceAbove > spaceBelow;
   if (placeAbove) {
-    const maxHeight = Math.max(88, Math.min(POPUP_MAX_HEIGHT, spaceAbove));
+    const maxHeight = Math.min(POPUP_MAX_HEIGHT, spaceAbove);
     return {
-      bottom: Math.max(0, window.innerHeight - rect.top + POPUP_GAP),
+      bottom: Math.max(0, viewportHeight - rect.top + POPUP_GAP),
       left,
       width,
       maxHeight,
       placement: 'above',
     };
   }
-  const maxHeight = Math.max(88, Math.min(POPUP_MAX_HEIGHT, spaceBelow));
+  const maxHeight = Math.min(POPUP_MAX_HEIGHT, spaceBelow);
   return {
     top: belowTop,
     left,
@@ -211,6 +283,7 @@ export function SearchableSelect({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
+  const activeValueRef = useRef<string | null>(null);
 
   const searchIndex = useMemo(() => buildSearchIndex(options), [options]);
   const filtered = useMemo(
@@ -222,11 +295,19 @@ export function SearchableSelect({
     [options, value],
   );
   const selectedLabel = selectedOption?.label ?? placeholder ?? value;
-  const resolvedActiveIndex =
-    activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : -1;
+  const resolvedActiveIndex = useMemo(
+    () =>
+      clampSearchableActiveIndex(filtered, activeIndex, activeValueRef.current),
+    [filtered, activeIndex],
+  );
   const activeOption = resolvedActiveIndex >= 0 ? filtered[resolvedActiveIndex] : undefined;
   const activeOptionId =
     resolvedActiveIndex >= 0 ? `${fieldId}-option-${resolvedActiveIndex}` : undefined;
+
+  const setActive = (index: number, list: SearchableOption[] = filtered) => {
+    setActiveIndex(index);
+    activeValueRef.current = index >= 0 ? list[index]?.value ?? null : null;
+  };
 
   const firstEnabledIndex = (list: SearchableOption[]): number =>
     list.findIndex((option) => !option.disabled);
@@ -241,6 +322,7 @@ export function SearchableSelect({
     setOpen(false);
     setPosition(null);
     setQuery('');
+    activeValueRef.current = null;
     setActiveIndex(-1);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
@@ -262,7 +344,8 @@ export function SearchableSelect({
       else if (navigation === 'down' || initialQuery.trim()) nextActive = firstEnabledIndex(nextFiltered);
     }
     setQuery(initialQuery);
-    setActiveIndex(nextActive);
+    setActive(nextActive, nextFiltered);
+    readSafeAreaInsets(true);
     setPosition(computePopupPosition(anchor));
     const pointerIsCoarse = isCoarsePointer();
     setFocusSearchOnOpen(
@@ -285,15 +368,15 @@ export function SearchableSelect({
       (option) => option.value === value && !option.disabled,
     );
     if (nextQuery.trim() === '') {
-      setActiveIndex(selectedIndex);
+      setActive(selectedIndex, nextFiltered);
     } else {
-      setActiveIndex(firstEnabledIndex(nextFiltered));
+      setActive(firstEnabledIndex(nextFiltered), nextFiltered);
     }
   };
 
   const moveActive = (direction: 1 | -1) => {
     if (filtered.length === 0) {
-      setActiveIndex(-1);
+      setActive(-1);
       return;
     }
     let index = resolvedActiveIndex;
@@ -302,11 +385,11 @@ export function SearchableSelect({
       index = (index + direction + filtered.length) % filtered.length;
       const option = filtered[index];
       if (option && !option.disabled) {
-        setActiveIndex(index);
+        setActive(index);
         return;
       }
     }
-    setActiveIndex(-1);
+    setActive(-1);
   };
 
   const handleListKeyDown = (event: ReactKeyboardEvent<HTMLElement>): boolean => {
@@ -322,11 +405,11 @@ export function SearchableSelect({
         return true;
       case 'Home':
         event.preventDefault();
-        setActiveIndex(firstEnabledIndex(filtered));
+        setActive(firstEnabledIndex(filtered));
         return true;
       case 'End':
         event.preventDefault();
-        setActiveIndex(lastEnabledIndex(filtered));
+        setActive(lastEnabledIndex(filtered));
         return true;
       case 'Enter':
         event.preventDefault();
@@ -408,6 +491,10 @@ export function SearchableSelect({
         if (anchor) setPosition(computePopupPosition(anchor));
       });
     };
+    const onResize = () => {
+      readSafeAreaInsets(true);
+      updatePosition();
+    };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -433,6 +520,7 @@ export function SearchableSelect({
       setOpen(false);
       setPosition(null);
       setQuery('');
+      activeValueRef.current = null;
       setActiveIndex(-1);
       const modal = anchor.closest<HTMLElement>('.modal__panel');
       const scope: ParentNode = modal ?? document;
@@ -459,24 +547,26 @@ export function SearchableSelect({
       }
     };
     const vv = window.visualViewport;
-    window.addEventListener('resize', updatePosition);
+    window.addEventListener('resize', onResize);
     window.addEventListener('scroll', updatePosition, true);
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onWindowKeyDown, true);
-    vv?.addEventListener('resize', updatePosition);
+    vv?.addEventListener('resize', onResize);
     vv?.addEventListener('scroll', updatePosition);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
-      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('scroll', updatePosition, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onWindowKeyDown, true);
-      vv?.removeEventListener('resize', updatePosition);
+      vv?.removeEventListener('resize', onResize);
       vv?.removeEventListener('scroll', updatePosition);
     };
     // closeMenu uses only setters and refs; the effect intentionally binds once per open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const activeOptionValue = activeOption?.value ?? null;
 
   useEffect(() => {
     if (!open || resolvedActiveIndex < 0) return;
@@ -493,7 +583,7 @@ export function SearchableSelect({
     } else if (optionRect.bottom > listRect.bottom) {
       list.scrollTop += optionRect.bottom - listRect.bottom;
     }
-  }, [open, resolvedActiveIndex]);
+  }, [open, resolvedActiveIndex, query, activeOptionValue, filtered.length]);
 
   if (!searchable) {
     return (
@@ -644,7 +734,7 @@ export function SearchableSelect({
                         if (event.pointerType === 'mouse') event.preventDefault();
                       }}
                       onPointerEnter={() => {
-                        if (!option.disabled) setActiveIndex(index);
+                        if (!option.disabled) setActive(index);
                       }}
                       onClick={() => selectOption(option)}
                     >

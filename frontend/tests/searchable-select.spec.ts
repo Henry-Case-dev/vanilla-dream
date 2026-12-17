@@ -25,6 +25,17 @@ async function addPlaylists(request: APIRequestContext, count: number): Promise<
   }
 }
 
+async function addStations(request: APIRequestContext, count: number): Promise<void> {
+  for (let index = 1; index <= count; index += 1) {
+    const response = await request.get(
+      `${BASE}/api/mock/station-extra?slug=extra-${index}&name=${encodeURIComponent(
+        `Станция ${String(index).padStart(2, '0')}`,
+      )}&desired=playing`,
+    );
+    expect(response.ok()).toBe(true);
+  }
+}
+
 async function waitHidden(locator: ReturnType<Page['locator']>): Promise<void> {
   await expect(locator).toHaveCount(0);
 }
@@ -100,7 +111,6 @@ test('timezone combobox filters locally, keeps selection on Escape/empty/outside
     element.scrollTop = 300;
   });
   expect((await search.boundingBox())?.y).toBe(searchBeforeScroll?.y);
-  await shot(page, 'timezone-open-1366.png');
 
   const requestsDuringTyping: string[] = [];
   const onRequest = (request: { method(): string; url(): string }) => {
@@ -270,7 +280,7 @@ test('long playlist selector appears above the dialog, closes with Escape first,
     return Boolean(hit && popupElement.contains(hit));
   });
   expect(topElementIsPopup).toBe(true);
-  await shot(page, 'playlist-modal-1366.png');
+  await shot(page, 'modal-long-list-1366.png');
 
   await search.fill('12');
   await expect(listbox.getByRole('option')).toHaveCount(1);
@@ -355,12 +365,13 @@ test('timezone popup fits 1920/1366/390/320 viewports and 200% zoom equivalent',
     .locator('.settings-panel')
     .filter({ has: page.getByRole('heading', { name: 'Расписание' }) })
     .getByLabel('Часовой пояс', { exact: true });
-  for (const { width, height, zoomEquivalent } of [
-    { width: 1920, height: 1080, zoomEquivalent: false },
-    { width: 1366, height: 768, zoomEquivalent: false },
-    { width: 683, height: 384, zoomEquivalent: true },
-    { width: 390, height: 844, zoomEquivalent: false },
-    { width: 320, height: 568, zoomEquivalent: false },
+  for (const { width, height, zoomEquivalent, shotName } of [
+    { width: 1920, height: 1080, zoomEquivalent: false, shotName: 'desktop-1920.png' },
+    { width: 1366, height: 768, zoomEquivalent: false, shotName: 'desktop-1366.png' },
+    { width: 768, height: 1024, zoomEquivalent: false, shotName: 'tablet-768.png' },
+    { width: 683, height: 384, zoomEquivalent: true, shotName: 'zoom-200.png' },
+    { width: 390, height: 844, zoomEquivalent: false, shotName: 'mobile-390.png' },
+    { width: 320, height: 568, zoomEquivalent: false, shotName: 'mobile-320.png' },
   ]) {
     await page.setViewportSize({ width, height });
     await page.reload();
@@ -388,11 +399,7 @@ test('timezone popup fits 1920/1366/390/320 viewports and 200% zoom equivalent',
         .evaluateAll((nodes) => nodes.slice(0, 3).map((node) => node.getBoundingClientRect().height));
       expect(rows.every((row) => row >= 43.5)).toBe(true);
     }
-    if (!zoomEquivalent) {
-      await shot(page, `timezone-fit-${width}.png`);
-    } else {
-      await shot(page, 'timezone-zoom200-683.png');
-    }
+    await shot(page, shotName);
     await page.keyboard.press('Escape');
     await expect(popup).toHaveCount(0);
   }
@@ -454,6 +461,290 @@ test('station selector keyboard navigation and shared Unicode filtering work wit
   await expect(page.getByRole('button', { name: 'Текущая станция: Станция 6' })).toBeVisible();
 });
 
+test('filter change keeps active option visible after list scroll and Enter selects it; opening reveals selection', async ({
+  page,
+}) => {
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  const trigger = page
+    .locator('.settings-panel')
+    .filter({ has: page.getByRole('heading', { name: 'Расписание' }) })
+    .getByLabel('Часовой пояс', { exact: true });
+  await trigger.scrollIntoViewIfNeeded();
+  await trigger.click();
+  const listbox = page.getByRole('listbox');
+  const search = page.getByRole('searchbox', { name: 'Поиск: Часовой пояс' });
+  await expect(search).toBeFocused();
+  await listbox.evaluate((element) => {
+    element.scrollTop = 300;
+  });
+  expect(await listbox.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
+  await page.keyboard.type('a');
+  const active = listbox.locator('.searchable-select__option.is-active');
+  await expect(active).toHaveCount(1);
+  const activeMetrics = await listbox.evaluate((element) => {
+    const option = element.querySelector<HTMLElement>('.searchable-select__option.is-active');
+    if (!option) return null;
+    const listRect = element.getBoundingClientRect();
+    const optionRect = option.getBoundingClientRect();
+    return {
+      visible: optionRect.top >= listRect.top - 1 && optionRect.bottom <= listRect.bottom + 1,
+      scrollTop: element.scrollTop,
+    };
+  });
+  expect(activeMetrics?.visible).toBe(true);
+  const activeLabel = (await active.textContent())?.trim() ?? '';
+  await page.keyboard.press('Enter');
+  await expect(listbox).toHaveCount(0);
+  await expect(trigger).toContainText(activeLabel);
+
+  // Открытие показывает текущий выбранный пояс, прокручивая список к нему.
+  await trigger.click();
+  const reopenList = page.getByRole('listbox');
+  const selected = reopenList.getByRole('option', { name: activeLabel, exact: true });
+  await expect(selected).toHaveClass(/is-active/);
+  const selectedMetrics = await reopenList.evaluate((element) => {
+    const option = element.querySelector<HTMLElement>('.searchable-select__option.is-selected');
+    if (!option) return null;
+    const listRect = element.getBoundingClientRect();
+    const optionRect = option.getBoundingClientRect();
+    return optionRect.top >= listRect.top - 1 && optionRect.bottom <= listRect.bottom + 1;
+  });
+  expect(selectedMetrics).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(reopenList).toHaveCount(0);
+});
+
+test('ime composition Enter does not select and compositionend commits the filtered value', async ({
+  page,
+}) => {
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  const trigger = page
+    .locator('.settings-panel')
+    .filter({ has: page.getByRole('heading', { name: 'Расписание' }) })
+    .getByLabel('Часовой пояс', { exact: true });
+  await trigger.scrollIntoViewIfNeeded();
+  await trigger.click();
+  const search = page.getByRole('searchbox', { name: 'Поиск: Часовой пояс' });
+  await search.fill('tokyo');
+  const listbox = page.getByRole('listbox');
+  await expect(listbox.getByRole('option')).toHaveCount(1);
+  await search.evaluate((element) => {
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    element.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      }),
+    );
+  });
+  await expect(listbox).toBeVisible();
+  await expect(trigger).toContainText('По умолчанию — Asia/Magadan');
+  await search.evaluate((element) => {
+    element.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: 'tokyo' }),
+    );
+  });
+  await page.keyboard.press('Enter');
+  await expect(listbox).toHaveCount(0);
+  await expect(trigger).toContainText('Asia/Tokyo');
+});
+
+test('open long selector preserves active option and clamps it when options update dynamically', async ({
+  page,
+  request,
+}) => {
+  await addPlaylists(request, 13);
+  await page.goto('/admin/stations/vanilla-dream/settings');
+  const broadcast = page.locator('.settings-panel').filter({
+    has: page.getByRole('heading', { name: 'Вещание' }),
+  });
+  const playlist = broadcast.getByLabel('Плейлист по умолчанию');
+  await playlist.click();
+  const listbox = page.getByRole('listbox');
+  const search = page.getByRole('searchbox', { name: 'Поиск: Плейлист по умолчанию' });
+  await expect(search).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(listbox.locator('.searchable-select__option.is-active')).toContainText(
+    'Утренний свет',
+  );
+  const stateResponse = await request.get(`${BASE}${STATION_API}/station/state`, {
+    headers: COOKIE,
+  });
+  const stationState = (await stateResponse.json()) as {
+    state_revision?: number;
+    revision?: number;
+  };
+  const deleted = await request.delete(`${BASE}${STATION_API}/playlists/p2`, {
+    headers: COOKIE,
+    data: { state_revision: stationState.state_revision ?? stationState.revision ?? 1 },
+  });
+  expect(deleted.ok()).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('vd:data-changed')));
+  await expect(listbox.getByRole('option')).toHaveCount(16);
+  await expect(listbox.locator('.searchable-select__option.is-active')).toContainText(
+    'Ротация вечера',
+  );
+  await page.keyboard.press('Enter');
+  await expect(listbox).toHaveCount(0);
+  await expect(playlist).toContainText('Ротация вечера');
+
+  // Активная опция сохраняется по value, даже если новая опция сдвинула индекс.
+  await playlist.click();
+  const reopenList = page.getByRole('listbox');
+  await expect(reopenList.locator('.searchable-select__option.is-active')).toContainText(
+    'Ротация вечера',
+  );
+  const newestState = (await (
+    await request.get(`${BASE}${STATION_API}/station/state`, { headers: COOKIE })
+  ).json()) as { state_revision?: number; revision?: number };
+  const renamed = await request.patch(`${BASE}${STATION_API}/playlists/p1`, {
+    headers: COOKIE,
+    data: {
+      name: 'Янтарный',
+      state_revision: newestState.state_revision ?? newestState.revision ?? 1,
+    },
+  });
+  expect(renamed.ok()).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('vd:data-changed')));
+  await expect(reopenList.getByRole('option')).toHaveCount(16);
+  await expect(reopenList.getByRole('option', { name: 'Янтарный', exact: true })).toHaveCount(1);
+  await expect(reopenList.locator('.searchable-select__option.is-active')).toContainText(
+    'Ротация вечера',
+  );
+  await page.keyboard.press('Escape');
+  await expect(reopenList).toHaveCount(0);
+});
+
+test('modal initial focus targets long searchable combobox in AddToPlaylist and SourceControl dialogs', async ({
+  page,
+  request,
+}) => {
+  await addPlaylists(request, 13);
+
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await page.locator('.playlist-row:not(.playlist-row--head)').first().locator('.menu .icon-btn').click();
+  await page.getByRole('menuitem', { name: 'Добавить в плейлист' }).click();
+  const addDialog = page.getByRole('dialog', { name: 'Добавить в плейлист' });
+  const addPlaylist = addDialog.getByLabel('Плейлист', { exact: true });
+  await expect(addPlaylist).toHaveRole('combobox');
+  await expect(addPlaylist).toBeFocused();
+  await addDialog.getByRole('button', { name: 'Отмена' }).click();
+
+  await page.goto('/admin/stations/vanilla-dream');
+  await page.getByRole('button', { name: 'Временное переключение' }).click();
+  const switchDialog = page.getByRole('dialog', { name: 'Временное переключение' });
+  const switchPlaylist = switchDialog.getByLabel('Плейлист', { exact: true });
+  await expect(switchPlaylist).toHaveRole('combobox');
+  await expect(switchPlaylist).toBeFocused();
+  await switchPlaylist.click();
+  const search = page.getByRole('searchbox', { name: 'Поиск: Плейлист' });
+  await expect(search).toBeFocused();
+  await search.fill('Плейлист 12');
+  await page.getByRole('listbox').getByRole('option', { name: 'Плейлист 12', exact: true }).click();
+  await expect(switchPlaylist).toContainText('Плейлист 12');
+  await switchDialog.getByRole('button', { name: 'Отмена' }).click();
+});
+
+test('long lists work in RotationPanel, BackupsCard and TrackMenu', async ({ page, request }) => {
+  await addPlaylists(request, 13);
+  await addStations(request, 14);
+
+  await page.goto('/admin/stations/vanilla-dream/playlists?tab=rotation');
+  const rotation = page.locator('.rotation-panel');
+  const addPlaylist = rotation.getByLabel('Добавить плейлист');
+  await expect(addPlaylist).toHaveRole('combobox');
+  await addPlaylist.click();
+  const rotationSearch = page.getByRole('searchbox', { name: 'Поиск: Добавить плейлист' });
+  await expect(rotationSearch).toBeFocused();
+  await rotationSearch.fill('Плейлист 04');
+  await page
+    .getByRole('listbox')
+    .getByRole('option', { name: 'Плейлист 04', exact: true })
+    .click();
+  await rotation.getByRole('button', { name: 'Добавить', exact: true }).click();
+  await expect(rotation.locator('.rotation-row')).toHaveCount(1);
+
+  await page.goto('/admin/settings/platform');
+  const backups = page.locator('.settings-panel').filter({
+    has: page.getByRole('heading', { name: 'Резервные копии' }),
+  });
+  await backups.getByRole('button', { name: 'Создать копию' }).click();
+  const backupDialog = page.getByRole('dialog', { name: 'Создать резервную копию' });
+  const station = backupDialog.getByLabel('Станция', { exact: true });
+  await expect(station).toHaveRole('combobox');
+  await expect(station).toBeFocused();
+  await station.click();
+  const stationSearch = page.getByRole('searchbox', { name: 'Поиск: Станция' });
+  await expect(stationSearch).toBeFocused();
+  await stationSearch.fill('Станция 14');
+  await page
+    .getByRole('listbox')
+    .getByRole('option', { name: 'Станция 14', exact: true })
+    .click();
+  await expect(station).toContainText('Станция 14');
+  await backupDialog.getByRole('button', { name: 'Отмена' }).click();
+
+  await page.goto('/admin/stations/vanilla-dream/playlists/p1');
+  await page.locator('.playlist-row:not(.playlist-row--head)').first().locator('.menu .icon-btn').click();
+  await page.getByRole('menuitem', { name: 'Добавить в плейлист' }).click();
+  const trackDialog = page.getByRole('dialog', { name: 'Добавить в плейлист' });
+  const trackPlaylist = trackDialog.getByLabel('Плейлист', { exact: true });
+  await expect(trackPlaylist).toHaveRole('combobox');
+  await expect(trackPlaylist).toBeFocused();
+  await trackPlaylist.click();
+  const trackSearch = page.getByRole('searchbox', { name: 'Поиск: Плейлист' });
+  await trackSearch.fill('Плейлист 05');
+  await page
+    .getByRole('listbox')
+    .getByRole('option', { name: 'Плейлист 05', exact: true })
+    .click();
+  await expect(trackPlaylist).toContainText('Плейлист 05');
+  await trackDialog.getByRole('button', { name: 'Отмена' }).click();
+});
+
+test('mobile 320 modal long combobox fits viewport, has 44px rows and selects', async ({
+  page,
+  request,
+}) => {
+  await addPlaylists(request, 13);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/admin/stations/vanilla-dream');
+  await page.getByRole('button', { name: 'Временное переключение' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Временное переключение' });
+  const playlist = dialog.getByLabel('Плейлист', { exact: true });
+  await expect(playlist).toHaveRole('combobox');
+  await expect(playlist).toBeFocused();
+  await playlist.click();
+  const listbox = page.getByRole('listbox');
+  await expect(listbox).toBeVisible();
+  const popup = page.locator('.searchable-select__popup');
+  const box = await popup.boundingBox();
+  expect(box).not.toBeNull();
+  if (box) {
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(321);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(569);
+  }
+  const rows = await listbox
+    .getByRole('option')
+    .evaluateAll((nodes) => nodes.slice(0, 3).map((node) => node.getBoundingClientRect().height));
+  expect(rows.every((row) => row >= 43.5)).toBe(true);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(1);
+  const search = page.getByRole('searchbox', { name: 'Поиск: Плейлист' });
+  await search.fill('Плейлист 12');
+  await page.keyboard.press('Enter');
+  await expect(listbox).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(playlist).toContainText('Плейлист 12');
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+});
+
 test.describe('touch input', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -484,8 +775,6 @@ test.describe('touch input', () => {
       expect(box.x + box.width).toBeLessThanOrEqual(391);
       expect(box.y + box.height).toBeLessThanOrEqual(845);
     }
-    await shot(page, 'timezone-touch-390.png');
-
     await search.tap();
     await expect(search).toBeFocused();
     await search.fill('tokyo');
@@ -516,6 +805,5 @@ test.describe('touch input', () => {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
     ).toBeLessThanOrEqual(1);
-    await shot(page, 'timezone-touch-320.png');
   });
 });

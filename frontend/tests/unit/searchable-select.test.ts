@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   SEARCHABLE_SELECT_THRESHOLD,
   buildSearchIndex,
+  clampSearchableActiveIndex,
   filterSearchOptions,
   isSearchableSelectEnabled,
   matchesSearchQuery,
@@ -70,6 +71,25 @@ describe('searchable select filtering', () => {
     expect(matchesSearchQuery(['Asia/Tokyo'], 'asia moscow')).toBe(false);
     expect(matchesSearchQuery([], '')).toBe(true);
     expect(matchesSearchQuery([''], 'tokyo')).toBe(false);
+  });
+
+  it('clamps active index on dynamic option changes and skips disabled options', () => {
+    const list = [
+      { value: 'a', disabled: true },
+      { value: 'b' },
+      { value: 'c' },
+      { value: 'd', disabled: true },
+    ];
+    expect(clampSearchableActiveIndex(list, 2)).toBe(2);
+    expect(clampSearchableActiveIndex(list, 3)).toBe(2);
+    expect(clampSearchableActiveIndex(list, 99)).toBe(2);
+    expect(clampSearchableActiveIndex(list, 0)).toBe(1);
+    expect(clampSearchableActiveIndex(list, 1, 'c')).toBe(2);
+    expect(clampSearchableActiveIndex(list.slice(0, 2), 3)).toBe(1);
+    expect(clampSearchableActiveIndex([], 0)).toBe(-1);
+    expect(clampSearchableActiveIndex([{ value: 'x', disabled: true }], 0)).toBe(-1);
+    expect(clampSearchableActiveIndex(list, -1)).toBe(-1);
+    expect(clampSearchableActiveIndex(list, 0, 'disabled-missing')).toBe(1);
   });
 
   it('enables search at the agreed 15-option threshold or when forced', () => {
