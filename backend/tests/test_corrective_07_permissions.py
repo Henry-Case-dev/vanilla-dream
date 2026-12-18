@@ -115,7 +115,7 @@ VD_PENDING_DIR={tmp_path}/pending
     metadata = INSTALL.read_text().split("<<'PY'\n")[-1].split('\nPY\n')[0]
     for expected in ('stopped', 'playing'):
         subprocess.run(helper + ['cli', 'init-db'], cwd=ROOT / 'backend', check=True)
-        result = subprocess.run([sys.executable, '-', db, xml], input=metadata, text=True,
+        result = subprocess.run([sys.executable, '-', db, xml, str(DEPLOY)], input=metadata, text=True,
                                 check=True, capture_output=True)
         print(result.stdout)
         assert f'desired_state={expected}' in result.stdout
