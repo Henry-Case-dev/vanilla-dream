@@ -768,8 +768,10 @@ test('keyboard: Escape clears the draft, Enter connects and replaces, Tab reache
   const keyAgain = card.getByLabel('API-ключ', { exact: true });
   await keyAgain.focus();
   await page.keyboard.type('anu-keyboard-connect');
+  const revealKey = card.getByRole('button', { name: 'Показать API-ключ', exact: true });
+  await expect(revealKey).toBeVisible();
   await page.keyboard.press('Tab');
-  await expect(page.locator(':focus')).toHaveAttribute('aria-label', 'Показать API-ключ');
+  await expect(revealKey).toBeFocused();
   await keyAgain.focus();
   await page.keyboard.press('Enter');
   await expect(card.locator('.quantum-status')).toHaveText('Доступен');
