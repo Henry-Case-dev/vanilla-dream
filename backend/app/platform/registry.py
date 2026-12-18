@@ -428,9 +428,13 @@ def effective_settings(conn, settings, row, qrng) -> dict:
         "own_configured": anu_status.get("own_configured", False),
         "shared_configured": anu_status.get("shared_configured", False),
         "effective_configured": anu_status.get("effective_configured", anu_status["configured"]),
+        "key_status": anu_status.get("key_status"),
         "state": anu_status.get("state"),
+        "availability": anu_status.get("availability"),
+        "source_availability": anu_status.get("availability"),
         "last_check_at": anu_status.get("last_check_at"),
         "last_error": anu_status.get("last_error"),
+        "last_error_at": anu_status.get("last_error_at"),
         "key_masked": anu_status.get("key_masked"),
         "key_digest": anu_status.get("key_digest"),
         "generation": anu_status.get("generation"),
@@ -439,6 +443,7 @@ def effective_settings(conn, settings, row, qrng) -> dict:
         "last_used": anu_status.get("last_used"),
         "last_source": anu_status.get("last_source"),
         "last_used_source": anu_status.get("last_used_source"),
+        "last_used_source_label": anu_status.get("last_used_source_label"),
         "last_used_at": anu_status.get("last_used_at"),
     }
     from . import enrichment
@@ -1854,6 +1859,12 @@ def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datet
                             "anu_key_rejected",
                             "ANU не принял этот ключ. Сохранённая конфигурация не изменена.",
                             {"anu_api_key": "Проверьте ключ ANU."},
+                        )
+                    if category in ("quota", "quota_exhausted"):
+                        raise ApiError(
+                            503,
+                            "anu_quota_exhausted",
+                            "Месячный лимит запросов ANU исчерпан. Сохранённая конфигурация не изменена.",
                         )
                     raise ApiError(
                         503,

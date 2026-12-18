@@ -155,7 +155,8 @@ class Settings:
     # Enrichment (AcoustID app key is server-side only; never returned/logged).
     acoustid_app_key: str = ""
     acoustid_user_key: str = ""
-    acoustid_inheritance_confirmed: bool = False
+    # Deprecated compatibility field; shared-key inheritance is not confirmation-gated.
+    acoustid_inheritance_confirmed: bool = True
     enrichment_worker_enabled: bool | None = None
     fpcalc_path: str = ""
     enrichment_poll_seconds: float = 2.0
@@ -387,9 +388,6 @@ class Settings:
             platform_disk_url=_env("VD_PLATFORM_DISK_URL", "") or "",
             acoustid_app_key=_env("VD_ACOUSTID_APP_KEY", "") or "",
             acoustid_user_key=_env("VD_ACOUSTID_USER_KEY", "") or "",
-            acoustid_inheritance_confirmed=_env_bool(
-                "VD_ACOUSTID_INHERITANCE_CONFIRMED", False
-            ),
             enrichment_worker_enabled=(
                 _env_bool("VD_ENRICHMENT_WORKER_ENABLED", True)
                 if os.environ.get("VD_ENRICHMENT_WORKER_ENABLED") not in (None, "")

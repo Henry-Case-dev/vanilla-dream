@@ -78,18 +78,45 @@ def get_global_user_key(conn, settings) -> str:
     return str(getattr(settings, "acoustid_user_key", "") or "")
 
 
+def _acoustid_status(
+    *,
+    own_configured: bool,
+    inherit_global: bool,
+    station_inherit: bool,
+    global_key_configured: bool,
+) -> str:
+    """Compact key-connectivity state independent of auto/audio toggles."""
+
+    if own_configured:
+        return "own"
+    if not inherit_global or not station_inherit:
+        return "disabled"
+    if not global_key_configured:
+        return "no_key"
+    return "inherited"
+
+
+def _global_acoustid_status(inherit_stored: bool, user_key: str) -> str:
+    if not inherit_stored:
+        return "disabled"
+    if not user_key:
+        return "no_key"
+    return "inherited"
+
+
 def global_state(conn, settings) -> dict:
     auto_enabled = _bool_setting(conn, SETTING_AUTO, True)
     audio_enabled = _bool_setting(conn, SETTING_AUDIO, True)
     inherit_stored = _bool_setting(conn, SETTING_INHERIT, True)
-    confirmed = bool(getattr(settings, "acoustid_inheritance_confirmed", False))
     app_key = _app_key(settings)
     user_key = get_global_user_key(conn, settings)
-    inherit_effective = bool(inherit_stored and confirmed and user_key and auto_enabled)
+    # Provider-policy confirmation gate was removed by the 2.2.1 owner
+    # decision: saved toggle + configured key is sufficient. Global automatic
+    # processing still gates effective inheritance for lookup jobs.
+    inherit_key_available = bool(inherit_stored and user_key)
+    inherit_effective = bool(inherit_key_available and auto_enabled)
     if not inherit_stored:
         inheritance_status = "disabled"
-    elif not confirmed:
-        inheritance_status = "unconfirmed"
     elif not user_key:
         inheritance_status = "no_key"
     else:
@@ -100,8 +127,12 @@ def global_state(conn, settings) -> dict:
         "audio_recognition_enabled": audio_enabled,
         "inherit_user_key": inherit_stored,
         "inherit_user_key_effective": inherit_effective,
-        "inheritance_confirmed": confirmed,
+        "inheritance_key_available": inherit_key_available,
+        # Legacy/additive compatibility field: the server no longer blocks
+        # shared key inheritance on a separate confirmation toggle.
+        "inheritance_confirmed": True,
         "inheritance_status": inheritance_status,
+        "acoustid_status": _global_acoustid_status(inherit_stored, user_key),
         "app_key_configured": bool(app_key),
         "global_user_key_configured": bool(user_key),
         "user_key_configured": bool(user_key),
@@ -143,12 +174,14 @@ def station_own_user_key(conn, settings, station_row) -> str:
 def station_view(conn, settings, station_row) -> dict:
     state = global_state(conn, settings)
     station_auto, station_audio, station_inherit = _station_enrichment_flags(station_row)
-    own_key = station_own_user_key(conn, settings, station_row)
-    own_configured, _own_key = station_own_key_state(conn, settings, station_row)
-    inherit_effective = bool(
-        station_inherit
-        and state["inherit_user_key_effective"]
+    own_configured, own_key = station_own_key_state(conn, settings, station_row)
+    # Saved preference vs effective availability: the shared key stays
+    # connected even while automatic processing or audio recognition is off,
+    # but it only resolves for lookups while global auto processing is on.
+    inherit_key_available = bool(
+        station_inherit and state["inherit_user_key"] and state["global_user_key_configured"]
     )
+    inherit_effective = bool(inherit_key_available and state["auto_enabled"])
     if own_configured:
         key_source = "own"
         key_status = "own"
@@ -157,7 +190,7 @@ def station_view(conn, settings, station_row) -> dict:
         key_status = "inherited"
     else:
         key_source = "none"
-        key_status = "not_connected"
+        key_status = "inherited" if inherit_key_available else "not_connected"
     station_epoch = 0
     try:
         if hasattr(station_row, "keys") and "enrichment_config_epoch" in station_row.keys():
@@ -171,6 +204,12 @@ def station_view(conn, settings, station_row) -> dict:
         audio_enabled
         and state["app_key_configured"]
         and (bool(own_key) if own_configured else inherit_effective)
+    )
+    acoustid_status = _acoustid_status(
+        own_configured=own_configured,
+        inherit_global=bool(state["inherit_user_key"]),
+        station_inherit=station_inherit,
+        global_key_configured=bool(state["global_user_key_configured"]),
     )
     return {
         "station_auto_enabled": station_auto,
@@ -187,6 +226,7 @@ def station_view(conn, settings, station_row) -> dict:
             "auto_enabled": auto_enabled,
             "audio_recognition_enabled": audio_enabled,
             "inheritance_effective": inherit_effective,
+            "inheritance_key_available": inherit_key_available,
             "key_status": key_status,
             "audio_available": audio_available,
             "config_epoch": config_epoch,
@@ -195,12 +235,14 @@ def station_view(conn, settings, station_row) -> dict:
         "key_mode": "own" if own_configured else ("inherit" if station_inherit else "none"),
         "key_source": key_source,
         "key_status": key_status,
+        "acoustid_status": acoustid_status,
         "global_auto_enabled": bool(state["auto_enabled"]),
         "global_audio_enabled": bool(state["audio_recognition_enabled"]),
         "inherit_global": bool(state["inherit_user_key"]),
         "inherit_user_key_effective": bool(state["inherit_user_key_effective"]),
-        "inheritance_confirmed": bool(state["inheritance_confirmed"]),
+        "inheritance_confirmed": True,
         "inheritance_status": state["inheritance_status"],
+        "inheritance_key_available": inherit_key_available,
         "inheritance_effective": inherit_effective,
         "global_user_key_configured": bool(state["global_user_key_configured"]),
         "app_key_configured": bool(state["app_key_configured"]),
@@ -216,6 +258,8 @@ def resolve_credentials(conn, settings, station_row) -> dict:
     state = global_state(conn, settings)
     own_configured, own_key = station_own_key_state(conn, settings, station_row)
     if own_configured:
+        # Own key always wins, even when unreadable/rejected: never silently
+        # fall back to the shared owner key without an explicit delete/switch.
         user_key = own_key
         key_source = "own"
     elif view["inheritance_effective"]:
@@ -231,19 +275,22 @@ def resolve_credentials(conn, settings, station_row) -> dict:
         "app_key": state["_app_key"],
         "user_key": user_key,
         "key_source": key_source,
+        "key_status": view["key_status"],
         "station_auto_enabled": view["station_auto_enabled"],
         "station_audio_enabled": view["station_audio_enabled"],
         "station_inherit_key": view["station_inherit_key"],
         "global_auto_enabled": view["global_auto_enabled"],
         "global_audio_enabled": view["global_audio_enabled"],
         "inherit_global": view["inherit_global"],
-        "inheritance_confirmed": view["inheritance_confirmed"],
+        "inheritance_key_available": view["inheritance_key_available"],
+        "inheritance_confirmed": True,
         "inheritance_effective": view["inheritance_effective"],
         "global_user_key_configured": view["global_user_key_configured"],
         "own_key_configured": bool(own_configured),
         "app_key_configured": bool(state["_app_key"]),
         "audio_recognition_enabled": view["audio_recognition_enabled"],
         "audio_available": bool(user_key and state["_app_key"] and view["audio_recognition_enabled"]),
+        "acoustid_status": view["acoustid_status"],
     }
 
 
@@ -387,6 +434,8 @@ def aggregate_diagnostics(conn, settings) -> dict:
         "jobs_error": 0,
         "jobs_complete": 0,
         "jobs_no_match": 0,
+        "error_categories": {},
+        "error_codes": {},
     }
     per_station = []
     for row in stations:
@@ -402,6 +451,9 @@ def aggregate_diagnostics(conn, settings) -> dict:
             "jobs_deferred": 0,
             "jobs_error": 0,
             "last_search_at": None,
+            "last_error": None,
+            "error_categories": {},
+            "error_codes": {},
         }
         from .registry import station_dir
 
@@ -448,11 +500,50 @@ def aggregate_diagnostics(conn, settings) -> dict:
                         ).fetchone()[0]
                         or 0
                     )
+                job_columns = {
+                    r[1]
+                    for r in station_conn.execute(
+                        "PRAGMA table_info(enrichment_jobs)"
+                    ).fetchall()
+                }
+                if "error_code" in job_columns and "error_class" in job_columns:
+                    for err in station_conn.execute(
+                        "SELECT error_code, error_class, COUNT(*) AS c "
+                        "FROM enrichment_jobs WHERE error_code IS NOT NULL "
+                        "AND error_code != '' GROUP BY error_code, error_class"
+                    ).fetchall():
+                        code = str(err[0] or "unknown")[:64]
+                        category = str(err[1] or "unknown")[:32]
+                        count = int(err[2] or 0)
+                        entry["error_codes"][code] = (
+                            int(entry["error_codes"].get(code, 0)) + count
+                        )
+                        entry["error_categories"][category] = (
+                            int(entry["error_categories"].get(category, 0)) + count
+                        )
             if "enrichment_state" in tables:
                 row_at = station_conn.execute(
                     "SELECT MAX(last_search_at) FROM enrichment_state"
                 ).fetchone()[0]
                 entry["last_search_at"] = row_at
+                state_columns = {
+                    r[1]
+                    for r in station_conn.execute(
+                        "PRAGMA table_info(enrichment_state)"
+                    ).fetchall()
+                }
+                if {"last_error", "error_class", "last_search_at"} <= state_columns:
+                    latest_error = station_conn.execute(
+                        "SELECT last_error, error_class, last_search_at "
+                        "FROM enrichment_state WHERE last_error IS NOT NULL "
+                        "AND last_error != '' ORDER BY last_search_at DESC LIMIT 1"
+                    ).fetchone()
+                    if latest_error is not None:
+                        entry["last_error"] = {
+                            "code": str(latest_error[0] or "")[:64],
+                            "category": str(latest_error[1] or "")[:32] or None,
+                            "at": latest_error[2],
+                        }
         except Exception:  # noqa: BLE001 - diagnostics are best effort, no paths leak
             entry["available"] = False
         finally:
@@ -470,5 +561,11 @@ def aggregate_diagnostics(conn, settings) -> dict:
             "jobs_error",
         ):
             totals[key] += int(entry.get(key, 0) or 0)
+        for code, count in (entry.get("error_codes") or {}).items():
+            totals["error_codes"][code] = int(totals["error_codes"].get(code, 0)) + int(count or 0)
+        for category, count in (entry.get("error_categories") or {}).items():
+            totals["error_categories"][category] = (
+                int(totals["error_categories"].get(category, 0)) + int(count or 0)
+            )
         per_station.append(entry)
     return {"totals": totals, "stations": per_station}

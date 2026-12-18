@@ -103,7 +103,8 @@ class PlatformSettings:
     provision_socket: str = ""
     acoustid_app_key: str = ""
     acoustid_user_key: str = ""
-    acoustid_inheritance_confirmed: bool = False
+    # Deprecated compatibility field; shared-key inheritance is not confirmation-gated.
+    acoustid_inheritance_confirmed: bool = True
 
     def __post_init__(self) -> None:
         seed = normalize_public_base(
@@ -307,9 +308,6 @@ class PlatformSettings:
             ),
             acoustid_app_key=_env("VD_ACOUSTID_APP_KEY", "") or "",
             acoustid_user_key=_env("VD_ACOUSTID_USER_KEY", "") or "",
-            acoustid_inheritance_confirmed=_env_bool(
-                "VD_ACOUSTID_INHERITANCE_CONFIRMED", False
-            ),
         )
 
     def ensure_directories(self) -> None:

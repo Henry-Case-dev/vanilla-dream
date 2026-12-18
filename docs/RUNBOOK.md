@@ -570,6 +570,48 @@ switching to `inherit` removes only the local override and keeps spent quota.
 A QRNG outage never changes station state or interrupts playback. Never log or
 paste the ANU key or raw QRNG bytes.
 
+Status payload semantics (additive; `/api/platform/anu`, station
+`config`/`effective.anu`, and station QRNG diagnostics):
+
+- `key_status` is independent from source availability: `connected`,
+  `not_configured`, `key_rejected` (401/403), or `unknown` (configured but not
+  checked yet). Exhausted quota leaves the key configured/valid.
+- `availability` / `source_availability` and per-source
+  `sources.<anu|lfdr|local>.availability` + `label`: `active_connected`,
+  `quota_exhausted`, `rate_limited`, `temporarily_unavailable`, `key_rejected`,
+  `not_configured`, `unknown` (or `available` for local SystemRandom).
+  `429 Limit Exceeded` from ANU means monthly `quota_exhausted`; a generic 429
+  is `rate_limited`; 401/403 is `key_rejected`; network/timeout/server errors
+  are `temporarily_unavailable`. Quota exhaustion is a neutral provider limit,
+  not a generic app error.
+- `quota` is key-scoped (`scope: "key"`, `scope_mode: global|inherit|own`,
+  `per_station: false`, `shared`) with `used`, `limit`, `remaining`,
+  `fill_ratio`, `fill_percent`, `month`, `period: "monthly"`,
+  `period_timezone: "UTC"`, `period_start`, and `reset_at` (first day of the
+  next UTC calendar month, computed from the clock). ANU's free plan is 100
+  requests per calendar month.
+- `last_used_source` + `last_used_source_label` and per-source states show the
+  fallback actually used (ANU/LfDR/SystemRandom). Logo generation does not
+  overwrite the music-shuffle last source.
+
+Safe verification without spending provider quota: read `GET /api/platform/anu`
+(or station `config` `effective.anu`) and inspect `quota.used`/`limit`/
+`fill_percent`/`reset_at`, `key_status`, `availability`, `last_error`,
+`sources`, and `last_used_source`. A read-only SQLite check of monthly usage is:
+
+```bash
+sudo -u vdradio sqlite3 'file:/var/lib/vanilla-dream-radio/platform.db?mode=ro' \
+  "SELECT month, SUM(used), MAX(updated_at) FROM quota_ledger GROUP BY month ORDER BY month DESC;"
+```
+
+Do not repeatedly call `/api/platform/anu/check` or the provider endpoint to
+diagnose quota exhaustion. While the local monthly ledger is exhausted the
+gateway skips provider requests until the UTC month rolls over, then resumes
+ANU automatically on the next operation without key reconnect or restart.
+Transient rate limits/network errors use bounded backoff (honouring
+`Retry-After`) with LfDR/SystemRandom fallback and recover automatically on the
+next successful ANU fetch; successful fetches clear `last_error`.
+
 ### Queue, pass remainder and recovery
 
 - `GET /api/admin/stations/<slug>/station/state` reports that station's desired

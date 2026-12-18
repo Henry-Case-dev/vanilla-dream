@@ -104,13 +104,19 @@ def _provider_call(
             config.config_epoch,
         )
     try:
-        return fn(*args, **kwargs)
+        result = fn(*args, **kwargs)
     except providers.ProviderError as exc:
         if not getattr(exc, "provider", None):
             exc.provider = provider
         if not getattr(exc, "config_epoch", None):
             exc.config_epoch = config.config_epoch
+        manager.record_provider_error(
+            provider, config.config_epoch, exc.code, exc.category
+        )
         raise
+    else:
+        manager.record_provider_ok(provider, config.config_epoch)
+        return result
 
 
 def _assert_job_live(
@@ -1147,6 +1153,7 @@ def _process_job(
     fingerprint_used = False
     fingerprint_error: str | None = None
     fingerprint_error_class: str | None = None
+    fingerprint_error_exc: providers.ProviderError | None = None
     fp_recordings: list[dict] = []
     fp_duration: float | None = None
     # Fingerprint only helps establish/refine the recording; release-only
@@ -1160,6 +1167,9 @@ def _process_job(
         elif not config.app_key:
             fingerprint_error = "app_key_missing"
             fingerprint_error_class = ERROR_CONFIG
+            manager.mark_provider_unavailable(
+                "acoustid", config.config_epoch, fingerprint_error, ERROR_CONFIG
+            )
         elif not config.user_key:
             fingerprint_error = "user_key_required"
             fingerprint_error_class = ERROR_AUTH
@@ -1179,7 +1189,7 @@ def _process_job(
                 try:
                     audio_path = media.resolve_track_path(settings, row)
                     if not audio_path.is_file():
-                        raise providers.ProviderError("fpcalc_unavailable", ERROR_CONFIG)
+                        raise providers.ProviderError("fpcalc_failed", ERROR_PERMANENT)
                     _rate_gate(manager, conn, settings, config, "acoustid", kind=kind)
                     _ensure_epoch(manager, conn, settings, config, kind=kind)
                     slot = manager.fingerprint_slot or providers.fingerprint_slot
@@ -1198,7 +1208,7 @@ def _process_job(
                         fingerprint = str(result[0] or "")
                         duration_value = float(result[1] or 0.0)
                     if not fingerprint:
-                        raise providers.ProviderError("fpcalc_unavailable", ERROR_CONFIG)
+                        raise providers.ProviderError("fpcalc_failed", ERROR_PERMANENT)
                     fingerprint_used = True
                     fp_recordings = _provider_call(
                         manager,
@@ -1214,24 +1224,23 @@ def _process_job(
                 except providers.ProviderError as exc:
                     if getattr(exc, "provider", None) in ("musicbrainz", "platform"):
                         raise
+                    fingerprint_error = exc.code
+                    fingerprint_error_class = exc.category
+                    fingerprint_error_exc = exc
                     if exc.code in ("provider_auth", "user_key_required", "invalid_key") or exc.category == ERROR_AUTH:
-                        fingerprint_error = exc.code
                         fingerprint_error_class = ERROR_AUTH
                         manager.mark_provider_unavailable(
                             "acoustid", config.config_epoch, exc.code, ERROR_AUTH
                         )
-                    elif exc.code in ("fpcalc_unavailable", "app_key_missing"):
-                        fingerprint_error = exc.code
+                    elif exc.code in ("fpcalc_unavailable", "app_key_missing") or exc.category == ERROR_CONFIG:
                         fingerprint_error_class = ERROR_CONFIG
                         manager.mark_provider_unavailable(
                             "acoustid", config.config_epoch, exc.code, ERROR_CONFIG
                         )
-                    elif exc.category == ERROR_TRANSIENT:
-                        fingerprint_error = exc.code
-                        fingerprint_error_class = ERROR_TRANSIENT
-                    else:
-                        fingerprint_error = exc.code
-                        fingerprint_error_class = ERROR_PERMANENT
+                    elif exc.code != "fpcalc_failed":
+                        manager.record_provider_error(
+                            "acoustid", config.config_epoch, exc.code, exc.category
+                        )
     if fp_recordings:
         by_id = {
             str(item.get("recording_mbid") or ""): item
@@ -1302,12 +1311,13 @@ def _process_job(
         and match_result.outcome == "none"
         and fingerprint_error_class in (ERROR_CONFIG, ERROR_AUTH, ERROR_TRANSIENT)
     ):
-        exc = providers.ProviderError(
+        exc = fingerprint_error_exc or providers.ProviderError(
             fingerprint_error,
             fingerprint_error_class or ERROR_CONFIG,
         )
         if fingerprint_error_class == ERROR_TRANSIENT:
-            # transient retry with bounded attempts/back-off
+            # transient retry with bounded attempts/back-off (preserve
+            # provider Retry-After when available)
             _schedule_provider_failure(
                 conn, manager, job, now, exc,
                 provider="acoustid", config_epoch=config.config_epoch,

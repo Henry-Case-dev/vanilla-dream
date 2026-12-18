@@ -72,6 +72,11 @@ SOURCE_ANU = "anu"
 SOURCE_LFDR = "lfdr"
 SOURCE_LOCAL = "local"
 SOURCES = (SOURCE_ANU, SOURCE_LFDR)
+SOURCE_LABELS = {
+    SOURCE_ANU: "ANU Quantum Numbers",
+    SOURCE_LFDR: "LfDR",
+    SOURCE_LOCAL: "SystemRandom",
+}
 
 
 class RandomSourceError(RuntimeError):
@@ -115,6 +120,7 @@ class _SourceBuffer:
     last_warmup: str | None = None
     last_warmup_at: str | None = None
     last_used_at: str | None = None
+    error_month: str = ""
 
 
 _LOCK = threading.RLock()
@@ -210,8 +216,40 @@ def _anu_limit(settings=None) -> int:
         return ANU_MONTHLY_QUOTA_DEFAULT
 
 
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _month_key() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m")
+    return _now_utc().strftime("%Y-%m")
+
+
+def _quota_period(now: datetime | None = None) -> dict:
+    """ANU free-plan quota period: calendar month in UTC.
+
+    ANU documents 100 requests per calendar month per API key; the next reset
+    is the first day of the following month at 00:00 UTC.
+    """
+
+    current = now or _now_utc()
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    month = current.strftime("%Y-%m")
+    if current.month == 12:
+        next_year, next_month = current.year + 1, 1
+    else:
+        next_year, next_month = current.year, current.month + 1
+    period_start = datetime(current.year, current.month, 1, tzinfo=timezone.utc)
+    reset_at = datetime(next_year, next_month, 1, tzinfo=timezone.utc)
+    return {
+        "month": month,
+        "period": "monthly",
+        "period_timezone": "UTC",
+        "period_start": period_start.isoformat(timespec="seconds"),
+        "reset_at": reset_at.isoformat(timespec="seconds"),
+    }
 
 
 def _quota_path(settings) -> Path | None:
@@ -413,30 +451,54 @@ def _reserve_anu_request(settings, key: str | None = None) -> bool:
 
 
 def _quota_snapshot(settings) -> dict:
+    period = _quota_period()
     if _platform_mode(settings):
         # Quota is enforced atomically by the platform shared QRNG service;
         # the station must not keep or report a separate standalone counter.
+        # The gateway station config/effective payload carries the real
+        # key-scoped quota numbers.
         return {
             "provider": SOURCE_ANU,
             "scope": "platform",
+            "scope_mode": "platform",
+            "per_station": False,
+            "shared": True,
             "limit": None,
             "used": None,
             "remaining": None,
-            "month": _month_key(),
+            "fill_ratio": None,
+            "fill_percent": None,
+            "month": period["month"],
             "persisted": False,
+            "authoritative": False,
+            "period": period["period"],
+            "period_timezone": period["period_timezone"],
+            "period_start": period["period_start"],
+            "reset_at": period["reset_at"],
         }
     limit = _quota_limit(settings)
     payload = _read_quota(settings)
     bucket = _current_quota_bucket(settings)
     used = int((payload.get("buckets") or {}).get(bucket) or 0)
+    ratio = min(max(used / limit, 0.0), 1.0) if limit > 0 else 0.0
     return {
         "provider": SOURCE_ANU,
         "scope": "connection",
+        "scope_mode": "own",
+        "per_station": False,
+        "shared": False,
         "limit": limit,
         "used": used,
         "remaining": max(0, limit - used),
-        "month": payload.get("month") or _month_key(),
+        "fill_ratio": round(ratio, 4),
+        "fill_percent": int(round(ratio * 100)),
+        "month": payload.get("month") or period["month"],
         "persisted": _quota_path(settings) is not None,
+        "authoritative": True,
+        "period": period["period"],
+        "period_timezone": period["period_timezone"],
+        "period_start": period["period_start"],
+        "reset_at": period["reset_at"],
     }
 
 
@@ -464,6 +526,7 @@ def _reset_buffer_locked(
     buf.last_warmup = None
     buf.last_warmup_at = None
     buf.last_used_at = None
+    buf.error_month = ""
 
 
 def _adopt_config_locked(buf: _SourceBuffer, source: str, settings) -> bool:
@@ -564,17 +627,75 @@ def _retry_after_seconds(headers) -> float | None:
         return None
 
 
-def _classify_http_error(exc: HTTPError) -> RandomSourceError:
-    code = int(getattr(exc, "code", 0) or 0)
-    if code in (401, 403):
+def _body_text(raw: object) -> str:
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:MAX_RESPONSE_BYTES]).decode("utf-8", "replace")
+    return ""
+
+
+def _looks_like_quota_body(text: str) -> bool:
+    """Recognise ANU's monthly quota response (``Limit Exceeded``)."""
+
+    if not text:
+        return False
+    lowered = text.lower()
+    markers = ("limit exceeded", "quota exceeded", "monthly limit")
+    if any(marker in lowered for marker in markers):
+        return True
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+
+    def _strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from _strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from _strings(item)
+
+    joined = " ".join(_strings(parsed)).lower()
+    return any(marker in joined for marker in markers)
+
+
+def _http_error_body(exc: HTTPError) -> bytes:
+    reader = getattr(exc, "read", None)
+    if not callable(reader):
+        return b""
+    try:
+        raw = reader(MAX_RESPONSE_BYTES + 1)
+    except Exception:  # noqa: BLE001 - an error body is best-effort metadata
+        return b""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:MAX_RESPONSE_BYTES])
+    return b""
+
+
+def _classify_status_code(status: int, body: bytes, headers=None) -> RandomSourceError:
+    if status in (401, 403):
         return RandomSourceError("random provider rejected the key", "auth")
-    if code == 429:
-        error = RandomSourceError("random provider quota/rate limit", "rate_limited")
-        error.retry_after = _retry_after_seconds(getattr(exc, "headers", None))
+    if status == 429:
+        quota = _looks_like_quota_body(_body_text(body))
+        error = RandomSourceError(
+            "random provider monthly quota exhausted"
+            if quota
+            else "random provider rate limited",
+            "quota_exhausted" if quota else "rate_limited",
+        )
+        error.retry_after = _retry_after_seconds(headers)
         return error
-    if 500 <= code < 600:
+    if 500 <= status < 600:
         return RandomSourceError("random provider server error", "server")
     return RandomSourceError("random provider HTTP error", "http_error")
+
+
+def _classify_http_error(exc: HTTPError) -> RandomSourceError:
+    code = int(getattr(exc, "code", 0) or 0)
+    body = _http_error_body(exc) if code == 429 else b""
+    return _classify_status_code(code, body, getattr(exc, "headers", None))
 
 
 def _classify_exception(exc: BaseException) -> RandomSourceError:
@@ -609,8 +730,9 @@ def _fetch_anu(key: str, url: str, length: int) -> bytes:
         with _urlopen(request, DEFAULT_TIMEOUT) as response:
             status = _status_code(response)
             if status is not None and status != 200:
-                raise RandomSourceError(
-                    f"random provider HTTP {status}", "auth" if status in (401, 403) else "http_error"
+                body = _read_limited(response)
+                raise _classify_status_code(
+                    status, body, getattr(response, "headers", None)
                 )
             body = _read_limited(response)
     except RandomSourceError:
@@ -755,15 +877,15 @@ def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
             with _urlopen(request, DEFAULT_TIMEOUT) as response:
                 status = _status_code(response)
                 if status is not None and status != 200:
+                    error_body = _read_limited(response)
                     if status in (404, 405) and index + 1 < len(candidate_urls):
-                        last_error = RandomSourceError(
-                            f"platform QRNG HTTP {status}", "http_error"
+                        last_error = _classify_status_code(
+                            status, error_body, getattr(response, "headers", None)
                         )
                         continue
-                    category = "auth" if status in (401, 403) else (
-                        "rate_limited" if status == 429 else "http_error"
+                    raise _classify_status_code(
+                        status, error_body, getattr(response, "headers", None)
                     )
-                    raise RandomSourceError(f"platform QRNG HTTP {status}", category)
                 body = _read_limited(response)
             break
         except HTTPError as exc:
@@ -799,7 +921,10 @@ def _fetch_lfdr(url: str, length: int) -> bytes:
         with _urlopen(request, DEFAULT_TIMEOUT) as response:
             status = _status_code(response)
             if status is not None and status != 200:
-                raise RandomSourceError(f"random provider HTTP {status}", "http_error")
+                body = _read_limited(response)
+                raise _classify_status_code(
+                    status, body, getattr(response, "headers", None)
+                )
             body = _read_limited(response)
     except RandomSourceError:
         raise
@@ -866,13 +991,14 @@ def _record_source_error(
             return
         buf.last_error = category
         buf.last_error_at = at
+        buf.error_month = (
+            _month_key() if category in ("quota", "quota_exhausted") else ""
+        )
         buf.consecutive_failures += 1
         now = time.monotonic()
         if category == "auth":
             buf.retry_at = float("inf")
-        elif category == "rate_limited":
-            buf.retry_at = now + (retry_after if retry_after is not None else 3600.0)
-        elif category == "quota":
+        elif category in ("rate_limited", "quota", "quota_exhausted"):
             buf.retry_at = now + (retry_after if retry_after is not None else 3600.0)
         elif category == "invalid_response":
             buf.retry_at = now + 300.0
@@ -891,6 +1017,27 @@ def _record_source_success(source: str, *, generation: int | None = None) -> Non
         buf.last_success_at = at
         buf.consecutive_failures = 0
         buf.retry_at = 0.0
+        buf.last_error = None
+        buf.last_error_at = None
+        buf.error_month = ""
+        if _LAST_ERROR.get("source") == source:
+            _LAST_ERROR.update({"source": None, "category": None, "at": None})
+
+
+def _clear_stale_quota_error_locked(buf: _SourceBuffer) -> None:
+    """Drop a previous month's quota cooldown when the quota month rolls."""
+
+    if buf.error_month and buf.error_month != _month_key():
+        buf.last_error = None
+        buf.last_error_at = None
+        buf.error_month = ""
+        buf.consecutive_failures = 0
+        buf.retry_at = 0.0
+        if (
+            _LAST_ERROR.get("source") == buf.name
+            and _LAST_ERROR.get("category") in ("quota", "quota_exhausted")
+        ):
+            _LAST_ERROR.update({"source": None, "category": None, "at": None})
 
 
 def _note_fallback(source: str, category: str) -> None:
@@ -1002,6 +1149,7 @@ def _refill_source(
         # a key replacement/removal would otherwise restore the old connection.
         if not _adopt_config_locked(buf, source, settings):
             return {"ok": False, "source": source, "category": "stale"}
+        _clear_stale_quota_error_locked(buf)
         if time.monotonic() < buf.retry_at:
             return {"ok": False, "source": source, "category": "cooldown"}
         buffered = len(buf.data)
@@ -1173,6 +1321,7 @@ def _schedule_refill(settings, source: str, need: int = 0) -> None:
                 return
         if buf.refill_active:
             return
+        _clear_stale_quota_error_locked(buf)
         now = time.monotonic()
         if now < buf.retry_at:
             return
@@ -1402,24 +1551,51 @@ def _configured(settings, source: str) -> bool:
     return bool(_lfdr_config(settings))
 
 
-def _source_state(buf: _SourceBuffer, configured: bool, quota: dict | None) -> str:
+def _active_error(buf: _SourceBuffer) -> str | None:
+    if buf.last_error and (
+        not buf.last_success_at or (buf.last_error_at or "") >= buf.last_success_at
+    ):
+        return buf.last_error
+    return None
+
+
+def _source_state_and_availability(
+    buf: _SourceBuffer, configured: bool, quota: dict | None
+) -> tuple[str, str]:
     if not configured:
-        return "not_configured"
+        return "not_configured", "not_configured"
     if (
         quota is not None
         and quota.get("remaining") is not None
         and quota.get("remaining") <= 0
     ):
-        return "quota_exhausted"
-    if buf.last_error and (
-        not buf.last_success_at or (buf.last_error_at or "") >= buf.last_success_at
-    ):
-        if buf.last_error == "auth":
-            return "auth_error"
-        if buf.last_error in ("rate_limited", "quota"):
-            return "rate_limited"
-        return "error"
+        return "quota_exhausted", "quota_exhausted"
+    error = _active_error(buf)
+    if error:
+        if error in ("quota", "quota_exhausted"):
+            return "quota_exhausted", "quota_exhausted"
+        if error == "auth":
+            return "auth_error", "key_rejected"
+        if error == "rate_limited":
+            return "rate_limited", "rate_limited"
+        return "temporarily_unavailable", "temporarily_unavailable"
     if buf.last_success_at:
+        return "connected", "active_connected"
+    return "unknown", "unknown"
+
+
+def _source_state(buf: _SourceBuffer, configured: bool, quota: dict | None) -> str:
+    return _source_state_and_availability(buf, configured, quota)[0]
+
+
+def _key_status(
+    configured: bool, active_error: str | None, last_success_at: str | None
+) -> str:
+    if not configured:
+        return "not_configured"
+    if active_error == "auth":
+        return "key_rejected"
+    if last_success_at:
         return "connected"
     return "unknown"
 
@@ -1431,11 +1607,26 @@ def status(settings=None) -> dict:
     with _LOCK:
         anu = _BUFFERS[SOURCE_ANU]
         lfdr = _BUFFERS[SOURCE_LFDR]
+        _clear_stale_quota_error_locked(anu)
+        _clear_stale_quota_error_locked(lfdr)
         anu_configured = _configured(settings, SOURCE_ANU) if settings is not None else bool(anu.key_digest)
         lfdr_configured = _configured(settings, SOURCE_LFDR) if settings is not None else bool(lfdr.provider_url)
+        anu_state, anu_availability = _source_state_and_availability(
+            anu, anu_configured, quota
+        )
+        lfdr_state, lfdr_availability = _source_state_and_availability(
+            lfdr, lfdr_configured, None
+        )
+        anu_key_status = _key_status(
+            anu_configured, _active_error(anu), anu.last_success_at
+        )
         anu_payload = {
+            "source": SOURCE_ANU,
+            "label": SOURCE_LABELS[SOURCE_ANU],
             "configured": anu_configured,
-            "state": _source_state(anu, anu_configured, quota),
+            "state": anu_state,
+            "availability": anu_availability,
+            "key_status": anu_key_status,
             "buffered_bytes": len(anu.data),
             "last_error": anu.last_error,
             "last_error_at": anu.last_error_at,
@@ -1447,8 +1638,11 @@ def status(settings=None) -> dict:
             "last_used_at": anu.last_used_at,
         }
         lfdr_payload = {
+            "source": SOURCE_LFDR,
+            "label": SOURCE_LABELS[SOURCE_LFDR],
             "configured": lfdr_configured,
-            "state": _source_state(lfdr, lfdr_configured, None),
+            "state": lfdr_state,
+            "availability": lfdr_availability,
             "buffered_bytes": len(lfdr.data),
             "last_error": lfdr.last_error,
             "last_error_at": lfdr.last_error_at,
@@ -1468,9 +1662,16 @@ def status(settings=None) -> dict:
             active = SOURCE_LFDR
         else:
             active = None
+    last_source = last_used.get("source")
     return {
         "sources": {SOURCE_ANU: anu_payload, SOURCE_LFDR: lfdr_payload},
+        "key_status": anu_key_status,
+        "state": anu_state,
+        "availability": anu_availability,
+        "source_availability": anu_availability,
         "last_used": last_used,
+        "last_used_source": last_source,
+        "last_used_source_label": SOURCE_LABELS.get(last_source) if last_source else None,
         "last_error": last_error,
         "last_warmup": last_warmup,
         "active_source": active,
@@ -1548,7 +1749,7 @@ def validate_anu_key(settings, candidate: str, *, use_pending: bool = True) -> d
     if not _reserve_anu_request(settings, candidate):
         # A candidate verification must never poison the saved source's
         # status/retry/refill state with a candidate-only failure.
-        return {"ok": False, "category": "quota"}
+        return {"ok": False, "category": "quota_exhausted"}
     try:
         data = _fetch_anu(candidate, url, ANU_BLOCK_BYTES)
     except RandomSourceError as exc:
@@ -1573,6 +1774,9 @@ def validate_anu_key(settings, candidate: str, *, use_pending: bool = True) -> d
             buf.retry_at = 0.0
             buf.consecutive_failures = 0
             buf.last_success_at = _now_iso()
+            buf.last_error = None
+            buf.last_error_at = None
+            buf.error_month = ""
             if (
                 _PENDING_CHECK.get("digest") == digest
                 and _PENDING_CHECK.get("url") == url

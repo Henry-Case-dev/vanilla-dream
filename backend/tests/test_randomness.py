@@ -327,11 +327,15 @@ def _anu_failure_opener(failure):
             "rate_limited",
             "rate_limited",
         ),
-        (TimeoutError("slow"), "timeout", "error"),
-        (HTTPError(ANU_URL, 503, "unavailable", {}, None), "server", "error"),
-        (_Response(body=b"not-json"), "invalid_response", "error"),
-        (_Response({"data": [0] * 10}), "invalid_response", "error"),
-        (_Response({"data": [True] * randomness.ANU_BLOCK_BYTES}), "invalid_response", "error"),
+        (TimeoutError("slow"), "timeout", "temporarily_unavailable"),
+        (HTTPError(ANU_URL, 503, "unavailable", {}, None), "server", "temporarily_unavailable"),
+        (_Response(body=b"not-json"), "invalid_response", "temporarily_unavailable"),
+        (_Response({"data": [0] * 10}), "invalid_response", "temporarily_unavailable"),
+        (
+            _Response({"data": [True] * randomness.ANU_BLOCK_BYTES}),
+            "invalid_response",
+            "temporarily_unavailable",
+        ),
     ],
 )
 def test_rng03_anu_failure_categories_fail_over_to_lfdr(

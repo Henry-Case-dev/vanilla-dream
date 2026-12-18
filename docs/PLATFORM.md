@@ -383,11 +383,51 @@ nullable columns; inheritance is computed by the gateway.
   and reject biased bytes using unbiased rejection sampling directly over the
   stream (never as a seed).
 - The ANU monthly quota ledger is atomic (`BEGIN IMMEDIATE`) and keyed by
-  `SHA-256(key)` + month. The same key in global and station-own scope shares
-  one bucket. A station's own key failure goes to LfDR, never silently to the
-  global key. 401/403/429/timeouts use bounded backoff/circuit state;
-  validation calls the provider before saving and does not consume stored
-  config on rejection.
+  `SHA-256(key)` + UTC calendar month (`YYYY-MM`). ANU's free plan is 100
+  requests per calendar month per API key; the period is documented as a UTC
+  calendar month and `reset_at` is the first day of the next month at 00:00
+  UTC, computed from the service clock. The same key in global and station-own
+  scope shares one key-scoped bucket (never a per-station counter); a distinct
+  station own key has its own bucket. A station's own key failure goes to LfDR,
+  never silently to the global key. 401/403/429/timeouts use bounded
+  backoff/circuit state; validation calls the provider before saving and does
+  not consume stored config on rejection. The local ledger is never reset on a
+  key edit or restart.
+- ANU status payloads (`/api/platform/anu`, station `config`/`effective.anu`,
+  and the station runtime QRNG diagnostics) separate key configuration from
+  source availability:
+  - `key_status`: `connected` (validated), `not_configured`, `key_rejected`
+    (401/403), or `unknown` (configured but not checked yet). Quota/network
+    limits do not mark a valid key as rejected.
+  - `availability` / `source_availability` (and per-source `availability` +
+    `label`): `active_connected`, `quota_exhausted`, `rate_limited`,
+    `temporarily_unavailable`, `key_rejected`, `not_configured`, `unknown`
+    (`available` for local SystemRandom). `state` keeps the historical public
+    values (`connected`, `auth_error`, `rate_limited`, `quota_exhausted`,
+    `temporarily_unavailable`, `not_configured`, `unknown`). Provider
+    `429 {"message":"Limit Exceeded"}` is classified as monthly
+    `quota_exhausted`; a generic 429 rate limit stays `rate_limited`; 401/403
+    is `auth`/`key_rejected`; network/timeout/TLS/server/invalid-response
+    errors are `temporarily_unavailable`. Exhausted monthly quota is a neutral
+    provider limit, not an application failure.
+  - `quota` always includes key-scoped `used`, `limit`, `remaining`,
+    `fill_ratio` (0..1), `fill_percent` (0..100), `month`, `period`
+    (`monthly`), `period_timezone` (`UTC`), `period_start`, `reset_at`,
+    `scope: "key"`, `scope_mode` (`global`/`inherit`/`own`), `per_station:
+    false`, `shared`, and `authoritative` (false only for the station runtime's
+    platform-scope placeholder; the gateway station `effective.anu.quota` is
+    authoritative).
+  - `last_used_source` plus `last_used_source_label`, and per-source `sources`
+    (`source`, `label`, `availability`, `state`, timestamps/error categories)
+    report the real fallback actually used (ANU/LfDR/local). Logo picks never
+    overwrite the music-shuffle source.
+- Automatic recovery: while the local monthly ledger is exhausted the gateway
+  skips provider requests until the UTC month key rolls over, then clears the
+  month-scoped quota cooldown and resumes ANU on the next operation without a
+  key reconnect or restart. Provider quota/rate-limit errors use bounded
+  backoff (honouring `Retry-After` when present) and clear on the next
+  successful fetch; a stale month-scoped error is never pinned forever.
+  Successful fetches clear `last_error`/`last_error_at`.
 - Global ANU: owner `GET/PUT/DELETE /api/platform/anu`,
   `POST /api/platform/anu/check`; keys stored encrypted, never returned; mode
   `inherit` removes only the station override and keeps quota history.
@@ -1006,29 +1046,47 @@ global user key; station runtimes hold no raw keys at rest. See
 [`MEDIA_LIBRARY.md`](MEDIA_LIBRARY.md) for the full contract. Summary:
 
 - Env: `VD_ACOUSTID_APP_KEY` (server-side application key, placeholder only in
-  `.env.example`, never committed/logged), optional `VD_ACOUSTID_USER_KEY`
-  operator seed fallback, `VD_ACOUSTID_INHERITANCE_CONFIRMED=0|1` (explicit
-  provider-policy confirmation gate; default off means shared-user-key
-  inheritance is stored but not effective). `deploy/platform_env.py` adds
-  `VD_ACOUSTID_INHERITANCE_CONFIRMED=0` without overwriting operator keys.
-  Deploy scripts ensure `libchromaprint-tools` (`fpcalc`) best-effort without
-  restarting Icecast or stations.
+  `.env.example`, never committed/logged) and optional
+  `VD_ACOUSTID_USER_KEY` operator seed fallback (used only when no encrypted
+  global key is stored in `platform_settings`). `VD_ACOUSTID_INHERITANCE_CONFIRMED`
+  is deprecated/ignored (no confirmation gate; existing env lines are harmless)
+  and is no longer added by `deploy/platform_env.py`, which still preserves
+  operator-provided keys and lines. Deploy scripts ensure
+  `libchromaprint-tools` (`fpcalc`) best-effort without restarting Icecast or
+  stations.
 - Owner API: `GET /api/platform/enrichment` (masked config + aggregated
-  diagnostics), `PUT /api/platform/enrichment` (`auto_enabled`,
-  `audio_recognition_enabled`, `inherit_user_key`; optional `config_epoch`,
-  pushes effective settings to all stations), `PUT/DELETE
+  diagnostics including additive `error_codes`/`error_categories` and per-station
+  `last_error` code/category/time, no secrets), `PUT /api/platform/enrichment`
+  (`auto_enabled`, `audio_recognition_enabled`, `inherit_user_key`; optional
+  `config_epoch`, pushes effective settings to all stations), `PUT/DELETE
   /api/platform/enrichment/user-key`, `POST
   /api/platform/enrichment/user-key/check` (format check only, never saves).
   All responses are masked/boolean; audit rows never contain key material.
+  Config exposes saved vs effective flags, `key_status`
+  (`own`/`inherited`/`not_connected`), `acoustid_status`
+  (`own`/`inherited`/`disabled`/`no_key`/`not_connected`), `inheritance_status`
+  (`disabled`/`no_key`/`available`; never `unconfirmed`), `audio_available` and
+  the legacy `inheritance_confirmed: true`. Shared-key inheritance is enabled
+  by default when the global toggle is on and a global key is configured; no
+  extra confirmation/env gate exists.
 - Station config: `GET/PUT /api/admin/stations/<slug>/config` gain an additive
   `enrichment` object (station toggles/status/effective flags/config_epoch)
   and accept additive enrichment fields plus own-key set/replace/
-  `acoustid_user_key_action: "delete"|"inherit"`. Existing config/unknown
+  `acoustid_user_key_action: "delete"|"inherit"`. New stations default all
+  enrichment toggles to on and immediately use the shared key when configured;
+  legacy rows with missing values behave the same. Existing config/unknown
   field validation and ACL/CSRF/revision rules are unchanged. Global policy
   overrides station policy; disabling stops new/queued lookups immediately.
   Own station keys are stored encrypted in `stations.acoustid_user_key_encrypted`
-  using `platform.secret` (outside DB/backups) and take priority; deleting the
-  own key is the explicit switch to inheritance.
+  using `platform.secret` (outside DB/backups) and take priority; an invalid or
+  unreadable own key never silently falls back to the shared key; deleting the
+  own key is the explicit switch to inheritance. Station
+  `GET /api/admin/enrichment/status` has an additive secret-free `providers`
+  map (`state`/`code`/`category`/`updated_at`/`last_success_at`; states `ok`,
+  `idle`, `rate_limited`, `temporarily_unavailable`, `key_rejected`, `no_key`,
+  `disabled`, `unavailable`) so provider rate limits/temporary outages/key
+  rejection are distinguishable from local configuration; transient errors
+  never mutate saved settings.
 - Internal: station runtimes receive public effective `enrichment` config in
   the existing effective-settings push and resolve raw keys in memory via
   per-station HMAC-authenticated `POST

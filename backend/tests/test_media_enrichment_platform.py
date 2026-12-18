@@ -51,8 +51,9 @@ def test_owner_only_csrf_masked_config_epoch_and_push(tmp_path):
         assert "platform-app-key-test" not in json.dumps(initial)
         assert initial["config"]["inherit_user_key"] is True
         assert initial["config"]["inherit_user_key_effective"] is False
-        assert initial["config"]["inheritance_status"] == "unconfirmed"
-        assert initial["config"]["inheritance_confirmed"] is False
+        assert initial["config"]["inheritance_status"] == "no_key"
+        assert initial["config"]["inheritance_confirmed"] is True
+        assert initial["config"]["acoustid_status"] == "no_key"
         assert initial["config"]["auto_enabled"] is True
         assert initial["config"]["audio_recognition_enabled"] is True
         epoch0 = initial["config"]["config_epoch"]
@@ -71,6 +72,7 @@ def test_owner_only_csrf_masked_config_epoch_and_push(tmp_path):
         assert body["config"]["auto_enabled"] is False
         assert body["config"]["inherit_user_key"] is False
         assert body["config"]["inheritance_status"] == "disabled"
+        assert "unconfirmed" not in updated.text
         assert int(body["config"]["config_epoch"]) > int(epoch0)
         assert body["affected_count"] == 1
         pushed = env.station.effective_calls[-1]
@@ -121,6 +123,11 @@ def test_global_user_key_encrypted_masked_owner_only_and_check_does_not_save(tmp
         assert secret not in saved.text
         assert saved.json()["config"]["global_user_key_configured"] is True
         assert saved.json()["config"]["user_key_configured"] is True
+        assert saved.json()["config"]["inheritance_status"] == "available"
+        assert saved.json()["config"]["inherit_user_key_effective"] is True
+        assert saved.json()["config"]["acoustid_status"] == "inherited"
+        assert saved.json()["config"]["inheritance_confirmed"] is True
+        assert "unconfirmed" not in saved.text
         assert int(saved.json()["config"]["config_epoch"]) > int(before_epoch)
         conn = db.open_db(env.settings)
         try:
@@ -153,9 +160,10 @@ def test_global_user_key_encrypted_masked_owner_only_and_check_does_not_save(tmp
 
 
 def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path):
-    # Unconfirmed inheritance never uses global user key.
+    # Default shared-key inheritance works immediately after upgrade with no
+    # confirmation gate (even if the legacy env/settings flag is false).
     with platform_env(
-        tmp_path / "unconfirmed",
+        tmp_path / "default-inherit",
         acoustid_app_key="app-key-fake",
         acoustid_inheritance_confirmed=False,
     ) as env:
@@ -166,17 +174,31 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
             headers=env.owner_headers,
             json={"user_key": "global-fake-key"},
         )
-        cfg = env.client.get(f"/api/admin/stations/{first['slug']}/config")
-        assert cfg.json()["enrichment"]["inheritance_status"] == "unconfirmed"
-        assert cfg.json()["enrichment"]["inheritance_effective"] is False
-        assert cfg.json()["enrichment"]["key_status"] == "not_connected"
+        cfg = env.client.get(f"/api/admin/stations/{first['slug']}/config").json()
+        assert cfg["enrichment"]["inheritance_status"] == "available"
+        assert cfg["enrichment"]["inheritance_confirmed"] is True
+        assert cfg["enrichment"]["inheritance_effective"] is True
+        assert cfg["enrichment"]["key_status"] == "inherited"
+        assert cfg["enrichment"]["key_source"] == "inherited"
+        assert cfg["enrichment"]["acoustid_status"] == "inherited"
+        assert cfg["enrichment"]["audio_available"] is True
+        assert "unconfirmed" not in json.dumps(cfg)
         conn = db.open_db(env.settings)
         try:
-            rows_first = db.get_setting  # noqa: F841
-            station_row = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
-            creds = enrichment.resolve_credentials(conn, env.settings, station_row)
-            assert creds["user_key"] == "" and creds["key_source"] == "none"
-            assert creds["app_key"] == "app-key-fake"
+            row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
+            row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
+            assert row1["enrichment_auto_enabled"] == 1
+            assert row1["enrichment_audio_enabled"] == 1
+            assert row1["enrichment_inherit_key"] == 1
+            assert row2["enrichment_auto_enabled"] == 1
+            credentials1 = enrichment.resolve_credentials(conn, env.settings, row1)
+            credentials2 = enrichment.resolve_credentials(conn, env.settings, row2)
+            assert credentials1["user_key"] == "global-fake-key"
+            assert credentials1["key_source"] == "inherited"
+            assert credentials1["inheritance_effective"] is True
+            assert credentials1["inheritance_confirmed"] is True
+            assert credentials1["key_status"] == "inherited"
+            assert credentials2["user_key"] == "global-fake-key"
         finally:
             conn.close()
         # Internal credentials endpoint requires the per-station HMAC token.
@@ -193,60 +215,18 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
             json={"station_id": first["id"]},
         )
         assert ok.status_code == 200, ok.text
-        assert ok.json()["user_key"] == ""
-        assert ok.json()["app_key"] == "app-key-fake"
-        # Own key works even while inherited mode is unconfirmed.
-        configured = env.client.put(
-            f"/api/admin/stations/{first['slug']}/config",
-            headers=env.owner_headers,
-            json={
-                "revision": cfg.json()["revision"],
-                "enrichment": {"inherit_user_key": True},
-                "acoustid_user_key": "own-first-key",
-            },
-        )
-        assert configured.status_code == 200, configured.text
-        assert "own-first-key" not in configured.text
-        assert configured.json()["enrichment"]["own_key_configured"] is True
-        assert configured.json()["enrichment"]["key_status"] == "own"
-        own = env.client.post(
-            "/api/internal/platform/enrichment/credentials",
-            headers={"X-VD-Platform-Token": token, "X-VD-Station-Id": first["id"]},
-            json={"station_id": first["id"]},
-        ).json()
-        assert own["user_key"] == "own-first-key" and own["key_source"] == "own"
+        assert ok.json()["user_key"] == "global-fake-key"
+        assert ok.json()["key_source"] == "inherited"
+        assert ok.json()["key_status"] == "inherited"
+        assert "global-fake-key" not in json.dumps(
+            cfg, ensure_ascii=False
+        )  # public config never exposes raw key
+        assert "global-fake-key" not in env.client.get(
+            f"/api/admin/stations/{first['slug']}/config"
+        ).text
 
-    # Confirmed inheritance works for stations that allow it; own key takes priority;
-    # global policy disables inherited lookup immediately.
-    with platform_env(
-        tmp_path / "confirmed",
-        acoustid_app_key="app-key-fake",
-        acoustid_inheritance_confirmed=True,
-    ) as env:
-        first = create_station(env, name="First", slug="first")["station"]
-        second = create_station(env, name="Second", slug="second")["station"]
-        env.client.put(
-            "/api/platform/enrichment/user-key",
-            headers=env.owner_headers,
-            json={"user_key": "global-shared-fake-key"},
-        )
-        cfg1 = env.client.get(f"/api/admin/stations/{first['slug']}/config").json()
-        assert cfg1["enrichment"]["inheritance_status"] == "available"
-        assert cfg1["enrichment"]["inheritance_effective"] is True
-        assert cfg1["enrichment"]["key_status"] == "inherited"
-        assert cfg1["enrichment"]["audio_available"] is True
-        conn = db.open_db(env.settings)
-        try:
-            row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
-            row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
-            credentials1 = enrichment.resolve_credentials(conn, env.settings, row1)
-            credentials2 = enrichment.resolve_credentials(conn, env.settings, row2)
-            assert credentials1["user_key"] == "global-shared-fake-key"
-            assert credentials1["key_source"] == "inherited"
-            assert credentials2["user_key"] == "global-shared-fake-key"
-        finally:
-            conn.close()
-        # Station 2 opts out of inheritance and gets no user key.
+        # Station 2 opts out of inheritance and gets no inherited user key;
+        # re-enabling it works automatically without reconnect.
         cfg2 = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
         optout = env.client.put(
             f"/api/admin/stations/{second['slug']}/config",
@@ -256,12 +236,54 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         assert optout.status_code == 200
         assert optout.json()["enrichment"]["inheritance_effective"] is False
         assert optout.json()["enrichment"]["key_status"] == "not_connected"
+        assert optout.json()["enrichment"]["key_source"] == "none"
+        assert optout.json()["enrichment"]["acoustid_status"] == "disabled"
+        assert optout.json()["enrichment"]["audio_available"] is False
         conn = db.open_db(env.settings)
         try:
             row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
             assert enrichment.resolve_credentials(conn, env.settings, row2)["user_key"] == ""
         finally:
             conn.close()
+        # Disabling station audio/auto must not disable MusicBrainz/CAA or
+        # erase saved preferences; key connectivity stays visible.
+        cfg2b = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
+        changed = env.client.put(
+            f"/api/admin/stations/{second['slug']}/config",
+            headers=env.owner_headers,
+            json={
+                "revision": cfg2b["revision"],
+                "enrichment": {
+                    "auto_enabled": False,
+                    "audio_recognition_enabled": False,
+                    "inherit_user_key": True,
+                },
+            },
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["enrichment"]["auto_enabled"] is False
+        assert changed.json()["enrichment"]["station_auto_enabled"] is False
+        assert changed.json()["enrichment"]["audio_recognition_enabled"] is False
+        assert changed.json()["enrichment"]["key_status"] == "inherited"
+        assert changed.json()["enrichment"]["audio_available"] is False
+        cfg2c = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
+        reenabled = env.client.put(
+            f"/api/admin/stations/{second['slug']}/config",
+            headers=env.owner_headers,
+            json={
+                "revision": cfg2c["revision"],
+                "enrichment": {
+                    "auto_enabled": True,
+                    "audio_recognition_enabled": True,
+                    "inherit_user_key": True,
+                },
+            },
+        )
+        assert reenabled.status_code == 200
+        assert reenabled.json()["enrichment"]["inheritance_effective"] is True
+        assert reenabled.json()["enrichment"]["key_status"] == "inherited"
+        assert reenabled.json()["enrichment"]["audio_available"] is True
+
         # Station 1 gets own key with priority; deleting own key with explicit
         # "delete" switches back to inherited.
         cfg1b = env.client.get(f"/api/admin/stations/{first['slug']}/config").json()
@@ -280,6 +302,7 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
             row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
             creds = enrichment.resolve_credentials(conn, env.settings, row1)
             assert creds["user_key"] == "own-priority-key" and creds["key_source"] == "own"
+            assert creds["key_status"] == "own"
         finally:
             conn.close()
         cfg1c = env.client.get(f"/api/admin/stations/{first['slug']}/config").json()
@@ -291,7 +314,32 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         assert cleared.status_code == 200
         assert cleared.json()["enrichment"]["own_key_configured"] is False
         assert cleared.json()["enrichment"]["key_status"] == "inherited"
-        # Disabling global inheritance stops inherited credentials immediately.
+
+        # Invalid/unreadable own key never silently falls back to the shared
+        # global key; explicit delete is required.
+        conn = db.open_db(env.settings)
+        try:
+            conn.execute(
+                "UPDATE stations SET acoustid_user_key_encrypted=? WHERE id=?",
+                ("not-a-valid-token", first["id"]),
+            )
+            conn.commit()
+            row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
+            view = enrichment.station_view(conn, env.settings, row1)
+            assert view["own_key_configured"] is True
+            assert view["key_source"] == "own"
+            assert view["key_status"] == "own"
+            assert view["audio_available"] is False
+            creds = enrichment.resolve_credentials(conn, env.settings, row1)
+            assert creds["own_key_configured"] is True
+            assert creds["key_source"] == "own"
+            assert creds["user_key"] == ""
+            assert creds["audio_available"] is False
+        finally:
+            conn.close()
+
+        # Global inheritance disable stops inherited credentials immediately;
+        # station own keys still work while AcoustID audio is allowed.
         env.client.put(
             "/api/platform/enrichment",
             headers=env.owner_headers,
@@ -299,14 +347,64 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         )
         conn = db.open_db(env.settings)
         try:
-            row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
-            creds = enrichment.resolve_credentials(conn, env.settings, row1)
+            row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
+            creds = enrichment.resolve_credentials(conn, env.settings, row2)
             assert creds["user_key"] == "" and creds["key_source"] == "none"
+            assert creds["key_status"] == "not_connected"
         finally:
             conn.close()
-        cfg_after = env.client.get(f"/api/admin/stations/{first['slug']}/config").json()
+        cfg_after = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
         assert cfg_after["enrichment"]["inheritance_status"] == "disabled"
+        assert cfg_after["enrichment"]["inheritance_effective"] is False
         assert cfg_after["enrichment"]["audio_available"] is False
+
+        # Global automatic-processing disable keeps saved key connectivity
+        # truthful but makes inheritance/audio ineffective; re-enable resumes.
+        enabled = env.client.put(
+            "/api/platform/enrichment",
+            headers=env.owner_headers,
+            json={"inherit_user_key": True, "auto_enabled": False},
+        )
+        assert enabled.status_code == 200, enabled.text
+        platform_cfg = enabled.json()["config"]
+        assert platform_cfg["inherit_user_key"] is True
+        assert platform_cfg["inherit_user_key_effective"] is False
+        assert platform_cfg["inheritance_status"] == "available"
+        assert platform_cfg["audio_available"] is False
+        assert platform_cfg["inheritance_confirmed"] is True
+        station_auto_off = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
+        assert station_auto_off["enrichment"]["inherit_global"] is True
+        assert station_auto_off["enrichment"]["inheritance_effective"] is False
+        assert station_auto_off["enrichment"]["key_status"] == "inherited"
+        assert station_auto_off["enrichment"]["audio_available"] is False
+        conn = db.open_db(env.settings)
+        try:
+            row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
+            creds = enrichment.resolve_credentials(conn, env.settings, row2)
+            assert creds["user_key"] == "" and creds["key_source"] == "none"
+            assert creds["key_status"] == "inherited"
+            assert creds["inheritance_effective"] is False
+        finally:
+            conn.close()
+        resumed = env.client.put(
+            "/api/platform/enrichment",
+            headers=env.owner_headers,
+            json={"auto_enabled": True, "inherit_user_key": True},
+        )
+        assert resumed.status_code == 200
+        assert resumed.json()["config"]["inherit_user_key_effective"] is True
+        station_resumed = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
+        assert station_resumed["enrichment"]["inheritance_effective"] is True
+        assert station_resumed["enrichment"]["audio_available"] is True
+        conn = db.open_db(env.settings)
+        try:
+            row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
+            creds = enrichment.resolve_credentials(conn, env.settings, row2)
+            assert creds["user_key"] == "global-fake-key"
+            assert creds["key_source"] == "inherited"
+            assert creds["inheritance_effective"] is True
+        finally:
+            conn.close()
 
 
 def test_station_config_enrichment_acl_csrf_epoch_and_no_key_leak(tmp_path):
@@ -421,10 +519,20 @@ def test_diagnostics_aggregates_station_counts_without_secrets(tmp_path):
 
 
 def test_internal_provider_permit_endpoint_authenticates_and_limits(tmp_path):
+    from app.enrichment.providers import RateLimiter
+
     with platform_env(tmp_path) as env:
+        now = [500.0]
+        env.app.state.enrichment_limiter = RateLimiter(monotonic=lambda: now[0])
         station = create_station(env, name="Permit", slug="permit")["station"]
+        other = create_station(env, name="PermitTwo", slug="permit-two")["station"]
         token = derive_station_token(env.platform_secret, station["id"])
+        other_token = derive_station_token(env.platform_secret, other["id"])
         headers = {"X-VD-Platform-Token": token, "X-VD-Station-Id": station["id"]}
+        other_headers = {
+            "X-VD-Platform-Token": other_token,
+            "X-VD-Station-Id": other["id"],
+        }
         bad = env.client.post(
             "/api/internal/platform/enrichment/permit",
             headers={"X-VD-Platform-Token": "wrong", "X-VD-Station-Id": station["id"]},
@@ -438,18 +546,244 @@ def test_internal_provider_permit_endpoint_authenticates_and_limits(tmp_path):
         )
         assert first.status_code == 200
         assert first.json()["allowed"] is True
-        second = env.client.post(
+        # Another station shares the same installation-wide limiter (no
+        # per-station bypass for MusicBrainz or the shared AcoustID cap).
+        shared = env.client.post(
+            "/api/internal/platform/enrichment/permit",
+            headers=other_headers,
+            json={"station_id": other["id"], "provider": "musicbrainz"},
+        )
+        assert shared.status_code == 200
+        assert shared.json()["allowed"] is False
+        assert shared.json()["wait_seconds"] == 1.0
+        acoustid_first = env.client.post(
             "/api/internal/platform/enrichment/permit",
             headers=headers,
-            json={"station_id": station["id"], "provider": "musicbrainz"},
+            json={"station_id": station["id"], "provider": "acoustid"},
         )
-        assert second.status_code == 200
-        # Real monotonic clock may already have some elapsed time, but the
-        # conservative MusicBrainz spacing is enforced.
-        assert second.json()["wait_seconds"] > 0 or second.json()["allowed"] is False
+        assert acoustid_first.json()["allowed"] is True
+        acoustid_other = env.client.post(
+            "/api/internal/platform/enrichment/permit",
+            headers=other_headers,
+            json={"station_id": other["id"], "provider": "acoustid"},
+        )
+        assert acoustid_other.json()["allowed"] is False
+        assert acoustid_other.json()["wait_seconds"] == 1.0
+        now[0] += 1.1
+        later = env.client.post(
+            "/api/internal/platform/enrichment/permit",
+            headers=other_headers,
+            json={"station_id": other["id"], "provider": "musicbrainz"},
+        )
+        assert later.json()["allowed"] is True
         invalid = env.client.post(
             "/api/internal/platform/enrichment/permit",
             headers=headers,
             json={"station_id": station["id"], "provider": "unknown"},
         )
         assert invalid.status_code == 422
+
+def test_existing_station_and_env_seed_inherit_without_confirmation(tmp_path):
+    # Existing station created before shared key configured gets it as soon as
+    # the global key exists; env seed fallback also works with no confirmation.
+    from app.platform import db as platform_db
+
+    with platform_env(
+        tmp_path / "seed",
+        acoustid_app_key="app-key-fake",
+        acoustid_user_key="env-seed-global-key",
+        acoustid_inheritance_confirmed=False,
+    ) as env:
+        station = create_station(env, name="Seed", slug="seed")["station"]
+        cfg = env.client.get(f"/api/admin/stations/{station['slug']}/config").json()
+        assert cfg["enrichment"]["inherit_user_key"] is True
+        assert cfg["enrichment"]["inheritance_effective"] is True
+        assert cfg["enrichment"]["inheritance_status"] == "available"
+        assert cfg["enrichment"]["inheritance_confirmed"] is True
+        assert cfg["enrichment"]["key_source"] == "inherited"
+        assert cfg["enrichment"]["key_status"] == "inherited"
+        assert cfg["enrichment"]["acoustid_status"] == "inherited"
+        assert cfg["enrichment"]["audio_available"] is True
+        assert env.client.get("/api/platform/enrichment").json()["config"][
+            "global_user_key_configured"
+        ] is True
+        conn = platform_db.open_db(env.settings)
+        try:
+            row = conn.execute("SELECT * FROM stations WHERE id=?", (station["id"],)).fetchone()
+            creds = enrichment.resolve_credentials(conn, env.settings, row)
+            assert creds["user_key"] == "env-seed-global-key"
+            assert creds["key_source"] == "inherited"
+        finally:
+            conn.close()
+        assert "env-seed-global-key" not in env.client.get(
+            "/api/platform/enrichment"
+        ).text
+        assert "env-seed-global-key" not in env.client.get(
+            f"/api/admin/stations/{station['slug']}/config"
+        ).text
+
+
+def test_platform_keys_and_settings_persist_across_restart_backup_restore(tmp_path):
+    import sqlite3
+
+    from app.platform import db as platform_db
+    from tests.test_platform_support import login
+
+    global_key = "persist-global-key-123"
+    own_key = "persist-own-key-456"
+    with platform_env(tmp_path, acoustid_app_key="persist-app-key") as env:
+        station = create_station(env, name="Persist", slug="persist")["station"]
+        saved = env.client.put(
+            "/api/platform/enrichment/user-key",
+            headers=env.owner_headers,
+            json={"user_key": global_key},
+        )
+        assert saved.status_code == 200, saved.text
+        cfg = env.client.get(f"/api/admin/stations/{station['slug']}/config").json()
+        updated = env.client.put(
+            f"/api/admin/stations/{station['slug']}/config",
+            headers=env.owner_headers,
+            json={
+                "revision": cfg["revision"],
+                "enrichment": {
+                    "auto_enabled": False,
+                    "inherit_user_key": False,
+                },
+                "acoustid_user_key": own_key,
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert global_key not in updated.text and own_key not in updated.text
+
+    # Restart: new app/connection against the same platform DB/secret.
+    with platform_env(tmp_path, acoustid_app_key="persist-app-key", bootstrap_owner=False) as env2:
+        csrf = login(env2, OWNER_USERNAME, OWNER_PASSWORD)
+        headers = {"X-CSRF-Token": csrf}
+        platform_state = env2.client.get("/api/platform/enrichment").json()
+        assert platform_state["config"]["global_user_key_configured"] is True
+        assert platform_state["config"]["auto_enabled"] is True
+        assert platform_state["config"]["inherit_user_key"] is True
+        cfg2 = env2.client.get("/api/admin/stations/persist/config").json()
+        assert cfg2["enrichment"]["own_key_configured"] is True
+        assert cfg2["enrichment"]["station_auto_enabled"] is False
+        assert cfg2["enrichment"]["station_inherit_key"] is False
+        assert cfg2["enrichment"]["key_status"] == "own"
+        conn = platform_db.open_db(env2.settings)
+        try:
+            row = conn.execute("SELECT * FROM stations WHERE slug='persist'").fetchone()
+            creds = enrichment.resolve_credentials(conn, env2.settings, row)
+            assert creds["user_key"] == own_key
+            assert creds["key_source"] == "own"
+        finally:
+            conn.close()
+        assert cfg2["enrichment"]["key_source"] == "own"
+        # Global key decrypts correctly too after clearing own key.
+        cfg3 = env2.client.get("/api/admin/stations/persist/config").json()
+        cleared = env2.client.put(
+            "/api/admin/stations/persist/config",
+            headers=headers,
+            json={
+                "revision": cfg3["revision"],
+                "enrichment": {"auto_enabled": True, "inherit_user_key": True},
+                "acoustid_user_key_action": "delete",
+            },
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["enrichment"]["key_status"] == "inherited"
+        conn = platform_db.open_db(env2.settings)
+        try:
+            row = conn.execute("SELECT * FROM stations WHERE slug='persist'").fetchone()
+            creds = enrichment.resolve_credentials(conn, env2.settings, row)
+            assert creds["user_key"] == global_key
+        finally:
+            conn.close()
+        # Restore own key to verify both survive a DB backup/restore.
+        cfg4 = env2.client.get("/api/admin/stations/persist/config").json()
+        re_own = env2.client.put(
+            "/api/admin/stations/persist/config",
+            headers=headers,
+            json={"revision": cfg4["revision"], "acoustid_user_key": own_key},
+        )
+        assert re_own.status_code == 200
+        source = env2.settings.db_path
+
+        def _backup(src: Path, dest: Path) -> None:
+            s_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+            d_conn = sqlite3.connect(str(dest))
+            try:
+                s_conn.backup(d_conn)
+                d_conn.commit()
+            finally:
+                d_conn.close()
+                s_conn.close()
+
+        backup_path = tmp_path / "platform-backup.db"
+        _backup(source, backup_path)
+        backup_bytes = backup_path.read_bytes()
+        assert global_key.encode() not in backup_bytes
+        assert own_key.encode() not in backup_bytes
+
+    # Restore the database (platform.secret stays outside DB/backup).
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = Path(str(tmp_path / "platform.db") + suffix)
+        if candidate.exists():
+            candidate.unlink()
+    src_backup = sqlite3.connect(str(backup_path))
+    restored = sqlite3.connect(str(tmp_path / "platform.db"))
+    try:
+        src_backup.backup(restored)
+        restored.commit()
+    finally:
+        restored.close()
+        src_backup.close()
+    with platform_env(tmp_path, acoustid_app_key="persist-app-key", bootstrap_owner=False) as env3:
+        login(env3, OWNER_USERNAME, OWNER_PASSWORD)
+        platform_state = env3.client.get("/api/platform/enrichment").json()
+        assert platform_state["config"]["global_user_key_configured"] is True
+        assert platform_state["config"]["inheritance_status"] == "available"
+        cfg5 = env3.client.get("/api/admin/stations/persist/config").json()
+        assert cfg5["enrichment"]["own_key_configured"] is True
+        assert cfg5["enrichment"]["key_status"] == "own"
+        conn = platform_db.open_db(env3.settings)
+        try:
+            row = conn.execute("SELECT * FROM stations WHERE slug='persist'").fetchone()
+            creds = enrichment.resolve_credentials(conn, env3.settings, row)
+            assert creds["user_key"] == own_key
+            assert creds["key_source"] == "own"
+        finally:
+            conn.close()
+        assert global_key not in env3.client.get("/api/platform/enrichment").text
+        assert own_key not in env3.client.get("/api/admin/stations/persist/config").text
+
+
+def test_platform_diagnostics_include_provider_error_categories_without_secrets(tmp_path):
+    import sqlite3
+
+    with platform_env(tmp_path, acoustid_app_key="app-key-fake") as env:
+        station = create_station(env, name="DiagErr", slug="diag-err")["station"]
+        data_dir = Path(db_conn(env)["stations"][0]["data_dir"])
+        app_db = data_dir / "app.db"
+        conn = sqlite3.connect(str(app_db))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE enrichment_state(track_id TEXT PRIMARY KEY, last_error TEXT, error_class TEXT, last_search_at TEXT);
+                CREATE TABLE enrichment_jobs(id INTEGER PRIMARY KEY, track_id TEXT, state TEXT, error_code TEXT, error_class TEXT);
+                INSERT INTO enrichment_jobs(track_id, state, error_code, error_class) VALUES('t1','queued','provider_rate_limited','transient');
+                INSERT INTO enrichment_jobs(track_id, state, error_code, error_class) VALUES('t2','deferred','invalid_key','auth');
+                INSERT INTO enrichment_state VALUES('t1','provider_rate_limited','transient','2026-12-17T10:00:00Z');
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        payload = env.client.get("/api/platform/enrichment").json()
+        diag = payload["diagnostics"]
+        assert diag["totals"]["error_categories"]["transient"] == 1
+        assert diag["totals"]["error_categories"]["auth"] == 1
+        assert diag["totals"]["error_codes"]["provider_rate_limited"] == 1
+        assert diag["stations"][0]["error_categories"] == {"transient": 1, "auth": 1}
+        assert diag["stations"][0]["last_error"]["code"] == "provider_rate_limited"
+        assert diag["stations"][0]["last_error"]["category"] == "transient"
+        assert str(app_db) not in json.dumps(diag)
+        assert "app-key-fake" not in json.dumps(payload)

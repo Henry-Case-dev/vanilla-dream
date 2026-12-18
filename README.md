@@ -668,9 +668,11 @@ line by hand.
   [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md);
   earlier 2.1.4 production acceptance remains in
   [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md).
-  AcoustID shared user-key inheritance stays disabled until explicit provider
-  policy confirmation (`VD_ACOUSTID_INHERITANCE_CONFIRMED=1`); metadata search
-  via MusicBrainz/Cover Art Archive and per-station own keys remain available.
+  AcoustID shared user-key inheritance is enabled by default through the
+  platform policy toggle and encrypted server-side keys (no per-user AcoustID
+  registration or confirmation step) and can be disabled globally or per
+  station; metadata search via MusicBrainz/Cover Art Archive and per-station
+  own keys remain available.
   Semantic enrichment uses external providers; production acceptance (read-only
   negative control on the main station and positive checks on a temporary
   station, including real MusicBrainz/Cover Art Archive and AcoustID auth with

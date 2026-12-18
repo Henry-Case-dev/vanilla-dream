@@ -500,12 +500,19 @@ async def put_global_anu(
     qrng = request.app.state.qrng
     check = qrng.validate_key(candidate)
     if not check.get("ok"):
-        if check.get("category") in ("auth", "invalid_response", "invalid_request"):
+        category = check.get("category")
+        if category in ("auth", "invalid_response", "invalid_request"):
             raise ApiError(
                 422,
                 "anu_key_rejected",
                 "ANU не принял этот ключ. Сохранённый ключ не изменён.",
                 {"api_key": "Проверьте ключ ANU."},
+            )
+        if category in ("quota", "quota_exhausted"):
+            raise ApiError(
+                503,
+                "anu_quota_exhausted",
+                "Месячный лимит запросов ANU исчерпан. Сохранённый ключ не изменён.",
             )
         raise ApiError(
             503,

@@ -108,8 +108,8 @@ def test_platform_schema_adds_enrichment_columns_idempotently(tmp_path):
     platform_db.init_db(settings)
     conn = platform_db.open_db(settings)
     try:
-        columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(stations)").fetchall()
+        info = {
+            row[1]: row for row in conn.execute("PRAGMA table_info(stations)").fetchall()
         }
         assert {
             "acoustid_user_key_encrypted",
@@ -117,7 +117,15 @@ def test_platform_schema_adds_enrichment_columns_idempotently(tmp_path):
             "enrichment_audio_enabled",
             "enrichment_inherit_key",
             "enrichment_config_epoch",
-        } <= columns
+        } <= set(info)
+        # New and migrated station rows default to enrichment enabled with
+        # shared-key inheritance allowed and no confirmation column/gate.
+        for column in (
+            "enrichment_auto_enabled",
+            "enrichment_audio_enabled",
+            "enrichment_inherit_key",
+        ):
+            assert str(info[column][4]) == "1"
     finally:
         conn.close()
     migrate_path = DEPLOY / "migrate_v2.py"
@@ -128,16 +136,28 @@ def test_platform_schema_adds_enrichment_columns_idempotently(tmp_path):
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript((DEPLOY / "platform_schema.sql").read_text(encoding="utf-8"))
-        # Simulate legacy registry missing additive station columns.
+        # Simulate legacy registry missing additive station columns with an
+        # existing station row; migrated rows must get enabled defaults.
         conn.execute("DROP TABLE stations")
         conn.execute(
             "CREATE TABLE stations (id TEXT PRIMARY KEY, slug TEXT UNIQUE, name TEXT, description TEXT, "
             "genre TEXT, stream_name TEXT, icon TEXT, color TEXT, visible INTEGER, order_index INTEGER, "
             "port INTEGER UNIQUE, data_dir TEXT, created_at TEXT, updated_at TEXT, revision INTEGER)"
         )
+        conn.execute(
+            "INSERT INTO stations(id, slug, name, icon, color, order_index, port, data_dir, created_at, updated_at, revision) "
+            "VALUES('st_legacy', 'legacy', 'Legacy', '', '', 0, 8201, '/tmp/legacy', '2020-01-01', '2020-01-01', 1)"
+        )
+        conn.commit()
         module.init_platform_schema(conn)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(stations)").fetchall()}
         assert "enrichment_auto_enabled" in cols and "acoustid_user_key_encrypted" in cols
+        legacy_row = conn.execute(
+            "SELECT enrichment_auto_enabled, enrichment_audio_enabled, "
+            "enrichment_inherit_key, enrichment_config_epoch, acoustid_user_key_encrypted "
+            "FROM stations WHERE id='st_legacy'"
+        ).fetchone()
+        assert tuple(legacy_row) == (1, 1, 1, 0, None)
         module.init_platform_schema(conn)
     finally:
         conn.close()
@@ -191,7 +211,7 @@ def test_deploy_installs_fpcalc_and_env_sample_has_placeholders_only():
     assert "ensure_fpcalc_available" in stationctl and "libchromaprint-tools" in stationctl
     assert "VD_ACOUSTID_APP_KEY=" in env_example
     assert "VD_ACOUSTID_USER_KEY" in env_example
-    assert "VD_ACOUSTID_INHERITANCE_CONFIRMED=0" in env_example
+    assert "VD_ACOUSTID_INHERITANCE_CONFIRMED" not in env_example
     # No provider secret value is bundled in repository config or deployment code.
     for text in (install, update, stationctl, env_example):
         assert "VD_ACOUSTID_APP_KEY=GJ" not in text
@@ -208,14 +228,28 @@ def test_deploy_installs_fpcalc_and_env_sample_has_placeholders_only():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "env"
         path.write_text(
-            "VD_ACOUSTID_APP_KEY=operator-fake-app\nVD_INTERNAL_TOKEN=legacy-token\n",
+            "VD_ACOUSTID_APP_KEY=operator-fake-app\n"
+            "VD_ACOUSTID_USER_KEY=operator-fake-user\n"
+            "VD_ACOUSTID_INHERITANCE_CONFIRMED=0\n"
+            "VD_INTERNAL_TOKEN=legacy-token\n",
             encoding="utf-8",
         )
         fields = module.ensure_env(path)
         assert fields["VD_ACOUSTID_APP_KEY"] == "operator-fake-app"
-        assert fields["VD_ACOUSTID_INHERITANCE_CONFIRMED"] == "0"
+        assert fields["VD_ACOUSTID_USER_KEY"] == "operator-fake-user"
+        # Deprecated key is no longer added by defaults and an existing
+        # operator line is preserved rather than rewritten.
         text = path.read_text(encoding="utf-8")
         assert "operator-fake-app" in text
+        assert "operator-fake-user" in text
+        assert "VD_ACOUSTID_INHERITANCE_CONFIRMED=0" in text
+        # Fresh env file gets no confirmation gate default.
+        fresh = Path(directory) / "fresh-env"
+        fresh_fields = module.ensure_env(fresh)
+        assert "VD_ACOUSTID_INHERITANCE_CONFIRMED" not in fresh_fields
+        fresh_text = fresh.read_text(encoding="utf-8")
+        assert "VD_ACOUSTID_INHERITANCE_CONFIRMED" not in fresh_text
+        assert "VD_ACOUSTID_APP_KEY=" in fresh_text
 
 
 def test_station_platform_mode_uses_injected_credentials_and_invalidates_epoch(env, admin):

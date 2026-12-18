@@ -72,6 +72,7 @@ class _SourceState:
     last_error_at: str | None = None
     last_success_at: str | None = None
     last_used_at: str | None = None
+    error_month: str = ""
     generation: int = 0
 
 
@@ -95,34 +96,105 @@ def _read_limited(response) -> bytes:
     return body
 
 
+def _retry_after_seconds(headers) -> float | None:
+    raw = headers.get("Retry-After") if headers is not None else None
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        pass
+    try:
+        when = parsedate_to_datetime(str(raw))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _body_text(raw: object) -> str:
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:MAX_RESPONSE_BYTES]).decode("utf-8", "replace")
+    return ""
+
+
+def _looks_like_quota_body(text: str) -> bool:
+    """Recognise ANU's monthly quota response ("Limit Exceeded").
+
+    The provider returns HTTP 429 with ``{"message": "Limit Exceeded"}`` when
+    the free plan's 100 requests per calendar month are spent. A generic 429
+    (rate limit without that body) stays a temporary ``rate_limited`` error.
+    """
+
+    if not text:
+        return False
+    lowered = text.lower()
+    if any(
+        marker in lowered
+        for marker in ("limit exceeded", "quota exceeded", "monthly limit")
+    ):
+        return True
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+
+    def _strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from _strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from _strings(item)
+
+    joined = " ".join(_strings(parsed)).lower()
+    return any(
+        marker in joined
+        for marker in ("limit exceeded", "quota exceeded", "monthly limit")
+    )
+
+
+def _http_error_body(exc: HTTPError) -> bytes:
+    reader = getattr(exc, "read", None)
+    if not callable(reader):
+        return b""
+    try:
+        raw = reader(MAX_RESPONSE_BYTES + 1)
+    except Exception:  # noqa: BLE001 - an error body is best-effort metadata
+        return b""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:MAX_RESPONSE_BYTES])
+    return b""
+
+
+def _classify_status(status: int, body: bytes, headers=None) -> RandomSourceError:
+    if status in (401, 403):
+        return RandomSourceError("random provider rejected the key", "auth")
+    if status == 429:
+        quota = _looks_like_quota_body(_body_text(body))
+        error = RandomSourceError(
+            "random provider monthly quota exhausted"
+            if quota
+            else "random provider rate limited",
+            "quota_exhausted" if quota else "rate_limited",
+        )
+        error.retry_after = _retry_after_seconds(headers)  # type: ignore[attr-defined]
+        return error
+    if 500 <= status < 600:
+        return RandomSourceError("random provider server error", "server")
+    return RandomSourceError("random provider HTTP error", "http_error")
+
+
 def _classify(exc: BaseException) -> RandomSourceError:
     if isinstance(exc, RandomSourceError):
         return exc
     if isinstance(exc, HTTPError):
         code = int(getattr(exc, "code", 0) or 0)
-        if code in (401, 403):
-            return RandomSourceError("random provider rejected the key", "auth")
-        if code == 429:
-            error = RandomSourceError("random provider quota/rate limit", "rate_limited")
-            headers = getattr(exc, "headers", None)
-            raw = headers.get("Retry-After") if headers is not None else None
-            delay = None
-            if raw:
-                try:
-                    delay = max(0.0, float(raw))
-                except (TypeError, ValueError):
-                    try:
-                        when = parsedate_to_datetime(str(raw))
-                        if when.tzinfo is None:
-                            when = when.replace(tzinfo=timezone.utc)
-                        delay = max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
-                    except (TypeError, ValueError, OverflowError):
-                        delay = None
-            error.retry_after = delay  # type: ignore[attr-defined]
-            return error
-        if 500 <= code < 600:
-            return RandomSourceError("random provider server error", "server")
-        return RandomSourceError("random provider HTTP error", "http_error")
+        body = _http_error_body(exc) if code == 429 else b""
+        return _classify_status(code, body, getattr(exc, "headers", None))
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return RandomSourceError("random provider timeout", "timeout")
     if isinstance(exc, ssl.SSLError):
@@ -190,9 +262,9 @@ class QRNGService:
             with _default_opener().open(request, timeout=DEFAULT_TIMEOUT) as response:
                 status = int(getattr(response, "status", 200) or 200)
                 if status != 200:
-                    raise RandomSourceError(
-                        f"random provider HTTP {status}",
-                        "auth" if status in (401, 403) else "http_error",
+                    body = _read_limited(response)
+                    raise _classify_status(
+                        status, body, getattr(response, "headers", None)
                     )
                 body = _read_limited(response)
         except RandomSourceError:
@@ -236,7 +308,10 @@ class QRNGService:
             with _default_opener().open(request, timeout=DEFAULT_TIMEOUT) as response:
                 status = int(getattr(response, "status", 200) or 200)
                 if status != 200:
-                    raise RandomSourceError(f"random provider HTTP {status}", "http_error")
+                    body = _read_limited(response)
+                    raise _classify_status(
+                        status, body, getattr(response, "headers", None)
+                    )
                 body = _read_limited(response)
         except RandomSourceError:
             raise
@@ -262,9 +337,38 @@ class QRNGService:
     # ------------------------------------------------------------------
     # Shared quota ledger (atomic across processes/threads)
     # ------------------------------------------------------------------
-    def _month_key(self) -> str:
+    def _now_utc(self) -> datetime:
         now = self.clock.now() if self.clock is not None else datetime.now(timezone.utc)
-        return now.strftime("%Y-%m")
+        if now.tzinfo is None:
+            return now.replace(tzinfo=timezone.utc)
+        return now.astimezone(timezone.utc)
+
+    def _month_key(self) -> str:
+        return self._now_utc().strftime("%Y-%m")
+
+    def _quota_period(self) -> dict:
+        """Return the ANU calendar-month quota period (UTC) from the clock.
+
+        ANU's free plan is documented as 100 requests per calendar month. The
+        ledger uses UTC calendar months; the next reset is the first day of
+        the following month at 00:00 UTC.
+        """
+
+        now = self._now_utc()
+        month = now.strftime("%Y-%m")
+        if now.month == 12:
+            next_year, next_month = now.year + 1, 1
+        else:
+            next_year, next_month = now.year, now.month + 1
+        period_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+        reset_at = datetime(next_year, next_month, 1, tzinfo=timezone.utc)
+        return {
+            "month": month,
+            "period": "monthly",
+            "period_timezone": "UTC",
+            "period_start": period_start.isoformat(timespec="seconds"),
+            "reset_at": reset_at.isoformat(timespec="seconds"),
+        }
 
     def _platform_setting(self, key: str) -> str:
         conn = None
@@ -325,7 +429,8 @@ class QRNGService:
 
     def quota_snapshot(self, key: str) -> dict:
         limit = self.quota_limit()
-        month = self._month_key()
+        period = self._quota_period()
+        month = period["month"]
         used = 0
         if key:
             digest = key_digest(key)
@@ -338,14 +443,25 @@ class QRNGService:
                 used = int(row["used"] or 0) if row is not None else 0
             finally:
                 conn.close()
+        ratio = min(max(used / limit, 0.0), 1.0) if limit > 0 else 0.0
         return {
             "provider": SOURCE_ANU,
             "scope": "key",
+            "scope_mode": "global",
+            "per_station": False,
+            "shared": True,
             "limit": limit,
             "used": used,
             "remaining": max(0, limit - used),
+            "fill_ratio": round(ratio, 4),
+            "fill_percent": int(round(ratio * 100)),
             "month": month,
             "persisted": True,
+            "authoritative": True,
+            "period": period["period"],
+            "period_timezone": period["period_timezone"],
+            "period_start": period["period_start"],
+            "reset_at": period["reset_at"],
         }
 
     # ------------------------------------------------------------------
@@ -500,11 +616,16 @@ class QRNGService:
         at = _now_iso(self.clock)
         state.last_error = category
         state.last_error_at = at
+        state.error_month = (
+            self._month_key()
+            if category in ("quota", "quota_exhausted")
+            else ""
+        )
         state.consecutive_failures += 1
         now = time.monotonic()
         if category == "auth":
             state.retry_at = float("inf")
-        elif category in ("rate_limited", "quota"):
+        elif category in ("rate_limited", "quota", "quota_exhausted"):
             state.retry_at = now + (retry_after if retry_after is not None else 3600.0)
         elif category == "invalid_response":
             state.retry_at = now + 300.0
@@ -518,6 +639,19 @@ class QRNGService:
         state.last_success_at = at
         state.consecutive_failures = 0
         state.retry_at = 0.0
+        state.last_error = None
+        state.last_error_at = None
+        state.error_month = ""
+
+    def _clear_stale_quota_error(self, state: _SourceState) -> None:
+        """Drop a previous month's quota cooldown when the ledger rolls over."""
+
+        if state.error_month and state.error_month != self._month_key():
+            state.last_error = None
+            state.last_error_at = None
+            state.error_month = ""
+            state.consecutive_failures = 0
+            state.retry_at = 0.0
 
     def _record_used(self, source: str) -> None:
         with self._lock:
@@ -536,6 +670,7 @@ class QRNGService:
             block = LFDR_BLOCK_BYTES
         state = self._state_for(source, identity, url, digest)
         with self._lock:
+            self._clear_stale_quota_error(state)
             if time.monotonic() < state.retry_at:
                 raise RandomSourceError(
                     "random source cooling down", state.last_error or "cooldown"
@@ -774,10 +909,17 @@ class QRNGService:
             url,
             key_digest(candidate),
         )
+        with self._lock:
+            self._clear_stale_quota_error(state)
         if not self.reserve_anu_request(candidate):
             with self._lock:
                 self._record_error(state, "quota")
-            return {"ok": False, "category": "quota", "cached": False, "retryable": True}
+            return {
+                "ok": False,
+                "category": "quota_exhausted",
+                "cached": False,
+                "retryable": True,
+            }
         try:
             self.fetch_anu(candidate, url, VALIDATION_BYTES)
         except RandomSourceError as exc:
@@ -789,7 +931,15 @@ class QRNGService:
                 "category": exc.category,
                 "cached": False,
                 "retryable": exc.category
-                in ("network", "timeout", "server", "tls", "rate_limited", "quota"),
+                in (
+                    "network",
+                    "timeout",
+                    "server",
+                    "tls",
+                    "rate_limited",
+                    "quota",
+                    "quota_exhausted",
+                ),
             }
         except BaseException as exc:  # noqa: BLE001
             mapped = _classify(exc)
@@ -801,7 +951,15 @@ class QRNGService:
                 "category": mapped.category,
                 "cached": False,
                 "retryable": mapped.category
-                in ("network", "timeout", "server", "tls", "rate_limited", "quota"),
+                in (
+                    "network",
+                    "timeout",
+                    "server",
+                    "tls",
+                    "rate_limited",
+                    "quota",
+                    "quota_exhausted",
+                ),
             }
         with self._lock:
             self._record_success(state)
@@ -811,6 +969,56 @@ class QRNGService:
     # ------------------------------------------------------------------
     # Status diagnostics (never contains keys or raw digests)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _classify_source_state(
+        configured: bool,
+        active_error: str | None,
+        last_success_at: str | None,
+        quota: dict | None,
+    ) -> tuple[str, str]:
+        """Return ``(state, availability)`` for one random source.
+
+        ``state`` keeps the historical public values where possible; the
+        additive ``availability`` separates provider limits from app errors:
+        active_connected, quota_exhausted, rate_limited,
+        temporarily_unavailable, key_rejected, not_configured, unknown.
+        """
+
+        if not configured:
+            return "not_configured", "not_configured"
+        if (
+            quota is not None
+            and quota.get("remaining") is not None
+            and quota.get("remaining") <= 0
+        ):
+            return "quota_exhausted", "quota_exhausted"
+        if active_error:
+            if active_error in ("quota", "quota_exhausted"):
+                return "quota_exhausted", "quota_exhausted"
+            if active_error == "auth":
+                return "auth_error", "key_rejected"
+            if active_error == "rate_limited":
+                return "rate_limited", "rate_limited"
+            return "temporarily_unavailable", "temporarily_unavailable"
+        if last_success_at:
+            return "connected", "active_connected"
+        return "unknown", "unknown"
+
+    @staticmethod
+    def _key_status(
+        configured: bool,
+        key_present: bool,
+        active_error: str | None,
+        last_success_at: str | None,
+    ) -> str:
+        if not configured or not key_present:
+            return "not_configured"
+        if active_error == "auth":
+            return "key_rejected"
+        if last_success_at:
+            return "connected"
+        return "unknown"
+
     def _source_payload(self, source: str, key: str, url: str, quota: dict | None) -> dict:
         if source == SOURCE_ANU:
             configured = bool(key and url)
@@ -820,35 +1028,38 @@ class QRNGService:
             configured = bool(url)
             identity = url if configured else ""
             digest = ""
-        state = self._states.get((source, identity))
-        if not configured:
-            status = "not_configured"
-        elif quota is not None and quota.get("remaining", 1) <= 0:
-            status = "quota_exhausted"
-        elif state is None:
-            status = "unknown"
-        elif state.last_error and (
-            not state.last_success_at or (state.last_error_at or "") >= state.last_success_at
-        ):
-            if state.last_error == "auth":
-                status = "auth_error"
-            elif state.last_error in ("rate_limited", "quota"):
-                status = "rate_limited"
-            else:
-                status = "error"
-        elif state.last_success_at:
-            status = "connected"
-        else:
-            status = "unknown"
-        return {
-            "configured": configured,
-            "state": status,
-            "buffered_bytes": len(state.data) if state is not None else 0,
-            "last_error": state.last_error if state is not None else None,
-            "last_error_at": state.last_error_at if state is not None else None,
-            "last_success_at": state.last_success_at if state is not None else None,
-            "last_used_at": state.last_used_at if state is not None else None,
-        }
+        with self._lock:
+            state = self._states.get((source, identity))
+            if state is not None:
+                self._clear_stale_quota_error(state)
+            active_error = None
+            if state is not None and state.last_error and (
+                not state.last_success_at
+                or (state.last_error_at or "") >= state.last_success_at
+            ):
+                active_error = state.last_error
+            last_success_at = state.last_success_at if state is not None else None
+            status, availability = self._classify_source_state(
+                configured, active_error, last_success_at, quota
+            )
+            key_status = self._key_status(
+                configured, bool(key), active_error, last_success_at
+            ) if source == SOURCE_ANU else None
+            payload = {
+                "source": source,
+                "label": SOURCE_LABELS.get(source, source),
+                "configured": configured,
+                "state": status,
+                "availability": availability,
+                "buffered_bytes": len(state.data) if state is not None else 0,
+                "last_error": state.last_error if state is not None else None,
+                "last_error_at": state.last_error_at if state is not None else None,
+                "last_success_at": state.last_success_at if state is not None else None,
+                "last_used_at": state.last_used_at if state is not None else None,
+            }
+        if source == SOURCE_ANU:
+            payload["key_status"] = key_status
+        return payload
 
     def status(self, station_row=None, conn=None) -> dict:
         mode, key = self.station_effective_key(station_row, conn)
@@ -860,15 +1071,10 @@ class QRNGService:
             has_own = mode == "own"
         anu_url = self._anu_url()
         lfdr_url = self._lfdr_url()
-        quota = self.quota_snapshot(key) if key else {
-            "provider": SOURCE_ANU,
-            "scope": "key",
-            "limit": self.quota_limit(),
-            "used": 0,
-            "remaining": self.quota_limit(),
-            "month": self._month_key(),
-        }
-        anu_payload = self._source_payload(SOURCE_ANU, key if mode != "own" or has_own else "", anu_url, quota)
+        quota = self.quota_snapshot(key)
+        quota["scope_mode"] = mode_label
+        quota["shared"] = mode_label != "own"
+        anu_payload = self._source_payload(SOURCE_ANU, key, anu_url, quota)
         lfdr_payload = self._source_payload(SOURCE_LFDR, "", lfdr_url, None)
         if station_row is not None:
             last_used = self._station_last_used(conn, str(station_row["id"]))
@@ -876,11 +1082,14 @@ class QRNGService:
             with self._lock:
                 last_used = dict(self._last_used)
         configured = bool(key and anu_url)
-        state = anu_payload["state"] if configured else "not_configured"
+        state = anu_payload["state"]
+        availability = anu_payload["availability"]
+        key_status = anu_payload.get("key_status") or "not_configured"
         last_check_at = (
             anu_payload.get("last_success_at")
             or anu_payload.get("last_error_at")
         )
+        last_source = last_used.get("source")
         payload = {
             "mode": mode_label,
             "configured": configured,
@@ -889,10 +1098,15 @@ class QRNGService:
             "own_configured": bool(has_own and key),
             "shared_configured": bool(mode != "own" and key),
             "effective_configured": configured,
+            "key_status": key_status,
             "state": state,
+            "availability": availability,
+            "source_availability": availability,
             "last_check_at": last_check_at,
             "last_error": anu_payload.get("last_error"),
-            "last_used_source": last_used.get("source"),
+            "last_error_at": anu_payload.get("last_error_at"),
+            "last_used_source": last_source,
+            "last_used_source_label": SOURCE_LABELS.get(last_source) if last_source else None,
             "last_used_at": last_used.get("at"),
             "provider": SOURCE_ANU,
             "provider_label": "ANU Quantum Numbers",
@@ -902,12 +1116,17 @@ class QRNGService:
             "sources": {
                 SOURCE_ANU: anu_payload,
                 SOURCE_LFDR: lfdr_payload,
-                SOURCE_SYSTEM: {"configured": True, "state": "available"},
+                SOURCE_SYSTEM: {
+                    "source": SOURCE_SYSTEM,
+                    "label": SOURCE_LABELS[SOURCE_SYSTEM],
+                    "configured": True,
+                    "state": "available",
+                    "availability": "available",
+                },
             },
             "quota": quota,
             "last_used": last_used,
-            "last_source": last_used.get("source"),
-            "last_used_source": last_used.get("source"),
+            "last_source": last_source,
             "retry": {
                 "chain": [SOURCE_ANU, SOURCE_LFDR, SOURCE_SYSTEM],
                 "labels": SOURCE_LABELS,

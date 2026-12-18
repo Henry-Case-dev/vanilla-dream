@@ -74,6 +74,7 @@ def _payload(request: Request, conn, *, diagnostics: bool = True) -> dict:
         "inheritance": {
             "stored": public["inherit_user_key"],
             "confirmed": public["inheritance_confirmed"],
+            "key_available": public["inheritance_key_available"],
             "effective": public["inherit_user_key_effective"],
             "status": public["inheritance_status"],
             "global_user_key_configured": public["global_user_key_configured"],
@@ -84,6 +85,8 @@ def _payload(request: Request, conn, *, diagnostics: bool = True) -> dict:
             "app_key_configured": public["app_key_configured"],
             "global_user_key_configured": public["global_user_key_configured"],
             "inheritance_status": public["inheritance_status"],
+            "inheritance_key_available": public["inheritance_key_available"],
+            "acoustid_status": public["acoustid_status"],
             "config_epoch": public["config_epoch"],
         },
     }

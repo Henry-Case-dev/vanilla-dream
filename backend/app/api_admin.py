@@ -3847,6 +3847,7 @@ def check_anu_key(
             "tls",
             "rate_limited",
             "quota",
+            "quota_exhausted",
         ),
         "status": randomness.status(settings),
     }
@@ -3884,6 +3885,12 @@ def put_anu_key(
                 "anu_key_rejected",
                 "ANU не принял этот ключ.",
                 {"api_key": "Проверьте ключ ANU."},
+            )
+        if category in ("quota", "quota_exhausted"):
+            raise ApiError(
+                503,
+                "anu_quota_exhausted",
+                "Месячный лимит запросов ANU исчерпан. Ключ не изменён.",
             )
         raise ApiError(
             503,

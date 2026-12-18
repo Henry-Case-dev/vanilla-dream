@@ -1309,7 +1309,7 @@ def test_matching_radio_token_context_and_provider_failures(tmp_path):
         )
     assert excinfo.value.category == "permanent"
     # AcoustID request-parameter errors are permanent, not rate limits.
-    for code in (6, 8, 9, 10, 11):
+    for code in (2, 3, 8, 9, 10, 11):
         acoustid_transport = FakeTransport(
             [
                 (
@@ -1329,6 +1329,32 @@ def test_matching_radio_token_context_and_provider_failures(tmp_path):
             client.lookup_fingerprint("FP", 100.0)
         assert excinfo.value.category == "permanent"
         assert excinfo.value.code == "provider_invalid_response"
+    # Invalid application/user key codes are auth-class key rejections (live
+    # AcoustID returns them as HTTP 400 JSON error bodies).
+    for code in (4, 6):
+        acoustid_transport = FakeTransport(
+            [
+                (
+                    "POST",
+                    "https://api.acoustid.org/v2/lookup",
+                    HttpResponse(
+                        400,
+                        {"content-type": "application/json"},
+                        json.dumps({"status": "error", "error": {"code": code}}).encode(),
+                    ),
+                )
+            ]
+        )
+        client = providers.ProviderClient(
+            settings,
+            transport=acoustid_transport,
+            app_key="a",
+            user_key="u",
+        )
+        with pytest.raises(providers.ProviderError) as excinfo:
+            client.lookup_fingerprint("FP", 100.0)
+        assert excinfo.value.category == "auth"
+        assert excinfo.value.code == "invalid_key"
 
 
 def test_missed_push_station_opt_out_and_stored_own_key_status(tmp_path):
@@ -1605,3 +1631,189 @@ def test_undo_clears_release_cover_provenance(env, admin):
     assert row["artist"] is None
     assert row["custom_cover_path"] is None
     assert state["last_release_mbid"] is None
+
+def test_platform_inheritance_disable_stops_queued_lookup_and_reenable_resumes(env, admin):
+    state = {
+        "epoch": "1:0",
+        "error": False,
+        "user_key": "inherited-key",
+        "key_source": "inherited",
+        "inheritance_effective": True,
+    }
+    manager, _calls = _platform_manager(env, state)
+    fp_calls = {"count": 0}
+
+    def fpcalc(path, binary):
+        fp_calls["count"] += 1
+        return ("FP_INHERIT", 1.0)
+
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-inherit",
+                                "title": "InheritSong",
+                                "duration": 1.0,
+                                "artists": [{"name": "InheritArtist"}],
+                                "releases": [{"id": "rel-inherit"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-inherit",
+        json_response(
+            mb_recording(
+                rec_id="rec-inherit",
+                title="InheritSong",
+                artist="InheritArtist",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-inherit",
+                        "title": "Inherit Album",
+                        "date": "2024-01-01",
+                        "release-group": {"id": "rg-inherit"},
+                    }
+                ],
+            )
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-inherit/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    manager.transport = transport
+    manager.fpcalc_runner = fpcalc
+    track = upload(env, "inherit-disable", title="InheritSong", artist=None, cover=False)
+    # Gateway disables shared inheritance while the job is queued (missed push).
+    state.update(
+        {
+            "epoch": "2:0",
+            "inherit_global": False,
+            "global_user_key_configured": False,
+            "inheritance_effective": False,
+            "user_key": "",
+            "key_source": "none",
+        }
+    )
+    drain(env)
+    acoustid_calls = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert acoustid_calls == []
+    assert fp_calls["count"] == 0
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "deferred"
+    assert job["error_code"] == "user_key_required"
+    assert job["error_class"] == "auth"
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "no_key"
+    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (track["id"],))[0]["artist"] is None
+    # Re-enabling inheritance resumes automatically without manual reconnect.
+    state.update(
+        {
+            "epoch": "3:0",
+            "inherit_global": True,
+            "global_user_key_configured": True,
+            "inheritance_effective": True,
+            "user_key": "inherited-key",
+            "key_source": "inherited",
+        }
+    )
+    # Missed-push recovery happens automatically after the short credentials
+    # cache TTL expires (no manual reconnect needed).
+    env.clock.advance(31)
+    drain(env)
+    acoustid_calls = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert len(acoustid_calls) == 1
+    assert acoustid_calls[0]["headers"]["Acoustid-User-Key"] == "inherited-key"
+    assert fp_calls["count"] == 1
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["artist"] == "InheritArtist"
+    assert updated["custom_cover_path"]
+    assert env.client.get("/api/admin/enrichment/status").json()["providers"]["acoustid"][
+        "state"
+    ] == "ok"
+
+
+def test_provider_transient_503_timeout_quota_and_invalid_json_classification(tmp_path):
+    class ErrorTransport:
+        def __init__(self, action):
+            self.action = action
+
+        def request(self, method, url, **kwargs):
+            if self.action == "timeout":
+                raise TimeoutError("timed out")
+            if self.action == "badjson":
+                return HttpResponse(200, {"content-type": "application/json"}, b"not-json")
+            return HttpResponse(int(self.action), {"retry-after": "7"}, b"")
+
+    settings = _settings_for_provider(tmp_path)
+    for status, code, retry in (
+        (429, "provider_rate_limited", 7.0),
+        (503, "provider_rate_limited", 7.0),
+        (500, "provider_unavailable", None),
+    ):
+        client = providers.ProviderClient(settings, transport=ErrorTransport(status))
+        with pytest.raises(providers.ProviderError) as excinfo:
+            client.search_recordings(title="x")
+        assert excinfo.value.category == "transient"
+        assert excinfo.value.code == code
+        assert excinfo.value.retry_after == retry
+    client = providers.ProviderClient(settings, transport=ErrorTransport("timeout"))
+    with pytest.raises(providers.ProviderError) as excinfo:
+        client.search_recordings(title="x")
+    assert excinfo.value.category == "transient"
+    assert excinfo.value.code == "provider_unavailable"
+    client = providers.ProviderClient(settings, transport=ErrorTransport("badjson"))
+    with pytest.raises(providers.ProviderError) as excinfo:
+        client.search_recordings(title="x")
+    assert excinfo.value.category == "permanent"
+    # AcoustID HTTP 400 JSON error code 14 is a transient quota/rate limit;
+    # code 21 requires auth.
+    for code in (14, 21):
+        transport = FakeTransport(
+            [
+                (
+                    "POST",
+                    "https://api.acoustid.org/v2/lookup",
+                    HttpResponse(
+                        400,
+                        {"content-type": "application/json"},
+                        json.dumps({"status": "error", "error": {"code": code}}).encode(),
+                    ),
+                )
+            ]
+        )
+        client = providers.ProviderClient(
+            settings, transport=transport, app_key="a", user_key="u"
+        )
+        with pytest.raises(providers.ProviderError) as excinfo:
+            client.lookup_fingerprint("FP", 10.0)
+        if code == 14:
+            assert excinfo.value.category == "transient"
+            assert excinfo.value.code == "provider_rate_limited"
+        else:
+            assert excinfo.value.category == "auth"
+            assert excinfo.value.code == "user_key_required"

@@ -380,11 +380,16 @@ def get_track_enrichment(
                 "audio_recognition_enabled": bool(public_config.get("audio_recognition_enabled", False)),
                 "audio_available": bool(public_config.get("audio_available", False)),
                 "inheritance_effective": bool(public_config.get("inheritance_effective", False)),
-                "inheritance_confirmed": bool(public_config.get("inheritance_confirmed", False)),
+                "inheritance_confirmed": True,
+                "inheritance_status": public_config.get("inheritance_status"),
+                "inheritance_key_available": bool(
+                    public_config.get("inheritance_key_available", False)
+                ),
                 "global_user_key_configured": bool(public_config.get("global_user_key_configured", False)),
                 "own_key_configured": bool(public_config.get("own_key_configured", False)),
                 "app_key_configured": bool(public_config.get("app_key_configured", False)),
                 "key_source": public_config.get("key_source") or "none",
+                "acoustid_status": public_config.get("acoustid_status"),
             },
         },
     }
@@ -1034,6 +1039,41 @@ def enrichment_status(
         "SELECT MAX(last_search_at) AS at FROM enrichment_state "
         "WHERE last_search_at IS NOT NULL AND last_search_at != ''"
     ).fetchone()
+    epoch = str(config.get("config_epoch") or "")
+    providers = manager.provider_status_snapshot(epoch)
+    for provider in ("musicbrainz", "coverart"):
+        providers.setdefault(
+            provider,
+            {
+                "provider": provider,
+                "epoch": epoch,
+                "state": "idle",
+                "code": None,
+                "category": None,
+                "updated_at": None,
+                "last_success_at": None,
+            },
+        )
+    if "acoustid" not in providers:
+        if not config.get("audio_recognition_enabled"):
+            state, code = "disabled", "audio_disabled"
+        elif not config.get("app_key_configured"):
+            state, code = "unavailable", "app_key_missing"
+        elif config.get("key_status") in ("own", "inherited"):
+            state, code = "idle", None
+        elif not config.get("inherit_global") or not config.get("station_inherit_key"):
+            state, code = "disabled", None
+        else:
+            state, code = "no_key", "user_key_required"
+        providers["acoustid"] = {
+            "provider": "acoustid",
+            "epoch": epoch,
+            "state": state,
+            "code": code,
+            "category": "config" if code else None,
+            "updated_at": None,
+            "last_success_at": None,
+        }
     return {
         "proposals_open": int(proposal_rows["c"] or 0),
         "proposal_tracks_total": int(proposal_tracks["c"] or 0),
@@ -1049,6 +1089,7 @@ def enrichment_status(
         },
         "last_search_at": last_row["at"] if last_row is not None else None,
         "audio_available": bool(config.get("audio_available", False)),
+        "providers": providers,
         "config": config,
         "worker_running": bool(
             getattr(manager, "_thread", None) is not None

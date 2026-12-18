@@ -34,9 +34,10 @@ class EnrichmentConfig:
     station_audio_enabled: bool = True
     inherit_stored_global: bool = True
     station_inherit_key: bool = True
-    inheritance_confirmed: bool = False
+    inheritance_confirmed: bool = True
     global_user_key_configured: bool = False
     own_key_configured: bool = False
+    inheritance_key_available: bool = False
     inheritance_effective: bool = False
     key_source: str = "none"
     key_status: str = "not_connected"
@@ -66,19 +67,60 @@ class EnrichmentConfig:
     def fingerprint_available(self) -> bool:
         return bool(self.audio_recognition_enabled and self.app_key and self.user_key)
 
+    @property
+    def inheritance_status(self) -> str:
+        if not self.inherit_stored_global:
+            return "disabled"
+        if not self.global_user_key_configured:
+            return "no_key"
+        return "available"
+
+    @property
+    def acoustid_status(self) -> str:
+        return _acoustid_status(
+            own_configured=self.own_key_configured,
+            inherit_global=self.inherit_stored_global,
+            station_inherit=self.station_inherit_key,
+            global_key_configured=self.global_user_key_configured,
+        )
+
     def public(self) -> dict:
         return {
             "station_auto_enabled": self.station_auto_enabled,
             "station_audio_enabled": self.station_audio_enabled,
             "station_inherit_key": self.station_inherit_key,
+            "inherit_user_key": self.station_inherit_key,
+            "user_key_configured": self.own_key_configured,
+            "station": {
+                "auto_enabled": self.station_auto_enabled,
+                "audio_recognition_enabled": self.station_audio_enabled,
+                "inherit_user_key": self.station_inherit_key,
+            },
+            "effective": {
+                "auto_enabled": self.auto_enabled,
+                "audio_recognition_enabled": self.audio_recognition_enabled,
+                "inheritance_effective": self.inheritance_effective,
+                "inheritance_key_available": self.inheritance_key_available,
+                "key_status": self.key_status,
+                "audio_available": self.fingerprint_available,
+                "config_epoch": self.config_epoch,
+            },
             "auto_enabled": self.auto_enabled,
             "audio_recognition_enabled": self.audio_recognition_enabled,
             "audio_available": self.fingerprint_available,
             "global_auto_enabled": self.global_auto_enabled,
             "global_audio_enabled": self.global_audio_enabled,
             "inherit_global": self.inherit_stored_global,
-            "inheritance_confirmed": self.inheritance_confirmed,
+            "inherit_user_key_effective": bool(
+                self.inherit_stored_global
+                and self.global_user_key_configured
+                and self.global_auto_enabled
+            ),
+            "inheritance_confirmed": True,
+            "inheritance_status": self.inheritance_status,
+            "inheritance_key_available": self.inheritance_key_available,
             "inheritance_effective": self.inheritance_effective,
+            "acoustid_status": self.acoustid_status,
             "global_user_key_configured": self.global_user_key_configured,
             "own_key_configured": self.own_key_configured,
             "app_key_configured": self.app_key_configured,
@@ -87,6 +129,22 @@ class EnrichmentConfig:
             "config_epoch": self.config_epoch,
             "platform_managed": self.platform_managed,
         }
+
+
+def _acoustid_status(
+    *,
+    own_configured: bool,
+    inherit_global: bool,
+    station_inherit: bool,
+    global_key_configured: bool,
+) -> str:
+    if own_configured:
+        return "own"
+    if not inherit_global or not station_inherit:
+        return "disabled"
+    if not global_key_configured:
+        return "no_key"
+    return "inherited"
 
 
 def _bool(value, default: bool = False) -> bool:
@@ -138,6 +196,7 @@ class EnrichmentManager:
         self._credentials_lock = threading.Lock()
         self._remote_limiter = None
         self.provider_state: dict[str, dict] = {}
+        self.provider_status: dict[str, dict] = {}
         from .providers import SHARED_RATE_LIMITER
 
         self.rate_limiter = SHARED_RATE_LIMITER
@@ -156,18 +215,14 @@ class EnrichmentManager:
         station_auto = _bool(_station_setting(conn, "enrichment_auto_enabled", "1"), True)
         station_audio = _bool(_station_setting(conn, "enrichment_audio_enabled", "1"), True)
         station_inherit = _bool(_station_setting(conn, "enrichment_inherit_key", "1"), True)
-        inherit_confirmed = bool(
-            getattr(settings, "acoustid_inheritance_confirmed", False)
-        )
         global_user_key = str(getattr(settings, "acoustid_user_key", "") or "")
         app_key = str(getattr(settings, "acoustid_app_key", "") or "")
         own_token = _station_setting(conn, "enrichment_own_key_encrypted", "")
         own_configured = bool(own_token)
         own_key = _decrypt_local_key(settings, own_token)
         global_configured = bool(global_user_key)
-        inheritance_effective = bool(
-            station_inherit and inherit_confirmed and global_configured
-        )
+        inherit_key_available = bool(station_inherit and global_configured)
+        inheritance_effective = inherit_key_available
         if own_configured:
             key_source = "own"
             user_key = own_key
@@ -179,7 +234,7 @@ class EnrichmentManager:
         else:
             key_source = "none"
             user_key = ""
-            key_status = "not_connected"
+            key_status = "inherited" if inherit_key_available else "not_connected"
         epoch_value = _station_setting(conn, "_enrichment_local_epoch", "0")
         config = EnrichmentConfig(
             station_id=str(getattr(settings, "station_id", "") or "local"),
@@ -190,9 +245,10 @@ class EnrichmentManager:
             station_audio_enabled=station_audio,
             inherit_stored_global=True,
             station_inherit_key=station_inherit,
-            inheritance_confirmed=inherit_confirmed,
+            inheritance_confirmed=True,
             global_user_key_configured=global_configured,
             own_key_configured=own_configured,
+            inheritance_key_available=inherit_key_available,
             inheritance_effective=inheritance_effective,
             key_source=key_source,
             key_status=key_status,
@@ -264,16 +320,12 @@ class EnrichmentManager:
             global_auto = _bool(raw_map.get("global_auto_enabled"), True)
             global_audio = _bool(raw_map.get("global_audio_enabled"), True)
             inherit_global = _bool(raw_map.get("inherit_global"), True)
-            confirmed = _bool(raw_map.get("inheritance_confirmed"), False)
             global_key_configured = _bool(raw_map.get("global_user_key_configured"), False)
             own_configured = _bool(raw_map.get("own_key_configured"), False)
-            inheritance_effective = bool(
-                station_inherit
-                and inherit_global
-                and confirmed
-                and global_key_configured
-                and global_auto
+            inherit_key_available = bool(
+                station_inherit and inherit_global and global_key_configured
             )
+            inheritance_effective = bool(inherit_key_available and global_auto)
             key_source = str(raw_map.get("key_source") or "none")
             if own_configured:
                 key_source = "own"
@@ -281,6 +333,13 @@ class EnrichmentManager:
                 key_source = "inherited"
             else:
                 key_source = "none"
+            key_status = str(raw_map.get("key_status") or "")
+            if key_status not in ("own", "inherited", "not_connected"):
+                key_status = (
+                    "own"
+                    if own_configured
+                    else ("inherited" if inherit_key_available else "not_connected")
+                )
             return {
                 "station_auto": station_auto,
                 "station_audio": station_audio,
@@ -288,11 +347,12 @@ class EnrichmentManager:
                 "global_auto": global_auto,
                 "global_audio": global_audio,
                 "inherit_global": inherit_global,
-                "confirmed": confirmed,
                 "global_key_configured": global_key_configured,
                 "own_configured": own_configured,
+                "inheritance_key_available": inherit_key_available,
                 "inheritance_effective": inheritance_effective,
                 "key_source": key_source,
+                "key_status": key_status,
             }
 
         parsed = _parse(raw)
@@ -316,9 +376,12 @@ class EnrichmentManager:
                 "inheritance_confirmed",
                 "global_user_key_configured",
                 "own_key_configured",
+                "inheritance_key_available",
                 "key_source",
+                "key_status",
                 "app_key_configured",
                 "audio_available",
+                "acoustid_status",
             ):
                 if key in credentials:
                     updated_raw[key] = credentials[key]
@@ -342,6 +405,7 @@ class EnrichmentManager:
             raw = updated_raw
             parsed = _parse(raw)
             self.provider_state.clear()
+            self.provider_status.clear()
             self.cache_credentials(epoch, credentials)
         elif remote_epoch and remote_epoch != epoch:
             credentials = {"error": "config_changed"}
@@ -352,19 +416,18 @@ class EnrichmentManager:
         global_auto = parsed["global_auto"]
         global_audio = parsed["global_audio"]
         inherit_global = parsed["inherit_global"]
-        confirmed = parsed["confirmed"]
         global_key_configured = parsed["global_key_configured"]
         own_configured = parsed["own_configured"]
+        inherit_key_available = parsed["inheritance_key_available"]
         inheritance_effective = parsed["inheritance_effective"]
         key_source = parsed["key_source"]
+        key_status = parsed["key_status"]
         if "global_auto_enabled" in credentials and isinstance(credentials["global_auto_enabled"], bool):
             global_auto = credentials["global_auto_enabled"]
         if "global_audio_enabled" in credentials and isinstance(credentials["global_audio_enabled"], bool):
             global_audio = credentials["global_audio_enabled"]
         if "inherit_global" in credentials and isinstance(credentials["inherit_global"], bool):
             inherit_global = credentials["inherit_global"]
-        if "inheritance_confirmed" in credentials and isinstance(credentials["inheritance_confirmed"], bool):
-            confirmed = credentials["inheritance_confirmed"]
         if "station_auto_enabled" in credentials and isinstance(credentials["station_auto_enabled"], bool):
             station_auto = credentials["station_auto_enabled"]
         if "station_audio_enabled" in credentials and isinstance(credentials["station_audio_enabled"], bool):
@@ -375,23 +438,39 @@ class EnrichmentManager:
             global_key_configured = credentials["global_user_key_configured"]
         if "own_key_configured" in credentials and isinstance(credentials["own_key_configured"], bool):
             own_configured = credentials["own_key_configured"]
+        if "inheritance_key_available" in credentials and isinstance(credentials["inheritance_key_available"], bool):
+            inherit_key_available = credentials["inheritance_key_available"]
+        else:
+            inherit_key_available = bool(
+                station_inherit and inherit_global and global_key_configured
+            )
         if credentials.get("key_source"):
             key_source = str(credentials["key_source"])
-        if credentials.get("ok") is not None:
-            inheritance_effective = bool(
-                credentials.get("inheritance_effective", inheritance_effective)
-            )
+        if isinstance(credentials.get("inheritance_effective"), bool):
+            inheritance_effective = credentials["inheritance_effective"]
+        else:
+            inheritance_effective = bool(inherit_key_available and global_auto)
         if not global_auto and key_source == "inherited":
             # Inherited lookup is not effective while automatic processing is off.
             inheritance_effective = False
             key_source = "none"
+        if own_configured:
+            key_source = "own"
+        elif key_source not in ("inherited", "none"):
+            key_source = "inherited" if inheritance_effective else "none"
         app_key = str(credentials.get("app_key") or "")
         user_key = str(credentials.get("user_key") or "")
         if key_source == "none":
             user_key = ""
-        key_status = "own" if key_source == "own" else (
-            "inherited" if key_source == "inherited" else "not_connected"
-        )
+        credentialed_status = credentials.get("key_status")
+        if credentialed_status in ("own", "inherited", "not_connected"):
+            key_status = str(credentialed_status)
+        else:
+            key_status = (
+                "own"
+                if own_configured
+                else ("inherited" if inherit_key_available else "not_connected")
+            )
         own_configured = bool(own_configured or key_source == "own")
         return EnrichmentConfig(
             station_id=str(getattr(settings, "station_id", "") or "local"),
@@ -402,9 +481,10 @@ class EnrichmentManager:
             station_audio_enabled=station_audio,
             inherit_stored_global=inherit_global,
             station_inherit_key=station_inherit,
-            inheritance_confirmed=confirmed,
+            inheritance_confirmed=True,
             global_user_key_configured=global_key_configured,
             own_key_configured=own_configured,
+            inheritance_key_available=inherit_key_available,
             inheritance_effective=inheritance_effective,
             key_source=key_source,
             key_status=key_status,
@@ -488,11 +568,13 @@ class EnrichmentManager:
                 "global_audio_enabled",
                 "inherit_global",
                 "inheritance_confirmed",
+                "inheritance_key_available",
                 "global_user_key_configured",
                 "own_key_configured",
                 "inheritance_effective",
                 "key_source",
                 "key_status",
+                "acoustid_status",
                 "config_epoch",
                 "app_key_configured",
                 "audio_available",
@@ -507,6 +589,7 @@ class EnrichmentManager:
             invalidate_config_epoch(conn, settings or self.settings, now, epoch or self.current_epoch(conn, settings))
         self.clear_credentials()
         self.provider_state.clear()
+        self.provider_status.clear()
         self.wake()
         return stored
 
@@ -523,8 +606,84 @@ class EnrichmentManager:
         invalidate_config_epoch(conn, self.settings, now, f"local:{epoch}")
         self.clear_credentials()
         self.provider_state.clear()
+        self.provider_status.clear()
         self.wake()
         return f"local:{epoch}"
+
+    # -- provider diagnostics (secret-free, current epoch) -----------------
+
+    @staticmethod
+    def _provider_state_name(code: str, category: str) -> str:
+        code = str(code or "")
+        category = str(category or "")
+        if category == "auth":
+            if code == "user_key_required":
+                return "no_key"
+            return "key_rejected"
+        if code == "app_key_missing" or code == "fpcalc_unavailable":
+            return "unavailable"
+        if code == "provider_rate_limited":
+            return "rate_limited"
+        if category == "transient":
+            return "temporarily_unavailable"
+        return "unavailable"
+
+    def record_provider_error(
+        self,
+        provider: str,
+        epoch: str,
+        code: str,
+        category: str,
+    ) -> None:
+        now_iso = to_iso(self.clock.now()) or ""
+        previous = self.provider_status.get(provider) or {}
+        last_success = (
+            previous.get("last_success_at")
+            if str(previous.get("epoch") or "") == str(epoch)
+            else None
+        )
+        self.provider_status[provider] = {
+            "provider": provider,
+            "epoch": str(epoch),
+            "state": self._provider_state_name(code, category),
+            "code": str(code or "")[:64] or "provider_error",
+            "category": str(category or "")[:32] or None,
+            "updated_at": now_iso,
+            "last_success_at": last_success,
+        }
+
+    def record_provider_ok(self, provider: str, epoch: str) -> None:
+        now_iso = to_iso(self.clock.now()) or ""
+        self.provider_status[provider] = {
+            "provider": provider,
+            "epoch": str(epoch),
+            "state": "ok",
+            "code": None,
+            "category": None,
+            "updated_at": now_iso,
+            "last_success_at": now_iso,
+        }
+
+    def provider_status_snapshot(self, epoch: str | None = None) -> dict[str, dict]:
+        result: dict[str, dict] = {}
+        for provider, status in list(self.provider_status.items()):
+            if not isinstance(status, dict):
+                continue
+            if epoch is not None and str(status.get("epoch") or "") != str(epoch):
+                continue
+            result[str(provider)] = {
+                key: status.get(key)
+                for key in (
+                    "provider",
+                    "epoch",
+                    "state",
+                    "code",
+                    "category",
+                    "updated_at",
+                    "last_success_at",
+                )
+            }
+        return result
 
     def mark_provider_unavailable(
         self,
@@ -538,6 +697,7 @@ class EnrichmentManager:
             "code": str(code),
             "category": str(category or "auth"),
         }
+        self.record_provider_error(provider, epoch, code, category or "auth")
 
     def provider_unavailable_state(self, provider: str, epoch: str) -> dict | None:
         state = self.provider_state.get(provider)
@@ -565,21 +725,30 @@ class EnrichmentManager:
         global_auto = _bool(raw.get("global_auto_enabled"), True)
         global_audio = _bool(raw.get("global_audio_enabled"), True)
         inherit_global = _bool(raw.get("inherit_global"), True)
-        confirmed = _bool(raw.get("inheritance_confirmed"), False)
         global_key = _bool(raw.get("global_user_key_configured"), False)
         own_key = _bool(raw.get("own_key_configured"), False)
-        inheritance_effective = bool(
-            station_inherit and inherit_global and confirmed and global_key and global_auto
-        )
+        inherit_key_available = bool(station_inherit and inherit_global and global_key)
+        inheritance_effective = bool(inherit_key_available and global_auto)
         key_source = str(raw.get("key_source") or "")
         if own_key:
             key_source = "own"
         elif inheritance_effective:
             key_source = "inherited"
-        elif key_source not in ("own", "inherited"):
+        else:
             key_source = "none"
-        key_status = "own" if key_source == "own" else (
-            "inherited" if key_source == "inherited" else "not_connected"
+        key_status = "own" if own_key else (
+            "inherited" if inherit_key_available else "not_connected"
+        )
+        acoustid_status = _acoustid_status(
+            own_configured=own_key,
+            inherit_global=inherit_global,
+            station_inherit=station_inherit,
+            global_key_configured=global_key,
+        )
+        inheritance_status = (
+            "disabled"
+            if not inherit_global
+            else ("no_key" if not global_key else "available")
         )
         app_key_configured = _bool(raw.get("app_key_configured"), bool(getattr(settings, "acoustid_app_key", "")))
         audio_available_raw = raw.get("audio_available")
@@ -599,12 +768,19 @@ class EnrichmentManager:
             audio_available = _bool(audio_available_raw, False)
         effective_auto = bool(global_auto and station_auto)
         effective_audio = bool(global_audio and station_audio)
+        epoch = str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0"))
         return {
             "station_auto_enabled": station_auto,
             "station_audio_enabled": station_audio,
             "station_inherit_key": station_inherit,
             "inherit_user_key": station_inherit,
-            "inherit_user_key_effective": inheritance_effective,
+            "inherit_user_key_effective": bool(
+                inherit_global and global_key and global_auto
+            ),
+            "inheritance_confirmed": True,
+            "inheritance_status": inheritance_status,
+            "inheritance_key_available": inherit_key_available,
+            "acoustid_status": acoustid_status,
             "user_key_configured": own_key,
             "station": {
                 "auto_enabled": station_auto,
@@ -615,9 +791,10 @@ class EnrichmentManager:
                 "auto_enabled": effective_auto,
                 "audio_recognition_enabled": effective_audio,
                 "inheritance_effective": inheritance_effective,
+                "inheritance_key_available": inherit_key_available,
                 "key_status": key_status,
                 "audio_available": bool(audio_available),
-                "config_epoch": str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0")),
+                "config_epoch": epoch,
             },
             "auto_enabled": effective_auto,
             "audio_recognition_enabled": effective_audio,
@@ -625,14 +802,13 @@ class EnrichmentManager:
             "global_auto_enabled": global_auto,
             "global_audio_enabled": global_audio,
             "inherit_global": inherit_global,
-            "inheritance_confirmed": confirmed,
             "inheritance_effective": inheritance_effective,
             "global_user_key_configured": global_key,
             "own_key_configured": own_key,
             "app_key_configured": app_key_configured,
             "key_source": key_source,
             "key_status": key_status,
-            "config_epoch": str(raw.get("config_epoch") or _station_setting(conn, PLATFORM_EPOCH_SETTING, "platform:0")),
+            "config_epoch": epoch,
             "platform_managed": True,
         }
 

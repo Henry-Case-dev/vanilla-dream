@@ -373,28 +373,63 @@ supplied server-side through deployment env `VD_ACOUSTID_APP_KEY` (never in
 Git, frontend, logs or responses); `.env.example` contains placeholders only.
 
 Inheritance is a server policy, not onboarding: a station uses its own
-encrypted AcoustID user key when configured (priority; an invalid own key is
-not silently replaced by the shared key — delete/switch explicitly), else it
-may use the global owner user key only when the global inheritance toggle is
-on, a global key is configured, the station allows inheritance, global
-automatic processing is enabled, and the operator explicitly confirmed
-provider-policy acceptance with `VD_ACOUSTID_INHERITANCE_CONFIRMED=1`.
-Default confirmation is off; the API exposes honest statuses
-(`disabled`/`unconfirmed`/`no_key`/`available`, station
-`own`/`inherited`/`not_connected`) and `audio_available`. Global policy
-overrides station settings: disabling global auto stops new automatic work
-(including queued jobs) immediately; disabling audio recognition skips only
-fingerprint lookups while MusicBrainz/CAA continue; disabling inheritance
-stops inherited lookups immediately and stations with own keys keep working
-while AcoustID is globally allowed. Every configuration change bumps
-`config_epoch`; station runtimes receive the public effective payload through
-`/api/internal/station/effective-settings`, store no raw keys, fetch effective
-keys in memory from the platform via the per-station HMAC-authenticated
-`/api/internal/platform/enrichment/credentials` endpoint, and discard stale
-lease/results whose epoch no longer matches. Station settings are part of the
-existing platform station config payload (`enrichment` object) and are editable
-through `PUT /api/admin/stations/<slug>/config` with additive fields
-(`enrichment` object or `enrichment_auto`/`enrichment_auto_enabled`,
+encrypted AcoustID user key when configured (priority; an invalid or unreadable
+own key is never silently replaced by the shared key — delete/switch
+explicitly), else it may use the global owner user key when the global
+inheritance toggle is on, a global key is configured (stored encrypted in
+platform settings or accepted as the optional `VD_ACOUSTID_USER_KEY` environment
+seed fallback), the station allows inheritance, and global automatic processing
+is enabled for lookup jobs. There is no separate confirmation gate:
+`VD_ACOUSTID_INHERITANCE_CONFIRMED` is deprecated/ignored and is no longer
+added by deployment defaults. Shared-key inheritance is enabled by default for
+new and existing stations without an own key; the legacy additive
+`inheritance_confirmed` field is always `true` and the status values are never
+`unconfirmed`. Defaults for global and station `auto_enabled`,
+`audio_recognition_enabled` and `inherit_user_key` are `true`; disabling and
+re-enabling any of them (owner global or station-level) takes effect on the
+next push or credentials/epoch check without reconnecting keys. Disabling
+inheritance stops inherited AcoustID lookups immediately (including queued
+jobs) but keeps MusicBrainz/Cover Art Archive and own keys working; disabling
+audio recognition skips only fingerprint lookups; disabling automatic
+processing stops automatic (and manual) lookup work immediately while saved key
+settings stay intact.
+
+The API separates saved preferences from effective availability and exposes
+secret-free connectivity state: `inherit_user_key`/`station_inherit_key`,
+`app_key_configured`, `global_user_key_configured`, `own_key_configured`,
+`inherit_global`, `global_auto_enabled`, `global_audio_enabled` and
+`station_auto_enabled`/`station_audio_enabled` describe what is saved;
+`auto_enabled`, `audio_recognition_enabled`, `inheritance_effective`,
+`inherit_user_key_effective`, `inheritance_key_available`, `key_source`
+(`own`/`inherited`/`none`), `key_status` (`own`/`inherited`/`not_connected`),
+`acoustid_status` (`own`/`inherited`/`disabled`/`no_key`/`not_connected`) and
+`audio_available` describe what is currently effective. `key_status` and
+`acoustid_status` remain truthful when auto/audio toggles are off (the shared
+key is still connected, just not used for lookups). Global
+`inheritance_status` is `disabled`/`no_key`/`available`; station
+`key_status` is `own`/`inherited`/`not_connected`. Station
+`GET /api/admin/enrichment/status` additionally returns an additive
+`providers` map (`musicbrainz`, `acoustid`, `coverart`) with compact
+secret-free `state` (`ok`, `idle`, `rate_limited`, `temporarily_unavailable`,
+`key_rejected`, `no_key`, `disabled`, `unavailable`), `code`, `category`,
+`updated_at` and `last_success_at`; provider temporary errors/rate limits and
+key rejections never modify saved toggles/keys and recover automatically on
+the next retry/backoff or config epoch change. Platform owner diagnostics add
+additive `error_codes`/`error_categories` totals/per-station and `last_error`
+code/category/time from station DBs (no secrets or paths).
+
+Every configuration change bumps `config_epoch`; station runtimes receive the
+public effective payload through `/api/internal/station/effective-settings`,
+store no raw keys, fetch effective keys in memory from the platform via the
+per-station HMAC-authenticated `/api/internal/platform/enrichment/credentials`
+endpoint, and discard stale lease/results whose epoch no longer matches.
+Encrypted global/station keys and settings persist across restart, update,
+migration and DB restore because only ciphertext lives in the platform DB while
+`platform.secret` stays outside the DB/backups; station backups strip local
+key settings. Station settings are part of the existing platform station config
+payload (`enrichment` object) and are editable through
+`PUT /api/admin/stations/<slug>/config` with additive fields (`enrichment`
+object or `enrichment_auto`/`enrichment_auto_enabled`,
 `enrichment_audio`/`enrichment_audio_recognition_enabled`,
 `enrichment_inherit_key`, `acoustid_user_key` set/replace,
 `acoustid_user_key_action: "delete"|"inherit"`). Standalone station endpoints

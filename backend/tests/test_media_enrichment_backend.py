@@ -54,13 +54,14 @@ def mb_recording(rec_id="rec-1", title="Song", artist="Artist", length_ms=1000, 
     }
 
 
-def configure_enrichment(env, transport=None, *, app_key="", user_key="", confirmed=False, fpcalc=None, intervals=None):
+def configure_enrichment(env, transport=None, *, app_key="", user_key="", confirmed=None, fpcalc=None, intervals=None):
+    # ``confirmed`` is accepted for backwards-compatible test calls and ignored:
+    # shared-key inheritance is no longer gated by a confirmation flag.
     manager = env.app.state.enrichment
     manager.settings = dataclasses.replace(
         env.settings,
         acoustid_app_key=app_key,
         acoustid_user_key=user_key,
-        acoustid_inheritance_confirmed=confirmed,
     )
     manager.transport = transport or FakeTransport()
     manager.fpcalc_runner = fpcalc

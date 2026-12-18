@@ -739,3 +739,423 @@ def test_isrc_identifier_is_read_from_tags_and_used_for_lookup(env, admin):
     updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
     assert updated["artist"] == "ISRC Artist"
     assert updated["custom_cover_path"]
+
+def test_real_shape_acoustid_result_with_mb_detail_autofills_missing_data(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    # Shape observed from a real AcoustID meta=recordings releaseids response:
+    # releases contain only ids, no `releaseids` key and no result duration.
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "id": "9ff43b6a-4f16-427c-93c2-92307ca505e0",
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-shape",
+                                "title": "Shape Song",
+                                "duration": 1.0,
+                                "artists": [{"id": "a1", "name": "Shape Artist"}],
+                                "releases": [{"id": "rel-shape"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-shape",
+        json_response(
+            mb_recording(
+                rec_id="rec-shape",
+                title="Shape Song",
+                artist="Shape Artist",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-shape",
+                        "title": "Shape Album",
+                        "date": "2024-05-01",
+                        "release-group": {"id": "rg-shape"},
+                    }
+                ],
+            )
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-shape/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_SHAPE", 1.0),
+    )
+    track = upload(env, "shape-auto", title=None, artist=None, cover=False)
+    drain(env)
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["title"] == "Shape Song"
+    assert updated["artist"] == "Shape Artist"
+    assert updated["album"] == "Shape Album"
+    assert updated["year"] == 2024
+    assert updated["custom_cover_path"]
+    assert rows(env, "SELECT * FROM enrichment_proposals WHERE track_id=?", (track["id"],)) == []
+    urls = [call["url"] for call in transport.calls]
+    assert any("/ws/2/recording/rec-shape" in url for url in urls)
+    assert any("coverartarchive.org/release/rel-shape" in url for url in urls)
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "ok"
+    assert status["providers"]["musicbrainz"]["state"] == "ok"
+    assert "FP_SHAPE" not in json.dumps(status)
+
+
+def test_real_shape_acoustid_ambiguous_release_yields_proposal_not_auto(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "id": "fingerprint-result-1",
+                        "score": 0.94,
+                        "recordings": [
+                            {
+                                "id": "rec-shape-amb",
+                                "title": "Shape Song",
+                                "duration": 1.0,
+                                "artists": [{"name": "Shape Artist"}],
+                                "releases": [{"id": "rel-a"}, {"id": "rel-b"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-shape-amb",
+        json_response(
+            mb_recording(
+                rec_id="rec-shape-amb",
+                title="Shape Song",
+                artist="Shape Artist",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-a",
+                        "title": "Shape Album",
+                        "date": "2024-05-01",
+                        "release-group": {"id": "rg-a"},
+                    },
+                    {
+                        "id": "rel-b",
+                        "title": "Shape Album Deluxe",
+                        "date": "2025-05-01",
+                        "release-group": {"id": "rg-b"},
+                    },
+                ],
+            )
+        ),
+    )
+    for rel in ("rel-a", "rel-b"):
+        transport.add(
+            "GET",
+            f"https://coverartarchive.org/release/{rel}/front-500",
+            HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+        )
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_SHAPE", 1.0),
+    )
+    track = upload(env, "shape-proposal", title="Shape Song", artist="Shape Artist", cover=False)
+    drain(env)
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["custom_cover_path"] is None
+    data = env.client.get(f"/api/admin/tracks/{track['id']}/enrichment").json()
+    proposal = data["proposal"]
+    assert proposal is not None
+    assert "cover" in proposal["actions"]
+    assert "Несколько изданий" in proposal["reasons"]
+    assert len(proposal["candidates"]) == 2
+    assert "AcoustID" in proposal["source_label"]
+
+
+def test_invalid_own_key_is_rejected_without_silent_shared_fallback(env, admin):
+    from app import db as station_db
+    from app.platform.crypto import encrypt_secret, load_platform_secret
+
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        HttpResponse(
+            400,
+            {"content-type": "application/json"},
+            json.dumps(
+                {
+                    "status": "error",
+                    "error": {
+                        "code": 6,
+                        "message": "invalid user API key (user does not exist)",
+                    },
+                }
+            ).encode(),
+        ),
+    )
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="shared-global-key",
+        fpcalc=lambda path, binary: ("FP_OWN", 1.0),
+    )
+    env.app.state.settings = env.app.state.enrichment.settings
+    conn = station_db.open_db(env.settings)
+    try:
+        station_db.set_setting(
+            conn,
+            "enrichment_own_key_encrypted",
+            encrypt_secret(load_platform_secret(env.settings), "own-invalid-key"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    track = upload(env, "invalid-own", title="OwnKeySong", artist=None, cover=False)
+    drain(env)
+    acoustid_calls = [c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"]
+    assert len(acoustid_calls) == 1
+    assert acoustid_calls[0]["headers"]["Acoustid-User-Key"] == "own-invalid-key"
+    assert all(
+        c["headers"].get("Acoustid-User-Key") != "shared-global-key"
+        for c in acoustid_calls
+    )
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "deferred"
+    assert job["error_code"] == "invalid_key"
+    assert job["error_class"] == "auth"
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "key_rejected"
+    assert status["providers"]["acoustid"]["code"] == "invalid_key"
+    assert status["providers"]["acoustid"]["category"] == "auth"
+    # No hot loop on the rejected own key.
+    calls_before = len(transport.calls)
+    env.clock.advance(5)
+    drain(env)
+    assert len(transport.calls) == calls_before
+    # Explicit delete switches to inherited shared key and resumes deferred work.
+    transport.routes[1] = (
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-own-recovered",
+                                "title": "OwnKeySong",
+                                "duration": 1.0,
+                                "artists": [{"name": "OwnKeyArtist"}],
+                                "releases": [{"id": "rel-own"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-own-recovered",
+        json_response(
+            mb_recording(
+                rec_id="rec-own-recovered",
+                title="OwnKeySong",
+                artist="OwnKeyArtist",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-own",
+                        "title": "Own Album",
+                        "date": "2024-01-01",
+                        "release-group": {"id": "rg-own"},
+                    }
+                ],
+            )
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-own/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    # Use the documented explicit delete action.
+    switched = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"acoustid_user_key_action": "delete"},
+    )
+    assert switched.status_code == 200, switched.text
+    view = switched.json()["enrichment"]
+    assert view["own_key_configured"] is False
+    assert view["key_source"] == "inherited"
+    assert view["key_status"] == "inherited"
+    env.clock.advance(1)
+    drain(env)
+    acoustid_calls = [c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"]
+    assert len(acoustid_calls) == 2
+    assert acoustid_calls[1]["headers"]["Acoustid-User-Key"] == "shared-global-key"
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["artist"] == "OwnKeyArtist"
+    assert updated["custom_cover_path"]
+
+
+def test_acoustid_429_retry_after_preserves_settings_and_recovers(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        HttpResponse(429, {"retry-after": "30"}, b""),
+    )
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_429", 1.0),
+    )
+    env.app.state.settings = env.app.state.enrichment.settings
+    # Saved station toggles must survive provider 429 without mutation.
+    saved = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={
+            "auto_enabled": True,
+            "audio_recognition_enabled": True,
+            "inherit_user_key": True,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+
+    def user_settings_snapshot():
+        all_rows = rows(env, "SELECT key, value FROM settings ORDER BY key")
+        return [
+            row
+            for row in all_rows
+            if str(row["key"]).startswith("enrichment_")
+            or str(row["key"]) == "_platform_enrichment_config"
+        ]
+
+    snapshot_before = user_settings_snapshot()
+    manager = env.app.state.enrichment
+    manager.transport = transport
+    manager.fpcalc_runner = lambda path, binary: ("FP_429", 1.0)
+    track = upload(env, "rate429", title="RateSong", artist=None, cover=False)
+    assert manager.tick() is True
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "queued"
+    assert job["attempts"] == 1
+    assert job["error_code"] == "provider_rate_limited"
+    assert job["error_class"] == "transient"
+    assert job["next_run_at"] and job["next_run_at"] >= "2026-11-23T09:00:30"
+    assert user_settings_snapshot() == snapshot_before
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "rate_limited"
+    assert status["providers"]["acoustid"]["category"] == "transient"
+    calls_after = len(transport.calls)
+    env.clock.advance(5)
+    assert manager.tick() is False
+    assert len(transport.calls) == calls_after
+    # Provider recovers after backoff and the same saved settings work again.
+    transport.routes[1] = (
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.96,
+                        "recordings": [
+                            {
+                                "id": "rec-429-ok",
+                                "title": "RateSong",
+                                "duration": 1.0,
+                                "artists": [{"name": "RateArtist"}],
+                                "releases": [{"id": "rel-429"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-429-ok",
+        json_response(
+            mb_recording(
+                rec_id="rec-429-ok",
+                title="RateSong",
+                artist="RateArtist",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-429",
+                        "title": "Rate Album",
+                        "date": "2024-01-01",
+                        "release-group": {"id": "rg-429"},
+                    }
+                ],
+            )
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-429/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    env.clock.advance(31)
+    drain(env)
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["artist"] == "RateArtist"
+    assert updated["custom_cover_path"]
+    assert user_settings_snapshot() == snapshot_before
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "ok"

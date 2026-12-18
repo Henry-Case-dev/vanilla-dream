@@ -333,19 +333,37 @@ def fetch_with_redirects(
     raise ProviderError("too_many_redirects", ERROR_PERMANENT)
 
 
+def _retry_after(response: HttpResponse) -> float | None:
+    header = response.header("retry-after")
+    if not header:
+        return None
+    try:
+        return max(0.0, float(header))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        from datetime import datetime, timezone
+
+        parsed = parsedate_to_datetime(header)
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            delta = (parsed - datetime.now(timezone.utc)).total_seconds()
+            return max(0.0, delta)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def _classify_status(response: HttpResponse) -> None:
     status = int(response.status or 0)
     if status in (401, 403):
         raise ProviderError("provider_auth", ERROR_AUTH)
     if status in (429, 503):
-        retry_after = None
-        header = response.header("retry-after")
-        if header:
-            try:
-                retry_after = max(0.0, float(header))
-            except ValueError:
-                retry_after = None
-        raise ProviderError("provider_rate_limited", ERROR_TRANSIENT, retry_after=retry_after)
+        raise ProviderError(
+            "provider_rate_limited", ERROR_TRANSIENT, retry_after=_retry_after(response)
+        )
     if status >= 500:
         raise ProviderError("provider_unavailable", ERROR_TRANSIENT)
     if status >= 400 and status != 404:
@@ -583,6 +601,38 @@ class ProviderClient:
 
     # -- AcoustID ----------------------------------------------------------
 
+    @staticmethod
+    def _acoustid_error(data: dict, *, retry_after: float | None = None) -> ProviderError:
+        error = data.get("error")
+        code: int | None = None
+        if isinstance(error, dict):
+            try:
+                code = int(error.get("code"))
+            except (TypeError, ValueError):
+                code = None
+        elif error is not None:
+            try:
+                code = int(error)
+            except (TypeError, ValueError):
+                code = None
+        if code is None:
+            try:
+                code = int(data.get("code"))
+            except (TypeError, ValueError):
+                code = None
+        if code == 14:
+            return ProviderError(
+                "provider_rate_limited", ERROR_TRANSIENT, retry_after=retry_after
+            )
+        if code == 21:
+            return ProviderError("user_key_required", ERROR_AUTH)
+        if code in (4, 6, 2027):
+            # 4 = invalid application key, 6 = invalid user API key.
+            return ProviderError("invalid_key", ERROR_AUTH)
+        # Remaining codes report invalid fingerprint/duration/meta/recording/
+        # release parameters (or unknown errors); retrying cannot succeed.
+        return ProviderError("provider_invalid_response", ERROR_PERMANENT)
+
     def lookup_fingerprint(self, fingerprint: str, duration: float) -> list[dict]:
         if not self.app_key:
             raise ProviderError("app_key_missing", ERROR_CONFIG)
@@ -611,24 +661,29 @@ class ProviderClient:
             allowed_hosts=_TRUSTED_ACOUSTID_HOSTS,
             follow_redirects=False,
         )
-        _classify_status(response)
+        status_code = int(response.status or 0)
+        if status_code in (429, 503) or status_code >= 500 or status_code in (401, 403):
+            _classify_status(response)
+        if status_code >= 400:
+            # AcoustID returns structured JSON errors with HTTP 400 (e.g.
+            # invalid application/user key, invalid fingerprint). Parse that
+            # body before falling back to a generic permanent failure.
+            data = None
+            try:
+                data = _json(response)
+            except ProviderError:
+                data = None
+            if isinstance(data, dict) and (
+                str(data.get("status") or "").lower() == "error"
+                or isinstance(data.get("error"), dict)
+            ):
+                raise self._acoustid_error(data, retry_after=_retry_after(response))
+            _classify_status(response)
+            raise ProviderError("provider_invalid_response", ERROR_PERMANENT)
         data = _json(response)
         status = str(data.get("status") or "").lower()
         if status != "ok":
-            error = data.get("error")
-            code = None
-            if isinstance(error, dict):
-                try:
-                    code = int(error.get("code"))
-                except (TypeError, ValueError):
-                    code = None
-            if code == 21 or str(data.get("code")) == "21":
-                raise ProviderError("user_key_required", ERROR_AUTH)
-            if code == 2027 or code == 4:
-                raise ProviderError("invalid_key", ERROR_AUTH)
-            # Codes 6/8/9/10/11 report invalid fingerprint/duration/meta/
-            # recording/release parameters; retrying cannot succeed.
-            raise ProviderError("provider_invalid_response", ERROR_PERMANENT)
+            raise self._acoustid_error(data, retry_after=_retry_after(response))
         results = data.get("results")
         if not isinstance(results, list):
             raise ProviderError("provider_invalid_response", ERROR_PERMANENT)
@@ -641,7 +696,7 @@ class ProviderClient:
                 score_val = float(score) if score is not None else None
             except (TypeError, ValueError):
                 score_val = None
-            duration_value = result.get("duration")
+            result_duration = result.get("duration")
             for rec in result.get("recordings") or []:
                 if not isinstance(rec, dict):
                     continue
@@ -653,8 +708,15 @@ class ProviderClient:
                     artists.append({"name": rec["artist"]})
                 releases = []
                 for rel in rec.get("releases") or []:
-                    if isinstance(rel, dict):
-                        releases.append(_normalize_release(rel))
+                    if not isinstance(rel, dict):
+                        continue
+                    normalized = _normalize_release(rel)
+                    if not normalized.get("title") or not normalized.get("release_group_mbid"):
+                        # Actual AcoustID responses with meta=recordings+
+                        # releaseids return release objects containing only
+                        # an id; mark them for MusicBrainz detail enrichment.
+                        normalized["placeholder"] = True
+                    releases.append(normalized)
                 if not releases:
                     raw_ids = rec.get("releaseids") or result.get("releaseids") or []
                     if isinstance(raw_ids, list):
@@ -668,13 +730,24 @@ class ProviderClient:
                             for rel_id in raw_ids
                             if rel_id
                         ]
+                duration_value = rec.get("duration")
+                if duration_value is None:
+                    duration_value = result_duration
+                try:
+                    duration_number = (
+                        float(duration_value) if duration_value is not None else None
+                    )
+                except (TypeError, ValueError):
+                    duration_number = None
+                if duration_number is not None and duration_number <= 0:
+                    duration_number = None
                 recordings.append(
                     {
                         "recording_mbid": str(rec.get("id") or ""),
                         "title": str(rec.get("title") or ""),
                         "artist": " ".join(a["name"] for a in artists).strip(),
                         "artists": [a["name"] for a in artists],
-                        "duration": duration_value,
+                        "duration": duration_number,
                         "releases": releases,
                         "score": score_val,
                         "fingerprint": True,
@@ -717,14 +790,16 @@ def run_fpcalc_default(path: Path, binary: str, *, timeout: float = FPCALC_TIMEO
             preexec_fn=_nice_preexec if os.name == "posix" else None,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ProviderError("fpcalc_unavailable", ERROR_CONFIG) from exc
+        raise ProviderError("fpcalc_timeout", ERROR_TRANSIENT) from exc
     except OSError as exc:
         raise ProviderError("fpcalc_unavailable", ERROR_CONFIG) from exc
     if completed.returncode != 0:
-        raise ProviderError("fpcalc_unavailable", ERROR_CONFIG)
+        # Per-file decode/fingerprint failure must not suppress fingerprinting
+        # for every other track until a config change.
+        raise ProviderError("fpcalc_failed", ERROR_PERMANENT)
     output = (completed.stdout or "").strip()
     if len(output) > 1024 * 1024:
-        raise ProviderError("fpcalc_unavailable", ERROR_CONFIG)
+        raise ProviderError("fpcalc_failed", ERROR_PERMANENT)
     fingerprint = ""
     duration = 0.0
     try:
@@ -742,7 +817,7 @@ def run_fpcalc_default(path: Path, binary: str, *, timeout: float = FPCALC_TIMEO
                 except ValueError:
                     duration = 0.0
     if not fingerprint:
-        raise ProviderError("fpcalc_unavailable", ERROR_CONFIG)
+        raise ProviderError("fpcalc_failed", ERROR_PERMANENT)
     return fingerprint, duration
 
 
