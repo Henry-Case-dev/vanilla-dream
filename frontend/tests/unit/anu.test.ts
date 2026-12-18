@@ -111,7 +111,7 @@ describe('ANU status presentation', () => {
     expect(full?.percent).toBe(100);
   });
 
-  it('derives the current fallback source from last used or source availability', () => {
+  it('derives the current source from effective availability and fallback chain, not stale last source', () => {
     const base: StationAnuStatus = {
       mode: 'inherit',
       configured: true,
@@ -121,24 +121,78 @@ describe('ANU status presentation', () => {
       availability: 'quota_exhausted',
       state: 'quota_exhausted',
       lastCheckAt: null,
-      lastUsedSource: 'lfdr',
-      lastUsedSourceLabel: 'LfDR',
+      lastUsedSource: 'anu',
+      lastUsedSourceLabel: 'ANU Quantum Numbers',
       lastUsedAt: null,
       quota,
       sources,
       lastError: 'quota',
     };
+    // Stale lastUsedSource=ANU must not claim ANU while quota is exhausted.
     expect(anuCurrentSource(base)).toBe('lfdr');
-    expect(anuCurrentSource({ ...base, lastUsedSource: 'local', lastUsedSourceLabel: 'SystemRandom' })).toBe('local');
+    expect(anuCurrentSource({ ...base, lastUsedSource: 'local' })).toBe('lfdr');
     expect(anuCurrentSource({ ...base, lastUsedSource: null })).toBe('lfdr');
     expect(
       anuCurrentSource({
         ...base,
-        lastUsedSource: null,
+        availability: 'key_rejected',
+        lastUsedSource: 'anu',
+      }),
+    ).toBe('lfdr');
+    expect(
+      anuCurrentSource({
+        ...base,
         availability: 'temporarily_unavailable',
-        sources: { ...sources, lfdr: { ...sources.lfdr, availability: 'temporarily_unavailable', state: 'error' } },
+        lastUsedSource: 'anu',
+        sources: {
+          ...sources,
+          lfdr: { ...sources.lfdr, availability: 'temporarily_unavailable', state: 'error' },
+        },
       }),
     ).toBe('local');
-    expect(anuCurrentSource({ ...base, configured: false, lastUsedSource: null, availability: 'not_configured' })).toBe('lfdr');
+    // ANU available again wins over any stale fallback last source.
+    expect(
+      anuCurrentSource({
+        ...base,
+        availability: 'active_connected',
+        lastUsedSource: 'lfdr',
+      }),
+    ).toBe('anu');
+    // Configured local fallback can be disabled; missing/unknown data stays null.
+    expect(
+      anuCurrentSource({
+        ...base,
+        availability: 'temporarily_unavailable',
+        sources: {
+          ...sources,
+          lfdr: { ...sources.lfdr, availability: 'temporarily_unavailable', state: 'error' },
+          local: { ...sources.local, configured: false, availability: 'not_configured', state: 'not_configured' },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      anuCurrentSource({
+        ...base,
+        availability: 'unknown',
+        configured: false,
+        sources: null,
+      }),
+    ).toBeNull();
+    expect(
+      anuCurrentSource({
+        ...base,
+        availability: 'not_configured',
+        configured: false,
+        sources: null,
+      }),
+    ).toBe('local');
+    expect(
+      anuCurrentSource({
+        ...base,
+        configured: false,
+        lastUsedSource: null,
+        availability: 'not_configured',
+      }),
+    ).toBe('lfdr');
   });
 });

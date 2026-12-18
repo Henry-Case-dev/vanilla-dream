@@ -69,10 +69,12 @@ export function AnuQuotaMeter({ quota }: { quota: RandomnessQuota | null | undef
         aria-valuenow={model.used}
         aria-valuetext={`Использовано ${model.used} из ${model.limit}`}
       >
-        <span
-          className={`quantum-quota__fill ${model.full ? 'is-full' : ''}`.trim()}
-          style={{ width: `${model.percent}%` }}
-        />
+        {model.percent > 0 && (
+          <span
+            className={`quantum-quota__fill ${model.full ? 'is-full' : ''}`.trim()}
+            style={{ width: `${model.percent}%` }}
+          />
+        )}
       </div>
       {model.resetLabel && (
         <span className="quantum-quota__reset">{model.resetLabel}</span>

@@ -39,7 +39,19 @@ function localFailureStatus(
   category: string | null,
 ): { availability: AnuAvailability; keyStatus: AnuKeyStatus } | null {
   if (!anu) return null;
-  if (target === 'draft' && !(anu.mode === 'own' && !anu.ownConfigured)) return null;
+  if (target === 'draft') {
+    const workingOwn = anu.mode === 'own' && anu.ownConfigured;
+    const workingShared =
+      anu.mode !== 'own' &&
+      anu.keyStatus === 'connected' &&
+      (anu.availability === 'active_connected' || anu.effectiveConfigured);
+    // A rejected draft only lives in the form. It must never replace a
+    // working saved key (own or inherited shared) or the inherited source
+    // status; the user sees the draft error alert instead.
+    if (workingOwn || workingShared || anu.mode !== 'own' || anu.ownConfigured) {
+      return null;
+    }
+  }
   const auth = category === 'auth' || category === 'invalid_request';
   if (auth) {
     return { keyStatus: 'key_rejected', availability: 'key_rejected' };

@@ -292,6 +292,53 @@ test('owner enrichment card: global disable/re-enable restores inherited status,
   expect(consoleErrors).toEqual([]);
 });
 
+test('inherited shared ANU key stays working after a rejected own-key draft', async ({
+  page,
+  request,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  await setRandomness(request, {
+    configured: 1,
+    state: 'connected',
+    key_state: 'connected',
+    checked_at: '2026-12-18T10:00:00Z',
+    station_last_source: 'lfdr',
+    quota_limit: 100,
+    quota_used: 96,
+  });
+  await openStationSettings(page);
+  const card = stationAnuCard(page);
+  await expect(card.locator('.quantum-shared')).toContainText('Используется настройка платформы');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
+  await expect(card.locator('.quantum-status')).toHaveClass(/is-live/);
+  await expect(card.locator('.quantum-key-status')).toHaveText('Подключён');
+
+  await card.getByRole('button', { name: 'Подключить свой ключ', exact: true }).click();
+  await card.getByLabel('API-ключ', { exact: true }).fill('bad-key');
+  await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
+  await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
+
+  // Черновик отклонён, но активный общий ключ и источник продолжают работать.
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
+  await expect(card.locator('.quantum-status')).toHaveClass(/is-live/);
+  await expect(card.locator('.quantum-key-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-key-status')).toHaveClass(/is-live/);
+  await expect(card.locator('.quantum-foot__current')).toHaveText('Сейчас используется: ANU');
+  await expect(card.locator('.quantum-note--warning')).toHaveCount(0);
+
+  await card.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(card.locator('.quantum-shared')).toBeVisible();
+  const raw = (await (
+    await request.get(`${BASE}/api/admin/stations/vanilla-dream/config`, { headers: COOKIE })
+  ).json()) as { anu: { mode: string; own_configured: boolean } };
+  expect(raw.anu.mode).toBe('inherit');
+  expect(raw.anu.own_configured).toBe(false);
+  expect(consoleErrors).toEqual([]);
+});
+
 test('ANU cards: quota usage/reset, full neutral warning, key vs availability and fallback sources', async ({
   page,
   request,
@@ -332,7 +379,7 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
   await expect(progress).toHaveAttribute('aria-valuemax', '100');
   await expect(progress).toHaveAttribute('aria-valuenow', '96');
   await expect(station.locator('.quantum-quota')).not.toHaveClass(/is-full/);
-  await expect(station.locator('.quantum-foot__current')).toHaveText('Сейчас используется: LfDR');
+  await expect(station.locator('.quantum-foot__current')).toHaveText('Сейчас используется: ANU');
   await expect(station.locator('.quantum-foot__source')).toHaveText('Последний источник: LfDR');
   await station.scrollIntoViewIfNeeded();
   await shot(page, 'anu-station-quota-96-1366.png');
@@ -357,7 +404,7 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
     quota_used: 100,
     state: 'connected',
     key_state: 'connected',
-    station_last_source: 'lfdr',
+    station_last_source: 'anu',
   });
   await openStationSettings(page);
   const fullStation = stationAnuCard(page);
@@ -369,8 +416,18 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
   await expect(fullStation.locator('.quantum-quota')).toHaveClass(/is-full/);
   await expect(fullStation.locator('.quantum-note')).toContainText('Месячная квота ANU исчерпана');
   await expect(fullStation.locator('.quantum-foot__current')).toHaveText('Сейчас используется: LfDR');
+  await expect(fullStation.locator('.quantum-foot__source')).toHaveText('Последний источник: ANU');
   await fullStation.scrollIntoViewIfNeeded();
   await shot(page, 'anu-station-quota-100-warning-1366.png');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await fullStation.scrollIntoViewIfNeeded();
+  await shot(page, 'anu-station-quota-100-warning-390.png');
+  await page.setViewportSize({ width: 1366, height: 768 });
   await openPlatformSettings(page);
   const fullOwner = stationAnuCard(page);
   await expect(fullOwner.locator('.quantum-status')).toHaveText('Квота исчерпана');
@@ -385,7 +442,7 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
     configured: 1,
     state: 'rate_limited',
     key_state: 'connected',
-    station_last_source: 'lfdr',
+    station_last_source: 'anu',
     quota_limit: 100,
     quota_used: 40,
   });
@@ -402,12 +459,35 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
   await expect(stationAnuCard(page).locator('.quantum-foot__current')).toHaveText(
     'Сейчас используется: LfDR',
   );
+  await expect(stationAnuCard(page).locator('.quantum-foot__source')).toHaveText(
+    'Последний источник: ANU',
+  );
+  await stationAnuCard(page).scrollIntoViewIfNeeded();
+  await shot(page, 'anu-station-rate-limited-1366.png');
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 320, height: 640 },
+  ]) {
+    await page.setViewportSize(viewport);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+      ),
+    ).toBe(true);
+    await stationAnuCard(page).scrollIntoViewIfNeeded();
+    await expect(stationAnuCard(page).locator('.quantum-status')).toHaveText(
+      'Временное ограничение запроса',
+    );
+    await shot(page, `anu-station-rate-limited-${viewport.width}.png`);
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
 
   await setRandomness(request, {
     configured: 1,
     state: 'auth_error',
     key_state: 'key_rejected',
-    station_last_source: 'local',
+    station_last_source: 'anu',
+    lfdr_state: 'error',
     quota_limit: 100,
     quota_used: 40,
   });
@@ -420,10 +500,19 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
     'Сейчас используется: SystemRandom',
   );
   await expect(stationAnuCard(page).locator('.quantum-foot__source')).toHaveText(
-    'Последний источник: SystemRandom',
+    'Последний источник: ANU',
   );
   await stationAnuCard(page).scrollIntoViewIfNeeded();
   await shot(page, 'anu-station-key-rejected-fallback-1366.png');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await stationAnuCard(page).scrollIntoViewIfNeeded();
+  await shot(page, 'anu-station-key-rejected-fallback-390.png');
+  await page.setViewportSize({ width: 1366, height: 768 });
 
   await setRandomness(request, {
     configured: 0,
@@ -437,6 +526,8 @@ test('ANU cards: quota usage/reset, full neutral warning, key vs availability an
   await expect(stationAnuCard(page).locator('.quantum-status')).toHaveText('Недоступен');
   await expect(stationAnuCard(page).locator('.quantum-key-status')).toHaveText('Не подключён');
   await expect(stationAnuCard(page).locator('.quantum-status')).toHaveClass(/is-idle/);
+  await expect(stationAnuCard(page).locator('.quantum-quota__value')).toHaveText('0/100');
+  await expect(stationAnuCard(page).locator('.quantum-quota__fill')).toHaveCount(0);
 
   await openPlatformSettings(page);
   await expect(stationAnuCard(page).locator('.quantum-status')).toHaveText('Недоступен');
@@ -526,7 +617,7 @@ test('ordinary station user sees honest cards, write-only key and provider warni
   const anu = stationAnuCard(page);
   await expect(anu.locator('.quantum-status')).toHaveText('Доступен');
   await expect(anu.locator('.quantum-quota__value')).toHaveText('96/100');
-  await expect(anu.locator('.quantum-foot__current')).toHaveText('Сейчас используется: LfDR');
+  await expect(anu.locator('.quantum-foot__current')).toHaveText('Сейчас используется: ANU');
 
   const details = enrich.locator('.enrich-own-key');
   await details.locator('summary').click();

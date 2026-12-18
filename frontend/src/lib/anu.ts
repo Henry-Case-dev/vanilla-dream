@@ -1,7 +1,6 @@
 import type {
   AnuAvailability,
   AnuKeyStatus,
-  AnuSourceAvailability,
   PlatformAnuStatus,
   RandomnessQuota,
   RandomnessSource,
@@ -84,16 +83,33 @@ export function anuSourceLabel(source: RandomnessSource | null | undefined, labe
 }
 
 export function anuCurrentSource(anu: AnuStatusLike): RandomnessSource | null {
-  if (anu.lastUsedSource) return anu.lastUsedSource;
-  if (anu.availability === 'active_connected') return 'anu';
-  const lfdr = anu.sources?.lfdr;
-  if (lfdr && (lfdr.availability === 'active_connected' || lfdr.state === 'connected')) {
-    return 'lfdr';
+  if (!anu) return null;
+  const availability = anu.availability ?? 'unknown';
+  if (availability === 'active_connected') return 'anu';
+  const sources = anu.sources;
+  const lfdr = sources?.lfdr;
+  const lfdrAvailable = Boolean(
+    lfdr &&
+      lfdr.configured !== false &&
+      (lfdr.availability === 'active_connected' ||
+        lfdr.availability === 'available' ||
+        (lfdr.availability == null && lfdr.state === 'connected')),
+  );
+  if (lfdrAvailable) return 'lfdr';
+  const local = sources?.local;
+  if (local) {
+    const localAvailable =
+      local.configured !== false &&
+      (local.availability == null ||
+        local.availability === 'available' ||
+        local.state === 'available');
+    if (localAvailable) return 'local';
+    return null;
   }
-  if (anu.configured || anu.availability !== 'not_configured') {
-    const local: AnuSourceAvailability | undefined = anu.sources?.local;
-    if (!local || local.configured !== false) return 'local';
-  }
+  // The built-in SystemRandom fallback is always available once ANU is
+  // effectively unavailable; without source data or a known state stay
+  // conservative instead of claiming a source.
+  if (availability !== 'unknown') return 'local';
   return null;
 }
 
