@@ -268,21 +268,24 @@ rollback_and_die() {
 sqlite_integrity_ok() {
   local db="$1" python_bin="${PYTHON_BIN:-python3}"
   [[ -f "$db" && -s "$db" ]] || return 1
-  "$python_bin" - "$db" <<'PY'
-import sqlite3, sys
+  "$python_bin" - "$db" "$SCRIPT_DIR" <<'PY'
+import sys
+from pathlib import Path
 try:
-    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-    result = conn.execute("PRAGMA integrity_check").fetchone()[0]
-    if result != "ok":
-        raise SystemExit(1)
-    conn.execute("SELECT COUNT(*) FROM settings").fetchone()
+    sys.path.insert(0, sys.argv[2])
+    from sqlite_snapshot import snapshot_connection
+    conn = snapshot_connection(Path(sys.argv[1]), timeout=10.0, prefix=".vd-update-integrity-")
+    try:
+        result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        if result != "ok":
+            raise SystemExit(1)
+        conn.execute("SELECT COUNT(*) FROM settings").fetchone()
+    finally:
+        conn.close()
+except SystemExit:
+    raise
 except Exception:
     raise SystemExit(1)
-finally:
-    try:
-        conn.close()
-    except Exception:
-        pass
 PY
 }
 
@@ -306,20 +309,22 @@ release_schema_version() {
 database_schema_version() {
   local db="$1" python_bin="${2:-${PYTHON_BIN:-python3}}"
   [[ -f "$db" && -s "$db" ]] || return 1
-  "$python_bin" - "$db" <<'PY'
-import sqlite3
+  "$python_bin" - "$db" "$SCRIPT_DIR" <<'PY'
 import sys
+from pathlib import Path
 
 try:
-    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-    value = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+    sys.path.insert(0, sys.argv[2])
+    from sqlite_snapshot import snapshot_connection
+    conn = snapshot_connection(Path(sys.argv[1]), timeout=10.0, prefix=".vd-update-schema-")
+    try:
+        value = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+    finally:
+        conn.close()
+except SystemExit:
+    raise
 except Exception:
     raise SystemExit(1)
-finally:
-    try:
-        conn.close()
-    except Exception:
-        pass
 print(value)
 PY
 }
@@ -593,11 +598,17 @@ station_port_value() {
 
 station_desired_value() {
   local db="$1" python_bin="${PYTHON_BIN:-${APP_DIR}/venv/bin/python}"
-  "$python_bin" - "$db" <<'PY'
-import sqlite3, sys
+  "$python_bin" - "$db" "$SCRIPT_DIR" <<'PY'
+import sys
+from pathlib import Path
 try:
-    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-    row = conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone()
+    sys.path.insert(0, sys.argv[2])
+    from sqlite_snapshot import snapshot_connection
+    conn = snapshot_connection(Path(sys.argv[1]), timeout=10.0, prefix=".vd-update-desired-")
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='desired_state'").fetchone()
+    finally:
+        conn.close()
     print(row[0] if row and row[0] else "stopped")
 except Exception:
     print("stopped")
@@ -913,19 +924,24 @@ install -d -o "$RADIO_USER" -g "$RADIO_USER" -m 0750 "$BACKUP_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 MIGRATION_BACKUP_DIR=/var/backups/vanilla-dream-radio
 MIGRATION_MANIFEST="$MIGRATION_BACKUP_DIR/v2-migration/$STAMP/manifest.json"
-sudo -u "$RADIO_USER" /opt/vanilla-dream-radio/venv/bin/python - "$BACKUP_DIR" "$STAMP" <<'PY' || die "pre-deploy backup failed"
+sudo -u "$RADIO_USER" /opt/vanilla-dream-radio/venv/bin/python - "$BACKUP_DIR" "$STAMP" "$SCRIPT_DIR" <<'PY' || die "pre-deploy backup failed"
 import sqlite3, sys, pathlib
+sys.path.insert(0, sys.argv[3])
+from sqlite_snapshot import snapshot_connection
 dest_dir = pathlib.Path(sys.argv[1]); stamp = sys.argv[2]
 src = pathlib.Path('/var/lib/vanilla-dream-radio/app.db')
 if not src.exists():
     print('no database yet, nothing to back up')
     raise SystemExit(0)
 dst = dest_dir / f'app-{stamp}.db'
-s = sqlite3.connect(f'file:{src}?mode=ro', uri=True)
+s = snapshot_connection(src, timeout=10.0, prefix=".vd-update-backup-")
 o = sqlite3.connect(dst)
-with o:
-    s.backup(o)
-o.close(); s.close()
+try:
+    with o:
+        s.backup(o)
+finally:
+    o.close()
+    s.close()
 if not dst.exists() or dst.stat().st_size <= 0:
     raise SystemExit('backup file is missing or empty')
 print('backup', dst, dst.stat().st_size)

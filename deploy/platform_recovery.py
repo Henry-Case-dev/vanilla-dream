@@ -26,7 +26,12 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from sqlite_snapshot import snapshot_connection  # noqa: E402
 
 OPERATION_ID_RE = re.compile(r"^op_[a-f0-9]{16}$")
 STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
@@ -140,21 +145,15 @@ def write_status(cfg: RecoveryConfig, payload: dict) -> None:
         raise
 
 
-def _read_only_conn(path: Path, *, immutable_ok: bool = True) -> sqlite3.Connection:
+def _read_only_conn(path: Path) -> sqlite3.Connection:
     if path.is_symlink() or not path.is_file():
         raise RecoveryError("platform_db_unavailable")
-    query = f"file:{quote(str(path), safe='/')}?mode=ro"
-    if immutable_ok:
-        wal = path.with_name(path.name + "-wal")
-        shm = path.with_name(path.name + "-shm")
-        if not wal.exists() and not shm.exists():
-            query += "&immutable=1"
     try:
-        conn = sqlite3.connect(query, uri=True, timeout=10.0)
+        conn = snapshot_connection(path, timeout=10.0, prefix=".vd-recovery-")
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError, ValueError):
         raise RecoveryError("platform_db_unavailable") from None
 
 
@@ -309,13 +308,8 @@ def _station_library_count(data_dir: str) -> tuple[int | None, str | None]:
     db_path = Path(data_dir) / "app.db"
     if db_path.is_symlink() or not db_path.is_file():
         return None, "station_db_unavailable"
-    query = f"file:{quote(str(db_path), safe='/')}?mode=ro"
-    wal = db_path.with_name(db_path.name + "-wal")
-    shm = db_path.with_name(db_path.name + "-shm")
-    if not wal.exists() and not shm.exists():
-        query += "&immutable=1"
     try:
-        conn = sqlite3.connect(query, uri=True, timeout=5.0)
+        conn = snapshot_connection(db_path, timeout=5.0, prefix=".vd-recovery-lib-")
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 5000")
@@ -325,7 +319,7 @@ def _station_library_count(data_dir: str) -> tuple[int | None, str | None]:
             return int(row["count"] or 0), None
         finally:
             conn.close()
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError, ValueError):
         return None, "station_db_unavailable"
 
 

@@ -301,6 +301,7 @@ def test_snapshot_reader_reads_live_wal_without_touching_station_files(tmp_path,
 
 @POSIX_ONLY
 def test_snapshot_reader_survives_sidecars_disappearing_before_copy(tmp_path, monkeypatch):
+    from app import sqlite_snapshot as snapshot_module
     from app.platform import db as platform_db
 
     directory = tmp_path / "st_0123456789ab"
@@ -315,7 +316,7 @@ def test_snapshot_reader_survives_sidecars_disappearing_before_copy(tmp_path, mo
     shm = directory / "app.db-shm"
     assert wal.exists() and shm.exists()
 
-    real_snapshot_state = platform_db._snapshot_state
+    real_snapshot_state = snapshot_module._snapshot_state
     first = {"done": False}
 
     def race_state(db_path_arg, wal_arg, shm_arg):
@@ -327,7 +328,7 @@ def test_snapshot_reader_survives_sidecars_disappearing_before_copy(tmp_path, mo
             assert not wal.exists() and not shm.exists()
         return real_snapshot_state(db_path_arg, wal_arg, shm_arg)
 
-    monkeypatch.setattr(platform_db, "_snapshot_state", race_state)
+    monkeypatch.setattr(snapshot_module, "_snapshot_state", race_state)
     conn = platform_db.read_only_connection(db_path)
     try:
         rows = conn.execute("SELECT id FROM tracks ORDER BY id").fetchall()
@@ -372,6 +373,7 @@ def test_snapshot_reader_rejects_partial_or_symlink_sidecars_directly(tmp_path):
 
 @POSIX_ONLY
 def test_snapshot_reader_retries_when_source_changes_during_copy(tmp_path, monkeypatch):
+    from app import sqlite_snapshot as snapshot_module
     from app.platform import db as platform_db
 
     directory = tmp_path / "st_0123456789ab"
@@ -383,7 +385,7 @@ def test_snapshot_reader_retries_when_source_changes_during_copy(tmp_path, monke
         writer.execute("CREATE TABLE t(x INTEGER)")
         writer.execute("INSERT INTO t(x) VALUES (1)")
         writer.commit()
-        real_copyfile = platform_db.shutil.copyfile
+        real_copyfile = snapshot_module.shutil.copyfile
         mutated = {"done": False}
 
         def race_copyfile(src, dst, *args, **kwargs):
@@ -393,7 +395,7 @@ def test_snapshot_reader_retries_when_source_changes_during_copy(tmp_path, monke
                 writer.commit()
             return real_copyfile(src, dst, *args, **kwargs)
 
-        monkeypatch.setattr(platform_db.shutil, "copyfile", race_copyfile)
+        monkeypatch.setattr(snapshot_module.shutil, "copyfile", race_copyfile)
         conn = platform_db.read_only_connection(db_path)
         try:
             values = [row[0] for row in conn.execute("SELECT x FROM t ORDER BY x")]
@@ -407,19 +409,20 @@ def test_snapshot_reader_retries_when_source_changes_during_copy(tmp_path, monke
 
 @POSIX_ONLY
 def test_snapshot_reader_cleans_temp_dirs_on_failure(tmp_path, monkeypatch):
+    from app import sqlite_snapshot as snapshot_module
     from app.platform import db as platform_db
 
     source = tmp_path / "broken.db"
     source.write_bytes(b"not a sqlite database")
     created = []
-    real_mkdtemp = platform_db.tempfile.mkdtemp
+    real_mkdtemp = snapshot_module.tempfile.mkdtemp
 
     def recording_mkdtemp(*args, **kwargs):
         path = real_mkdtemp(*args, **kwargs)
         created.append(Path(path))
         return path
 
-    monkeypatch.setattr(platform_db.tempfile, "mkdtemp", recording_mkdtemp)
+    monkeypatch.setattr(snapshot_module.tempfile, "mkdtemp", recording_mkdtemp)
     with pytest.raises(sqlite3.DatabaseError):
         platform_db.read_only_connection(source)
     assert len(created) >= 2

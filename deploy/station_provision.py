@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -38,6 +38,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import icecast_config  # noqa: E402
 import radio_env  # noqa: E402
+import sqlite_snapshot  # noqa: E402
 import system_accounts  # noqa: E402
 
 STATION_ID_RE = re.compile(r"^st_[a-f0-9]+$")
@@ -314,44 +315,6 @@ def _valid_station_dirs(station_root: Path) -> list[str]:
     return ids
 
 
-def _read_only_sqlite_connection(
-    source: Path, *, timeout: float = 5.0
-) -> sqlite3.Connection:
-    """Open a read-only SQLite source without creating WAL/SHM sidecars.
-
-    Existing WAL/SHM sidecar pair (an active writer) uses ``mode=ro``. A
-    closed/checkpointed WAL database has no sidecars and uses
-    ``mode=ro&immutable=1`` so root/update normalization never creates
-    ``-wal``/``-shm`` files. Partial, symlinked, non-regular or rollback-journal
-    states fail closed before SQLite can touch the filesystem.
-    """
-
-    path = Path(source)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"database is missing or unsafe: {path}")
-    wal = path.with_name(path.name + "-wal")
-    shm = path.with_name(path.name + "-shm")
-    journal = path.with_name(path.name + "-journal")
-    wal_present = wal.exists() or wal.is_symlink()
-    shm_present = shm.exists() or shm.is_symlink()
-    encoded = quote(str(path), safe="/")
-    if wal_present or shm_present:
-        if (
-            not (wal_present and shm_present)
-            or wal.is_symlink()
-            or shm.is_symlink()
-            or not wal.is_file()
-            or not shm.is_file()
-        ):
-            raise ValueError(f"incomplete WAL sidecar state for {path}")
-        return sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=timeout)
-    if journal.exists() or journal.is_symlink():
-        raise ValueError(f"rollback journal is present for {path}")
-    return sqlite3.connect(
-        f"file:{encoded}?mode=ro&immutable=1", uri=True, timeout=timeout
-    )
-
-
 def _ready_station_ids(platform_db: Path) -> list[str] | None:
     """Read ready station ids from platform.db without writing to it.
 
@@ -364,14 +327,14 @@ def _ready_station_ids(platform_db: Path) -> list[str] | None:
     if not path.exists() and not path.is_symlink():
         return None
     try:
-        conn = _read_only_sqlite_connection(path, timeout=5.0)
+        conn = sqlite_snapshot.snapshot_connection(path, timeout=5.0, prefix=".vd-station-provision-")
         try:
             rows = conn.execute(
                 "SELECT id FROM stations WHERE provision_state = 'ready'"
             ).fetchall()
         finally:
             conn.close()
-    except (sqlite3.Error, ValueError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise ValueError(
             f"could not read station ids from platform database: {exc}"
         ) from exc
@@ -581,22 +544,22 @@ def _stored_platform_primary(platform: dict[str, str]) -> str:
     path = Path(db_path)
     if path.is_symlink() or not path.is_file():
         return ""
-    encoded = quote(str(path), safe="/")
-    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+    try:
+        conn = sqlite_snapshot.snapshot_connection(
+            path, timeout=1.0, prefix=".vd-station-provision-origin-"
+        )
         try:
-            conn = sqlite3.connect(f"file:{encoded}{suffix}", uri=True, timeout=1.0)
-            try:
-                row = conn.execute(
-                    "SELECT value FROM platform_settings WHERE key = 'public_primary_url'"
-                ).fetchone()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError):
-            continue
-        if row and row[0]:
-            origin = _normalize_public_origin(str(row[0]))
-            if origin:
-                return origin
+            row = conn.execute(
+                "SELECT value FROM platform_settings WHERE key = 'public_primary_url'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return ""
+    if row and row[0]:
+        origin = _normalize_public_origin(str(row[0]))
+        if origin:
+            return origin
     return ""
 
 

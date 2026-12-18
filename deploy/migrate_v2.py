@@ -52,6 +52,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import radio_env  # noqa: E402
+import sqlite_snapshot  # noqa: E402
 import station_provision  # noqa: E402
 
 SCHEMA_PATH = SCRIPT_DIR / "platform_schema.sql"
@@ -200,7 +201,7 @@ def _sqlite_backup(source: Path, target: Path) -> None:
     os.fchmod(fd, 0o600)
     os.close(fd)
     try:
-        src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=10)
+        src = sqlite_snapshot.snapshot_connection(source, timeout=10.0, prefix=".vdmigrate-src-")
         try:
             dst = sqlite3.connect(temp)
             try:
@@ -397,7 +398,7 @@ def _validate_old_db(db_path: Path) -> dict:
     if not db_path.is_file():
         raise MigrationError(f"old database is not a regular file: {db_path}")
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+        conn = sqlite_snapshot.snapshot_connection(db_path, timeout=10.0, prefix=".vdmigrate-old-")
         conn.row_factory = sqlite3.Row
         try:
             integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -453,7 +454,7 @@ def _validate_old_db(db_path: Path) -> dict:
             }
         finally:
             conn.close()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise MigrationError(f"old database is unreadable: {exc}") from exc
 
 
@@ -673,7 +674,7 @@ def _read_existing_platform(paths: Paths, username: str) -> dict | None:
         return None
     _require_no_symlink(paths.platform_db, allow_missing=False)
     try:
-        conn = sqlite3.connect(f"file:{paths.platform_db}?mode=ro", uri=True, timeout=10)
+        conn = sqlite_snapshot.snapshot_connection(paths.platform_db, timeout=10.0, prefix=".vdmigrate-platform-")
         conn.row_factory = sqlite3.Row
         try:
             tables = {
@@ -699,7 +700,7 @@ def _read_existing_platform(paths: Paths, username: str) -> dict | None:
             }
         finally:
             conn.close()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise MigrationError(f"platform database is unreadable: {exc}") from exc
 
 
@@ -803,7 +804,7 @@ def migrate(
             )
         stored_manifest = ""
         try:
-            read_conn = sqlite3.connect(f"file:{paths.platform_db}?mode=ro", uri=True)
+            read_conn = sqlite_snapshot.snapshot_connection(paths.platform_db, timeout=10.0, prefix=".vdmigrate-manifest-")
             try:
                 columns = _table_columns(read_conn, "platform_settings")
                 if {"key", "value"} <= columns:
@@ -814,7 +815,7 @@ def migrate(
                         stored_manifest = str(row[0])
             finally:
                 read_conn.close()
-        except sqlite3.Error:
+        except (sqlite3.Error, OSError, ValueError):
             pass
         return {
             "status": "already-migrated",
@@ -1347,7 +1348,7 @@ def rollback_manifest(manifest_path: Path, *, force: bool = False) -> dict:
     platform_db = Path(payload["platform_db"])
     if platform_db.exists():
         _require_no_symlink(platform_db, allow_missing=False)
-        conn = sqlite3.connect(f"file:{platform_db}?mode=ro", uri=True)
+        conn = sqlite_snapshot.snapshot_connection(platform_db, timeout=10.0, prefix=".vdmigrate-rollback-")
         conn.row_factory = sqlite3.Row
         try:
             tables = {

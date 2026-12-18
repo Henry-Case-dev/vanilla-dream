@@ -3321,3 +3321,64 @@ def test_station_platform_stop_finalizes_desired_queue_and_pending_purge(tmp_pat
     finally:
         conn.close()
     assert not path.exists()
+
+
+def test_platform_recovery_reads_live_and_closed_wal_snapshots_without_sidecars(tmp_path):
+    module = _load_deploy_module("platform_recovery_snapshot_u14", "platform_recovery.py")
+
+    def identity(path):
+        info = path.stat()
+        return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+
+    platform_db = tmp_path / "platform.db"
+    pwriter = sqlite3.connect(platform_db)
+    station_dir = tmp_path / "stations" / "st_0123456789ab"
+    station_dir.mkdir(parents=True)
+    station_db_path = station_dir / "app.db"
+    swriter = sqlite3.connect(station_db_path)
+    try:
+        pwriter.execute("PRAGMA journal_mode=WAL")
+        pwriter.execute("CREATE TABLE platform_settings(key TEXT PRIMARY KEY, value TEXT)")
+        pwriter.execute("INSERT INTO platform_settings VALUES('public_primary_url', 'https://radio.example.test')")
+        pwriter.commit()
+        swriter.execute("PRAGMA journal_mode=WAL")
+        swriter.execute("CREATE TABLE tracks(id TEXT PRIMARY KEY, pending_delete INTEGER NOT NULL DEFAULT 0)")
+        swriter.execute("INSERT INTO tracks(id, pending_delete) VALUES('t1', 0)")
+        swriter.commit()
+        assert (tmp_path / "platform.db-wal").exists()
+        assert (station_dir / "app.db-wal").exists()
+        platform_files = ("platform.db", "platform.db-wal", "platform.db-shm")
+        station_files = ("app.db", "app.db-wal", "app.db-shm")
+        before_platform = {name: identity(tmp_path / name) for name in platform_files}
+        before_station = {name: identity(station_dir / name) for name in station_files}
+        conn = module._read_only_conn(platform_db)
+        try:
+            row = conn.execute(
+                "SELECT value FROM platform_settings WHERE key = 'public_primary_url'"
+            ).fetchone()
+            assert row["value"] == "https://radio.example.test"
+        finally:
+            conn.close()
+        assert module._station_library_count(str(station_dir)) == (1, None)
+        assert {name: identity(tmp_path / name) for name in platform_files} == before_platform
+        assert {name: identity(station_dir / name) for name in station_files} == before_station
+    finally:
+        swriter.close()
+        pwriter.close()
+
+    # Closed WAL databases with no sidecars must also stay sidecar-free.
+    closed_platform = tmp_path / "closed-platform.db"
+    conn = sqlite3.connect(closed_platform)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE platform_settings(key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO platform_settings VALUES('k', 'v')")
+    conn.commit()
+    conn.close()
+    assert not (tmp_path / "closed-platform.db-wal").exists()
+    ro = module._read_only_conn(closed_platform)
+    try:
+        assert ro.execute("SELECT value FROM platform_settings WHERE key='k'").fetchone()["value"] == "v"
+    finally:
+        ro.close()
+    assert not (tmp_path / "closed-platform.db-wal").exists()
+    assert not (tmp_path / "closed-platform.db-shm").exists()

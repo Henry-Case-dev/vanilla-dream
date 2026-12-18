@@ -2116,6 +2116,33 @@ def test_provision_worker_station_state_snapshot_no_sidecars(tmp_path):
         sys.modules.pop(module_name, None)
 
 
+def test_station_provision_platform_reads_use_snapshots_without_sidecars(tmp_path):
+    module = _load_module("station_provision_snapshot_test", STATION_PROVISION)
+    platform_db = tmp_path / "platform.db"
+    writer = sqlite3.connect(platform_db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE platform_settings(key TEXT PRIMARY KEY, value TEXT)")
+        writer.execute(
+            "INSERT INTO platform_settings VALUES('public_primary_url', 'https://radio.example.test')"
+        )
+        writer.commit()
+        def identity(path):
+            info = path.stat()
+            return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+        names = ("platform.db", "platform.db-wal", "platform.db-shm")
+        before = {name: identity(tmp_path / name) for name in names}
+        assert module._stored_platform_primary({"VD_PLATFORM_DB": str(platform_db)}) == "https://radio.example.test"
+        assert {name: identity(tmp_path / name) for name in names} == before
+    finally:
+        writer.close()
+    # Closed WAL database remains sidecar-free after the read.
+    assert not (tmp_path / "platform.db-wal").exists()
+    assert module._stored_platform_primary({"VD_PLATFORM_DB": str(platform_db)}) == "https://radio.example.test"
+    assert not (tmp_path / "platform.db-wal").exists()
+    assert not (tmp_path / "platform.db-shm").exists()
+
+
 def test_backup_v2_rejects_incomplete_wal_sidecars(tmp_path):
     station_root = tmp_path / "stations"
     db = station_root / "st_abcdef123456" / "app.db"

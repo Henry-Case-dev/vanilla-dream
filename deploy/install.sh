@@ -300,15 +300,18 @@ find "$STATE_DIR" -maxdepth 1 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/
 # Metadata compatibility block: old tests/tools may invoke this block against a
 # station DB and an Icecast XML file. New station mounts get their metadata from
 # the Liquidsoap source; this only updates legacy tags if they exist.
-"$APP_DIR/venv/bin/python" - "$STATE_DIR/app.db" "$ETC_DIR/icecast.xml" <<'PY'
+"$APP_DIR/venv/bin/python" - "$STATE_DIR/app.db" "$ETC_DIR/icecast.xml" "$SCRIPT_DIR" <<'PY'
 import re
 import sqlite3
 import sys
+from pathlib import Path
 
 db_path, cfg_path = sys.argv[1], sys.argv[2]
 try:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-except sqlite3.Error:
+    sys.path.insert(0, sys.argv[3])
+    from sqlite_snapshot import snapshot_connection
+    conn = snapshot_connection(Path(db_path), timeout=10.0, prefix=".vd-install-metadata-")
+except Exception:
     conn = None
 
 
@@ -349,6 +352,8 @@ if desired in ('playing', 'stopped'):
     print(f'Saved station setting: desired_state={desired}. Check live playback in the panel.')
 else:
     print('Saved station setting unavailable. Check playback in the panel.')
+if conn is not None:
+    conn.close()
 PY
 
 if [[ -n "$ADMIN_PASSWORD_FILE" && -f "$ADMIN_PASSWORD_FILE" ]]; then

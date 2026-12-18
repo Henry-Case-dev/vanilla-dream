@@ -123,14 +123,23 @@ shift
 station_deleting() {
   local id="$1" db="${prefix}/var/lib/vanilla-dream-radio/platform.db"
   [[ -f "$db" ]] || return 1
-  "$PYTHON_BIN" - "$db" "$id" <<'PY'
-import sqlite3, sys
+  "$PYTHON_BIN" - "$db" "$id" "$RELEASE_DIR/deploy" <<'PY'
+import sys
+from pathlib import Path
 try:
-    conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=3)
-    row = conn.execute("SELECT deleting FROM stations WHERE id = ?", (sys.argv[2],)).fetchone()
-    raise SystemExit(0 if row and int(row[0] or 0) and int(row[0]) == 1 else 1)
+    sys.path.insert(0, sys.argv[3])
+    from sqlite_snapshot import snapshot_connection
+    conn = snapshot_connection(Path(sys.argv[1]), timeout=3.0, prefix=".vd-stationctl-")
+    try:
+        row = conn.execute(
+            "SELECT deleting FROM stations WHERE id = ?", (sys.argv[2],)
+        ).fetchone()
+    finally:
+        conn.close()
+    ok = bool(row and int(row[0] or 0) == 1)
 except Exception:
-    raise SystemExit(1)
+    ok = False
+raise SystemExit(0 if ok else 1)
 PY
 }
 
