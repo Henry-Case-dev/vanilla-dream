@@ -358,3 +358,103 @@ def test_snapshot_reader_rejects_partial_or_symlink_sidecars_directly(tmp_path):
     with pytest.raises(ValueError, match="incomplete WAL sidecar state"):
         platform_db.read_only_connection(db_path)
     assert outside.read_bytes() == b"outside"
+    shm.unlink()
+    journal = directory / "app.db-journal"
+    journal.write_bytes(b"rollback")
+    with pytest.raises(ValueError, match="rollback journal"):
+        platform_db.read_only_connection(db_path)
+    journal.unlink()
+    link = tmp_path / "app-link.db"
+    link.symlink_to(db_path)
+    with pytest.raises(ValueError, match="missing or unsafe"):
+        platform_db.read_only_connection(link)
+
+
+@POSIX_ONLY
+def test_snapshot_reader_retries_when_source_changes_during_copy(tmp_path, monkeypatch):
+    from app.platform import db as platform_db
+
+    directory = tmp_path / "st_0123456789ab"
+    directory.mkdir()
+    db_path = directory / "app.db"
+    writer = sqlite3.connect(str(db_path))
+    try:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("CREATE TABLE t(x INTEGER)")
+        writer.execute("INSERT INTO t(x) VALUES (1)")
+        writer.commit()
+        real_copyfile = platform_db.shutil.copyfile
+        mutated = {"done": False}
+
+        def race_copyfile(src, dst, *args, **kwargs):
+            if not mutated["done"] and Path(src) == db_path:
+                mutated["done"] = True
+                writer.execute("INSERT INTO t(x) VALUES (2)")
+                writer.commit()
+            return real_copyfile(src, dst, *args, **kwargs)
+
+        monkeypatch.setattr(platform_db.shutil, "copyfile", race_copyfile)
+        conn = platform_db.read_only_connection(db_path)
+        try:
+            values = [row[0] for row in conn.execute("SELECT x FROM t ORDER BY x")]
+            assert values == [1, 2]
+        finally:
+            conn.close()
+    finally:
+        writer.close()
+    assert mutated["done"]
+
+
+@POSIX_ONLY
+def test_snapshot_reader_cleans_temp_dirs_on_failure(tmp_path, monkeypatch):
+    from app.platform import db as platform_db
+
+    source = tmp_path / "broken.db"
+    source.write_bytes(b"not a sqlite database")
+    created = []
+    real_mkdtemp = platform_db.tempfile.mkdtemp
+
+    def recording_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(Path(path))
+        return path
+
+    monkeypatch.setattr(platform_db.tempfile, "mkdtemp", recording_mkdtemp)
+    with pytest.raises(sqlite3.DatabaseError):
+        platform_db.read_only_connection(source)
+    assert len(created) >= 2
+    assert all(not path.exists() for path in created)
+
+
+@POSIX_ONLY
+def test_backup_sanitize_reads_live_wal_snapshot_without_sidecars(tmp_path):
+    from app.platform import backups
+
+    directory = tmp_path / "st_0123456789ab"
+    directory.mkdir()
+    writer = _write_wal_station_db(
+        directory,
+        active=[("active1", 12)],
+        pending=[],
+    )
+    try:
+        db_path = directory / "app.db"
+        wal = directory / "app.db-wal"
+        shm = directory / "app.db-shm"
+        def identity(path):
+            info = path.stat()
+            return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+        before = {name: identity(directory / name) for name in ("app.db", "app.db-wal", "app.db-shm")}
+        destination = tmp_path / "sanitized.db"
+        backups._sanitize_station_db(db_path, destination)
+        assert [name for name in ("app.db-wal", "app.db-shm") if not (directory / name).exists()] == []
+        after = {name: identity(directory / name) for name in ("app.db", "app.db-wal", "app.db-shm")}
+        assert after == before
+        check = sqlite3.connect(str(destination))
+        try:
+            assert check.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+            assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            check.close()
+    finally:
+        writer.close()

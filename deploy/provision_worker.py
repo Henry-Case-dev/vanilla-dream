@@ -46,7 +46,12 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from sqlite_snapshot import snapshot_connection  # noqa: E402
 
 DEFAULT_SOCKET = "/run/vanilla-dream-radio/provision.sock"
 DEFAULT_SECRET = "/var/lib/vanilla-dream-radio/platform.secret"
@@ -462,9 +467,9 @@ def _station_db_state(cfg: WorkerConfig, station_id: str) -> tuple[str, str]:
     """Read station desired/stopping flags without creating any sidecar files.
 
     Only the fixed path ``<prefix>/srv/vanilla-dream-radio/stations/<id>/app.db``
-    for an already validated station id is touched. Existing WAL/SHM sidecars
-    use ``mode=ro``; a checkpointed/closed database uses ``mode=ro&immutable=1``
-    so the root worker never leaves root-owned sidecars in the station directory.
+    for an already validated station id is touched. Reads use a private
+    SQLite snapshot copy so the root worker never leaves root-owned WAL/SHM
+    sidecars in a live station directory.
     """
 
     root = (
@@ -473,28 +478,7 @@ def _station_db_state(cfg: WorkerConfig, station_id: str) -> tuple[str, str]:
         else Path("/srv/vanilla-dream-radio/stations")
     )
     db_path = root / station_id / "app.db"
-    if db_path.is_symlink() or not db_path.is_file():
-        raise ValueError("station database is missing or unsafe")
-    wal = db_path.with_name(db_path.name + "-wal")
-    shm = db_path.with_name(db_path.name + "-shm")
-    journal = db_path.with_name(db_path.name + "-journal")
-    wal_present = wal.exists()
-    shm_present = shm.exists()
-    if wal_present or shm_present:
-        if (
-            not (wal_present and shm_present)
-            or wal.is_symlink()
-            or shm.is_symlink()
-            or not wal.is_file()
-            or not shm.is_file()
-        ):
-            raise ValueError("incomplete station WAL sidecar state")
-        uri = f"file:{quote(str(db_path), safe='/')}?mode=ro"
-    else:
-        if journal.exists() or journal.is_symlink():
-            raise ValueError("station rollback journal is present")
-        uri = f"file:{quote(str(db_path), safe='/')}?mode=ro&immutable=1"
-    conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+    conn = snapshot_connection(db_path, timeout=2.0, prefix=".vd-provision-src-")
     try:
         rows = dict(
             conn.execute(

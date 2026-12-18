@@ -548,9 +548,10 @@ class _LedgerAccountingWriter:
 
 def _sanitize_station_db(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=5.0)
-    dst = sqlite3.connect(str(destination))
+    src = db.read_only_connection(source, timeout=5.0)
+    dst = None
     try:
+        dst = sqlite3.connect(str(destination))
         src.backup(dst)
         dst.execute("PRAGMA foreign_keys = ON")
         # Overwrite deleted cells instead of leaving secrets in free pages,
@@ -584,7 +585,8 @@ def _sanitize_station_db(source: Path, destination: Path) -> None:
         dst.execute("VACUUM")
         dst.commit()
     finally:
-        dst.close()
+        if dst is not None:
+            dst.close()
         src.close()
     for suffix in ("-wal", "-shm", "-journal"):
         sidecar = Path(f"{destination}{suffix}")

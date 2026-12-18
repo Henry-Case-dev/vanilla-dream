@@ -1982,6 +1982,140 @@ def test_init_fresh_platform_and_backup_v2(tmp_path):
         live.close()
 
 
+def test_backup_v2_closed_wal_station_uses_snapshot_without_sidecars(tmp_path):
+    station_id = "st_abcdef123456"
+    station_root = tmp_path / "stations"
+    station_dir = station_root / station_id
+    station_dir.mkdir(parents=True)
+    db_path = station_dir / "app.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO settings VALUES ('snapshot', 'C')")
+        conn.commit()
+    finally:
+        conn.close()
+    assert not db_path.with_name("app.db-wal").exists()
+    assert not db_path.with_name("app.db-shm").exists()
+    before = db_path.read_bytes()
+    backups = tmp_path / "backups"
+    result = _run(
+        [
+            sys.executable,
+            BACKUP_V2,
+            "--platform-db",
+            tmp_path / "missing-platform.db",
+            "--station-root",
+            station_root,
+            "--dest",
+            backups,
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    files = list(backups.glob(f"station-{station_id}-*.db"))
+    assert len(files) == 1
+    check = sqlite3.connect(files[0])
+    try:
+        assert check.execute("SELECT value FROM settings WHERE key='snapshot'").fetchone()[0] == "C"
+    finally:
+        check.close()
+    assert db_path.read_bytes() == before
+    assert not db_path.with_name("app.db-wal").exists()
+    assert not db_path.with_name("app.db-shm").exists()
+
+
+def test_deploy_sqlite_snapshot_helper_never_creates_source_sidecars(tmp_path):
+    module = _load_module("sqlite_snapshot_test", DEPLOY / "sqlite_snapshot.py")
+    db_path = tmp_path / "closed.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t(x INTEGER)")
+        conn.execute("INSERT INTO t(x) VALUES (1)")
+        conn.commit()
+    finally:
+        conn.close()
+    assert not db_path.with_name("closed.db-wal").exists()
+    before = db_path.read_bytes()
+    snap = module.snapshot_connection(db_path, timeout=2.0, prefix=".vd-test-")
+    try:
+        assert snap.execute("SELECT x FROM t").fetchall() == [(1,)]
+    finally:
+        snap.close()
+    assert db_path.read_bytes() == before
+    assert not db_path.with_name("closed.db-wal").exists()
+    assert not db_path.with_name("closed.db-shm").exists()
+
+    live_db = tmp_path / "live.db"
+    writer = sqlite3.connect(live_db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE t(x INTEGER)")
+        writer.execute("INSERT INTO t(x) VALUES (2)")
+        writer.commit()
+        assert live_db.with_name("live.db-wal").exists()
+        def identity(path):
+            info = path.stat()
+            return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+        names = ("live.db", "live.db-wal", "live.db-shm")
+        before_live = {name: identity(tmp_path / name) for name in names}
+        snap = module.snapshot_connection(live_db, timeout=2.0, prefix=".vd-test-")
+        try:
+            assert snap.execute("SELECT x FROM t").fetchall() == [(2,)]
+        finally:
+            snap.close()
+        after_live = {name: identity(tmp_path / name) for name in names}
+        assert after_live == before_live
+    finally:
+        writer.close()
+
+
+def test_provision_worker_station_state_snapshot_no_sidecars(tmp_path):
+    module_name = "provision_worker_snapshot_test"
+    spec = importlib.util.spec_from_file_location(module_name, PROVISION_WORKER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+        station_id = "st_0123456789ab"
+        station_dir = tmp_path / "srv" / "vanilla-dream-radio" / "stations" / station_id
+        station_dir.mkdir(parents=True)
+        db_path = station_dir / "app.db"
+        writer = sqlite3.connect(db_path)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+            writer.execute("INSERT INTO settings VALUES ('desired_state', 'playing')")
+            writer.commit()
+            def identity(path):
+                info = path.stat()
+                return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+            names = ("app.db", "app.db-wal", "app.db-shm")
+            before = {name: identity(station_dir / name) for name in names}
+            cfg = module.WorkerConfig(
+                socket_path=tmp_path / "worker.sock",
+                secret_path=tmp_path / "worker.secret",
+                prefix=tmp_path,
+                release_dir=tmp_path / "release",
+                stationctl=tmp_path / "stationctl",
+                systemctl=tmp_path / "systemctl",
+                python=Path(sys.executable),
+                timeout=2.0,
+            )
+            assert module._station_db_state(cfg, station_id) == ("playing", "")
+            after = {name: identity(station_dir / name) for name in names}
+            assert after == before
+        finally:
+            writer.close()
+        assert module._station_db_state(cfg, station_id) == ("playing", "")
+        assert not db_path.with_name("app.db-wal").exists()
+        assert not db_path.with_name("app.db-shm").exists()
+    finally:
+        sys.modules.pop(module_name, None)
+
+
 def test_backup_v2_rejects_incomplete_wal_sidecars(tmp_path):
     station_root = tmp_path / "stations"
     db = station_root / "st_abcdef123456" / "app.db"
