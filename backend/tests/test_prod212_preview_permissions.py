@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -245,101 +246,115 @@ def test_station_track_usage_unavailable_is_null_not_zero(tmp_path, monkeypatch)
     }
 
 
-def _station_settings(tmp_path):
-    from app.config import Settings
+@POSIX_ONLY
+def test_snapshot_reader_reads_live_wal_without_touching_station_files(tmp_path, monkeypatch):
+    from app.platform import db as platform_db
 
-    return Settings(
-        db_path=tmp_path / "app.db",
-        music_dir=tmp_path / "music",
-        cover_dir=tmp_path / "covers",
-        engine_dir=tmp_path / "run",
-        engine_queue_file=tmp_path / "run" / "engine-queue.txt",
-        engine_socket=tmp_path / "run" / "liquidsoap.sock",
-        queue_link_dir=tmp_path / "run" / "queue",
-        encoder_file=tmp_path / "etc" / "encoder.liq",
-        station_file=tmp_path / "etc" / "station.liq",
-        internal_token="internal-test-token",
-        public_base_url="https://radio.example.test",
-        public_origins=("https://radio.example.test",),
-        backend_url="http://127.0.0.1:8100",
-        icecast_stats_url="http://127.0.0.1:8101/status-json.xsl",
-        icecast_admin_user="admin",
-        icecast_admin_password="icecast-secret",
-        secure_cookies=False,
-        scheduler_tick=3600.0,
-        frontend_dist=tmp_path / "frontend",
-        log_dir=tmp_path / "logs",
-        min_free_bytes=0,
-        scheduler_enabled=False,
-        lfdr_api_url="",
-        station_id="st_0123456789ab",
-        station_slug="station",
+    directory = tmp_path / "st_0123456789ab"
+    directory.mkdir()
+    writer = _write_wal_station_db(
+        directory,
+        active=[("active1", 10), ("active2", 20)],
+        pending=[],
     )
+    try:
+        db_path = directory / "app.db"
+        wal = directory / "app.db-wal"
+        shm = directory / "app.db-shm"
+        assert wal.exists() and shm.exists()
+
+        def identity(path):
+            info = path.stat()
+            return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+
+        names = ("app.db", "app.db-wal", "app.db-shm")
+        before = {name: identity(directory / name) for name in names}
+        opened = []
+        real_connect = sqlite3.connect
+
+        def recording_connect(target, *args, **kwargs):
+            opened.append(str(target))
+            return real_connect(target, *args, **kwargs)
+
+        monkeypatch.setattr(platform_db.sqlite3, "connect", recording_connect)
+        conn = platform_db.read_only_connection(db_path)
+        snapshot_path = None
+        try:
+            rows = conn.execute("SELECT id FROM tracks ORDER BY id").fetchall()
+            assert [row[0] for row in rows] == ["active1", "active2"]
+            database_list = conn.execute("PRAGMA database_list").fetchall()
+            snapshot_path = Path(database_list[0][2])
+            assert snapshot_path.name == "snapshot.db"
+            assert snapshot_path.parent != directory
+            assert snapshot_path.parent.is_dir()
+            assert opened == [str(snapshot_path)]
+        finally:
+            snapshot_dir = snapshot_path.parent if snapshot_path is not None else None
+            conn.close()
+        assert snapshot_dir is not None and not snapshot_dir.exists()
+        after = {name: identity(directory / name) for name in names}
+        # No sidecar creation/locking/chmod/write in the station directory.
+        assert after == before
+    finally:
+        writer.close()
 
 
 @POSIX_ONLY
-def test_remove_foreign_wal_sidecars_only_removes_other_owner(tmp_path, monkeypatch):
-    from app import db as station_db
+def test_snapshot_reader_survives_sidecars_disappearing_before_copy(tmp_path, monkeypatch):
+    from app.platform import db as platform_db
 
-    db_path = tmp_path / "app.db"
-    db_path.write_bytes(b"db")
-    wal = tmp_path / "app.db-wal"
-    shm = tmp_path / "app.db-shm"
-    wal.write_bytes(b"wal")
-    shm.write_bytes(b"shm")
-    real_uid = os.geteuid()
-
-    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid)
-    assert station_db._remove_foreign_wal_sidecars(db_path) == 0
+    directory = tmp_path / "st_0123456789ab"
+    directory.mkdir()
+    writer = _write_wal_station_db(
+        directory,
+        active=[("active1", 10)],
+        pending=[],
+    )
+    db_path = directory / "app.db"
+    wal = directory / "app.db-wal"
+    shm = directory / "app.db-shm"
     assert wal.exists() and shm.exists()
 
-    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid + 1)
-    assert station_db._remove_foreign_wal_sidecars(db_path) == 2
+    real_snapshot_state = platform_db._snapshot_state
+    first = {"done": False}
+
+    def race_state(db_path_arg, wal_arg, shm_arg):
+        if not first["done"]:
+            first["done"] = True
+            # Station closes its writer and removes the WAL/SHM pair exactly
+            # after validation saw it, before the copy starts.
+            writer.close()
+            assert not wal.exists() and not shm.exists()
+        return real_snapshot_state(db_path_arg, wal_arg, shm_arg)
+
+    monkeypatch.setattr(platform_db, "_snapshot_state", race_state)
+    conn = platform_db.read_only_connection(db_path)
+    try:
+        rows = conn.execute("SELECT id FROM tracks ORDER BY id").fetchall()
+        assert [row[0] for row in rows] == ["active1"]
+    finally:
+        conn.close()
     assert not wal.exists() and not shm.exists()
 
 
 @POSIX_ONLY
-def test_station_open_db_recovers_from_foreign_owned_wal_sidecars(tmp_path, monkeypatch):
-    from app import db as station_db
+def test_snapshot_reader_rejects_partial_or_symlink_sidecars_directly(tmp_path):
+    from app.platform import db as platform_db
 
-    settings = _station_settings(tmp_path)
-    station_db.init_db(settings)
-    # init_db closes cleanly, so the checkpointed WAL has no sidecars.
-    wal = tmp_path / "app.db-wal"
-    shm = tmp_path / "app.db-shm"
-    assert not wal.exists() and not shm.exists()
-
-    # Simulate a platform/backup reader racing a WAL close and leaving
-    # sidecars owned by another uid in the station directory.
-    wal.write_bytes(b"foreign-wal")
-    shm.write_bytes(b"foreign-shm")
-    real_connect = sqlite3.connect
-    calls = {"n": 0}
-
-    def flaky_connect(*args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise sqlite3.OperationalError("unable to open database file")
-        return real_connect(*args, **kwargs)
-
-    real_uid = os.geteuid()
-    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid + 1)
-    monkeypatch.setattr(station_db.sqlite3, "connect", flaky_connect)
-
-    conn = station_db.open_db(settings)
-    try:
-        assert calls["n"] >= 2
-        row = conn.execute(
-            "SELECT value FROM settings WHERE key = 'station_name'"
-        ).fetchone()
-        assert row is not None
-        assert wal.read_bytes() != b"foreign-wal"
-    finally:
-        conn.close()
-    # Close may checkpoint and remove sidecars; either way the foreign content
-    # must be gone and the database must remain readable.
-    reopen = station_db.open_db(settings)
-    try:
-        assert reopen.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    finally:
-        reopen.close()
+    directory = tmp_path / "st_0123456789ab"
+    directory.mkdir()
+    db_path = directory / "app.db"
+    db_path.write_bytes(b"not a database")
+    wal = directory / "app.db-wal"
+    shm = directory / "app.db-shm"
+    wal.write_bytes(b"partial")
+    with pytest.raises(ValueError, match="incomplete WAL sidecar state"):
+        platform_db.read_only_connection(db_path)
+    assert not shm.exists()
+    wal.unlink()
+    outside = tmp_path / "outside.shm"
+    outside.write_bytes(b"outside")
+    shm.symlink_to(outside)
+    with pytest.raises(ValueError, match="incomplete WAL sidecar state"):
+        platform_db.read_only_connection(db_path)
+    assert outside.read_bytes() == b"outside"
