@@ -12,7 +12,10 @@ import {
 import { Button, Panel, Spinner, Switch } from '../components/ui';
 import { ErrorState, LoadingState } from '../components/States';
 import { api, ApiError, errorMessage } from '../lib/api';
-import { platformInheritanceStatusLabel } from '../lib/enrichment';
+import {
+  enrichmentProviderNotice,
+  platformInheritanceStatusLabel,
+} from '../lib/enrichment';
 import { useResource } from '../lib/hooks';
 import { useUnsavedChanges } from '../lib/unsaved';
 import type { PlatformEnrichmentState } from '../lib/types';
@@ -42,7 +45,13 @@ function sameDraft(a: SwitchDraft, b: SwitchDraft): boolean {
   );
 }
 
-export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: number }) {
+export function PlatformEnrichmentCard({
+  refreshToken = 0,
+  stationSlug = null,
+}: {
+  refreshToken?: number;
+  stationSlug?: string | null;
+}) {
   const keyFieldId = useId();
   const mounted = useRef(true);
   const busyRef = useRef(false);
@@ -84,6 +93,14 @@ export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: nu
   }, [status.data]);
 
   const data = server ?? status.data;
+  const diagnostics = useResource(
+    () =>
+      stationSlug
+        ? api.admin.enrichment.status(stationSlug)
+        : Promise.resolve(null),
+    [stationSlug, refreshToken, data?.configEpoch],
+    { pollMs: 30000 },
+  );
 
   useEffect(() => {
     if (!data) return;
@@ -252,6 +269,11 @@ export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: nu
   const switchBusy = state === 'saving' || keyBusy !== null;
   const inheritanceStatus = data ? platformInheritanceStatusLabel(data) : null;
   const providerAvailable = Boolean(data?.appKeyConfigured);
+  const providerStatus = diagnostics.data?.providers?.acoustid ?? null;
+  const providerNotice = enrichmentProviderNotice(providerStatus);
+  const showProviderNotice =
+    providerNotice &&
+    !(providerStatus?.state === 'no_key' && inheritanceStatus?.label === 'Не подключён');
 
   return (
     <Panel className="settings-panel enrich-settings-card">
@@ -265,7 +287,10 @@ export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: nu
           variant="ghost"
           size="sm"
           icon={RefreshCw}
-          onClick={() => void status.reload()}
+          onClick={() => {
+            void status.reload();
+            void diagnostics.reload(true);
+          }}
           loading={status.loading && !data}
           disabled={switchBusy}
         >
@@ -280,17 +305,35 @@ export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: nu
       ) : data ? (
         <>
           {inheritanceStatus && (
-            <div className="enrich-status-row">
-              <span className="enrich-status-label">Наследование ключа</span>
-              <span
-                className={`status-pill enrich-status ${inheritanceStatus.tone}`}
-                role="status"
-                aria-live="polite"
-              >
-                <span className="status-pill__dot" aria-hidden="true" />
-                <span>{inheritanceStatus.label}</span>
-              </span>
-            </div>
+            <>
+              <div className="enrich-status-row">
+                <span className="enrich-status-label">Общий ключ AcoustID</span>
+                <span
+                  className={`status-pill enrich-status ${inheritanceStatus.tone}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="status-pill__dot" aria-hidden="true" />
+                  <span>{inheritanceStatus.label}</span>
+                </span>
+              </div>
+              {inheritanceStatus.reason && (
+                <p className="enrich-status-reason" role="status">
+                  {inheritanceStatus.reason}
+                </p>
+              )}
+            </>
+          )}
+          {showProviderNotice && providerNotice && (
+            <p
+              className={`enrich-provider-note enrich-note enrich-note--${providerNotice.tone === 'is-error' ? 'error' : 'warning'}`}
+              role="status"
+            >
+              {providerNotice.tone === 'is-warning' && (
+                <AlertTriangle size={13} aria-hidden="true" />
+              )}
+              {providerNotice.label}
+            </p>
           )}
 
           <div className="enrich-switches">
@@ -310,7 +353,7 @@ export function PlatformEnrichmentCard({ refreshToken = 0 }: { refreshToken?: nu
             <Switch
               checked={draft.inheritUserKey}
               onChange={(checked) => updateDraft({ inheritUserKey: checked })}
-              label="Разрешить наследование ключа"
+              label="Разрешить наследование общего ключа"
               disabled={switchBusy}
             />
           </div>

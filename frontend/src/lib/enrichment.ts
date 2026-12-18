@@ -4,6 +4,9 @@ import type {
   EnrichmentCandidateCover,
   EnrichmentCandidateTags,
   EnrichmentProposal,
+  EnrichmentProviderState,
+  EnrichmentProviderStatus,
+  EnrichmentStatus,
   EnrichmentTagChange,
   EnrichmentTagField,
   PlatformEnrichmentState,
@@ -278,13 +281,17 @@ export function normalizeTrackEnrichmentInfo(raw: unknown): TrackEnrichmentInfo 
       ),
       audioAvailable: bool(config.audio_available ?? config.audioAvailable),
       inheritanceEffective: bool(config.inheritance_effective ?? config.inheritanceEffective),
-      inheritanceConfirmed: bool(config.inheritance_confirmed ?? config.inheritanceConfirmed),
+      inheritanceKeyAvailable: bool(
+        config.inheritance_key_available ?? config.inheritanceKeyAvailable,
+      ),
+      inheritanceStatus: strOrNull(config.inheritance_status ?? config.inheritanceStatus),
       globalUserKeyConfigured: bool(
         config.global_user_key_configured ?? config.globalUserKeyConfigured,
       ),
       ownKeyConfigured: bool(config.own_key_configured ?? config.ownKeyConfigured),
       appKeyConfigured: bool(config.app_key_configured ?? config.appKeyConfigured),
       keySource: str(config.key_source ?? config.keySource, 'none'),
+      acoustidStatus: strOrNull(config.acoustid_status ?? config.acoustidStatus),
     },
   };
 }
@@ -307,26 +314,30 @@ export function normalizeStationEnrichment(raw: unknown): StationEnrichmentSetti
   const globalAutoEnabled = bool(raw.global_auto_enabled ?? raw.globalAutoEnabled, true);
   const globalAudioEnabled = bool(raw.global_audio_enabled ?? raw.globalAudioEnabled, true);
   const inheritGlobal = bool(raw.inherit_global ?? raw.inheritGlobal, true);
-  const inheritanceConfirmed = bool(
-    raw.inheritance_confirmed ?? raw.inheritanceConfirmed,
-    false,
-  );
   const globalUserKeyConfigured = bool(
     raw.global_user_key_configured ?? raw.globalUserKeyConfigured,
     false,
   );
   const appKeyConfigured = bool(raw.app_key_configured ?? raw.appKeyConfigured, false);
+  const inheritanceStatusRaw = str(raw.inheritance_status ?? raw.inheritanceStatus);
+  const inheritanceStatus =
+    inheritanceStatusRaw === 'disabled' ||
+    inheritanceStatusRaw === 'no_key' ||
+    inheritanceStatusRaw === 'available'
+      ? inheritanceStatusRaw
+      : !inheritGlobal
+        ? 'disabled'
+        : !globalUserKeyConfigured
+          ? 'no_key'
+          : 'available';
+  const inheritanceKeyAvailable = bool(
+    raw.inheritance_key_available ?? raw.inheritanceKeyAvailable,
+    inheritUserKey && inheritGlobal && globalUserKeyConfigured,
+  );
   const inheritanceEffective = bool(
     raw.inheritance_effective ?? raw.inheritanceEffective,
-    inheritUserKey && inheritGlobal && inheritanceConfirmed && globalUserKeyConfigured,
+    inheritUserKey && inheritanceKeyAvailable && globalAutoEnabled,
   );
-  let inheritanceStatus = str(raw.inheritance_status ?? raw.inheritanceStatus);
-  if (!inheritanceStatus) {
-    if (!inheritGlobal) inheritanceStatus = 'disabled';
-    else if (!inheritanceConfirmed) inheritanceStatus = 'unconfirmed';
-    else if (!globalUserKeyConfigured) inheritanceStatus = 'no_key';
-    else inheritanceStatus = 'available';
-  }
   const keySourceRaw = str(raw.key_source ?? raw.keySource);
   const keySource = ownKeyConfigured
     ? 'own'
@@ -338,11 +349,25 @@ export function normalizeStationEnrichment(raw: unknown): StationEnrichmentSetti
   const keyStatusRaw = str(raw.key_status ?? raw.keyStatus);
   const keyStatus = ownKeyConfigured
     ? 'own'
-    : inheritanceEffective
-      ? 'inherited'
-      : keyStatusRaw === 'own' || keyStatusRaw === 'inherited'
-        ? keyStatusRaw
+    : keyStatusRaw === 'own' || keyStatusRaw === 'inherited' || keyStatusRaw === 'not_connected'
+      ? keyStatusRaw
+      : inheritanceKeyAvailable
+        ? 'inherited'
         : 'not_connected';
+  const acoustidStatusRaw = str(raw.acoustid_status ?? raw.acoustidStatus);
+  const acoustidStatus =
+    acoustidStatusRaw === 'own' ||
+    acoustidStatusRaw === 'inherited' ||
+    acoustidStatusRaw === 'disabled' ||
+    acoustidStatusRaw === 'no_key'
+      ? acoustidStatusRaw
+      : ownKeyConfigured
+        ? 'own'
+        : !inheritGlobal || !inheritUserKey
+          ? 'disabled'
+          : !globalUserKeyConfigured
+            ? 'no_key'
+            : 'inherited';
   const effectiveAutoEnabled = bool(raw.auto_enabled, globalAutoEnabled && autoEnabled);
   const effectiveAudioRecognitionEnabled = bool(
     raw.audio_recognition_enabled,
@@ -368,10 +393,14 @@ export function normalizeStationEnrichment(raw: unknown): StationEnrichmentSetti
     globalAutoEnabled,
     globalAudioEnabled,
     inheritGlobal,
-    inheritUserKeyEffective: inheritanceEffective && inheritUserKey,
-    inheritanceConfirmed,
+    inheritUserKeyEffective: bool(
+      raw.inherit_user_key_effective ?? raw.inheritUserKeyEffective,
+      inheritGlobal && globalUserKeyConfigured && globalAutoEnabled,
+    ),
     inheritanceStatus,
+    inheritanceKeyAvailable,
     inheritanceEffective,
+    acoustidStatus,
     globalUserKeyConfigured,
     appKeyConfigured,
     effectiveAutoEnabled,
@@ -391,10 +420,6 @@ export function normalizePlatformEnrichment(raw: unknown): PlatformEnrichmentSta
     true,
   );
   const inheritUserKey = bool(source.inherit_user_key ?? source.inheritUserKey, true);
-  const inheritanceConfirmed = bool(
-    source.inheritance_confirmed ?? source.inheritanceConfirmed,
-    false,
-  );
   const globalUserKeyConfigured = bool(
     source.global_user_key_configured ??
       source.user_key_configured ??
@@ -402,30 +427,49 @@ export function normalizePlatformEnrichment(raw: unknown): PlatformEnrichmentSta
     false,
   );
   const appKeyConfigured = bool(source.app_key_configured ?? source.appKeyConfigured, false);
+  const inheritanceStatusRaw = str(source.inheritance_status ?? source.inheritanceStatus);
+  const inheritanceStatus =
+    inheritanceStatusRaw === 'disabled' ||
+    inheritanceStatusRaw === 'no_key' ||
+    inheritanceStatusRaw === 'available'
+      ? inheritanceStatusRaw
+      : !inheritUserKey
+        ? 'disabled'
+        : !globalUserKeyConfigured
+          ? 'no_key'
+          : 'available';
+  const inheritanceKeyAvailable = bool(
+    source.inheritance_key_available ?? source.inheritanceKeyAvailable,
+    inheritUserKey && globalUserKeyConfigured,
+  );
   const inheritUserKeyEffective = bool(
     source.inherit_user_key_effective ?? source.inheritUserKeyEffective,
-    inheritUserKey && inheritanceConfirmed && globalUserKeyConfigured,
+    inheritanceKeyAvailable && autoEnabled,
   );
-  let inheritanceStatus = str(source.inheritance_status ?? source.inheritanceStatus);
-  if (!inheritanceStatus) {
-    if (!inheritUserKey) inheritanceStatus = 'disabled';
-    else if (!inheritanceConfirmed) inheritanceStatus = 'unconfirmed';
-    else if (!globalUserKeyConfigured) inheritanceStatus = 'no_key';
-    else inheritanceStatus = 'available';
-  }
+  const acoustidStatusRaw = str(source.acoustid_status ?? source.acoustidStatus);
+  const acoustidStatus =
+    acoustidStatusRaw === 'own' ||
+    acoustidStatusRaw === 'inherited' ||
+    acoustidStatusRaw === 'disabled' ||
+    acoustidStatusRaw === 'no_key'
+      ? acoustidStatusRaw
+      : !inheritUserKey
+        ? 'disabled'
+        : !globalUserKeyConfigured
+          ? 'no_key'
+          : 'inherited';
   const audioAvailable = bool(
     source.audio_available ?? source.audioAvailable,
-    audioRecognitionEnabled &&
-      appKeyConfigured &&
-      inheritUserKeyEffective,
+    audioRecognitionEnabled && appKeyConfigured && inheritUserKeyEffective,
   );
   return {
     autoEnabled,
     audioRecognitionEnabled,
     inheritUserKey,
     inheritUserKeyEffective,
-    inheritanceConfirmed,
     inheritanceStatus,
+    inheritanceKeyAvailable,
+    acoustidStatus,
     appKeyConfigured,
     globalUserKeyConfigured,
     userKeyConfigured: bool(
@@ -543,47 +587,140 @@ export function safeExternalUrl(value: unknown): string | null {
 export function stationKeyStatusLabel(settings: StationEnrichmentSettings): {
   label: string;
   tone: 'is-live' | 'is-idle';
+  reason: string | null;
 } {
-  if (settings.ownKeyConfigured) return { label: 'Свой ключ', tone: 'is-live' };
-  if (settings.inheritanceEffective && settings.inheritUserKey) {
-    return { label: 'Общий ключ', tone: 'is-live' };
+  if (settings.ownKeyConfigured) {
+    return { label: 'Свой ключ подключён', tone: 'is-live', reason: null };
   }
-  if (!settings.inheritUserKey) {
-    return { label: 'Наследование выключено', tone: 'is-idle' };
+  if (
+    settings.inheritUserKey &&
+    settings.inheritGlobal &&
+    settings.globalUserKeyConfigured &&
+    settings.inheritanceEffective
+  ) {
+    return { label: 'Общий ключ подключён', tone: 'is-live', reason: null };
   }
-  if (settings.inheritanceStatus === 'unconfirmed') {
-    return { label: 'Наследование недоступно: режим не подтверждён', tone: 'is-idle' };
+  let reason = 'Ключ AcoustID не подключён';
+  if (!settings.inheritGlobal) {
+    reason = 'Наследование общего ключа отключено платформой';
+  } else if (!settings.inheritUserKey) {
+    reason = 'Наследование общего ключа выключено';
+  } else if (
+    settings.inheritanceStatus === 'no_key' ||
+    !settings.globalUserKeyConfigured
+  ) {
+    reason = 'Общий ключ не настроен платформой';
+  } else if (!settings.globalAutoEnabled) {
+    reason = 'Автоматический поиск отключён платформой';
   }
-  if (!settings.inheritGlobal || settings.inheritanceStatus === 'disabled') {
-    return { label: 'Наследование выключено', tone: 'is-idle' };
-  }
-  if (settings.inheritanceStatus === 'no_key' || !settings.globalUserKeyConfigured) {
-    return { label: 'Общий ключ не настроен', tone: 'is-idle' };
-  }
-  return { label: 'Не подключён', tone: 'is-idle' };
+  return { label: 'Не подключён', tone: 'is-idle', reason };
 }
 
 export function platformInheritanceStatusLabel(state: PlatformEnrichmentState): {
   label: string;
   tone: 'is-live' | 'is-idle';
+  reason: string | null;
 } {
+  if (
+    state.inheritUserKey &&
+    state.globalUserKeyConfigured &&
+    state.inheritUserKeyEffective
+  ) {
+    return { label: 'Общий ключ подключён', tone: 'is-live', reason: null };
+  }
+  let reason = 'Ключ AcoustID не подключён';
   if (!state.inheritUserKey) {
-    return { label: 'Наследование выключено', tone: 'is-idle' };
+    reason = 'Наследование общего ключа выключено';
+  } else if (
+    state.inheritanceStatus === 'no_key' ||
+    !state.globalUserKeyConfigured
+  ) {
+    reason = 'Общий ключ не настроен';
+  } else if (!state.autoEnabled) {
+    reason = 'Автоматический поиск отключён';
   }
-  if (state.inheritUserKeyEffective) {
-    return {
-      label: 'Наследование включено, общий ключ доступен',
-      tone: 'is-live',
-    };
+  return { label: 'Не подключён', tone: 'is-idle', reason };
+}
+
+const PROVIDER_STATES: readonly EnrichmentProviderState[] = [
+  'ok',
+  'idle',
+  'rate_limited',
+  'temporarily_unavailable',
+  'key_rejected',
+  'no_key',
+  'disabled',
+  'unavailable',
+  'unknown',
+];
+
+export function normalizeEnrichmentProviderStatus(
+  raw: unknown,
+  provider = 'acoustid',
+): EnrichmentProviderStatus {
+  const data = isObject(raw) ? raw : {};
+  const stateRaw = str(data.state, 'unknown');
+  const state = PROVIDER_STATES.includes(stateRaw as EnrichmentProviderState)
+    ? (stateRaw as EnrichmentProviderState)
+    : 'unknown';
+  return {
+    provider: str(data.provider, provider),
+    state,
+    code: strOrNull(data.code),
+    category: strOrNull(data.category),
+    updatedAt: strOrNull(data.updated_at ?? data.updatedAt),
+    lastSuccessAt: strOrNull(data.last_success_at ?? data.lastSuccessAt),
+  };
+}
+
+export function normalizeEnrichmentStatus(raw: unknown): EnrichmentStatus {
+  const data = isObject(raw) ? raw : {};
+  const providersRaw = isObject(data.providers) ? data.providers : {};
+  const providers: Record<string, EnrichmentProviderStatus> = {};
+  for (const [name, value] of Object.entries(providersRaw)) {
+    if (!isObject(value)) continue;
+    providers[name] = normalizeEnrichmentProviderStatus(value, name);
   }
-  if (state.inheritanceStatus === 'unconfirmed' || !state.inheritanceConfirmed) {
-    return { label: 'Наследование недоступно: режим не подтверждён', tone: 'is-idle' };
+  return {
+    audioAvailable: bool(data.audio_available ?? data.audioAvailable),
+    providers,
+    config: isObject(data.config) ? normalizeStationEnrichment(data.config) : null,
+    raw: data,
+  };
+}
+
+export function enrichmentProviderNotice(
+  provider: EnrichmentProviderStatus | null | undefined,
+): { label: string; tone: 'is-warning' | 'is-error' | 'is-idle' } | null {
+  if (!provider) return null;
+  switch (provider.state) {
+    case 'rate_limited':
+      return {
+        label: 'AcoustID временно ограничивает частоту запросов',
+        tone: 'is-warning',
+      };
+    case 'temporarily_unavailable':
+      return { label: 'AcoustID временно недоступен', tone: 'is-warning' };
+    case 'unavailable':
+      if (provider.code === 'app_key_missing') {
+        return { label: 'AcoustID не настроен: нет ключа приложения', tone: 'is-warning' };
+      }
+      if (provider.code === 'fpcalc_unavailable') {
+        return {
+          label: 'Распознавание по аудио недоступно на этом сервере',
+          tone: 'is-warning',
+        };
+      }
+      return { label: 'AcoustID временно недоступен', tone: 'is-warning' };
+    case 'key_rejected':
+      return { label: 'AcoustID отклонил ключ', tone: 'is-error' };
+    case 'no_key':
+      return { label: 'Ключ AcoustID не подключён', tone: 'is-idle' };
+    case 'ok':
+    case 'idle':
+    case 'disabled':
+    case 'unknown':
+    default:
+      return null;
   }
-  if (state.inheritanceStatus === 'no_key' || !state.globalUserKeyConfigured) {
-    return { label: 'Общий ключ не настроен', tone: 'is-idle' };
-  }
-  if (state.inheritanceStatus === 'disabled') {
-    return { label: 'Наследование выключено', tone: 'is-idle' };
-  }
-  return { label: 'Наследование недоступно', tone: 'is-idle' };
 }

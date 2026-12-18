@@ -497,52 +497,67 @@ function resetMock() {
   resetRandomness();
 }
 
-const stateRandomness = {
-  sources: {
-    anu: {
-      configured: false,
-      state: 'not_configured',
-      buffered_bytes: 0,
-      last_error: null,
-      last_error_at: null,
-      last_fallback: null,
-      last_fallback_at: null,
-      last_success_at: null,
-      last_used_at: null,
-    },
-    lfdr: {
-      configured: true,
-      state: 'connected',
-      buffered_bytes: 0,
-      last_error: null,
-      last_error_at: null,
-      last_fallback: null,
-      last_fallback_at: null,
-      last_success_at: '2026-11-30T09:30:00Z',
-      last_used_at: null,
-    },
-  },
-  last_used: { source: null, at: null },
-  last_error: { source: null, category: null, at: null },
-  active_source: null,
-  quota: {
+const MOCK_ANU_LABELS = { anu: 'ANU Quantum Numbers', lfdr: 'LfDR', local: 'SystemRandom' };
+
+function defaultMockQuota() {
+  return {
     provider: 'anu',
+    scope: 'key',
+    scope_mode: 'global',
+    per_station: false,
+    shared: true,
     limit: 100,
     used: 0,
     remaining: 100,
-    month: '2026-11',
+    fill_ratio: 0,
+    fill_percent: 0,
+    month: '2026-12',
     persisted: true,
-  },
-  secret: null,
-  delayMs: 0,
-  checkCached: false,
-  requests: [],
-};
+    authoritative: true,
+    period: 'monthly',
+    period_timezone: 'UTC',
+    period_start: '2026-12-01T00:00:00+00:00',
+    reset_at: '2027-01-01T00:00:00+00:00',
+  };
+}
 
-function resetRandomness() {
-  stateRandomness.sources.anu = {
+function finalizeMockQuota(raw) {
+  const quota = { ...defaultMockQuota(), ...(raw || {}) };
+  const limit = Math.max(0, Number(quota.limit) || 0);
+  const used = Math.max(0, Number(quota.used) || 0);
+  const remaining = quota.remaining === null || quota.remaining === undefined
+    ? Math.max(0, limit - used)
+    : Math.max(0, Number(quota.remaining));
+  const ratio = limit > 0 ? Math.min(1, Math.max(0, used / limit)) : 0;
+  return {
+    ...quota,
+    limit,
+    used,
+    remaining,
+    fill_ratio: quota.fill_ratio ?? Number(ratio.toFixed(4)),
+    fill_percent: quota.fill_percent ?? Math.round(ratio * 100),
+  };
+}
+
+function applyQuotaScope(quota, scopeMode, shared) {
+  if (!quota) return null;
+  return {
+    ...quota,
+    scope: 'key',
+    scope_mode: scopeMode,
+    shared,
+    per_station: false,
+  };
+}
+
+function emptyAnuSource() {
+  return {
+    source: 'anu',
+    label: MOCK_ANU_LABELS.anu,
     configured: false,
     state: 'not_configured',
+    availability: 'not_configured',
+    key_status: 'not_configured',
     buffered_bytes: 0,
     last_error: null,
     last_error_at: null,
@@ -551,9 +566,15 @@ function resetRandomness() {
     last_success_at: null,
     last_used_at: null,
   };
-  stateRandomness.sources.lfdr = {
+}
+
+function defaultLfdrSource() {
+  return {
+    source: 'lfdr',
+    label: MOCK_ANU_LABELS.lfdr,
     configured: true,
     state: 'connected',
+    availability: 'active_connected',
     buffered_bytes: 0,
     last_error: null,
     last_error_at: null,
@@ -562,17 +583,51 @@ function resetRandomness() {
     last_success_at: '2026-11-30T09:30:00Z',
     last_used_at: null,
   };
+}
+
+function defaultLocalSource() {
+  return {
+    source: 'local',
+    label: MOCK_ANU_LABELS.local,
+    configured: true,
+    state: 'available',
+    availability: 'available',
+    buffered_bytes: 0,
+    last_error: null,
+    last_error_at: null,
+    last_success_at: null,
+    last_used_at: null,
+  };
+}
+
+const stateRandomness = {
+  sources: {
+    anu: emptyAnuSource(),
+    lfdr: defaultLfdrSource(),
+    local: defaultLocalSource(),
+  },
+  last_used: { source: null, at: null },
+  last_error: { source: null, category: null, at: null },
+  active_source: null,
+  availabilityOverride: null,
+  keyStatusOverride: null,
+  quota: defaultMockQuota(),
+  secret: null,
+  delayMs: 0,
+  checkCached: false,
+  requests: [],
+};
+
+function resetRandomness() {
+  stateRandomness.sources.anu = emptyAnuSource();
+  stateRandomness.sources.lfdr = defaultLfdrSource();
+  stateRandomness.sources.local = defaultLocalSource();
   stateRandomness.last_used = { source: null, at: null };
   stateRandomness.last_error = { source: null, category: null, at: null };
   stateRandomness.active_source = null;
-  stateRandomness.quota = {
-    provider: 'anu',
-    limit: 100,
-    used: 0,
-    remaining: 100,
-    month: '2026-11',
-    persisted: true,
-  };
+  stateRandomness.availabilityOverride = null;
+  stateRandomness.keyStatusOverride = null;
+  stateRandomness.quota = defaultMockQuota();
   stateRandomness.secret = null;
   stateRandomness.delayMs = 0;
   stateRandomness.checkCached = false;
@@ -873,9 +928,9 @@ function makeEnrichmentState() {
     autoEnabled: true,
     audioRecognitionEnabled: true,
     inheritUserKey: true,
-    inheritConfirmed: true,
     globalUserKeyConfigured: true,
     appKeyConfigured: true,
+    acoustidProvider: { state: null, code: null, category: null },
     configEpoch: '1',
     proposals: new Map(),
     versions: new Map(),
@@ -911,13 +966,16 @@ function bumpEnrichmentVersion(trackId) {
 
 function enrichmentViewForGlobal() {
   const g = state.enrichment;
-  const inheritEffective = Boolean(
-    g.inheritUserKey && g.inheritConfirmed && g.globalUserKeyConfigured && g.autoEnabled,
-  );
   let inheritanceStatus = 'available';
   if (!g.inheritUserKey) inheritanceStatus = 'disabled';
-  else if (!g.inheritConfirmed) inheritanceStatus = 'unconfirmed';
   else if (!g.globalUserKeyConfigured) inheritanceStatus = 'no_key';
+  const inheritKeyAvailable = Boolean(g.inheritUserKey && g.globalUserKeyConfigured);
+  const inheritEffective = Boolean(inheritKeyAvailable && g.autoEnabled);
+  const acoustidStatus = !g.inheritUserKey
+    ? 'disabled'
+    : !g.globalUserKeyConfigured
+      ? 'no_key'
+      : 'inherited';
   const audioAvailable = Boolean(
     g.audioRecognitionEnabled && g.appKeyConfigured && inheritEffective,
   );
@@ -926,8 +984,10 @@ function enrichmentViewForGlobal() {
     audio_recognition_enabled: g.audioRecognitionEnabled,
     inherit_user_key: g.inheritUserKey,
     inherit_user_key_effective: inheritEffective,
-    inheritance_confirmed: g.inheritConfirmed,
+    inheritance_key_available: inheritKeyAvailable,
+    inheritance_confirmed: true,
     inheritance_status: inheritanceStatus,
+    acoustid_status: acoustidStatus,
     app_key_configured: g.appKeyConfigured,
     global_user_key_configured: g.globalUserKeyConfigured,
     user_key_configured: g.globalUserKeyConfigured,
@@ -944,7 +1004,8 @@ function platformEnrichmentPayload() {
     ...config,
     inheritance: {
       stored: config.inherit_user_key,
-      confirmed: config.inheritance_confirmed,
+      confirmed: true,
+      key_available: config.inheritance_key_available,
       effective: config.inherit_user_key_effective,
       status: config.inheritance_status,
       global_user_key_configured: config.global_user_key_configured,
@@ -955,6 +1016,8 @@ function platformEnrichmentPayload() {
       app_key_configured: config.app_key_configured,
       global_user_key_configured: config.global_user_key_configured,
       inheritance_status: config.inheritance_status,
+      inheritance_key_available: config.inheritance_key_available,
+      acoustid_status: config.acoustid_status,
       config_epoch: config.config_epoch,
     },
     diagnostics: {
@@ -975,15 +1038,15 @@ function platformEnrichmentPayload() {
 }
 
 function stationEnrichmentView(station) {
-  const g = state.enrichment;
   const view = enrichmentViewForGlobal();
   const stationAuto = station.enrichmentAutoEnabled ?? true;
   const stationAudio = station.enrichmentAudioEnabled ?? true;
   const stationInherit = station.enrichmentInheritKey ?? true;
   const ownConfigured = Boolean(station.enrichmentOwnKeyConfigured);
-  const inheritEffective = Boolean(
-    stationInherit && view.inherit_user_key_effective,
+  const inheritKeyAvailable = Boolean(
+    stationInherit && view.inherit_user_key && view.global_user_key_configured,
   );
+  const inheritEffective = Boolean(inheritKeyAvailable && view.auto_enabled);
   let keySource = 'none';
   let keyStatus = 'not_connected';
   if (ownConfigured) {
@@ -992,7 +1055,16 @@ function stationEnrichmentView(station) {
   } else if (inheritEffective) {
     keySource = 'inherited';
     keyStatus = 'inherited';
+  } else if (inheritKeyAvailable) {
+    keyStatus = 'inherited';
   }
+  const acoustidStatus = ownConfigured
+    ? 'own'
+    : !view.inherit_user_key || !stationInherit
+      ? 'disabled'
+      : !view.global_user_key_configured
+        ? 'no_key'
+        : 'inherited';
   const autoEnabled = Boolean(view.auto_enabled && stationAuto);
   const audioEnabled = Boolean(view.audio_recognition_enabled && stationAudio);
   const audioAvailable = Boolean(
@@ -1005,6 +1077,13 @@ function stationEnrichmentView(station) {
     station_auto_enabled: stationAuto,
     station_audio_enabled: stationAudio,
     station_inherit_key: stationInherit,
+    inherit_user_key: stationInherit,
+    user_key_configured: ownConfigured,
+    station: {
+      auto_enabled: stationAuto,
+      audio_recognition_enabled: stationAudio,
+      inherit_user_key: stationInherit,
+    },
     own_key_configured: ownConfigured,
     key_mode: ownConfigured ? 'own' : stationInherit ? 'inherit' : 'none',
     key_source: keySource,
@@ -1012,16 +1091,80 @@ function stationEnrichmentView(station) {
     global_auto_enabled: view.auto_enabled,
     global_audio_enabled: view.audio_recognition_enabled,
     inherit_global: view.inherit_user_key,
-    inherit_user_key_effective: view.inherit_user_key_effective,
-    inheritance_confirmed: view.inheritance_confirmed,
+    inherit_user_key_effective: Boolean(
+      view.inherit_user_key && view.global_user_key_configured && view.auto_enabled,
+    ),
+    inheritance_confirmed: true,
     inheritance_status: view.inheritance_status,
+    inheritance_key_available: inheritKeyAvailable,
     inheritance_effective: inheritEffective,
+    acoustid_status: acoustidStatus,
     global_user_key_configured: view.global_user_key_configured,
     app_key_configured: view.app_key_configured,
     auto_enabled: autoEnabled,
     audio_recognition_enabled: audioEnabled,
     audio_available: audioAvailable,
+    effective: {
+      auto_enabled: autoEnabled,
+      audio_recognition_enabled: audioEnabled,
+      inheritance_effective: inheritEffective,
+      inheritance_key_available: inheritKeyAvailable,
+      key_status: keyStatus,
+      audio_available: audioAvailable,
+      config_epoch: `${view.config_epoch}:${stationEpoch}`,
+    },
     config_epoch: `${view.config_epoch}:${stationEpoch}`,
+  };
+}
+
+function enrichmentStatusPayload(station) {
+  const view = stationEnrichmentView(station);
+  const override = state.enrichment.acoustidProvider;
+  let provider;
+  if (override && override.state) {
+    provider = {
+      provider: 'acoustid',
+      epoch: view.config_epoch,
+      state: override.state,
+      code: override.code ?? null,
+      category: override.category ?? null,
+      updated_at: override.updated_at ?? nowIso(),
+      last_success_at: override.last_success_at ?? null,
+    };
+  } else if (!view.audio_recognition_enabled) {
+    provider = {
+      provider: 'acoustid', epoch: view.config_epoch, state: 'disabled', code: 'audio_disabled',
+      category: 'config', updated_at: null, last_success_at: null,
+    };
+  } else if (!view.app_key_configured) {
+    provider = {
+      provider: 'acoustid', epoch: view.config_epoch, state: 'unavailable', code: 'app_key_missing',
+      category: 'config', updated_at: null, last_success_at: null,
+    };
+  } else if (view.key_status === 'not_connected' || view.acoustid_status === 'no_key') {
+    provider = {
+      provider: 'acoustid', epoch: view.config_epoch, state: 'no_key', code: 'user_key_required',
+      category: 'config', updated_at: null, last_success_at: null,
+    };
+  } else {
+    provider = {
+      provider: 'acoustid', epoch: view.config_epoch, state: 'idle', code: null,
+      category: null, updated_at: null, last_success_at: null,
+    };
+  }
+  return {
+    proposals_open: state.enrichment.proposals.size,
+    proposal_tracks_total: state.enrichment.proposals.size,
+    jobs: { queued: 0, processing: 0, proposal: 0, no_match: 0, complete: 0, deferred: 0, error: 0, cancelled: 0 },
+    last_search_at: null,
+    audio_available: view.audio_available,
+    providers: {
+      acoustid: provider,
+      musicbrainz: { provider: 'musicbrainz', epoch: view.config_epoch, state: 'idle', code: null, category: null, updated_at: null, last_success_at: null },
+      coverart: { provider: 'coverart', epoch: view.config_epoch, state: 'idle', code: null, category: null, updated_at: null, last_success_at: null },
+    },
+    config: view,
+    worker_running: true,
   };
 }
 
@@ -2036,35 +2179,121 @@ function storagePayload() {
   };
 }
 
+function deriveMockKeyStatus(state, configured, lastSuccessAt, lastError) {
+  if (!configured) return 'not_configured';
+  if (state === 'auth_error' || lastError === 'auth' || lastError === 'invalid_request') {
+    return 'key_rejected';
+  }
+  if (state === 'connected') return 'connected';
+  if (state === 'unknown' || state === 'not_configured') return 'unknown';
+  return lastSuccessAt ? 'connected' : 'unknown';
+}
+
+function deriveMockAvailability(state, configured, quota, lastSuccessAt) {
+  if (!configured) return 'not_configured';
+  if (quota && Number(quota.limit) > 0 && Number(quota.remaining) <= 0) {
+    return 'quota_exhausted';
+  }
+  switch (state) {
+    case 'connected':
+      return 'active_connected';
+    case 'quota_exhausted':
+      return 'quota_exhausted';
+    case 'rate_limited':
+      return 'rate_limited';
+    case 'auth_error':
+      return 'key_rejected';
+    case 'temporarily_unavailable':
+    case 'error':
+    case 'unavailable':
+      return 'temporarily_unavailable';
+    case 'not_configured':
+      return 'not_configured';
+    case 'unknown':
+    default:
+      return 'unknown';
+  }
+}
+
+function visibleAnuSource(quota) {
+  const base = { ...stateRandomness.sources.anu };
+  const configured = Boolean(base.configured);
+  let state = configured ? base.state : 'not_configured';
+  if (quota && Number(quota.limit) > 0 && Number(quota.remaining) <= 0) {
+    state = 'quota_exhausted';
+  }
+  const availability =
+    stateRandomness.availabilityOverride ??
+    deriveMockAvailability(state, configured, quota, base.last_success_at);
+  const keyStatus =
+    stateRandomness.keyStatusOverride ??
+    deriveMockKeyStatus(state, configured, base.last_success_at, base.last_error);
+  return {
+    ...base,
+    configured,
+    state,
+    availability,
+    key_status: keyStatus,
+  };
+}
+
+function visibleLfdrSource() {
+  const source = { ...stateRandomness.sources.lfdr };
+  if (!source.availability) {
+    source.availability =
+      source.state === 'connected'
+        ? 'active_connected'
+        : source.configured
+          ? 'unknown'
+          : 'not_configured';
+  }
+  return source;
+}
+
 function randomnessPayload() {
   // Сохранённый ключ (stateRandomness.secret) намеренно отсутствует в ответе.
+  const quota = stateRandomness.quota ? finalizeMockQuota(stateRandomness.quota) : null;
+  const anu = visibleAnuSource(quota);
+  const lfdr = visibleLfdrSource();
+  const lastUsed = { ...stateRandomness.last_used };
+  const lastSource = lastUsed.source ?? null;
+  const lastLabel = lastSource ? MOCK_ANU_LABELS[lastSource] ?? null : null;
   return {
     sources: {
-      anu: { ...stateRandomness.sources.anu },
-      lfdr: { ...stateRandomness.sources.lfdr },
+      anu,
+      lfdr,
+      local: { ...stateRandomness.sources.local },
     },
-    last_used: { ...stateRandomness.last_used },
+    key_status: anu.key_status,
+    state: anu.state,
+    availability: anu.availability,
+    source_availability: anu.availability,
+    last_used: lastUsed,
+    last_used_source: lastSource,
+    last_used_source_label: lastLabel,
     last_error: { ...stateRandomness.last_error },
     active_source: stateRandomness.active_source,
-    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
+    quota,
   };
 }
 
 function randomnessKeyOutcome(key) {
   if (key === 'bad-key') return { ok: false, category: 'auth', state: 'auth_error' };
-  if (key === 'quota-key') return { ok: false, category: 'quota', state: 'rate_limited' };
+  if (key === 'quota-key') return { ok: false, category: 'quota', state: 'quota_exhausted' };
   if (key === 'unavailable-key') {
-    return { ok: false, category: 'network', state: 'error' };
+    return { ok: false, category: 'network', state: 'temporarily_unavailable' };
   }
-  if (key === 'error-key') return { ok: false, category: 'server', state: 'error' };
+  if (key === 'error-key') return { ok: false, category: 'server', state: 'temporarily_unavailable' };
   return { ok: true, category: null, state: 'connected' };
 }
 
 function randomnessRetryable(category) {
-  return ['network', 'timeout', 'server', 'tls', 'rate_limited', 'quota'].includes(category);
+  return ['network', 'timeout', 'server', 'tls', 'rate_limited', 'quota', 'quota_exhausted'].includes(category);
 }
 
 function setRandomnessFailure(outcome) {
+  stateRandomness.availabilityOverride = null;
+  stateRandomness.keyStatusOverride = null;
   stateRandomness.sources.anu.last_error = outcome.category;
   stateRandomness.sources.anu.last_error_at = nowIso();
   stateRandomness.sources.anu.state = outcome.state;
@@ -2076,6 +2305,8 @@ function setRandomnessFailure(outcome) {
 }
 
 function setRandomnessSuccess() {
+  stateRandomness.availabilityOverride = null;
+  stateRandomness.keyStatusOverride = null;
   stateRandomness.sources.anu.state = 'connected';
   stateRandomness.sources.anu.last_error = null;
   stateRandomness.sources.anu.last_error_at = null;
@@ -2724,32 +2955,108 @@ function effectiveSettings(station) {
 }
 
 function stationAnuPayload(station) {
-  const anu = stateRandomness.sources.anu;
+  const base = randomnessPayload();
+  const anuBase = base.sources.anu;
   const ownMode = station.anu_mode === 'own';
   const ownConfigured = ownMode && Boolean(station.anu_key);
-  const effectiveConfigured = ownMode ? ownConfigured : anu.configured;
+  const effectiveConfigured = ownMode ? ownConfigured : anuBase.configured;
+  const quota = applyQuotaScope(
+    base.quota,
+    ownMode ? 'own' : 'inherit',
+    !ownMode,
+  );
   let stateValue;
+  let keyStatusValue;
+  let availabilityValue;
+  let lastErrorValue;
+  let lastSuccessValue;
   if (ownMode) {
-    stateValue = ownConfigured ? (station.anu_last_error ? 'error' : 'connected') : 'not_configured';
+    lastErrorValue = station.anu_last_error ?? null;
+    lastSuccessValue = station.anu_last_check_at ?? null;
+    if (!ownConfigured) {
+      stateValue = 'not_configured';
+      keyStatusValue = 'not_configured';
+      availabilityValue = 'not_configured';
+    } else if (lastErrorValue === 'auth' || lastErrorValue === 'invalid_request') {
+      stateValue = 'auth_error';
+      keyStatusValue = 'key_rejected';
+      availabilityValue = 'key_rejected';
+    } else if (lastErrorValue === 'quota' || lastErrorValue === 'quota_exhausted') {
+      stateValue = 'quota_exhausted';
+      keyStatusValue = 'connected';
+      availabilityValue = 'quota_exhausted';
+    } else if (lastErrorValue === 'rate_limited') {
+      stateValue = 'rate_limited';
+      keyStatusValue = 'connected';
+      availabilityValue = 'rate_limited';
+    } else if (lastErrorValue) {
+      stateValue = 'temporarily_unavailable';
+      keyStatusValue = 'unknown';
+      availabilityValue = 'temporarily_unavailable';
+    } else {
+      stateValue = 'connected';
+      keyStatusValue = 'connected';
+      availabilityValue = 'active_connected';
+    }
   } else {
-    stateValue = anu.configured ? anu.state : 'not_configured';
+    stateValue = effectiveConfigured ? anuBase.state : 'not_configured';
+    keyStatusValue = effectiveConfigured ? anuBase.key_status : 'not_configured';
+    availabilityValue = effectiveConfigured ? anuBase.availability : 'not_configured';
+    if (quota && Number(quota.limit) > 0 && Number(quota.remaining) <= 0) {
+      stateValue = 'quota_exhausted';
+      availabilityValue = 'quota_exhausted';
+    }
+    lastErrorValue = anuBase.last_error;
+    lastSuccessValue = anuBase.last_success_at;
   }
   const stationLastSource = station.last_used_source ?? null;
   const stationLastAt = station.last_used_at ?? null;
+  const lastLabel = stationLastSource ? MOCK_ANU_LABELS[stationLastSource] ?? null : null;
+  const anuSource = {
+    ...anuBase,
+    configured: effectiveConfigured,
+    state: stateValue,
+    availability: availabilityValue,
+    key_status: keyStatusValue,
+    last_error: lastErrorValue,
+    last_success_at: lastSuccessValue,
+    last_used_at: stationLastAt,
+  };
   return {
     mode: ownMode ? 'own' : 'inherit',
+    configured: effectiveConfigured,
+    has_key: effectiveConfigured,
+    has_own_key: ownConfigured,
     own_configured: ownConfigured,
+    shared_configured: !ownMode && effectiveConfigured,
     effective_configured: effectiveConfigured,
+    key_status: keyStatusValue,
     state: stateValue,
-    last_check_at: ownMode ? station.anu_last_check_at : anu.last_success_at,
-    // Backend отдаёт per-station последний shuffle в anu/effective.anu;
-    // общий gateway-источник (генерация логотипа) сюда не подставляется.
+    availability: availabilityValue,
+    source_availability: availabilityValue,
+    last_check_at: ownMode
+      ? station.anu_last_check_at
+      : lastSuccessValue ?? anuBase.last_error_at ?? null,
+    last_error: lastErrorValue,
+    last_error_at: ownMode
+      ? (lastErrorValue ? nowIso() : null)
+      : anuBase.last_error_at,
+    provider: 'anu',
+    provider_label: 'ANU Quantum Numbers',
+    key_masked: effectiveConfigured ? '••••••••' : null,
     last_used_source: stationLastSource,
     last_source: stationLastSource,
+    last_used_source_label: lastLabel,
     last_used_at: stationLastAt,
     last_used: { source: stationLastSource, at: stationLastAt },
-    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
-    last_error: ownMode ? station.anu_last_error : anu.last_error,
+    sources: {
+      ...base.sources,
+      anu: anuSource,
+      lfdr: base.sources.lfdr,
+      local: base.sources.local,
+    },
+    quota: quota ? { ...quota } : null,
+    retry: { chain: ['anu', 'lfdr', 'local'], labels: MOCK_ANU_LABELS },
   };
 }
 
@@ -2794,17 +3101,48 @@ function randomLogo() {
 }
 
 function platformAnuPayload() {
-  const anu = stateRandomness.sources.anu;
-  return {
+  const payload = randomnessPayload();
+  const anu = payload.sources.anu;
+  const quota = applyQuotaScope(payload.quota, 'global', true);
+  const stateValue = anu.configured ? anu.state : 'not_configured';
+  const availabilityValue = anu.configured ? anu.availability : 'not_configured';
+  const keyStatusValue = anu.configured ? anu.key_status : 'not_configured';
+  const status = {
+    mode: 'global',
     configured: anu.configured,
-    state: anu.configured ? anu.state : 'not_configured',
-    last_check_at: anu.last_success_at,
-    last_used_source: stateRandomness.last_used.source,
-    last_used_at: stateRandomness.last_used.at,
-    quota: stateRandomness.quota ? { ...stateRandomness.quota } : null,
+    has_key: anu.configured,
+    has_own_key: false,
+    own_configured: false,
+    shared_configured: anu.configured,
+    effective_configured: anu.configured,
+    key_status: keyStatusValue,
+    state: stateValue,
+    availability: availabilityValue,
+    source_availability: availabilityValue,
+    last_check_at: anu.last_success_at ?? anu.last_error_at ?? null,
     last_error: anu.last_error,
-    status: randomnessPayload(),
+    last_error_at: anu.last_error_at,
+    provider: 'anu',
+    provider_label: 'ANU Quantum Numbers',
+    key_masked: anu.configured ? '••••••••' : null,
+    last_used_source: payload.last_used_source,
+    last_source: payload.last_source,
+    last_used_source_label: payload.last_used_source_label,
+    last_used_at: payload.last_used.at,
+    last_used: payload.last_used,
+    sources: {
+      ...payload.sources,
+      anu: {
+        ...anu,
+        state: stateValue,
+        availability: availabilityValue,
+        key_status: keyStatusValue,
+      },
+    },
+    quota: quota ? { ...quota } : null,
+    retry: { chain: ['anu', 'lfdr', 'local'], labels: MOCK_ANU_LABELS },
   };
+  return { status, ...status };
 }
 
 function currentDiskAvailable(freeBytes, systemReserveBytes, reservedBytes, override) {
@@ -3396,7 +3734,6 @@ const server = http.createServer(async (req, res) => {
       g.autoEnabled = true;
       g.audioRecognitionEnabled = true;
       g.inheritUserKey = mode !== 'disabled';
-      g.inheritConfirmed = mode !== 'unconfirmed';
       g.globalUserKeyConfigured = !['no_key', 'disabled'].includes(mode);
       g.appKeyConfigured = mode !== 'no_appkey';
     }
@@ -3407,7 +3744,6 @@ const server = http.createServer(async (req, res) => {
     if (params.has('inherit') && !params.has('global')) {
       g.inheritUserKey = params.get('inherit') === '1';
     }
-    if (params.has('confirmed')) g.inheritConfirmed = params.get('confirmed') === '1';
     if (params.has('global_key')) {
       g.globalUserKeyConfigured = params.get('global_key') === '1';
     }
@@ -3425,6 +3761,18 @@ const server = http.createServer(async (req, res) => {
     }
     if (params.has('station_audio')) {
       state.station.enrichmentAudioEnabled = params.get('station_audio') === '1';
+    }
+    if (params.has('acoustid_state')) {
+      const value = params.get('acoustid_state');
+      g.acoustidProvider = value
+        ? {
+            state: value,
+            code: params.get('acoustid_code') || null,
+            category: params.get('acoustid_category') || null,
+            updated_at: nowIso(),
+            last_success_at: params.get('acoustid_state') === 'ok' ? nowIso() : null,
+          }
+        : { state: null, code: null, category: null };
     }
     if (params.has('search')) {
       const outcome = params.get('search');
@@ -3650,8 +3998,27 @@ const server = http.createServer(async (req, res) => {
     if (params.has('state')) {
       stateRandomness.sources.anu.state = params.get('state') || 'not_configured';
     }
+    if (params.has('availability')) {
+      const value = params.get('availability');
+      stateRandomness.availabilityOverride =
+        value === '' || value === 'null' || value === 'none' ? null : value;
+    }
+    if (params.has('key_status') || params.has('key_state')) {
+      const value = params.get('key_status') ?? params.get('key_state');
+      stateRandomness.keyStatusOverride =
+        value === '' || value === 'null' || value === 'none' ? null : value;
+    }
     if (params.has('lfdr_state')) {
       stateRandomness.sources.lfdr.state = params.get('lfdr_state') || 'connected';
+      stateRandomness.sources.lfdr.availability =
+        stateRandomness.sources.lfdr.state === 'connected'
+          ? 'active_connected'
+          : stateRandomness.sources.lfdr.configured
+            ? 'unknown'
+            : 'not_configured';
+    }
+    if (params.has('lfdr_availability')) {
+      stateRandomness.sources.lfdr.availability = params.get('lfdr_availability') || null;
     }
     if (params.has('last_source')) {
       const source = params.get('last_source');
@@ -3707,24 +4074,46 @@ const server = http.createServer(async (req, res) => {
       params.has('quota_limit') ||
       params.has('quota_used') ||
       params.has('quota_remaining') ||
-      params.has('quota_month')
+      params.has('quota_month') ||
+      params.has('quota_reset_at') ||
+      params.has('quota_period_start') ||
+      params.has('quota_scope') ||
+      params.has('quota_scope_mode') ||
+      params.has('quota_shared') ||
+      params.has('quota_authoritative')
     ) {
+      const current = stateRandomness.quota || defaultMockQuota();
       const limit = params.has('quota_limit')
         ? Number(params.get('quota_limit'))
-        : stateRandomness.quota?.limit ?? 100;
+        : current.limit ?? 100;
       const used = params.has('quota_used')
         ? Number(params.get('quota_used'))
-        : stateRandomness.quota?.used ?? 0;
-      stateRandomness.quota = {
-        provider: 'anu',
+        : current.used ?? 0;
+      const quota = {
+        ...current,
         limit,
         used,
         remaining: params.has('quota_remaining')
           ? Number(params.get('quota_remaining'))
           : Math.max(0, limit - used),
-        month: params.get('quota_month') || '2026-11',
+        month: params.get('quota_month') || current.month || '2026-12',
         persisted: params.get('quota_persisted') !== '0',
       };
+      if (params.has('quota_reset_at')) {
+        quota.reset_at = params.get('quota_reset_at') || current.reset_at;
+      }
+      if (params.has('quota_period_start')) {
+        quota.period_start = params.get('quota_period_start') || current.period_start;
+      }
+      if (params.has('quota_scope')) quota.scope = params.get('quota_scope') || 'key';
+      if (params.has('quota_scope_mode')) quota.scope_mode = params.get('quota_scope_mode');
+      if (params.has('quota_shared')) quota.shared = params.get('quota_shared') === '1';
+      if (params.has('quota_authoritative')) {
+        quota.authoritative = params.get('quota_authoritative') === '1';
+      }
+      delete quota.fill_ratio;
+      delete quota.fill_percent;
+      stateRandomness.quota = finalizeMockQuota(quota);
     }
     return json(res, 200, randomnessPayload());
   }
@@ -5807,7 +6196,10 @@ const server = http.createServer(async (req, res) => {
           proposal_tracks_total: proposalTracksTotal,
         });
       }
-      if (restPath.startsWith('/tracks/') || restPath.startsWith('/uploads/') || restPath.startsWith('/uploads/batch/')) {
+      if (restPath === '/enrichment/status' && req.method === 'GET') {
+        return json(res, 200, enrichmentStatusPayload(station));
+      }
+      if (restPath === '/tracks/' || restPath.startsWith('/tracks/') || restPath.startsWith('/uploads/') || restPath.startsWith('/uploads/batch/')) {
         req._station = station;
       } else if (restPath === '/components' || restPath === '/schedule') {
         return json(res, 200, { rules: [], timezone: effectiveSettings(station).timezone, enabled: true });
@@ -5824,6 +6216,9 @@ const server = http.createServer(async (req, res) => {
     if (!isAuth(req)) return json(res, 401, { detail: { code: 'auth_required', message: 'Требуется вход' } });
     if (state.mockUser.role !== 'owner' && route === '/api/admin/stations') {
       return json(res, 200, { stations: [] });
+    }
+    if (route === '/api/admin/enrichment/status' && req.method === 'GET') {
+      return json(res, 200, enrichmentStatusPayload(state.station));
     }
 
     if (route === '/api/admin/tracks' && req.method === 'GET') {

@@ -10,8 +10,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Button, Panel, Spinner, Switch } from '../components/ui';
-import { ApiError, errorMessage } from '../lib/api';
-import { stationKeyStatusLabel } from '../lib/enrichment';
+import { api, ApiError, errorMessage } from '../lib/api';
+import {
+  enrichmentProviderNotice,
+  stationKeyStatusLabel,
+} from '../lib/enrichment';
+import { useResource } from '../lib/hooks';
 import { useUnsavedChanges } from '../lib/unsaved';
 import type {
   RuntimeApplyResult,
@@ -73,6 +77,11 @@ export function StationEnrichmentCard({
   const [keyError, setKeyError] = useState<string | null>(null);
   const [keyStatus, setKeyStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [runtimeNotice, setRuntimeNotice] = useState<RuntimeApplyResult | null>(null);
+  const diagnostics = useResource(
+    () => api.admin.enrichment.status(),
+    [enrichment.configEpoch],
+    { pollMs: 30000 },
+  );
 
   draftRef.current = draft;
 
@@ -213,6 +222,11 @@ export function StationEnrichmentCard({
   };
 
   const status = stationKeyStatusLabel(enrichment);
+  const providerStatus = diagnostics.data?.providers?.acoustid ?? null;
+  const providerNotice = enrichmentProviderNotice(providerStatus);
+  const showProviderNotice =
+    providerNotice &&
+    !(providerStatus?.state === 'no_key' && status.label === 'Не подключён');
   const switchBusy = state === 'saving' || keyBusy !== null;
   const autoDisabled = !enrichment.globalAutoEnabled || switchBusy;
   const audioDisabled =
@@ -232,7 +246,10 @@ export function StationEnrichmentCard({
             variant="ghost"
             size="sm"
             icon={RefreshCw}
-            onClick={onRefresh}
+            onClick={() => {
+              onRefresh();
+              void diagnostics.reload(true);
+            }}
             disabled={switchBusy}
           >
             Обновить
@@ -247,6 +264,22 @@ export function StationEnrichmentCard({
           <span>{status.label}</span>
         </span>
       </div>
+      {status.reason && (
+        <p className="enrich-status-reason" role="status">
+          {status.reason}
+        </p>
+      )}
+      {showProviderNotice && providerNotice && (
+        <p
+          className={`enrich-provider-note enrich-note enrich-note--${providerNotice.tone === 'is-error' ? 'error' : 'warning'}`}
+          role="status"
+        >
+          {providerNotice.tone === 'is-warning' && (
+            <AlertTriangle size={13} aria-hidden="true" />
+          )}
+          {providerNotice.label}
+        </p>
+      )}
 
       <div className="enrich-switches">
         <Switch

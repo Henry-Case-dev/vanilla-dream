@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
-import { Button, IconButton, Panel, Spinner } from '../components/ui';
+import { Button, IconButton, Panel } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
 import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { ErrorState, LoadingState } from '../components/States';
@@ -10,38 +10,48 @@ import { useResource } from '../lib/hooks';
 import { formatDateTime } from '../lib/format';
 import { useUnsavedChanges } from '../lib/unsaved';
 import { safeErrorText } from '../lib/error-text';
-import type { ApplyResultsSummary, PlatformAnuStatus } from '../lib/types';
+import { anuAvailabilityReason, anuCurrentSource } from '../lib/anu';
+import type {
+  AnuAvailability,
+  AnuKeyStatus,
+  ApplyResultsSummary,
+} from '../lib/types';
+import { AnuQuotaMeter, AnuSourceFooter, AnuStatusRows } from './AnuStatusParts';
 
 const KEY_MASK = '••••••••••••••••••••••••';
 const MASK_ONLY = /^[•\u2022]+$/;
 const ANU_KEY_URL = 'https://quantumnumbers.anu.edu.au/';
 
-function labelFor(status: PlatformAnuStatus, busy: boolean, failure: boolean): {
-  label: string;
-  tone: string;
-} {
-  if (busy) return { label: 'Проверяем…', tone: 'is-pending' };
-  if (failure) return { label: 'Недоступен', tone: 'is-error' };
-  if (!status.configured) return { label: 'Не подключён', tone: 'is-idle' };
-  switch (status.state) {
-    case 'connected':
-      return { label: 'Подключён', tone: 'is-live' };
-    case 'not_checked':
-    case 'unknown':
-      return { label: 'Не проверено', tone: 'is-pending' };
-    case 'not_configured':
-      return { label: 'Не подключён', tone: 'is-idle' };
-    default:
-      return { label: 'Недоступен', tone: 'is-error' };
+type LocalFailure = { target: 'draft' | 'saved'; category: string | null };
+
+function localFailureStatus(
+  baseKeyStatus: AnuKeyStatus,
+  configured: boolean,
+  failure: LocalFailure,
+): { availability: AnuAvailability; keyStatus: AnuKeyStatus } | null {
+  if (failure.target === 'draft' && configured) return null;
+  const auth = failure.category === 'auth' || failure.category === 'invalid_request';
+  if (auth) {
+    return { keyStatus: 'key_rejected', availability: 'key_rejected' };
   }
+  if (failure.category === 'quota' || failure.category === 'quota_exhausted') {
+    return { keyStatus: baseKeyStatus, availability: 'quota_exhausted' };
+  }
+  if (failure.category === 'rate_limited') {
+    return { keyStatus: baseKeyStatus, availability: 'rate_limited' };
+  }
+  return { keyStatus: baseKeyStatus, availability: 'temporarily_unavailable' };
 }
 
 function failureMessage(category: string | null): string {
   if (category === 'auth' || category === 'invalid_request') {
     return 'ANU отклонил ключ. Проверьте API-ключ и повторите.';
   }
-  if (category === 'rate_limited' || category === 'quota') {
-    return 'Лимит запросов ANU. Ключ не изменён.';
+  if (category === 'quota' || category === 'quota_exhausted') {
+    return 'Месячная квота ANU исчерпана. Ключ не изменён.';
+  }
+  if (category === 'rate_limited') {
+    return 'ANU временно ограничивает запросы. Ключ не изменён, попробуйте позже.';
   }
   return 'ANU временно недоступен. Ключ не изменён, попробуйте позже.';
 }
@@ -61,7 +71,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<'check' | 'save' | 'remove' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [failure, setFailure] = useState(false);
+  const [localFailure, setLocalFailure] = useState<LocalFailure | null>(null);
   const [checkCached, setCheckCached] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [applySummary, setApplySummary] = useState<ApplyResultsSummary | null>(null);
@@ -76,15 +86,24 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     };
   }, []);
 
+  const data = status.data;
+
   // Фоновое обновление статуса не сбрасывает черновик, editing/reveal и
   // локальное сообщение об ошибке. Состояние меняется только по явному
   // действию пользователя или после успешного сохранения/отключения ключа.
 
-  const data = status.data;
   const configured = Boolean(data?.configured);
-  const view = data
-    ? labelFor(data, busy === 'check' || busy === 'save', failure)
-    : { label: status.loading ? 'Загрузка…' : 'Недоступно', tone: status.loading ? 'is-idle' : 'is-error' };
+  const baseAvailability: AnuAvailability = data?.availability ?? 'unknown';
+  const baseKeyStatus: AnuKeyStatus = data?.keyStatus ?? 'not_configured';
+  const override = localFailure
+    ? localFailureStatus(baseKeyStatus, configured, localFailure)
+    : null;
+  const availability = override?.availability ?? baseAvailability;
+  const keyStatus = override?.keyStatus ?? baseKeyStatus;
+  const statusBusy = busy === 'check' || busy === 'save';
+  const availabilityReason =
+    data && !actionError && !statusBusy ? anuAvailabilityReason(availability) : null;
+  const currentSource = data ? anuCurrentSource(data) : null;
 
   const startEdit = () => {
     if (busyRef.current) return;
@@ -92,7 +111,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setDraft('');
     setReveal(false);
     setActionError(null);
-    setFailure(false);
+    setLocalFailure(null);
     setCheckCached(false);
     setApplySummary(null);
     setRetryError(null);
@@ -106,7 +125,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     setDraft('');
     setReveal(false);
     setActionError(null);
-    setFailure(false);
+    setLocalFailure(null);
     setCheckCached(false);
     setApplySummary(null);
     setRetryError(null);
@@ -119,7 +138,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     // Явное «Обновить» снимает локальный вердикт проверки сохранённого ключа
     // только в режиме маски; открытый черновик/ошибку ввода не трогает.
     if (!editing && !draft.trim() && !reveal && configured) {
-      setFailure(false);
+      setLocalFailure(null);
       setActionError(null);
       setCheckCached(false);
     }
@@ -142,7 +161,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     busyRef.current = true;
     setBusy('save');
     setActionError(null);
-    setFailure(false);
+    setLocalFailure(null);
     setCheckCached(false);
     setApplySummary(null);
     setRetryError(null);
@@ -153,7 +172,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setCheckCached(check.cached);
         if (!check.ok) {
           setActionError(failureMessage(check.category));
-          setFailure(true);
+          setLocalFailure({ target: 'draft', category: check.category });
           return;
         }
         const saved = await api.platform.anu.save(value);
@@ -161,7 +180,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setDraft('');
         setReveal(false);
         setEditing(false);
-        setFailure(false);
+        setLocalFailure(null);
         setActionError(null);
         const summary = saved.applyResults;
         const issue = summary && summary.status !== 'applied' ? summary : null;
@@ -182,7 +201,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
             ? 'Не удалось сохранить ключ. Проверьте значение и повторите.'
             : message,
         );
-        setFailure(true);
+        setLocalFailure({ target: 'draft', category: null });
       } finally {
         busyRef.current = false;
         if (mounted.current) setBusy(null);
@@ -201,16 +220,16 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         if (!mounted.current) return;
         setCheckCached(result.cached);
         if (result.ok) {
-          setFailure(false);
+          setLocalFailure(null);
           setActionError(null);
           await status.reload(true);
         } else {
-          setFailure(true);
+          setLocalFailure({ target: 'saved', category: result.category });
           setActionError(failureMessage(result.category));
         }
       } catch (caught) {
         if (!mounted.current) return;
-        setFailure(true);
+        setLocalFailure({ target: 'saved', category: null });
         setActionError(errorMessage(caught));
       } finally {
         busyRef.current = false;
@@ -234,7 +253,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         setEditing(false);
         setDraft('');
         setReveal(false);
-        setFailure(false);
+        setLocalFailure(null);
         setActionError(null);
         const summary = removed.applyResults;
         const issue = summary && summary.status !== 'applied' ? summary : null;
@@ -288,15 +307,6 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
     }
   };
 
-  const lastSource = data?.lastUsedSource === 'anu'
-    ? 'ANU'
-    : data?.lastUsedSource === 'lfdr'
-      ? 'LfDR'
-      : data?.lastUsedSource === 'local'
-        ? 'SystemRandom'
-        : '—';
-  const quota = data?.quota ?? null;
-
   return (
     <Panel className="settings-panel quantum-card">
       <div className="panel-head">
@@ -323,23 +333,20 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
         <ErrorState message={status.error} onRetry={() => void status.reload()} />
       ) : data ? (
         <>
-          <div className="quantum-provider">
-            <span className="quantum-provider__name">ANU Quantum Numbers</span>
-            <span className={`status-pill quantum-status ${view.tone}`} role="status" aria-live="polite">
-              {busy === 'check' || busy === 'save' ? (
-                <Spinner size={12} />
-              ) : (
-                <span className="status-pill__dot" aria-hidden="true" />
-              )}
-              <span>{view.label}</span>
-            </span>
-          </div>
-
-          {data.lastError && !actionError && (
-            <p className="quantum-note quantum-note--error" role="status">
-              {failureMessage(data.lastError)}
+          <AnuStatusRows
+            availability={availability}
+            keyStatus={keyStatus}
+            busy={statusBusy}
+          />
+          {availabilityReason && (
+            <p
+              className={`quantum-note ${availability === 'key_rejected' ? 'quantum-note--error' : 'quantum-note--warning'}`}
+              role="status"
+            >
+              {availabilityReason}
             </p>
           )}
+          <AnuQuotaMeter quota={data.quota} />
 
           {configured && !editing ? (
             <div className="quantum-own">
@@ -407,7 +414,7 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
                     onChange={(event) => {
                       setDraft(event.target.value);
                       setActionError(null);
-                      setFailure(false);
+                      setLocalFailure(null);
                     }}
                   />
                   {draft.trim().length > 0 && (
@@ -463,24 +470,18 @@ export function PlatformAnuCard({ refreshToken = 0 }: { refreshToken?: number })
               retryError={retryError}
             />
           )}
-          {checkCached && !actionError && !failure && (
+          {checkCached && !actionError && !localFailure && (
             <p className="quantum-note" role="status">
               Ответ проверки получен из кратковременного кэша сервера, новый запрос к ANU не выполнялся.
             </p>
           )}
 
-          <div className="quantum-foot">
-            <span className="quantum-foot__meta">
-              Последняя проверка: {data.lastCheckAt ? formatDateTime(data.lastCheckAt) : '—'}
-            </span>
-            <span className="quantum-foot__source">Последний источник: {lastSource}</span>
-          </div>
-          {quota && (
-            <p className="quantum-foot__quota">
-              Квота ANU: использовано {quota.used} из {quota.limit}, осталось {quota.remaining}
-              {quota.month ? ` · ${quota.month}` : ''}
-            </p>
-          )}
+          <AnuSourceFooter
+            checkedAt={data.lastCheckAt ? formatDateTime(data.lastCheckAt) : null}
+            lastSource={data.lastUsedSource}
+            lastSourceLabel={data.lastUsedSourceLabel}
+            currentSource={currentSource}
+          />
         </>
       ) : null}
 

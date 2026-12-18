@@ -163,6 +163,16 @@
   background: var(--warning);
 }
 
+.status-pill.is-warning {
+  color: var(--warning);
+  border-color: rgba(224, 190, 131, 0.3);
+  background: var(--warning-soft);
+}
+
+.status-pill.is-warning .status-pill__dot {
+  background: var(--warning);
+}
+
 .status-pill.is-error {
   color: var(--danger);
   border-color: rgba(229, 139, 158, 0.32);

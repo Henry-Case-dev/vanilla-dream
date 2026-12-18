@@ -4,7 +4,9 @@ import {
   defaultTagSelection,
   editorEnrichmentActionLabel,
   enrichmentActionsLabel,
+  enrichmentProviderNotice,
   normalizeEnrichmentProposal,
+  normalizeEnrichmentStatus,
   normalizePlatformEnrichment,
   normalizeStationEnrichment,
   normalizeProposalSummary,
@@ -159,7 +161,7 @@ describe('enrichment selection defaults', () => {
 });
 
 describe('enrichment settings normalization and honest statuses', () => {
-  it('normalizes station settings and distinguishes own/inherited/disabled/no-key/unconfirmed', () => {
+  it('normalizes station settings and distinguishes own/inherited/disabled/no-key honestly', () => {
     const station = normalizeStationEnrichment({
       station_auto_enabled: true,
       station_audio_enabled: false,
@@ -181,7 +183,13 @@ describe('enrichment settings normalization and honest statuses', () => {
       config_epoch: '1:0',
     });
     expect(station?.keyStatus).toBe('inherited');
-    expect(stationKeyStatusLabel(station!)).toEqual({ label: 'Общий ключ', tone: 'is-live' });
+    expect(station?.inheritanceKeyAvailable).toBe(true);
+    expect(station?.acoustidStatus).toBe('inherited');
+    expect(stationKeyStatusLabel(station!)).toEqual({
+      label: 'Общий ключ подключён',
+      tone: 'is-live',
+      reason: null,
+    });
     expect(
       stationKeyStatusLabel({
         ...station!,
@@ -189,41 +197,67 @@ describe('enrichment settings normalization and honest statuses', () => {
         keyStatus: 'own',
         keySource: 'own',
       }),
-    ).toEqual({ label: 'Свой ключ', tone: 'is-live' });
+    ).toEqual({ label: 'Свой ключ подключён', tone: 'is-live', reason: null });
     expect(
       stationKeyStatusLabel({
         ...station!,
         inheritUserKey: false,
         inheritanceEffective: false,
       }),
-    ).toEqual({ label: 'Наследование выключено', tone: 'is-idle' });
-    expect(
-      stationKeyStatusLabel({
-        ...station!,
-        inheritanceStatus: 'unconfirmed',
-        inheritanceEffective: false,
-        globalUserKeyConfigured: true,
-      }),
-    ).toEqual({ label: 'Наследование недоступно: режим не подтверждён', tone: 'is-idle' });
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Наследование общего ключа выключено',
+    });
     expect(
       stationKeyStatusLabel({
         ...station!,
         inheritanceStatus: 'no_key',
+        inheritanceKeyAvailable: false,
         inheritanceEffective: false,
         globalUserKeyConfigured: false,
       }),
-    ).toEqual({ label: 'Общий ключ не настроен', tone: 'is-idle' });
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Общий ключ не настроен платформой',
+    });
+    expect(
+      stationKeyStatusLabel({
+        ...station!,
+        inheritGlobal: false,
+        inheritanceStatus: 'disabled',
+        inheritanceKeyAvailable: false,
+        inheritanceEffective: false,
+      }),
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Наследование общего ключа отключено платформой',
+    });
+    expect(
+      stationKeyStatusLabel({
+        ...station!,
+        globalAutoEnabled: false,
+        inheritanceEffective: false,
+      }),
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Автоматический поиск отключён платформой',
+    });
   });
 
-  it('normalizes platform state and never marks unconfirmed inheritance as available', () => {
+  it('normalizes platform state and honest inheritance statuses without confirmation flag', () => {
     const platform = normalizePlatformEnrichment({
       config: {
         auto_enabled: false,
         audio_recognition_enabled: true,
         inherit_user_key: true,
         inherit_user_key_effective: false,
-        inheritance_confirmed: false,
-        inheritance_status: 'unconfirmed',
+        inheritance_key_available: true,
+        inheritance_status: 'available',
+        acoustid_status: 'inherited',
         app_key_configured: true,
         global_user_key_configured: true,
         audio_available: false,
@@ -233,25 +267,30 @@ describe('enrichment settings normalization and honest statuses', () => {
     expect(platform.autoEnabled).toBe(false);
     expect(platform.configEpoch).toBe('4');
     expect(platform.audioAvailable).toBe(false);
+    expect(platform.inheritanceKeyAvailable).toBe(true);
+    expect(platform.acoustidStatus).toBe('inherited');
     expect(platformInheritanceStatusLabel(platform)).toEqual({
-      label: 'Наследование недоступно: режим не подтверждён',
+      label: 'Не подключён',
       tone: 'is-idle',
+      reason: 'Автоматический поиск отключён',
     });
     const available = normalizePlatformEnrichment({
       auto_enabled: true,
       audio_recognition_enabled: true,
       inherit_user_key: true,
       inherit_user_key_effective: true,
-      inheritance_confirmed: true,
+      inheritance_key_available: true,
       inheritance_status: 'available',
+      acoustid_status: 'inherited',
       app_key_configured: true,
       global_user_key_configured: true,
       audio_available: true,
       config_epoch: '5',
     });
     expect(platformInheritanceStatusLabel(available)).toEqual({
-      label: 'Наследование включено, общий ключ доступен',
+      label: 'Общий ключ подключён',
       tone: 'is-live',
+      reason: null,
     });
     expect(
       platformInheritanceStatusLabel({
@@ -260,6 +299,78 @@ describe('enrichment settings normalization and honest statuses', () => {
         inheritUserKeyEffective: false,
         inheritanceStatus: 'disabled',
       }),
-    ).toEqual({ label: 'Наследование выключено', tone: 'is-idle' });
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Наследование общего ключа выключено',
+    });
+    expect(
+      platformInheritanceStatusLabel({
+        ...available,
+        globalUserKeyConfigured: false,
+        inheritanceKeyAvailable: false,
+        inheritUserKeyEffective: false,
+        inheritanceStatus: 'no_key',
+      }),
+    ).toEqual({
+      label: 'Не подключён',
+      tone: 'is-idle',
+      reason: 'Общий ключ не настроен',
+    });
+  });
+
+  it('normalizes legacy payloads without confirmation flags or unconfirmed statuses', () => {
+    const legacy = normalizeStationEnrichment({
+      station_inherit_key: true,
+      inherit_global: true,
+      global_user_key_configured: true,
+      app_key_configured: true,
+    });
+    expect(legacy?.inheritanceStatus).toBe('available');
+    expect(legacy?.inheritanceKeyAvailable).toBe(true);
+    expect(JSON.stringify(legacy)).not.toContain('unconfirmed');
+    expect(JSON.stringify(legacy)).not.toContain('inheritanceConfirmed');
+  });
+});
+
+describe('enrichment provider diagnostics', () => {
+  it('maps AcoustID provider states to brief Russian notices without technical codes', () => {
+    const status = normalizeEnrichmentStatus({
+      providers: {
+        acoustid: {
+          provider: 'acoustid',
+          state: 'rate_limited',
+          code: 'provider_rate_limited',
+          category: 'transient',
+        },
+      },
+      audio_available: false,
+    });
+    expect(status.providers.acoustid.state).toBe('rate_limited');
+    expect(enrichmentProviderNotice(status.providers.acoustid)).toEqual({
+      label: 'AcoustID временно ограничивает частоту запросов',
+      tone: 'is-warning',
+    });
+    expect(
+      enrichmentProviderNotice(
+        normalizeEnrichmentStatus({
+          providers: { acoustid: { state: 'temporarily_unavailable', code: 'provider_rate_limited' } },
+        }).providers.acoustid,
+      ),
+    ).toEqual({ label: 'AcoustID временно недоступен', tone: 'is-warning' });
+    expect(
+      enrichmentProviderNotice(
+        normalizeEnrichmentStatus({
+          providers: { acoustid: { state: 'key_rejected', code: 'invalid_key', category: 'auth' } },
+        }).providers.acoustid,
+      ),
+    ).toEqual({ label: 'AcoustID отклонил ключ', tone: 'is-error' });
+    expect(
+      enrichmentProviderNotice(
+        normalizeEnrichmentStatus({
+          providers: { acoustid: { state: 'ok' } },
+        }).providers.acoustid,
+      ),
+    ).toBeNull();
   });
 });

@@ -440,11 +440,40 @@ export interface TrackEnrichmentConfigInfo {
   audioRecognitionEnabled: boolean;
   audioAvailable: boolean;
   inheritanceEffective: boolean;
-  inheritanceConfirmed: boolean;
+  inheritanceKeyAvailable: boolean;
+  inheritanceStatus: string | null;
   globalUserKeyConfigured: boolean;
   ownKeyConfigured: boolean;
   appKeyConfigured: boolean;
   keySource: string;
+  acoustidStatus: string | null;
+}
+
+export type EnrichmentProviderState =
+  | 'ok'
+  | 'idle'
+  | 'rate_limited'
+  | 'temporarily_unavailable'
+  | 'key_rejected'
+  | 'no_key'
+  | 'disabled'
+  | 'unavailable'
+  | 'unknown';
+
+export interface EnrichmentProviderStatus {
+  provider: string;
+  state: EnrichmentProviderState;
+  code: string | null;
+  category: string | null;
+  updatedAt: string | null;
+  lastSuccessAt: string | null;
+}
+
+export interface EnrichmentStatus {
+  audioAvailable: boolean;
+  providers: Record<string, EnrichmentProviderStatus>;
+  config: StationEnrichmentSettings | null;
+  raw: Record<string, unknown>;
 }
 
 export interface TrackEnrichmentInfo {
@@ -498,9 +527,10 @@ export interface StationEnrichmentSettings {
   globalAudioEnabled: boolean;
   inheritGlobal: boolean;
   inheritUserKeyEffective: boolean;
-  inheritanceConfirmed: boolean;
   inheritanceStatus: string;
+  inheritanceKeyAvailable: boolean;
   inheritanceEffective: boolean;
+  acoustidStatus: string;
   globalUserKeyConfigured: boolean;
   appKeyConfigured: boolean;
   effectiveAutoEnabled: boolean;
@@ -522,8 +552,9 @@ export interface PlatformEnrichmentState {
   audioRecognitionEnabled: boolean;
   inheritUserKey: boolean;
   inheritUserKeyEffective: boolean;
-  inheritanceConfirmed: boolean;
   inheritanceStatus: string;
+  inheritanceKeyAvailable: boolean;
+  acoustidStatus: string;
   appKeyConfigured: boolean;
   globalUserKeyConfigured: boolean;
   userKeyConfigured: boolean;
@@ -794,15 +825,52 @@ export type RandomnessState =
   | 'connected'
   | 'auth_error'
   | 'rate_limited'
+  | 'temporarily_unavailable'
   | 'error'
   | 'quota_exhausted';
 
 /** Фактический источник, обслуживший последнюю завершённую операцию. */
 export type RandomnessSource = 'anu' | 'lfdr' | 'local';
 
+/** Состояние подключения ключа ANU (отдельно от доступности источника). */
+export type AnuKeyStatus = 'connected' | 'not_configured' | 'key_rejected' | 'unknown';
+
+/** Доступность текущего источника случайности с учётом квоты и лимитов провайдера. */
+export type AnuAvailability =
+  | 'active_connected'
+  | 'quota_exhausted'
+  | 'rate_limited'
+  | 'temporarily_unavailable'
+  | 'key_rejected'
+  | 'not_configured'
+  | 'unknown';
+
+export interface AnuSourceAvailability {
+  source: string;
+  label: string;
+  configured: boolean;
+  state: string;
+  availability: string | null;
+  bufferedBytes: number;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastSuccessAt: string | null;
+  lastUsedAt: string | null;
+  keyStatus: AnuKeyStatus | null;
+}
+
+export interface AnuSources {
+  anu: AnuSourceAvailability;
+  lfdr: AnuSourceAvailability;
+  local: AnuSourceAvailability;
+}
+
 export interface RandomnessSourceStatus {
   configured: boolean;
   state: RandomnessState;
+  availability: string | null;
+  keyStatus: AnuKeyStatus | null;
+  label: string | null;
   bufferedBytes: number;
   lastError: string | null;
   lastErrorAt: string | null;
@@ -814,11 +882,22 @@ export interface RandomnessSourceStatus {
 
 export interface RandomnessQuota {
   provider: string | null;
+  scope: string | null;
+  scopeMode: string | null;
+  perStation: boolean;
+  shared: boolean;
+  authoritative: boolean;
   limit: number;
   used: number;
   remaining: number;
+  fillRatio: number;
+  fillPercent: number;
   month: string;
   persisted: boolean;
+  period: string | null;
+  periodTimezone: string | null;
+  periodStart: string | null;
+  resetAt: string | null;
 }
 
 export interface RandomnessLastUsed {
@@ -837,8 +916,13 @@ export interface RandomnessStatus {
   sources: {
     anu: RandomnessSourceStatus;
     lfdr: RandomnessSourceStatus;
+    local?: AnuSourceAvailability;
   };
+  keyStatus: AnuKeyStatus;
+  availability: AnuAvailability;
   lastUsed: RandomnessLastUsed;
+  lastUsedSource: RandomnessSource | null;
+  lastUsedSourceLabel: string | null;
   lastError: RandomnessLastError;
   activeSource: 'anu' | 'lfdr' | null;
   quota: RandomnessQuota | null;
@@ -1371,13 +1455,18 @@ export type AnuMode = 'inherit' | 'own';
 
 export interface StationAnuStatus {
   mode: AnuMode;
+  configured: boolean;
   ownConfigured: boolean;
   effectiveConfigured: boolean;
+  keyStatus: AnuKeyStatus;
+  availability: AnuAvailability;
   state: RandomnessState | 'not_checked' | 'unavailable';
   lastCheckAt: string | null;
   lastUsedSource: RandomnessSource | null;
+  lastUsedSourceLabel: string | null;
   lastUsedAt: string | null;
   quota: RandomnessQuota | null;
+  sources: AnuSources | null;
   lastError: string | null;
 }
 
@@ -1464,11 +1553,15 @@ export interface PlatformDefaults {
 
 export interface PlatformAnuStatus {
   configured: boolean;
+  keyStatus: AnuKeyStatus;
+  availability: AnuAvailability;
   state: RandomnessState | 'not_checked' | 'unavailable';
   lastCheckAt: string | null;
   lastUsedSource: RandomnessSource | null;
+  lastUsedSourceLabel: string | null;
   lastUsedAt: string | null;
   quota: RandomnessQuota | null;
+  sources: AnuSources | null;
   lastError: string | null;
   raw: Record<string, unknown>;
 }

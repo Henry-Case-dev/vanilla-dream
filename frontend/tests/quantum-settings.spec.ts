@@ -139,7 +139,7 @@ test('inherit not configured: own-key draft, show/hide, single check+save and no
   ]);
 
   await expect(card.locator('.quantum-provider')).toContainText('ANU Quantum Numbers');
-  await expect(card.locator('.quantum-status')).toHaveText('Не подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
   await expect(card.locator('.quantum-mode__option').filter({ hasText: 'Общий ключ' }))
     .toHaveAttribute('aria-pressed', 'true');
   await expect(card.locator('.quantum-mode__option').filter({ hasText: 'Свой ключ' }))
@@ -188,7 +188,7 @@ test('inherit not configured: own-key draft, show/hide, single check+save and no
   });
   await expect(card.locator('.quantum-status')).toHaveText('Проверяем…');
   await expect(card.locator('.quantum-status .spin')).toBeVisible();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 
   // UI-01: после подключения поле заменено маской, а не пустым приглашением.
   const mask = card.locator('.quantum-key--masked');
@@ -279,20 +279,20 @@ test('config load failure ends in a terminal error and both retry paths refetch'
   await expect(page.getByText('Загружаем настройки…')).toBeVisible();
   const card = page.locator('.settings-panel.quantum-card');
   await expect(card).toBeVisible();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect.poll(() => calls).toBeGreaterThan(firstCalls);
 
   // Страничная кнопка «Обновить» перезапрашивает конфигурацию станции.
   const beforePageRefresh = calls;
   await page.locator('.page-header').getByRole('button', { name: 'Обновить', exact: true }).click();
   await expect.poll(() => calls).toBeGreaterThan(beforePageRefresh);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 
   // Кнопка «Обновить» на карточке ANU тоже перезапрашивает статус.
   const beforeCardRefresh = calls;
   await card.getByRole('button', { name: 'Обновить', exact: true }).click();
   await expect.poll(() => calls).toBeGreaterThan(beforeCardRefresh);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 });
 
 test('own configured: mask, explicit replace mode, failed replace keeps draft and successful replace', async ({
@@ -343,7 +343,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   });
 
   const card = await openSettings(page);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: ANU');
 
   // UI-01/4.1: вместо пустого поля — маска, рядом компактные действия.
@@ -366,7 +366,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await testButton.click();
   await expect(card.locator('.quantum-status')).toHaveText('Проверяем…');
   await expect(card.locator('.quantum-status .spin')).toBeVisible();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   const logAfterCheck = await randomnessLog(request);
   expect(logAfterCheck.filter((entry) => entry.method === 'POST')).toHaveLength(1);
   expect(logAfterCheck.filter((entry) => entry.method === 'POST')[0]?.has_key).toBe(false);
@@ -395,7 +395,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   expect(putRequests(requests)).toHaveLength(0);
   // Прежний ключ продолжает действовать: сохранённая проверка успешна.
   await testButton.click();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 
   // 4.2/тест 9: неудачная проверка нового ключа не отключает старый.
   await replaceButton.click();
@@ -414,7 +414,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await draftKey.fill('bad-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('bad-key');
   await expect(draftKey).toHaveAttribute('data-identity', 'quantum-key');
   if (hasAudio) await expect(audio).toHaveAttribute('data-identity', 'player-audio');
@@ -429,20 +429,20 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   // Лимит запросов и сетевая/серверная ошибка проверки оставляют черновик и подключение.
   await draftKey.fill('quota-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
-  await expect(card.getByRole('alert')).toContainText('Лимит запросов ANU. Ключ не изменён.');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.getByRole('alert')).toContainText('Месячная квота ANU исчерпана. Ключ не изменён.');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('quota-key');
 
   await draftKey.fill('unavailable-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('ANU временно недоступен. Ключ не изменён');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('unavailable-key');
 
   await draftKey.fill('error-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('ANU временно недоступен. Ключ не изменён');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('error-key');
   expect(putRequests(requests)).toHaveLength(0);
 
@@ -450,7 +450,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await draftKey.fill('save-fails-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('Не удалось проверить ключ ANU');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('save-fails-key');
   await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
 
@@ -458,14 +458,14 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await draftKey.fill('save-rejects-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('ANU не принял этот ключ');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(draftKey).toHaveValue('save-rejects-key');
   expect((await stationConfig(page)).anu.own_configured).toBe(true);
 
   // Успешная замена возвращает маску и очищает черновик.
   await draftKey.fill('anu-new-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
   await expect(card.getByPlaceholder('Введите API-ключ')).toHaveCount(0);
   await expect(card.getByRole('alert')).toHaveCount(0);
@@ -484,7 +484,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await card.screenshot({ path: `${SHOT_DIR}/quantum-card-disable-confirm-1366x768.png` });
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
   expect((await stationConfig(page)).anu.mode).toBe('own');
 
@@ -495,7 +495,7 @@ test('own configured: mask, explicit replace mode, failed replace keeps draft an
   await page.keyboard.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(card.locator('.quantum-shared')).toContainText('Используется настройка платформы');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: ANU');
   await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Подключить свой ключ', exact: true })).toBeVisible();
@@ -522,7 +522,7 @@ test('a pasted mask is never sent as an API key', async ({ page, request }) => {
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
 
   await expect(card.getByRole('alert')).toContainText('Введите настоящий API-ключ');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(key).toHaveValue(MASK);
   expect(requests.filter((item) => item.method !== 'GET')).toHaveLength(0);
   expect(await randomnessLog(request)).toHaveLength(0);
@@ -544,14 +544,14 @@ test('a cached check result is shown honestly, not as a fresh ANU request', asyn
   });
   const card = await openSettings(page);
   await card.getByRole('button', { name: 'Проверить', exact: true }).click();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.getByText(/кратковременного кэша/)).toBeVisible();
 
   // Реальный внешний запрос (cached=false) убирает пометку кэша.
   await setRandomness(request, { check_cached: 0 });
   await card.getByRole('button', { name: 'Проверить', exact: true }).click();
   await expect(card.getByText(/кратковременного кэша/)).toHaveCount(0);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 });
 
 test('saved-key check failure is honest, preserves the mask and clears on a fresh valid status', async ({
@@ -562,7 +562,7 @@ test('saved-key check failure is honest, preserves the mask and clears on a fres
   await configureStationOwn(page, 'bad-key');
   const requests = captureStationRequests(page);
   const card = await openSettings(page);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
 
   await card.getByRole('button', { name: 'Проверить', exact: true }).click();
@@ -582,7 +582,7 @@ test('saved-key check failure is honest, preserves the mask and clears on a fres
   // Свежий валидный статус после замены ключа снимает локальный вердикт и ошибку.
   await configureStationOwn(page, 'anu-valid-key');
   await card.getByRole('button', { name: 'Обновить', exact: true }).click();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.getByRole('alert')).toHaveCount(0);
 });
 
@@ -610,19 +610,19 @@ test('status labels and the last completed source match the server facts', async
     },
     {
       params: { configured: 1, state: 'rate_limited', station_last_source: 'lfdr' },
-      label: 'Недоступен',
+      label: 'Временное ограничение запроса',
       source: 'LfDR',
       configured: true,
     },
     {
       params: { configured: 1, state: 'connected', station_last_source: 'anu' },
-      label: 'Подключён',
+      label: 'Доступен',
       source: 'ANU',
       configured: true,
     },
     {
       params: { configured: 0, state: 'not_configured', station_last_source: 'null' },
-      label: 'Не подключён',
+      label: 'Недоступен',
       source: '—',
       configured: false,
     },
@@ -705,7 +705,7 @@ test('saving station settings neither sends nor resets the ANU draft', async ({ 
   ).json()) as { desired: string; status: string; mode: string };
 
   const card = await openSettings(page);
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await card.getByRole('button', { name: 'Заменить ключ', exact: true }).click();
   const key = card.getByLabel('API-ключ', { exact: true });
   await key.fill('anu-draft-kept-across-settings-save');
@@ -715,7 +715,7 @@ test('saving station settings neither sends nor resets the ANU draft', async ({ 
   await expect(page.getByText('Изменения сохранены').first()).toBeVisible();
 
   await expect(key).toHaveValue('anu-draft-kept-across-settings-save');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.getByRole('link', { name: /Получить API-ключ/ })).toBeVisible();
   expect(await randomnessLog(request)).toHaveLength(0);
 
@@ -772,7 +772,7 @@ test('keyboard: Escape clears the draft, Enter connects and replaces, Tab reache
   await expect(page.locator(':focus')).toHaveAttribute('aria-label', 'Показать API-ключ');
   await keyAgain.focus();
   await page.keyboard.press('Enter');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
 
   // Замена открывается клавиатурой с кнопки «Заменить ключ», не иначе.
@@ -782,7 +782,7 @@ test('keyboard: Escape clears the draft, Enter connects and replaces, Tab reache
   await expect(replaceKey).toBeFocused();
   await page.keyboard.type('anu-keyboard-replace');
   await page.keyboard.press('Enter');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toBeVisible();
   await expect(card.locator('.quantum-key--masked')).toBeFocused();
   expect(putRequests(requests)).toHaveLength(2);
@@ -907,7 +907,7 @@ test('the last-source line reflects a completed shuffle, not a key check, and re
 
   // Проверка ключа — не перемешивание и не меняет последний источник.
   await card.getByRole('button', { name: 'Проверить', exact: true }).click();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-foot__source')).toHaveText('Последний источник: LfDR');
 
   // Следующее завершённое перемешивание обслужил ANU — карточка обновится сама.
@@ -1021,7 +1021,7 @@ test('a stale status response cannot overwrite a completed switch to shared key'
   hold = true;
   await card.getByRole('button', { name: 'Обновить', exact: true }).click();
   await held;
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
 
   await card.getByRole('button', { name: 'Использовать общий', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Использовать общий ключ?' });
@@ -1029,13 +1029,13 @@ test('a stale status response cannot overwrite a completed switch to shared key'
   await dialog.getByRole('button', { name: 'Использовать общий', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(card.locator('.quantum-shared')).toContainText('Используется настройка платформы');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
 
   // Запоздавший ответ со старым «свой ключ» не воскрешает переопределение.
   await page.waitForTimeout(2500);
   await expect(card.locator('.quantum-shared')).toBeVisible();
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Подключить свой ключ', exact: true })).toBeVisible();
   expect((await stationConfig(page)).anu.mode).toBe('inherit');
@@ -1072,7 +1072,7 @@ test('settings card fits desktop and mobile without horizontal overflow and no c
     await page.goto('/admin/stations/vanilla-dream/settings');
     const card = page.locator('.settings-panel.quantum-card');
     await expect(card).toBeVisible();
-    await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+    await expect(card.locator('.quantum-status')).toHaveText('Доступен');
     await expect(card.locator('.quantum-key--masked')).toBeVisible();
 
     const metrics = await page.evaluate(() => ({
@@ -1131,7 +1131,7 @@ test('settings card fits desktop and mobile without horizontal overflow and no c
   });
   await page.goto('/admin/stations/vanilla-dream/settings');
   const narrowCard = page.locator('.settings-panel.quantum-card');
-  await expect(narrowCard.locator('.quantum-status')).toHaveText('Недоступен');
+  await expect(narrowCard.locator('.quantum-status')).toHaveText('Временно недоступен');
   await expect(narrowCard.locator('.quantum-shared')).toContainText('Используется настройка платформы');
   const narrowMetrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -1158,7 +1158,7 @@ test('not-configured state screenshots at three viewports', async ({ page, reque
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto('/admin/stations/vanilla-dream/settings');
     const card = page.locator('.settings-panel.quantum-card');
-    await expect(card.locator('.quantum-status')).toHaveText('Не подключён');
+    await expect(card.locator('.quantum-status')).toHaveText('Недоступен');
     await expect(card.locator('.quantum-key--masked')).toHaveCount(0);
     await expect(card.locator('.quantum-shared')).toBeVisible();
     await card.screenshot({ path: `${SHOT_DIR}/state-not-configured-${viewport.name}.png` });
@@ -1205,7 +1205,7 @@ test('visual states: loading, connected, replace mode and check error on desktop
     await page.goto('/admin/stations/vanilla-dream/settings');
     await expect(page.getByText('Загружаем настройки…')).toBeVisible();
     const card = page.locator('.settings-panel.quantum-card');
-    await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+    await expect(card.locator('.quantum-status')).toHaveText('Доступен');
     await card.screenshot({ path: `${SHOT_DIR}/state-connected-${viewport.name}.png` });
 
     await card.getByRole('button', { name: 'Заменить ключ', exact: true }).click();
@@ -1216,7 +1216,7 @@ test('visual states: loading, connected, replace mode and check error on desktop
     await key.fill('bad-key');
     await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
     await expect(card.getByRole('alert')).toContainText('ANU отклонил ключ');
-    await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+    await expect(card.locator('.quantum-status')).toHaveText('Доступен');
     await card.screenshot({ path: `${SHOT_DIR}/state-check-error-${viewport.name}.png` });
 
     await card.getByRole('button', { name: 'Отмена', exact: true }).click();

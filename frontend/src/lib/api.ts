@@ -1,7 +1,11 @@
 import type {
   AddTracksResult,
   AdminAccount,
+  AnuAvailability,
   AnuCheckResult,
+  AnuKeyStatus,
+  AnuSourceAvailability,
+  AnuSources,
   AuthUser,
   BackupDeleteResult,
   BackupEstimate,
@@ -57,6 +61,7 @@ import type {
   DuplicateKind,
   EnrichmentMutationResponse,
   EnrichmentSearchResponse,
+  EnrichmentStatus,
   EnrichmentTagField,
   EffectiveSource,
   OverrideInfo,
@@ -165,6 +170,7 @@ import {
 import { safeErrorText } from './error-text';
 import {
   normalizeEnrichmentProposal,
+  normalizeEnrichmentStatus,
   normalizePlatformEnrichment,
   normalizeProposalSummary,
   normalizeStationEnrichment,
@@ -2064,20 +2070,182 @@ const RANDOMNESS_STATES: readonly RandomnessState[] = [
   'connected',
   'auth_error',
   'rate_limited',
+  'temporarily_unavailable',
   'error',
   'quota_exhausted',
 ];
 
+const ANU_KEY_STATUSES: readonly AnuKeyStatus[] = [
+  'connected',
+  'not_configured',
+  'key_rejected',
+  'unknown',
+];
+
+const ANU_AVAILABILITIES: readonly AnuAvailability[] = [
+  'active_connected',
+  'quota_exhausted',
+  'rate_limited',
+  'temporarily_unavailable',
+  'key_rejected',
+  'not_configured',
+  'unknown',
+];
+
+const ANU_SOURCE_LABELS: Record<RandomnessSource, string> = {
+  anu: 'ANU Quantum Numbers',
+  lfdr: 'LfDR',
+  local: 'SystemRandom',
+};
+
 function normalizeRandomnessQuota(raw: unknown): RandomnessQuota | null {
   if (!isObject(raw)) return null;
+  const limit = Math.max(0, asNumber(raw.limit) ?? 0);
+  const used = Math.max(0, asNumber(raw.used) ?? 0);
+  const remainingRaw = asNumber(raw.remaining);
+  const remaining = remainingRaw !== null ? Math.max(0, remainingRaw) : Math.max(0, limit - used);
+  const ratioRaw = asNumber(raw.fill_ratio ?? raw.fillRatio);
+  const fillRatio =
+    ratioRaw !== null
+      ? Math.min(1, Math.max(0, ratioRaw))
+      : limit > 0
+        ? Math.min(1, Math.max(0, used / limit))
+        : 0;
+  const percentRaw = asNumber(raw.fill_percent ?? raw.fillPercent);
+  const fillPercent =
+    percentRaw !== null
+      ? Math.min(100, Math.max(0, Math.round(percentRaw)))
+      : Math.round(fillRatio * 100);
   return {
     provider: asStringOrNull(raw.provider),
-    limit: asNumber(raw.limit) ?? 0,
-    used: asNumber(raw.used) ?? 0,
-    remaining: asNumber(raw.remaining) ?? 0,
+    scope: asStringOrNull(raw.scope),
+    scopeMode: asStringOrNull(raw.scope_mode ?? raw.scopeMode),
+    perStation: asBoolean(raw.per_station ?? raw.perStation),
+    shared: asBoolean(raw.shared),
+    authoritative: asBoolean(raw.authoritative),
+    limit,
+    used,
+    remaining,
+    fillRatio,
+    fillPercent,
     month: asString(raw.month),
     persisted: asBoolean(raw.persisted),
+    period: asStringOrNull(raw.period),
+    periodTimezone: asStringOrNull(raw.period_timezone ?? raw.periodTimezone),
+    periodStart: asStringOrNull(raw.period_start ?? raw.periodStart),
+    resetAt: asStringOrNull(raw.reset_at ?? raw.resetAt),
   };
+}
+
+function normalizeAnuKeyStatus(
+  value: unknown,
+  configured: boolean,
+  state: string,
+): AnuKeyStatus {
+  const raw = asString(value).toLowerCase();
+  if (ANU_KEY_STATUSES.includes(raw as AnuKeyStatus)) return raw as AnuKeyStatus;
+  if (!configured) return 'not_configured';
+  if (state === 'auth_error') return 'key_rejected';
+  if (state === 'connected') return 'connected';
+  return 'unknown';
+}
+
+function normalizeAnuAvailability(
+  value: unknown,
+  configured: boolean,
+  state: string,
+  quota: RandomnessQuota | null,
+): AnuAvailability {
+  const raw = asString(value).toLowerCase();
+  if (ANU_AVAILABILITIES.includes(raw as AnuAvailability)) return raw as AnuAvailability;
+  if (!configured) return 'not_configured';
+  if (quota && quota.limit > 0 && quota.remaining <= 0) return 'quota_exhausted';
+  switch (state) {
+    case 'connected':
+      return 'active_connected';
+    case 'quota_exhausted':
+      return 'quota_exhausted';
+    case 'rate_limited':
+      return 'rate_limited';
+    case 'auth_error':
+      return 'key_rejected';
+    case 'temporarily_unavailable':
+    case 'error':
+    case 'unavailable':
+      return 'temporarily_unavailable';
+    case 'not_configured':
+      return 'not_configured';
+    default:
+      return 'unknown';
+  }
+}
+
+function normalizeAnuSourceAvailability(
+  raw: unknown,
+  fallbackSource: string,
+  fallbackLabel: string,
+): AnuSourceAvailability | null {
+  if (!isObject(raw)) return null;
+  const configured = asBoolean(raw.configured);
+  const state = asString(raw.state, configured ? 'unknown' : 'not_configured');
+  const availabilityRaw = asStringOrNull(raw.availability ?? raw.source_availability);
+  const availability =
+    availabilityRaw && ANU_AVAILABILITIES.includes(availabilityRaw as AnuAvailability)
+      ? availabilityRaw
+      : normalizeAnuAvailability(undefined, configured, state, null);
+  const keyRaw = asStringOrNull(raw.key_status ?? raw.keyStatus);
+  return {
+    source: asString(raw.source, fallbackSource),
+    label: asString(raw.label, fallbackLabel),
+    configured,
+    state,
+    availability,
+    bufferedBytes: asNumber(raw.buffered_bytes ?? raw.bufferedBytes) ?? 0,
+    lastError: asStringOrNull(raw.last_error ?? raw.lastError),
+    lastErrorAt: asStringOrNull(raw.last_error_at ?? raw.lastErrorAt),
+    lastSuccessAt: asStringOrNull(raw.last_success_at ?? raw.lastSuccessAt),
+    lastUsedAt: asStringOrNull(raw.last_used_at ?? raw.lastUsedAt),
+    keyStatus: keyRaw
+      ? normalizeAnuKeyStatus(keyRaw, configured, state)
+      : null,
+  };
+}
+
+function normalizeAnuSources(raw: unknown): AnuSources | null {
+  if (!isObject(raw)) return null;
+  const anu = normalizeAnuSourceAvailability(raw.anu, 'anu', ANU_SOURCE_LABELS.anu);
+  const lfdr = normalizeAnuSourceAvailability(raw.lfdr, 'lfdr', ANU_SOURCE_LABELS.lfdr);
+  if (!anu && !lfdr) return null;
+  const localRaw = isObject(raw.local) ? raw.local : null;
+  const local: AnuSourceAvailability = localRaw
+    ? (normalizeAnuSourceAvailability(localRaw, 'local', ANU_SOURCE_LABELS.local) as AnuSourceAvailability)
+    : {
+        source: 'local',
+        label: ANU_SOURCE_LABELS.local,
+        configured: true,
+        state: 'available',
+        availability: 'available',
+        bufferedBytes: 0,
+        lastError: null,
+        lastErrorAt: null,
+        lastSuccessAt: null,
+        lastUsedAt: null,
+        keyStatus: null,
+      };
+  const empty = (source: RandomnessSource): AnuSourceAvailability => ({
+    source,
+    label: ANU_SOURCE_LABELS[source],
+    configured: false,
+    state: 'not_configured',
+    availability: 'not_configured',
+    bufferedBytes: 0,
+    lastError: null,
+    lastErrorAt: null,
+    lastSuccessAt: null,
+    lastUsedAt: null,
+    keyStatus: null,
+  });
+  return { anu: anu ?? empty('anu'), lfdr: lfdr ?? empty('lfdr'), local };
 }
 
 function normalizeRandomnessSource(raw: unknown, what: string): RandomnessSourceStatus {
@@ -2089,9 +2257,18 @@ function normalizeRandomnessSource(raw: unknown, what: string): RandomnessSource
     : configured
       ? 'unknown'
       : 'not_configured';
+  const availabilityRaw = asStringOrNull(data.availability);
+  const availability =
+    availabilityRaw && ANU_AVAILABILITIES.includes(availabilityRaw as AnuAvailability)
+      ? availabilityRaw
+      : normalizeAnuAvailability(undefined, configured, state, null);
+  const keyRaw = asStringOrNull(data.key_status ?? data.keyStatus);
   return {
     configured,
     state,
+    availability,
+    keyStatus: keyRaw ? normalizeAnuKeyStatus(keyRaw, configured, state) : null,
+    label: asStringOrNull(data.label),
     bufferedBytes: asNumber(data.buffered_bytes) ?? 0,
     lastError: asStringOrNull(data.last_error),
     lastErrorAt: asStringOrNull(data.last_error_at),
@@ -2127,18 +2304,46 @@ function normalizeLastError(raw: unknown): RandomnessLastError {
 export function normalizeRandomnessStatus(raw: unknown): RandomnessStatus {
   const data = requireObject(raw, 'состояние квантового перемешивания');
   const sources = requireObject(data.sources, 'источники случайности');
+  const quota = normalizeRandomnessQuota(data.quota);
+  const anu = normalizeRandomnessSource(sources.anu, 'состояние ANU');
+  const lfdr = normalizeRandomnessSource(sources.lfdr, 'состояние LfDR');
+  const local = normalizeAnuSourceAvailability(sources.local, 'local', ANU_SOURCE_LABELS.local);
   const activeRaw = asString(data.active_source);
   const activeSource =
     activeRaw === 'anu' || activeRaw === 'lfdr' ? (activeRaw as 'anu' | 'lfdr') : null;
+  const lastUsed = normalizeLastUsed(data.last_used);
+  const lastUsedSourceRaw = asString(data.last_used_source);
+  const lastUsedSource =
+    parseRandomnessSource(lastUsedSourceRaw) ?? lastUsed.source;
+  const stateRaw = asString(data.state);
+  const state = RANDOMNESS_STATES.includes(stateRaw as RandomnessState)
+    ? (stateRaw as RandomnessState)
+    : anu.state;
   return {
     sources: {
-      anu: normalizeRandomnessSource(sources.anu, 'состояние ANU'),
-      lfdr: normalizeRandomnessSource(sources.lfdr, 'состояние LfDR'),
+      anu,
+      lfdr,
+      ...(local ? { local } : {}),
     },
-    lastUsed: normalizeLastUsed(data.last_used),
+    keyStatus: normalizeAnuKeyStatus(
+      data.key_status ?? anu.keyStatus,
+      anu.configured,
+      state,
+    ),
+    availability: normalizeAnuAvailability(
+      data.availability ?? data.source_availability,
+      anu.configured,
+      state,
+      quota,
+    ),
+    lastUsed,
+    lastUsedSource,
+    lastUsedSourceLabel:
+      asStringOrNull(data.last_used_source_label) ??
+      (lastUsedSource ? ANU_SOURCE_LABELS[lastUsedSource] : null),
     lastError: normalizeLastError(data.last_error),
     activeSource,
-    quota: normalizeRandomnessQuota(data.quota),
+    quota,
   };
 }
 
@@ -2530,6 +2735,7 @@ const RANDOMNESS_STATE_SET = new Set<string>([
   'connected',
   'auth_error',
   'rate_limited',
+  'temporarily_unavailable',
   'error',
   'quota_exhausted',
 ]);
@@ -2539,6 +2745,7 @@ function normalizeAnuState(value: unknown, configured: boolean): StationAnuStatu
   if (raw === 'ok' || raw === 'success' || raw === 'active' || raw === 'ready') return 'connected';
   if (raw === 'not_checked' || raw === 'unchecked' || raw === 'pending') return 'not_checked';
   if (raw === 'unavailable' || raw === 'failed' || raw === 'failure') return 'unavailable';
+  if (raw === 'temporarily_unavailable') return 'temporarily_unavailable';
   if (RANDOMNESS_STATE_SET.has(raw)) return raw as StationAnuStatus['state'];
   if (!configured) return 'not_configured';
   return 'unknown';
@@ -2546,6 +2753,18 @@ function normalizeAnuState(value: unknown, configured: boolean): StationAnuStatu
 
 function parseRandomnessSource(value: unknown): RandomnessSource | null {
   return value === 'anu' || value === 'lfdr' || value === 'local' ? value : null;
+}
+
+function pickFromObjects(
+  objects: Array<JsonObject | null | undefined>,
+  keys: string[],
+): unknown {
+  for (const obj of objects) {
+    if (!obj) continue;
+    const value = pickField(obj, ...keys);
+    if (value !== undefined) return value;
+  }
+  return undefined;
 }
 
 function normalizeStationAnu(
@@ -2560,75 +2779,122 @@ function normalizeStationAnu(
       : isObject(raw.randomness)
         ? raw.randomness
         : root;
-  const modeRaw = pickField(source, 'mode', 'anu_mode', 'quantum_mode', 'anu_source') ??
+  const effectiveAnu = effective && isObject(effective.anu) ? effective.anu : null;
+  const statusObj = isObject(source.status) ? source.status : null;
+  const objects = [effectiveAnu, source, statusObj, root].filter(
+    (value): value is JsonObject => Boolean(value),
+  );
+  const modeRaw =
+    pickFromObjects(objects, ['mode', 'anu_mode', 'quantum_mode', 'anu_source']) ??
     pickField(root, 'anu_mode', 'quantum_mode', 'anu_source');
   const mode = normalizeAnuMode(modeRaw);
-  const statusObj = isObject(source.status) ? source.status : null;
-  const ownConfiguredRaw = pickField(
-    source, 'own_configured', 'ownConfigured', 'key_configured', 'has_key', 'configured',
+  const ownConfiguredRaw = pickFromObjects(
+    objects,
+    ['own_configured', 'ownConfigured', 'key_configured'],
+  ) ?? pickField(source, 'has_key');
+  const sharedConfigured = pickFromObjects(
+    objects,
+    ['shared_configured', 'platform_configured', 'global_configured'],
   );
-  const statusConfigured = statusObj
-    ? pickField(statusObj, 'configured', 'has_key', 'key_configured', 'active')
-    : undefined;
-  const sharedConfigured = pickField(source, 'shared_configured', 'platform_configured', 'global_configured');
-  const explicitEffective = pickField(source, 'effective_configured', 'available');
-  const statusHint = pickField(source, 'state', 'status', 'effective_status', 'effective_state', 'anu_status');
-  const stateRaw = statusHint ?? statusObj?.state ?? statusObj?.status;
-  const stateCandidate = normalizeAnuState(stateRaw, true);
+  const explicitEffective = pickFromObjects(
+    objects,
+    ['effective_configured', 'available', 'configured', 'has_key'],
+  );
+  const stateRaw = pickFromObjects(
+    objects,
+    ['state', 'status', 'effective_status', 'effective_state', 'anu_status'],
+  );
+  const ownConfigured =
+    Boolean(ownConfiguredRaw) && asBoolean(ownConfiguredRaw, false);
+  const stateCandidate = normalizeAnuState(
+    stateRaw,
+    asBoolean(explicitEffective ?? sharedConfigured ?? ownConfigured ?? stateRaw === 'connected', false),
+  );
   const effectiveConfigured = asBoolean(
     explicitEffective ??
       ownConfiguredRaw ??
-      statusConfigured ??
       sharedConfigured ??
       stateCandidate === 'connected',
     false,
   );
-  const ownConfigured = Boolean(ownConfiguredRaw ?? statusConfigured) &&
-    asBoolean(ownConfiguredRaw ?? statusConfigured, false);
+  const configured = asBoolean(
+    pickFromObjects(objects, ['configured', 'has_key', 'effective_configured']) ??
+      effectiveConfigured,
+    effectiveConfigured,
+  );
   const lastError = asStringOrNull(
-    pickField(source, 'last_error', 'error', 'reason') ??
-      pickField(statusObj ?? {}, 'last_error', 'error'),
+    pickFromObjects(objects, ['last_error', 'error', 'reason']),
   );
   const lastCheckObj = isObject(source.last_check) ? source.last_check : null;
-  const lastCheckAt = asStringOrNull(pickField(
-    source, 'last_check_at', 'last_checked_at', 'lastCheckAt', 'checked_at', 'last_success_at',
-  )) ??
-    asStringOrNull(pickField(statusObj ?? {}, 'last_check_at', 'last_checked_at', 'last_success_at')) ??
-    asStringOrNull(lastCheckObj?.at ?? lastCheckObj?.checked_at);
+  const lastCheckAt =
+    asStringOrNull(
+      pickFromObjects(objects, [
+        'last_check_at',
+        'last_checked_at',
+        'lastCheckAt',
+        'checked_at',
+        'last_success_at',
+      ]),
+    ) ?? asStringOrNull(lastCheckObj?.at ?? lastCheckObj?.checked_at);
   // «Последний источник» карточки станции — per-station музыкальный shuffle
   // из config/effective settings (anu-объект станции: last_used_source/last_source).
   // Верхнеуровневые/общие gateway-поля (например, источник генерации логотипа)
   // не подставляются вместо него.
-  const effectiveAnu = effective && isObject(effective.anu) ? effective.anu : null;
   const anuSources = [effectiveAnu, source].filter(
     (value): value is JsonObject => Boolean(value),
   );
-  const lastUsedSource = anuSources
-    .flatMap((candidate) => [
-      parseRandomnessSource(pickField(candidate, 'last_used_source', 'last_source')),
-      isObject(candidate.last_used) ? parseRandomnessSource(candidate.last_used.source) : null,
-    ])
-    .find((value): value is RandomnessSource => value !== null) ?? null;
+  const lastUsedSource =
+    anuSources
+      .flatMap((candidate) => [
+        parseRandomnessSource(pickField(candidate, 'last_used_source', 'last_source')),
+        isObject(candidate.last_used) ? parseRandomnessSource(candidate.last_used.source) : null,
+      ])
+      .find((value): value is RandomnessSource => value !== null) ?? null;
   const lastUsedAt =
     anuSources
-      .map((candidate) =>
-        asStringOrNull(pickField(candidate, 'last_used_at')) ??
-        (isObject(candidate.last_used) ? asStringOrNull(candidate.last_used.at) : null),
+      .map(
+        (candidate) =>
+          asStringOrNull(pickField(candidate, 'last_used_at')) ??
+          (isObject(candidate.last_used) ? asStringOrNull(candidate.last_used.at) : null),
       )
       .find((value): value is string => value !== null) ?? null;
+  const lastUsedSourceLabel =
+    asStringOrNull(
+      pickFromObjects(anuSources, ['last_used_source_label', 'lastUsedSourceLabel']),
+    ) ?? (lastUsedSource ? ANU_SOURCE_LABELS[lastUsedSource] : null);
   const state = normalizeAnuState(
     stateRaw,
-    effectiveConfigured || (mode === 'own' && ownConfigured),
+    configured || effectiveConfigured || (mode === 'own' && ownConfigured),
   );
+  const quota = normalizeRandomnessQuota(
+    pickFromObjects(objects, ['quota']) ?? pickField(root, 'quota'),
+  );
+  const sources = normalizeAnuSources(pickFromObjects(objects, ['sources']));
+  const keyStatusRaw = pickFromObjects(objects, ['key_status', 'keyStatus']);
+  const availabilityRaw = pickFromObjects(objects, [
+    'availability',
+    'source_availability',
+    'sourceAvailability',
+  ]);
   return {
     mode,
+    configured,
     ownConfigured,
     effectiveConfigured,
+    keyStatus: normalizeAnuKeyStatus(keyStatusRaw, configured, state),
+    availability: normalizeAnuAvailability(
+      availabilityRaw,
+      configured,
+      state,
+      quota,
+    ),
     state,
     lastCheckAt,
     lastUsedSource,
+    lastUsedSourceLabel,
     lastUsedAt,
-    quota: normalizeRandomnessQuota(pickField(source, 'quota') ?? pickField(root, 'quota')),
+    quota,
+    sources,
     lastError,
   };
 }
@@ -3127,37 +3393,72 @@ export function normalizePlatformDefaults(raw: unknown): PlatformDefaults {
 
 export function normalizePlatformAnu(raw: unknown): PlatformAnuStatus {
   const data = requireObject(raw, 'состояние общего ключа ANU');
-  const source = isObject(data.anu)
-    ? data.anu
-    : isObject(data.status)
-      ? data.status
-      : data;
-  const nestedSource = isObject(source.sources) && isObject(source.sources.anu) ? source.sources.anu : null;
-  const statusObj = nestedSource ?? (isObject(source.status) ? source.status : source);
-  const configuredRaw = pickField(statusObj, 'configured', 'has_key', 'key_configured', 'effective_configured');
-  const configured = configuredRaw === undefined
-    ? asBoolean(pickField(source, 'configured') ?? false, false)
-    : asBoolean(configuredRaw, false);
-  const stateRaw = pickField(statusObj, 'state', 'status') ?? pickField(source, 'state');
+  const container = isObject(data.status) ? data.status : data;
+  const direct = isObject(data.anu) ? data.anu : container;
+  const nestedAnu =
+    isObject(container.sources) && isObject(container.sources.anu)
+      ? container.sources.anu
+      : isObject(direct.sources) && isObject(direct.sources.anu)
+        ? direct.sources.anu
+        : null;
+  const objects = [direct, container, data, nestedAnu].filter(
+    (value): value is JsonObject => Boolean(value),
+  );
+  const configuredRaw = pickFromObjects(objects, [
+    'configured',
+    'has_key',
+    'key_configured',
+    'effective_configured',
+  ]);
+  const configured = asBoolean(configuredRaw ?? false, false);
+  const stateRaw = pickFromObjects(objects, ['state', 'status']);
   const state = normalizeAnuState(stateRaw, configured);
-  const lastObj = isObject(source.last_used) ? source.last_used : isObject(statusObj.last_used) ? statusObj.last_used : null;
-  const sourceRaw = pickField(source, 'last_used_source', 'last_source') ?? lastObj?.source ??
-    pickField(statusObj, 'last_used_source');
-  const lastUsedSource: PlatformAnuStatus['lastUsedSource'] =
-    sourceRaw === 'anu' || sourceRaw === 'lfdr' || sourceRaw === 'local'
-      ? sourceRaw
+  const lastObj =
+    pickFromObjects(objects, ['last_used']) && isObject(pickFromObjects(objects, ['last_used']))
+      ? (pickFromObjects(objects, ['last_used']) as JsonObject)
       : null;
+  const sourceRaw =
+    pickFromObjects(objects, ['last_used_source', 'last_source']) ??
+    lastObj?.source;
+  const lastUsedSource: PlatformAnuStatus['lastUsedSource'] =
+    parseRandomnessSource(sourceRaw);
+  const quota = normalizeRandomnessQuota(pickFromObjects(objects, ['quota']));
+  const sources = normalizeAnuSources(pickFromObjects(objects, ['sources']));
+  const keyStatusRaw = pickFromObjects(objects, ['key_status', 'keyStatus']);
+  const availabilityRaw = pickFromObjects(objects, [
+    'availability',
+    'source_availability',
+    'sourceAvailability',
+  ]);
   return {
     configured,
+    keyStatus: normalizeAnuKeyStatus(keyStatusRaw, configured, state),
+    availability: normalizeAnuAvailability(
+      availabilityRaw,
+      configured,
+      state,
+      quota,
+    ),
     state,
     lastCheckAt: asStringOrNull(
-      pickField(statusObj, 'last_check_at', 'last_checked_at', 'checked_at', 'last_success_at')
-      ?? pickField(source, 'last_check_at', 'last_checked_at', 'checked_at'),
+      pickFromObjects(objects, [
+        'last_check_at',
+        'last_checked_at',
+        'checked_at',
+        'last_success_at',
+      ]),
     ),
     lastUsedSource,
-    lastUsedAt: asStringOrNull(pickField(source, 'last_used_at') ?? lastObj?.at),
-    quota: normalizeRandomnessQuota(pickField(source, 'quota') ?? pickField(statusObj, 'quota')),
-    lastError: asStringOrNull(pickField(statusObj, 'last_error', 'error') ?? pickField(source, 'last_error')),
+    lastUsedSourceLabel:
+      asStringOrNull(
+        pickFromObjects(objects, ['last_used_source_label', 'lastUsedSourceLabel']),
+      ) ?? (lastUsedSource ? ANU_SOURCE_LABELS[lastUsedSource] : null),
+    lastUsedAt: asStringOrNull(
+      pickFromObjects(objects, ['last_used_at']) ?? lastObj?.at,
+    ),
+    quota,
+    sources,
+    lastError: asStringOrNull(pickFromObjects(objects, ['last_error', 'error'])),
     raw: data,
   };
 }
@@ -4904,6 +5205,13 @@ export function enrichmentCandidateCoverUrl(trackId: string, candidateId: string
   );
 }
 
+async function stationEnrichmentStatusGet(
+  slug: string | null = activeStationSlug,
+): Promise<EnrichmentStatus> {
+  const raw = await request<unknown>(stationAdminPath('/enrichment/status', slug));
+  return normalizeEnrichmentStatus(raw);
+}
+
 /* ------------------------------------------------------------------ */
 /* Обогащение платформы (владелец)                                     */
 /* ------------------------------------------------------------------ */
@@ -5799,6 +6107,9 @@ export const api = {
     submit: passwordResetSubmit,
   },
   admin: {
+    enrichment: {
+      status: stationEnrichmentStatusGet,
+    },
     tracks: {
       list: tracksList,
       ids: tracksIds,

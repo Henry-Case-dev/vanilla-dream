@@ -917,7 +917,7 @@ test('station ANU inherits platform default and can override then return to shar
   await page.goto('/admin/stations/vanilla-dream/settings');
   const card = page.locator('.settings-panel.quantum-card');
   await expect(card.locator('.quantum-shared')).toContainText('Используется настройка платформы');
-  await expect(card.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(card.locator('.quantum-status')).toHaveText('Доступен');
   await card.getByRole('button', { name: 'Подключить свой ключ', exact: true }).click();
   await card.getByLabel('API-ключ', { exact: true }).fill('own-station-key');
   await card.getByRole('button', { name: 'Сохранить ключ', exact: true }).click();
@@ -1419,7 +1419,7 @@ test('platform defaults inherit to stations and resources/services show actual d
 
   // Глобальный ключ ANU управляется только здесь и не раскрывается.
   const anu = panel(page, 'Квантовое перемешивание');
-  await expect(anu.locator('.quantum-status')).toHaveText('Не подключён');
+  await expect(anu.locator('.quantum-status')).toHaveText('Недоступен');
   const anuKey = anu.getByLabel('API-ключ', { exact: true });
   await anuKey.fill('platform-global-key');
   const saveKey = anu.getByRole('button', { name: 'Сохранить ключ', exact: true });
@@ -1429,7 +1429,7 @@ test('platform defaults inherit to stations and resources/services show actual d
     button.click();
   });
   await expect(anu.locator('.quantum-status')).toHaveText('Проверяем…');
-  await expect(anu.locator('.quantum-status')).toHaveText('Подключён');
+  await expect(anu.locator('.quantum-status')).toHaveText('Доступен');
   await expect(anu.locator('.quantum-key--masked')).toBeVisible();
   await expect(anu.locator('.quantum-foot__source')).toHaveText('Последний источник: LfDR');
   const log = await request.get(`${BASE}/api/mock/randomness-log`);
@@ -1442,7 +1442,7 @@ test('platform defaults inherit to stations and resources/services show actual d
   const disableDialog = page.getByRole('dialog', { name: 'Отключить общий ключ ANU?' });
   await disableDialog.getByRole('button', { name: 'Отключить', exact: true }).click();
   await expect(disableDialog).toBeHidden();
-  await expect(anu.locator('.quantum-status')).toHaveText('Не подключён');
+  await expect(anu.locator('.quantum-status')).toHaveText('Недоступен');
   await expect(anu.getByLabel('API-ключ', { exact: true })).toBeVisible();
 
   const resources = panel(page, 'Ресурсы сервера');

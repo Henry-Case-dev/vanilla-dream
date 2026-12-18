@@ -468,7 +468,7 @@ test('station and platform enrichment settings expose honest statuses and masked
     has: page.getByRole('heading', { name: 'Теги и обложки' }),
   });
   await expect(stationCard).toBeVisible();
-  await expect(stationCard.getByText('Общий ключ', { exact: true })).toBeVisible();
+  await expect(stationCard.getByText('Общий ключ подключён', { exact: true })).toBeVisible();
   await expect(
     stationCard.getByRole('checkbox', { name: /Автоматический поиск/ }),
   ).toBeChecked();
@@ -494,19 +494,23 @@ test('station and platform enrichment settings expose honest statuses and masked
   await details.getByRole('button', { name: 'Отмена' }).click();
   await details.getByRole('button', { name: 'Удалить' }).click();
   await expect(details.getByText('Не подключён', { exact: true })).toBeVisible();
+  // Удаление своего ключа автоматически возвращает наследование общего.
+  await expect(stationCard.getByText('Общий ключ подключён', { exact: true })).toBeVisible();
 
   // Статусы станции при отключенном наследовании и без общего ключа.
   await control(request, 'global=disabled');
   await page.reload();
-  await expect(stationCard.getByText('Наследование выключено', { exact: true })).toBeVisible();
+  await expect(stationCard.getByText('Не подключён', { exact: true }).first()).toBeVisible();
+  await expect(
+    stationCard.getByText('Наследование общего ключа отключено платформой', { exact: true }),
+  ).toBeVisible();
   await control(request, 'global=no_key');
   await page.reload();
-  await expect(stationCard.getByText('Общий ключ не настроен', { exact: true })).toBeVisible();
-  await control(request, 'global=unconfirmed');
-  await page.reload();
+  await expect(stationCard.getByText('Не подключён', { exact: true }).first()).toBeVisible();
   await expect(
-    stationCard.getByText('Наследование недоступно: режим не подтверждён', { exact: true }),
+    stationCard.getByText('Общий ключ не настроен платформой', { exact: true }),
   ).toBeVisible();
+  await expect(stationCard).not.toContainText('режим не подтверждён');
 
   // Платформа (владелец): группа в существующей вкладке, статусы, ключ, выключатели.
   await control(request, 'global=available');
@@ -516,14 +520,14 @@ test('station and platform enrichment settings expose honest statuses and masked
   });
   await expect(platformCard).toBeVisible();
   await expect(platformCard.getByText('Ключ приложения: Настроен')).toBeVisible();
-  await expect(
-    platformCard.getByText('Наследование включено, общий ключ доступен', { exact: true }),
-  ).toBeVisible();
+  await expect(platformCard.getByText('Общий ключ подключён', { exact: true })).toBeVisible();
   await platformCard.scrollIntoViewIfNeeded();
   await shot(page, 'settings-platform-enrichment-1366.png');
   await platformCard.getByRole('checkbox', { name: /Автоматический поиск/ }).click();
   await platformCard.getByRole('button', { name: 'Сохранить поиск', exact: true }).click();
   await expect(platformCard.locator('.save-state')).toContainText('Сохранено');
+  await expect(platformCard.getByText('Не подключён', { exact: true })).toBeVisible();
+  await expect(platformCard.getByText('Автоматический поиск отключён', { exact: true })).toBeVisible();
 
   await platformCard.getByRole('button', { name: 'Заменить' }).click();
   const globalInput = platformCard.getByLabel('Общий ключ AcoustID');
@@ -536,11 +540,9 @@ test('station and platform enrichment settings expose honest statuses and masked
 
   await control(request, 'global=disabled');
   await page.reload();
-  await expect(platformCard.getByText('Наследование выключено', { exact: true })).toBeVisible();
-  await control(request, 'global=unconfirmed');
-  await page.reload();
+  await expect(platformCard.getByText('Не подключён', { exact: true })).toBeVisible();
   await expect(
-    platformCard.getByText('Наследование недоступно: режим не подтверждён', { exact: true }),
+    platformCard.getByText('Наследование общего ключа выключено', { exact: true }),
   ).toBeVisible();
   await control(request, 'global=no_appkey');
   await page.reload();
@@ -548,6 +550,7 @@ test('station and platform enrichment settings expose honest statuses and masked
   await expect(
     platformCard.getByRole('checkbox', { name: /Распознавание по аудио/ }),
   ).toBeDisabled();
+  await expect(platformCard).not.toContainText('режим не подтверждён');
   expect(writes.length).toBeGreaterThan(0);
 });
 

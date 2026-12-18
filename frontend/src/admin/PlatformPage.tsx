@@ -921,7 +921,10 @@ export function PlatformPage() {
             void resources.reload(true);
           }}
         />
-        <PlatformEnrichmentCard refreshToken={refreshToken} />
+        <PlatformEnrichmentCard
+          refreshToken={refreshToken}
+          stationSlug={auth.stations[0]?.slug ?? null}
+        />
         <PlatformAnuCard refreshToken={refreshToken} />
         <DomainsCard refreshToken={refreshToken} />
         <ResourcesCard

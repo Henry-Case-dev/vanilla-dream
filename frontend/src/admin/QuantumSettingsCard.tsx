@@ -1,17 +1,23 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Atom, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
-import { Button, IconButton, Panel, Spinner } from '../components/ui';
+import { Button, IconButton, Panel } from '../components/ui';
 import { ConfirmDialog } from '../components/Modal';
 import { ApplyOutcomeNotice } from '../components/ApplyOutcomeNotice';
 import { ApiError, errorMessage, type AnuCheckOutcome } from '../lib/api';
-import type { RuntimeApplyResult, StationAnuStatus } from '../lib/types';
+import type {
+  AnuAvailability,
+  AnuKeyStatus,
+  RuntimeApplyResult,
+  StationAnuStatus,
+} from '../lib/types';
 import { formatDateTime } from '../lib/format';
+import { anuAvailabilityReason, anuCurrentSource } from '../lib/anu';
+import { AnuQuotaMeter, AnuSourceFooter, AnuStatusRows } from './AnuStatusParts';
 
 const KEY_MASK = '••••••••••••••••••••••••';
 const MASK_ONLY = /^[•\u2022]+$/;
 const ANU_KEY_URL = 'https://quantumnumbers.anu.edu.au/';
 
-type Tone = 'is-live' | 'is-pending' | 'is-error' | 'is-idle';
 type BusyAction = 'check' | 'save' | 'shared' | null;
 
 interface QuantumSettingsCardProps {
@@ -27,52 +33,38 @@ interface QuantumSettingsCardProps {
   disabled?: boolean;
 }
 
-function statusPresentation(
+function localFailureStatus(
   anu: StationAnuStatus,
-  localFailure: 'draft' | 'saved' | null,
-  checking: boolean,
-): {
-  label: string;
-  tone: Tone;
-} {
-  if (checking) return { label: 'Проверяем…', tone: 'is-pending' };
-  const state = anu.mode === 'own'
-    ? (anu.ownConfigured ? anu.state : 'not_configured')
-    : anu.state;
-  // Ошибка черновика при сохранённом рабочем ключе не меняет статус подключения.
-  if (localFailure === 'saved' || (localFailure === 'draft' && anu.mode === 'own' && !anu.ownConfigured)) {
-    return { label: 'Недоступен', tone: 'is-error' };
+  target: 'draft' | 'saved',
+  category: string | null,
+): { availability: AnuAvailability; keyStatus: AnuKeyStatus } | null {
+  if (!anu) return null;
+  if (target === 'draft' && !(anu.mode === 'own' && !anu.ownConfigured)) return null;
+  const auth = category === 'auth' || category === 'invalid_request';
+  if (auth) {
+    return { keyStatus: 'key_rejected', availability: 'key_rejected' };
   }
-  switch (state) {
-    case 'connected':
-      return (anu.mode === 'inherit' ? anu.effectiveConfigured : anu.ownConfigured)
-        ? { label: 'Подключён', tone: 'is-live' }
-        : { label: 'Не подключён', tone: 'is-idle' };
-    case 'not_configured':
-      return { label: 'Не подключён', tone: 'is-idle' };
-    case 'not_checked':
-    case 'unknown':
-      return { label: 'Не проверено', tone: 'is-pending' };
-    default:
-      return { label: 'Недоступен', tone: 'is-error' };
+  if (category === 'quota' || category === 'quota_exhausted') {
+    return { keyStatus: anu.keyStatus, availability: 'quota_exhausted' };
   }
+  if (category === 'rate_limited') {
+    return { keyStatus: anu.keyStatus, availability: 'rate_limited' };
+  }
+  return { keyStatus: anu.keyStatus, availability: 'temporarily_unavailable' };
 }
 
 function failureText(category: string | null): string {
   if (category === 'auth' || category === 'invalid_request') {
     return 'ANU отклонил ключ. Проверьте API-ключ и повторите.';
   }
-  if (category === 'rate_limited' || category === 'quota') {
-    return 'Лимит запросов ANU. Ключ не изменён.';
+  if (category === 'quota' || category === 'quota_exhausted') {
+    return 'Месячная квота ANU исчерпана. Ключ не изменён.';
+  }
+  if (category === 'rate_limited') {
+    return 'ANU временно ограничивает запросы. Ключ не изменён, попробуйте позже.';
   }
   return 'ANU временно недоступен. Ключ не изменён, попробуйте позже.';
 }
-
-const SOURCE_LABELS: Record<string, string> = {
-  anu: 'ANU',
-  lfdr: 'LfDR',
-  local: 'SystemRandom',
-};
 
 /**
  * Карточка квантового перемешивания станции §8.2.
@@ -105,6 +97,7 @@ export function QuantumSettingsCard({
   const [checkedOk, setCheckedOk] = useState(false);
   const [localCheckAt, setLocalCheckAt] = useState<string | null>(null);
   const [localFailure, setLocalFailure] = useState<'draft' | 'saved' | null>(null);
+  const [localFailureCategory, setLocalFailureCategory] = useState<string | null>(null);
   const [checkCached, setCheckCached] = useState(false);
   const [confirmShared, setConfirmShared] = useState(false);
   const [applyNotice, setApplyNotice] = useState<RuntimeApplyResult | null>(null);
@@ -135,6 +128,7 @@ export function QuantumSettingsCard({
     setDraft('');
     setActionError(null);
     setLocalFailure(null);
+    setLocalFailureCategory(null);
     setCheckedOk(false);
     setCheckCached(false);
     setApplyNotice(null);
@@ -147,6 +141,7 @@ export function QuantumSettingsCard({
     setReveal(false);
     setActionError(null);
     setLocalFailure(null);
+    setLocalFailureCategory(null);
     setCheckedOk(false);
     setCheckCached(false);
     setApplyNotice(null);
@@ -162,6 +157,7 @@ export function QuantumSettingsCard({
     // но не трогает незавершённый черновик/editing/reveal и ошибку его ввода.
     if (!editing && !draft.trim() && !reveal) {
       setLocalFailure(null);
+    setLocalFailureCategory(null);
       setActionError(null);
       setCheckedOk(false);
     }
@@ -183,6 +179,7 @@ export function QuantumSettingsCard({
     setBusy('save');
     setActionError(null);
     setLocalFailure(null);
+    setLocalFailureCategory(null);
     setCheckedOk(false);
     setCheckCached(false);
     setApplyNotice(null);
@@ -194,6 +191,7 @@ export function QuantumSettingsCard({
         if (!check.ok) {
           setActionError(failureText(check.category));
           setLocalFailure('draft');
+          setLocalFailureCategory(check.category);
           return;
         }
         setLocalCheckAt(new Date().toISOString());
@@ -204,6 +202,7 @@ export function QuantumSettingsCard({
         setEditing(false);
         setActionError(null);
         setLocalFailure(null);
+        setLocalFailureCategory(null);
         const notice = runtime && (!runtime.applied || runtime.restartRequired === true)
           ? runtime
           : null;
@@ -220,6 +219,7 @@ export function QuantumSettingsCard({
             : message,
         );
         setLocalFailure('draft');
+        setLocalFailureCategory(null);
       } finally {
         busyRef.current = false;
         if (mounted.current) setBusy(null);
@@ -239,18 +239,21 @@ export function QuantumSettingsCard({
         setCheckCached(result.cached);
         if (result.ok) {
           setLocalFailure(null);
+        setLocalFailureCategory(null);
           setCheckedOk(true);
           setLocalCheckAt(new Date().toISOString());
           setActionError(null);
           onRefresh?.();
         } else {
           setLocalFailure('saved');
+          setLocalFailureCategory(result.category);
           setCheckedOk(false);
           setActionError(failureText(result.category));
         }
       } catch (caught) {
         if (!mounted.current) return;
         setLocalFailure('saved');
+        setLocalFailureCategory(null);
         setActionError(errorMessage(caught));
       } finally {
         busyRef.current = false;
@@ -269,6 +272,7 @@ export function QuantumSettingsCard({
     setReveal(false);
     setActionError(null);
     setLocalFailure(null);
+    setLocalFailureCategory(null);
     setCheckedOk(false);
     setCheckCached(false);
     setApplyNotice(notice ?? null);
@@ -338,12 +342,16 @@ export function QuantumSettingsCard({
   const isOwn = anu.mode === 'own';
   const ownConfigured = isOwn && anu.ownConfigured;
   const showShared = !isOwn && !editing;
-  const presentation = statusPresentation(
-    anu,
-    localFailure,
-    busy === 'check' || busy === 'save',
-  );
-  const lastSource = anu.lastUsedSource ? SOURCE_LABELS[anu.lastUsedSource] ?? '—' : '—';
+  const override = localFailure
+    ? localFailureStatus(anu, localFailure, localFailureCategory)
+    : null;
+  const availability = override?.availability ?? anu.availability;
+  const keyStatus = override?.keyStatus ?? anu.keyStatus;
+  const statusBusy = busy === 'check' || busy === 'save';
+  const availabilityReason = actionError
+    ? null
+    : anuAvailabilityReason(availability);
+  const currentSource = anuCurrentSource(anu);
   const checkedAtValue = anu.lastCheckAt ?? localCheckAt;
   const checkedAt = checkedAtValue ? formatDateTime(checkedAtValue) : null;
   const hasDraft = draft.trim().length > 0;
@@ -369,17 +377,20 @@ export function QuantumSettingsCard({
         )}
       </div>
 
-      <div className="quantum-provider">
-        <span className="quantum-provider__name">ANU Quantum Numbers</span>
-        <span className={`status-pill quantum-status ${presentation.tone}`} role="status" aria-live="polite">
-          {busy === 'check' || busy === 'save' ? (
-            <Spinner size={12} />
-          ) : (
-            <span className="status-pill__dot" aria-hidden="true" />
-          )}
-          <span>{presentation.label}</span>
-        </span>
-      </div>
+      <AnuStatusRows
+        availability={availability}
+        keyStatus={keyStatus}
+        busy={statusBusy}
+      />
+      {availabilityReason && !statusBusy && (
+        <p
+          className={`quantum-note ${availability === 'key_rejected' ? 'quantum-note--error' : 'quantum-note--warning'}`}
+          role="status"
+        >
+          {availabilityReason}
+        </p>
+      )}
+      <AnuQuotaMeter quota={anu.quota} />
 
       <div className="quantum-mode" role="group" aria-label="Источник ключа ANU">
         <button
@@ -430,12 +441,7 @@ export function QuantumSettingsCard({
 
       {showShared ? (
         <div className="quantum-shared">
-          <p className="quantum-shared__line">
-            Используется настройка платформы
-            <span className="quantum-shared__status" data-tone={presentation.tone}>
-              {presentation.label}
-            </span>
-          </p>
+          <p className="quantum-shared__line">Используется настройка платформы</p>
           <div className="quantum-actions">
             <Button
               variant="primary"
@@ -519,6 +525,7 @@ export function QuantumSettingsCard({
                   setDraft(event.target.value);
                   setActionError(null);
                   setLocalFailure(null);
+        setLocalFailureCategory(null);
                 }}
                 onKeyDown={(event) => {
                   if (event.key !== 'Escape') return;
@@ -593,12 +600,12 @@ export function QuantumSettingsCard({
         </p>
       )}
 
-      <div className="quantum-foot">
-        <span className="quantum-foot__meta">
-          Последняя проверка: {checkedAt ?? '—'}
-        </span>
-        <span className="quantum-foot__source">Последний источник: {lastSource}</span>
-      </div>
+      <AnuSourceFooter
+        checkedAt={checkedAt}
+        lastSource={anu.lastUsedSource}
+        lastSourceLabel={anu.lastUsedSourceLabel}
+        currentSource={currentSource}
+      />
 
       <ConfirmDialog
         open={confirmShared}
