@@ -32,6 +32,22 @@ LOGGER = logging.getLogger("vdradio.enrichment.worker")
 BACKFILL_BATCH = 20
 LEASE_SECONDS = 120.0
 RECONCILE_PROPOSALS_BATCH = 25
+DEFAULT_RETRY_CYCLE_SECONDS = 300.0
+
+
+def _retry_cycle_seconds(manager: EnrichmentManager) -> float:
+    try:
+        value = float(
+            getattr(
+                manager.settings,
+                "enrichment_retry_cycle_seconds",
+                DEFAULT_RETRY_CYCLE_SECONDS,
+            )
+            or DEFAULT_RETRY_CYCLE_SECONDS
+        )
+    except (TypeError, ValueError):
+        value = DEFAULT_RETRY_CYCLE_SECONDS
+    return max(1.0, value)
 
 
 class RateLimited(Exception):
@@ -343,7 +359,23 @@ def _schedule_provider_failure(
         jitter = (int(job_id) * 37) % 5
         delay = min(300.0, 5.0 * (2 ** min(attempts_before, 6)) + jitter)
     if attempts >= max_attempts:
-        _finish_track_state(conn, str(job["track_id"]), now, "deferred", error=error_code, error_class=ERROR_TRANSIENT)
+        # Transient provider outage/rate-limit: keep the diagnosis but start a
+        # new bounded delayed retry cycle instead of parking the job forever.
+        # Cooldown is conservative (default 300s), respects a larger
+        # Retry-After, never retries before due and resets attempts so every
+        # cycle is bounded. Auth/config/permanent failures stay terminal until
+        # config/settings change or explicit repair.
+        cooldown = _retry_cycle_seconds(manager)
+        if exc.retry_after is not None:
+            cooldown = max(cooldown, max(1.0, float(exc.retry_after)))
+        _finish_track_state(
+            conn,
+            str(job["track_id"]),
+            now,
+            "deferred",
+            error=error_code,
+            error_class=ERROR_TRANSIENT,
+        )
         _set_job(
             conn,
             job_id,
@@ -351,9 +383,9 @@ def _schedule_provider_failure(
             state="deferred",
             error_code=error_code,
             error_class=ERROR_TRANSIENT,
-            next_run_at="",
-            attempts=attempts,
-            finished=True,
+            next_run_at=_add_seconds(now, cooldown),
+            attempts=0,
+            finished=False,
         )
     else:
         _set_job(

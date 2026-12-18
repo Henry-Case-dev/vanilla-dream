@@ -216,6 +216,11 @@ def test_platform_disable_immediate_without_push_and_recovery_after_outage(env, 
 
     transport = FakeTransport()
     transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", mb_handler)
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-1/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
     manager.transport = transport
     track = upload(env, "disable-now", title="DisableMe", artist=None, cover=False)
     # Global auto is disabled at the gateway, but effective-settings push was missed.
@@ -252,7 +257,7 @@ def test_platform_disable_immediate_without_push_and_recovery_after_outage(env, 
             "key_source": "inherited",
         }
     )
-    recovering = upload(env, "recover-now", title="RecoverMe", artist=None, cover=False)
+    recovering = upload(env, "recover-now", title="RecoverMe", artist="Artist", cover=False)
     drain(env)
     job2 = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (recovering["id"],))[0]
     assert job2["state"] in ("queued", "deferred")
@@ -264,6 +269,11 @@ def test_platform_disable_immediate_without_push_and_recovery_after_outage(env, 
     drain(env)
     updated = rows(env, "SELECT * FROM tracks WHERE id=?", (recovering["id"],))[0]
     assert updated["artist"] == "Artist"
+    assert updated["custom_cover_path"]
+    recovered_job = rows(
+        env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (recovering["id"],)
+    )[0]
+    assert recovered_job["state"] in ("complete", "no_match")
     assert transport.calls
 
 
@@ -842,7 +852,7 @@ def test_mb_auth_suppressed_without_disabling_acoustid_and_resumes_on_epoch(env,
 
     transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", mb_handler)
     configure_enrichment(env, transport)
-    first = upload(env, "mbauth-1", title="MBFail", artist=None, cover=False)
+    first = upload(env, "mbauth-1", title="MBFail", artist="Artist", cover=False)
     drain(env)
     calls1 = len(transport.calls)
     assert calls1 == 1
@@ -853,7 +863,7 @@ def test_mb_auth_suppressed_without_disabling_acoustid_and_resumes_on_epoch(env,
     epoch = f"local:{scalar(env, 'SELECT value FROM settings WHERE key=?', ('_enrichment_local_epoch',)) or '0'}"
     assert manager.provider_unavailable_state("musicbrainz", epoch) is not None
     assert manager.provider_unavailable_state("acoustid", epoch) is None
-    second = upload(env, "mbauth-2", title="MBFail2", artist=None, cover=False)
+    second = upload(env, "mbauth-2", title="MBFail2", artist="Artist", cover=False)
     drain(env)
     assert len(transport.calls) == calls1  # no second MB request
     job2 = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (second["id"],))[0]
@@ -869,6 +879,8 @@ def test_mb_auth_suppressed_without_disabling_acoustid_and_resumes_on_epoch(env,
     drain(env)
     assert len(transport.calls) > calls1
     assert rows(env, "SELECT artist FROM tracks WHERE id=?", (second["id"],))[0]["artist"] == "Artist"
+    job2_after = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (second["id"],))[0]
+    assert job2_after["state"] in ("no_match", "complete", "proposal")
 
 
 def test_caa_auth_suppressed_without_disabling_mb_or_acoustid_and_resumes(env, admin):
@@ -1087,14 +1099,50 @@ def test_can_undo_reflects_manual_overwrite(env, admin):
     transport.add(
         "GET",
         "https://musicbrainz.org/ws/2/recording?query=",
-        json_response({"recordings": [mb_recording(title="UndoCur", artist="Artist")]}),
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-undocur",
+                                "title": "UndoCur",
+                                "duration": 1.0,
+                                "artists": [{"name": "Artist"}],
+                                "releases": [{"id": "rel-1"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-undocur",
+        json_response(
+            mb_recording(rec_id="rec-undocur", title="UndoCur", artist="Artist", length_ms=1000)
+        ),
     )
     transport.add(
         "GET",
         "https://coverartarchive.org/release/rel-1/front-500",
         HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
     )
-    configure_enrichment(env, transport)
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_UNDOCUR", 1.0),
+    )
     track = upload(env, "undo-cur", title="UndoCur", artist=None, cover=False)
     drain(env)
     info = env.client.get(f"/api/admin/tracks/{track['id']}/enrichment").json()
@@ -1119,9 +1167,14 @@ def test_unexpected_exception_recovered_expired_lease_and_optimistic_stale_worke
         )
 
     transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", mb_handler)
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-1/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
     configure_enrichment(env, transport)
     manager = env.app.state.enrichment
-    track = upload(env, "crash-recover", title="CrashRecover", artist=None, cover=False)
+    track = upload(env, "crash-recover", title="CrashRecover", artist="Artist", cover=False)
     original_match = matching.match
 
     def boom(*args, **kwargs):
@@ -1135,10 +1188,14 @@ def test_unexpected_exception_recovered_expired_lease_and_optimistic_stale_worke
     monkeypatch.setattr(worker_module.matching, "match", original_match)
     env.clock.advance(10)
     drain(env)
-    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (track["id"],))[0]["artist"] == "Artist"
+    recovered = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert recovered["artist"] == "Artist"
+    assert recovered["custom_cover_path"]
+    recovered_job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert recovered_job["state"] in ("complete", "no_match")
 
     # Expired lease owned by this same manager must be recovered.
-    lease_track = upload(env, "lease-expire", title="LeaseExpire", artist=None, cover=False)
+    lease_track = upload(env, "lease-expire", title="LeaseExpire", artist="Artist", cover=False)
     lease_job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (lease_track["id"],))[0]
     conn = db.open_db(env.settings)
     try:
@@ -1151,10 +1208,12 @@ def test_unexpected_exception_recovered_expired_lease_and_optimistic_stale_worke
     finally:
         conn.close()
     drain(env)
-    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (lease_track["id"],))[0]["artist"] == "Artist"
+    lease_after = rows(env, "SELECT * FROM tracks WHERE id=?", (lease_track["id"],))[0]
+    assert lease_after["artist"] == "Artist"
+    assert lease_after["custom_cover_path"]
 
     # A stale worker losing its lease must not cancel the job now owned by another worker.
-    stale_track = upload(env, "stale-owner", title="StaleOwner", artist=None, cover=False)
+    stale_track = upload(env, "stale-owner", title="StaleOwner", artist="Artist", cover=False)
     stale_job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (stale_track["id"],))[0]
 
     def steal_lease_handler(method, url, headers, body):
@@ -1181,7 +1240,9 @@ def test_unexpected_exception_recovered_expired_lease_and_optimistic_stale_worke
     job_after = rows(env, "SELECT * FROM enrichment_jobs WHERE id=?", (stale_job["id"],))[0]
     assert job_after["state"] == "processing"
     assert job_after["lease_owner"] == "other-worker"
-    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (stale_track["id"],))[0]["artist"] is None
+    stale_after = rows(env, "SELECT * FROM tracks WHERE id=?", (stale_track["id"],))[0]
+    assert stale_after["artist"] == "Artist"
+    assert stale_after["custom_cover_path"] is None
 
 
 def test_cleanup_staging_preserves_open_proposal_previews(env):
@@ -1617,7 +1678,7 @@ def test_undo_clears_release_cover_provenance(env, admin):
         HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
     )
     configure_enrichment(env, transport)
-    track = upload(env, "undo-prov", title="UndoProv", artist=None, cover=False)
+    track = upload(env, "undo-prov", title="UndoProv", artist="Artist", cover=False)
     drain(env)
     row = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
     state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
@@ -1628,7 +1689,7 @@ def test_undo_clears_release_cover_provenance(env, admin):
     assert undo.status_code == 200, undo.text
     row = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
     state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
-    assert row["artist"] is None
+    assert row["artist"] == "Artist"
     assert row["custom_cover_path"] is None
     assert state["last_release_mbid"] is None
 

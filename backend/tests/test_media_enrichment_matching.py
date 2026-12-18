@@ -141,6 +141,58 @@ def test_multiple_releases_ambiguous_cover_but_confirmed_recording():
     assert len(result.candidates) == 2
 
 
+def test_title_only_missing_artist_is_never_auto_confirmed_by_text_duration_or_album():
+    nick = _rec(
+        "Carefree",
+        "Nick Sargent",
+        duration=205.0,
+        rec_id="rec-nick",
+        releases=[
+            {
+                "release_mbid": "rel-nick",
+                "title": "Leisure",
+                "year": 2020,
+                "release_group_mbid": "rg-nick",
+                "artist": "Nick Sargent",
+            }
+        ],
+    )
+    for album in ("", "Leisure"):
+        result = matching.match(
+            _track(title="Carefree", artist="", album=album, duration=205.0),
+            [nick],
+        )
+        assert result.recording_confirmed is False
+        assert result.release_confirmed is False
+        assert result.outcome in ("ambiguous", "none")
+    # A strong per-recording fingerprint identifies the real recording even
+    # when the title search returned a same-title different artist.
+    kevin = _rec(
+        "Carefree",
+        "Kevin MacLeod",
+        duration=205.0,
+        rec_id="rec-kevin",
+        releases=[
+            {
+                "release_mbid": "rel-kevin",
+                "title": "Carefree",
+                "year": 2014,
+                "release_group_mbid": "rg-kevin",
+                "artist": "Kevin MacLeod",
+            }
+        ],
+    )
+    strong = matching.match(
+        _track(title="Carefree", artist="", duration=205.0),
+        [nick],
+        fingerprint_recordings=[{**kevin, "score": 0.95, "fingerprint": True}],
+        fingerprint_duration=205.0,
+    )
+    assert strong.recording_confirmed is True
+    assert strong.release_confirmed is True
+    assert [c.artist for c in strong.candidates] == ["Kevin MacLeod"]
+
+
 def test_fingerprint_confirms_recording_without_hiding_conflicts():
     recordings = [_rec("Song", "Artist", duration=200.0, rec_id="r1")]
     fp = [_rec("Song", "Artist", duration=200.0, rec_id="r1")]

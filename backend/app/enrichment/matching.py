@@ -572,6 +572,15 @@ def match(
         item for item in plausible
         if not (item[1] & {"version_mismatch", "artist_mismatch", "duration_mismatch"})
     ]
+    if strong_fp_keys:
+        # A strong per-recording fingerprint is direct evidence of the
+        # recording itself. Keep only clean strong-fingerprint candidates so
+        # same-title text search results without artist evidence cannot create
+        # a false ambiguity or, conversely, auto-confirm a different recording.
+        strong_clean = [
+            item for item in clean if _rec_key(item[0]) in strong_fp_keys
+        ]
+        clean = strong_clean
     confirmed_recording: dict | None = None
     recording_confirmed = False
     ambiguous_recording = False
@@ -604,18 +613,9 @@ def match(
             else:
                 confirmed_recording = candidate_recording
                 recording_confirmed = True
-        elif title_ok and not track.artist:
-            album_ok = False
-            if track.album:
-                album_norm = normalize_album(track.album)
-                album_ok = any(
-                    normalize_album(rel.get("title") or "") == album_norm
-                    for rel in (candidate_recording.get("releases") or [])
-                    if isinstance(rel, dict)
-                )
-            if duration_ok or album_ok:
-                confirmed_recording = candidate_recording
-                recording_confirmed = True
+        # Missing artist/title-only tracks must never be auto-confirmed from a
+        # single text search result, duration match or album match: that needs
+        # strong evidence (fingerprint/ISRC/MBID/title+artist) handled above.
     elif len(clean) > 1:
         ambiguous_recording = True
 

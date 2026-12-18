@@ -137,9 +137,43 @@ def test_complete_track_is_untouched_zero_requests_and_no_jobs(env, admin):
 
 def test_confirmed_match_fills_only_missing_and_preserves_existing(env, admin):
     transport = FakeTransport()
-    transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", json_response({"recordings": [mb_recording()]}))
+    transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", json_response({"recordings": []}))
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-partial",
+                                "title": "Song",
+                                "duration": 1.0,
+                                "artists": [{"name": "Artist"}],
+                                "releases": [{"id": "rel-1"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-partial",
+        json_response(mb_recording(rec_id="rec-partial", title="Song", artist="Artist", length_ms=1000)),
+    )
     transport.add("GET", "https://coverartarchive.org/release/rel-1/front-500", HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()))
-    configure_enrichment(env, transport)
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_PARTIAL", 1.0),
+    )
     track = upload(env, "partial", title="Song", artist=None, album=None)
     before_bytes = (env.settings.music_dir / rows(env, "SELECT path FROM tracks WHERE id=?", (track["id"],))[0]["path"]).read_bytes()
     drain(env)
@@ -278,9 +312,43 @@ def test_ambiguous_and_version_conflict_proposal_manual_apply_reject_and_undo(en
 
 def test_auto_undo_preserves_later_unrelated_manual_edit_and_protects_restored(env, admin):
     transport = FakeTransport()
-    transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", json_response({"recordings": [mb_recording(title="Song", artist="Artist")]}))
+    transport.add("GET", "https://musicbrainz.org/ws/2/recording?query=", json_response({"recordings": []}))
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.95,
+                        "recordings": [
+                            {
+                                "id": "rec-undo",
+                                "title": "Song",
+                                "duration": 1.0,
+                                "artists": [{"name": "Artist"}],
+                                "releases": [{"id": "rel-1"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-undo",
+        json_response(mb_recording(rec_id="rec-undo", title="Song", artist="Artist", length_ms=1000)),
+    )
     transport.add("GET", "https://coverartarchive.org/release/rel-1/front-500", HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()))
-    configure_enrichment(env, transport)
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_UNDO", 1.0),
+    )
     track = upload(env, "undo", title="Song", artist=None, cover=False)
     drain(env)
     auto = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]

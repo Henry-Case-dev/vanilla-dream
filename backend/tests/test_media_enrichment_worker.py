@@ -219,9 +219,20 @@ def test_fpcalc_missing_degrades_only_fingerprint_and_text_still_works(env, admi
     track = upload(env, "textonly", title="TextSong", artist=None, cover=False)
     drain(env)
     updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
-    assert updated["artist"] == "TextArtist"
-    assert updated["custom_cover_path"]
+    # Without fpcalc the title-only recording is not auto-confirmed; text
+    # metadata/CAA still produce a conservative proposal.
+    assert updated["artist"] is None
+    assert updated["custom_cover_path"] is None
+    data = env.client.get(f"/api/admin/tracks/{track['id']}/enrichment").json()
+    proposal = data["proposal"]
+    assert proposal is not None
+    assert "tags" in proposal["actions"] and "cover" in proposal["actions"]
+    assert any(c["tags"]["artist"] == "TextArtist" for c in proposal["candidates"])
+    assert any("coverartarchive.org" in c["url"] for c in transport.calls)
     assert all("acoustid" not in c["url"] for c in transport.calls)
+    status = env.client.get("/api/admin/enrichment/status").json()
+    assert status["providers"]["acoustid"]["state"] == "unavailable"
+    assert status["providers"]["acoustid"]["code"] == "fpcalc_unavailable"
 
 
 def test_acoustid_error_21_defers_without_hot_loop_and_recovers_after_config_change(env, admin):
@@ -376,10 +387,20 @@ def test_rate_limit_retry_after_backoff_and_invalid_json_no_hot_loop(env, admin)
         manager.tick()
     job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
     assert job["state"] == "deferred" and job["error_class"] == "transient"
+    assert job["error_code"] == "provider_rate_limited"
+    assert job["attempts"] == 0
+    assert job["next_run_at"] and job["next_run_at"] > "2026-11-23T09:00:00"
     calls = len(transport.calls)
-    env.clock.advance(3600)
+    # No retry before the bounded cooldown expires.
+    env.clock.advance(60)
     manager.tick()
     assert len(transport.calls) == calls
+    # After the cooldown a new bounded cycle starts.
+    env.clock.advance(300)
+    manager.tick()
+    assert len(transport.calls) == calls + 1
+    # Clean up the transient test track before the permanent-error assertions.
+    assert env.client.delete(f"/api/admin/tracks/{track['id']}").status_code == 200
     # Bad JSON is permanent and does not retry/change the library.
     bad_transport = FakeTransport()
     bad_transport.add(
@@ -399,6 +420,85 @@ def test_rate_limit_retry_after_backoff_and_invalid_json_no_hot_loop(env, admin)
     assert rows(env, "SELECT * FROM tracks WHERE id=?", (track2["id"],))[0]["artist"] is None
 
 
+def test_transient_rate_limit_cycle_recovers_automatically_without_hot_loop(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        HttpResponse(429, {"retry-after": "10"}, b""),
+    )
+    manager = configure_enrichment(env, transport)
+    manager.settings = dataclasses.replace(
+        manager.settings, enrichment_retry_cycle_seconds=120.0
+    )
+    track = upload(env, "cycle-retry", title="CycleSong", artist="CycleArtist", cover=False)
+    # Three bounded attempts with Retry-After spacing, then a delayed cycle.
+    assert manager.tick() is True
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "queued" and job["attempts"] == 1
+    for _ in range(2):
+        env.clock.advance(11)
+        assert manager.tick() is True
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "deferred"
+    assert job["error_code"] == "provider_rate_limited"
+    assert job["error_class"] == "transient"
+    assert job["attempts"] == 0
+    assert job["next_run_at"]
+    # Diagnostics preserved; backfill/reconciliation does not duplicate the job.
+    state = rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
+    assert state["processing"] == "deferred"
+    assert state["last_error"] == "provider_rate_limited"
+    calls_after_failure = len(transport.calls)
+    env.clock.advance(60)  # still before the 120s cooldown
+    assert manager.tick() is False
+    assert rows(env, "SELECT COUNT(*) AS c FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]["c"] == 1
+    assert state == rows(env, "SELECT * FROM enrichment_state WHERE track_id=?", (track["id"],))[0]
+    assert len(transport.calls) == calls_after_failure
+    # Provider recovers: the delayed cycle is picked up and completes silently.
+    transport.routes[0] = (
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": [mb_recording(title="CycleSong", artist="CycleArtist")]}),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-1/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    env.clock.advance(61)  # cycle due
+    drain(env)
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert updated["artist"] == "CycleArtist"
+    assert updated["custom_cover_path"]
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "complete"
+    assert transport.calls and len(transport.calls) > calls_after_failure
+    # No immediate repeat after completion.
+    calls_done = len(transport.calls)
+    env.clock.advance(3600)
+    drain(env)
+    assert len(transport.calls) == calls_done
+    # Auth failures stay deferred until an explicit config epoch change.
+    auth_transport = FakeTransport()
+    auth_transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        HttpResponse(401, {}, b""),
+    )
+    configure_enrichment(env, auth_transport)
+    auth_track = upload(env, "auth-no-cycle", title="AuthSong", artist="AuthArtist", cover=False)
+    drain(env)
+    auth_job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (auth_track["id"],))[0]
+    assert auth_job["state"] == "deferred"
+    assert auth_job["error_class"] == "auth"
+    assert auth_job["next_run_at"] in (None, "")
+    auth_calls = len(auth_transport.calls)
+    env.clock.advance(3600)
+    drain(env)
+    assert len(auth_transport.calls) == auth_calls
+
+
 def test_cover_404_is_no_cover_not_error_and_disk_ledger_abort_is_clean(env, admin, monkeypatch):
     transport = FakeTransport()
     transport.add(
@@ -407,7 +507,7 @@ def test_cover_404_is_no_cover_not_error_and_disk_ledger_abort_is_clean(env, adm
         json_response({"recordings": [mb_recording(title="Song", artist="Artist")]}),
     )
     configure_enrichment(env, transport)
-    track = upload(env, "no404cover", title="Song", artist=None, cover=False)
+    track = upload(env, "no404cover", title="Song", artist="Artist", cover=False)
     drain(env)
     updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
     assert updated["artist"] == "Artist"
@@ -415,6 +515,7 @@ def test_cover_404_is_no_cover_not_error_and_disk_ledger_abort_is_clean(env, adm
     job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
     assert job["state"] in ("complete", "no_match")
     assert job["error_code"] is None
+    assert env.client.delete(f"/api/admin/tracks/{track['id']}").status_code == 200
 
     # Disk ledger rejects staging without corrupting library or leaving claims.
     transport2 = _proposal_transport()
@@ -1047,6 +1148,146 @@ def test_real_shape_acoustid_result_with_mb_detail_autofills_missing_data(env, a
     assert status["providers"]["acoustid"]["state"] == "ok"
     assert status["providers"]["musicbrainz"]["state"] == "ok"
     assert "FP_SHAPE" not in json.dumps(status)
+
+
+def test_title_only_carefree_does_not_autofill_wrong_text_artist(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response(
+            {
+                "recordings": [
+                    mb_recording(
+                        rec_id="rec-nick",
+                        title="Carefree",
+                        artist="Nick Sargent",
+                        length_ms=1000,
+                        releases=[
+                            {
+                                "id": "rel-leisure",
+                                "title": "Leisure",
+                                "date": "2020-01-01",
+                                "release-group": {"id": "rg-leisure"},
+                            }
+                        ],
+                    )
+                ]
+            }
+        ),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.96,
+                        "recordings": [
+                            {
+                                "id": "rec-kevin",
+                                "title": "Carefree",
+                                "duration": 1.0,
+                                "artists": [{"name": "Kevin MacLeod"}],
+                                "releases": [{"id": "rel-kevin"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording/rec-kevin",
+        json_response(
+            mb_recording(
+                rec_id="rec-kevin",
+                title="Carefree",
+                artist="Kevin MacLeod",
+                length_ms=1000,
+                releases=[
+                    {
+                        "id": "rel-kevin",
+                        "title": "Carefree",
+                        "date": "2014-01-01",
+                        "release-group": {"id": "rg-kevin"},
+                    }
+                ],
+            )
+        ),
+    )
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-kevin/front-500",
+        HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes()),
+    )
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_CAREFREE", 1.0),
+    )
+    track = upload(env, "carefree", title="Carefree", artist=None, album=None, cover=False)
+    drain(env)
+    updated = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    # Wrong text-search artist/album must never be applied; strong AcoustID
+    # fingerprint identifies Kevin MacLeod and fills only missing fields.
+    assert updated["artist"] != "Nick Sargent"
+    assert updated["album"] != "Leisure"
+    assert updated["artist"] == "Kevin MacLeod"
+    assert updated["custom_cover_path"]
+    assert any("api.acoustid.org" in c["url"] for c in transport.calls)
+    assert env.client.delete(f"/api/admin/tracks/{track['id']}").status_code == 200
+    # Without strong evidence the same title-only track stays unmodified.
+    transport_no_fp = FakeTransport()
+    transport_no_fp.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response(
+            {
+                "recordings": [
+                    mb_recording(
+                        rec_id="rec-nick-2",
+                        title="Carefree",
+                        artist="Nick Sargent",
+                        length_ms=1000,
+                        releases=[
+                            {
+                                "id": "rel-leisure",
+                                "title": "Leisure",
+                                "date": "2020-01-01",
+                                "release-group": {"id": "rg-leisure"},
+                            }
+                        ],
+                    )
+                ]
+            }
+        ),
+    )
+    transport_no_fp.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response({"status": "ok", "results": []}),
+    )
+    configure_enrichment(
+        env,
+        transport_no_fp,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=lambda path, binary: ("FP_NOMATCH", 1.0),
+    )
+    second = upload(env, "carefree-unknown", title="Carefree", artist=None, album=None, cover=False)
+    drain(env)
+    unchanged = rows(env, "SELECT * FROM tracks WHERE id=?", (second["id"],))[0]
+    assert unchanged["artist"] is None
+    assert unchanged["album"] is None
+    assert unchanged["custom_cover_path"] is None
+    data = env.client.get(f"/api/admin/tracks/{second['id']}/enrichment").json()
+    assert data["proposal"] is not None
 
 
 def test_real_shape_acoustid_ambiguous_release_yields_proposal_not_auto(env, admin):
