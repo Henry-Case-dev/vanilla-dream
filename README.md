@@ -676,13 +676,14 @@ line by hand.
   station; metadata search via MusicBrainz/Cover Art Archive and per-station
   own keys remain available.
   Release 2.2.1 activates shared AcoustID inheritance out of the box (removing
-  the internal confirmation blocker), fixes real AcoustID response parsing and
-  adds live recognition of real CC music, separates ANU key status from monthly
-  quota exhaustion with quota usage/reset date/fallback source and honest UI
-  states, and keeps the platform limiters and provider fallback (ANU → LfDR →
-  SystemRandom) intact. Production acceptance 2.2.1 (real CC-track AcoustID
-  recognition, ordinary-user scenario, ANU provider quota evidence, main-station
-  read-only negative control) is recorded in
+  the internal confirmation blocker), fixes real AcoustID response parsing,
+  separates ANU key status from monthly quota exhaustion with quota
+  usage/reset date/fallback source and honest UI states, and keeps the platform
+  limiters and provider fallback (ANU → LfDR → SystemRandom) intact. Component
+  implementation and deterministic local checks are complete; production
+  2.2.1 acceptance (real CC-track AcoustID recognition, ordinary-user scenario,
+  ANU provider quota/fallback evidence, main-station read-only negative control)
+  is the next required delivery check and will be recorded after deployment in
   [`tests/evidence/release-2.2.1.md`](tests/evidence/release-2.2.1.md); the
   earlier 2.2.0 acceptance remains in
   [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md).
