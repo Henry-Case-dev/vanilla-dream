@@ -676,15 +676,17 @@ line by hand.
   station; metadata search via MusicBrainz/Cover Art Archive and per-station
   own keys remain available.
   Release 2.2.1 activates shared AcoustID inheritance out of the box (removing
-  the internal confirmation blocker), fixes real AcoustID response parsing,
-  separates ANU key status from monthly quota exhaustion with quota
-  usage/reset date/fallback source and honest UI states, and keeps the platform
-  limiters and provider fallback (ANU → LfDR → SystemRandom) intact. Component
-  implementation and deterministic local checks are complete; production
-  2.2.1 acceptance (real CC-track AcoustID recognition, ordinary-user scenario,
-  ANU provider quota/fallback evidence, main-station read-only negative control)
-  is the next required delivery check and will be recorded after deployment in
-  [`tests/evidence/release-2.2.1.md`](tests/evidence/release-2.2.1.md); the
+  the internal confirmation blocker), fixes real AcoustID response parsing and
+  conservative matching/transient retries, separates ANU key status from
+  monthly quota exhaustion with quota usage/reset date/fallback source and
+  honest UI states, and keeps the platform limiters and provider fallback
+  (ANU → LfDR → SystemRandom) intact. Read-only gateway/root database previews,
+  backups and recovery now use private SQLite snapshots so they cannot create
+  foreign WAL/SHM sidecars in live station directories. Production 2.2.1
+  acceptance (real CC-track AcoustID recognition, ordinary-user scenario,
+  inheritance opt-out/global toggle/own-key priority, ANU provider quota/fallback
+  evidence, main-station read-only negative control and cleanup) is recorded
+  in [`tests/evidence/release-2.2.1.md`](tests/evidence/release-2.2.1.md); the
   earlier 2.2.0 acceptance remains in
   [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md).
 - Automatic user backups are off by default. A full backup copies audio and can
