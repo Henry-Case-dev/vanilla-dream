@@ -6,6 +6,7 @@ consumes real provider quota.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from dataclasses import replace
@@ -37,6 +38,7 @@ from tests.test_platform_support import (
 
 ANU_URL = "https://anu.test/qrng"
 LFDR_URL = "https://lfdr.test/qrng"
+SOURCE_LOCAL = randomness.SOURCE_LOCAL
 DEC_RESET = "2027-01-01T00:00:00+00:00"
 DEC_START = "2026-12-01T00:00:00+00:00"
 JAN_RESET = "2027-02-01T00:00:00+00:00"
@@ -213,6 +215,116 @@ def test_platform_429_limit_exceeded_is_quota_exhausted_not_rate_limited(
         assert len(opener.requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (b'{"message":"Limit Exceeded"}', True),
+        (b'{"message":"  limit   exceeded "}', True),
+        (b'{"message":"Monthly limit reached"}', True),
+        (b'{"error":{"message":"Quota exhausted"}}', True),
+        (b"Limit Exceeded", True),
+        (b'{"message":"Rate limit exceeded"}', False),
+        (b'{"message":"rate-limit exceeded"}', False),
+        (b'{"message":"Too Many Requests"}', False),
+        (b'{"message":"RateLimitExceeded"}', False),
+        (b'{"message":"Request limit exceeded"}', False),
+        (b"Rate limit exceeded", False),
+        (b'{"message":""}', False),
+        (b"", False),
+    ],
+)
+def test_monthly_quota_body_matcher_is_exact_and_excludes_rate_limits(
+    body, expected
+):
+    assert qrng_module._looks_like_quota_body(body.decode()) is expected
+    assert randomness._looks_like_quota_body(body.decode()) is expected
+
+
+def test_platform_rate_limit_exceeded_validate_and_save_not_monthly_quota(
+    tmp_path, monkeypatch
+):
+    fake_time = {"now": 100.0}
+    calls = {"count": 0}
+
+    def handler(_request):
+        calls["count"] += 1
+        raise _http_error(
+            429,
+            b'{"message":"Rate limit exceeded"}',
+            {"Retry-After": "60"},
+        )
+
+    opener = Opener(handler)
+    monkeypatch.setattr(qrng_module, "_default_opener", lambda: opener)
+    monkeypatch.setattr(
+        qrng_module, "time", SimpleNamespace(monotonic=lambda: fake_time["now"])
+    )
+    with platform_env(tmp_path) as env:
+        settings = replace(
+            env.settings,
+            anu_api_url=ANU_URL,
+            lfdr_api_url="",
+            anu_monthly_quota=100,
+        )
+        env.settings = settings
+        env.app.state.settings = settings
+        service = QRNGService(settings, env.clock)
+        env.app.state.qrng = service
+        _set_global_key(env, service, "saved-key")
+
+        check = service.validate_key("saved-key")
+        assert check == {
+            "ok": False,
+            "category": "rate_limited",
+            "cached": False,
+            "retryable": True,
+        }
+        assert calls["count"] == 1
+        status = service.status(None, platform_db.open_db(settings))
+        assert status["availability"] == "rate_limited"
+        assert status["state"] == "rate_limited"
+        assert status["last_error"] == "rate_limited"
+        assert status["key_status"] == "unknown"
+        assert status["quota"]["used"] == 1
+        assert status["quota"]["remaining"] == 99
+
+        # Saving/validating through the owner route returns a transient
+        # unavailable error, never anu_quota_exhausted, and keeps the old key.
+        response = env.client.put(
+            "/api/platform/anu",
+            headers=env.owner_headers,
+            json={"api_key": "candidate-key"},
+        )
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "anu_unavailable"
+        conn = platform_db.open_db(settings)
+        try:
+            assert service.get_global_key(conn) == "saved-key"
+        finally:
+            conn.close()
+
+        # A rate limit is NOT a month-scoped quota error: rolling the calendar
+        # month must not clear the temporary error/cooldown.
+        env.clock.current = datetime(2027, 1, 4, 12, 0, tzinfo=timezone.utc)
+        status = service.status(None, platform_db.open_db(settings))
+        assert status["availability"] == "rate_limited"
+        assert status["last_error"] == "rate_limited"
+        assert status["quota"]["month"] == "2027-01"
+
+        # Retry-After is honoured for source operations (no request before it).
+        fake_time["now"] = 150.0
+        local = service.read_bytes(4)
+        assert local["source"] == SOURCE_SYSTEM
+        assert calls["count"] == 2
+        fake_time["now"] = 161.0
+        after = service.read_bytes(4)
+        assert after["source"] == SOURCE_SYSTEM
+        assert calls["count"] == 3
+        assert service.status(None, platform_db.open_db(settings))["last_error"] == (
+            "rate_limited"
+        )
+
+
 def test_platform_429_rate_limit_is_distinct_and_recovers_automatically(
     tmp_path, monkeypatch
 ):
@@ -226,7 +338,7 @@ def test_platform_429_rate_limit_is_distinct_and_recovers_automatically(
         if anu_calls["count"] == 1:
             raise _http_error(
                 429,
-                b'{"message":"Too Many Requests"}',
+                b'{"message":"Rate limit exceeded"}',
                 {"Retry-After": "30"},
             )
         return Response({"data": [7] * 1024})
@@ -355,6 +467,56 @@ def test_station_429_limit_exceeded_is_quota_exhausted(tmp_path, monkeypatch):
         randomness.reset_state()
 
 
+def test_station_rate_limit_exceeded_validate_and_status_are_rate_limited(
+    tmp_path, monkeypatch
+):
+    settings = SimpleNamespace(
+        db_path=tmp_path / "app.db",
+        anu_api_key="station-key",
+        anu_api_url=ANU_URL,
+        lfdr_api_url=LFDR_URL,
+        anu_monthly_quota=100,
+    )
+    randomness.reset_state()
+    monkeypatch.setattr(
+        randomness,
+        "time",
+        SimpleNamespace(monotonic=lambda: 50.0),
+    )
+    monkeypatch.setattr(randomness, "_schedule_refill", lambda *_a, **_k: None)
+
+    def opener(request, _timeout):
+        if "anu.test" in request.full_url:
+            raise _http_error(
+                429, b'{"message":"Rate limit exceeded"}', {"Retry-After": "10"}
+            )
+        return Response(
+            {
+                "qrn": "ab" * randomness.LFDR_BLOCK_BYTES,
+                "length": randomness.LFDR_BLOCK_BYTES,
+            }
+        )
+
+    monkeypatch.setattr(randomness, "_urlopen", opener)
+    try:
+        check = randomness.validate_anu_key(settings, "station-key")
+        assert check == {"ok": False, "category": "rate_limited"}
+        result = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
+        )
+        assert result["category"] == "rate_limited"
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].error_month == ""
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].retry_at == 60.0
+        status = randomness.status(settings)
+        assert status["availability"] == "rate_limited"
+        assert status["state"] == "rate_limited"
+        assert status["sources"]["anu"]["availability"] == "rate_limited"
+        assert status["sources"]["anu"]["last_error"] == "rate_limited"
+    finally:
+        randomness.reset_state()
+
+
 def test_station_generic_429_rate_limit_distinct_and_network_recovers(
     tmp_path, monkeypatch
 ):
@@ -377,7 +539,7 @@ def test_station_generic_429_rate_limit_distinct_and_network_recovers(
         if "anu.test" in request.full_url:
             calls["anu"] += 1
             raise _http_error(
-                429, b'{"message":"Too Many Requests"}', {"Retry-After": "10"}
+                429, b'{"message":"Rate limit exceeded"}', {"Retry-After": "10"}
             )
         return Response(
             {
@@ -392,6 +554,8 @@ def test_station_generic_429_rate_limit_distinct_and_network_recovers(
             settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
         )
         assert result["category"] == "rate_limited"
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].error_month == ""
         status = randomness.status(settings)
         assert status["sources"]["anu"]["state"] == "rate_limited"
         assert status["sources"]["anu"]["availability"] == "rate_limited"
@@ -1050,6 +1214,318 @@ def test_global_key_settings_digest_and_ledger_survive_restart(tmp_path):
         finally:
             conn.close()
         assert "persist-key" not in json.dumps(final_status)
+
+
+def _platform_station_settings(tmp_path):
+    return SimpleNamespace(
+        db_path=tmp_path / "app.db",
+        platform_mode=True,
+        platform_qrng_url="http://gateway.test/api/internal/platform/qrng",
+        platform_internal_token="test-platform-token",
+        station_id="st_test000000001",
+        station_slug="test-station",
+        anu_api_key="platform-shared:marker",
+        anu_api_url="",
+        lfdr_api_url="",
+        anu_monthly_quota=100,
+    )
+
+
+def _gateway_source_payload(
+    source: str,
+    availability: str,
+    key_status: str,
+    quota: dict,
+    *,
+    last_used_source: str,
+    last_error: str | None,
+):
+    states = {
+        "active_connected": "connected",
+        "quota_exhausted": "quota_exhausted",
+        "rate_limited": "rate_limited",
+        "temporarily_unavailable": "temporarily_unavailable",
+        "key_rejected": "auth_error",
+        "not_configured": "not_configured",
+    }
+    labels = {
+        SOURCE_ANU: "ANU Quantum Numbers",
+        SOURCE_LFDR: "LfDR",
+        SOURCE_LOCAL: "SystemRandom",
+    }
+    anu_state = states.get(availability, "unknown")
+    anu_availability = availability
+    sources = {
+        SOURCE_ANU: {
+            "source": SOURCE_ANU,
+            "label": "ANU Quantum Numbers",
+            "configured": True,
+            "state": anu_state,
+            "availability": anu_availability,
+            "last_error": last_error,
+            "last_error_at": "2026-12-18T03:00:00+00:00" if last_error else None,
+            "last_success_at": "2026-12-18T02:00:00+00:00"
+            if anu_availability == "active_connected"
+            else "2026-12-17T02:00:00+00:00",
+            "last_used_at": "2026-12-18T03:00:00+00:00",
+        },
+        SOURCE_LFDR: {
+            "source": SOURCE_LFDR,
+            "label": "LfDR",
+            "configured": True,
+            "state": "connected",
+            "availability": "active_connected",
+            "last_error": None,
+            "last_error_at": None,
+            "last_success_at": "2026-12-18T03:00:00+00:00",
+            "last_used_at": "2026-12-18T03:00:00+00:00",
+        },
+        SOURCE_LOCAL: {
+            "source": SOURCE_LOCAL,
+            "label": "SystemRandom",
+            "configured": True,
+            "state": "available",
+            "availability": "available",
+        },
+    }
+    return {
+        "ok": True,
+        "station_id": "st_test000000001",
+        "source": source,
+        "source_label": labels[source],
+        "length": 1024,
+        "encoding": "base64",
+        "bytes": base64.b64encode(b"\x2a" * 1024).decode("ascii"),
+        "availability": availability,
+        "source_availability": availability,
+        "key_status": key_status,
+        "state": anu_state,
+        "configured": True,
+        "has_key": True,
+        "quota": quota,
+        "sources": sources,
+        "last_used_source": last_used_source,
+        "last_used_source_label": labels[last_used_source],
+        "last_used_at": "2026-12-18T03:00:00+00:00",
+        "last_used": {
+            "source": last_used_source,
+            "at": "2026-12-18T03:00:00+00:00",
+        },
+        "last_error": last_error,
+        "last_error_at": "2026-12-18T03:00:00+00:00" if last_error else None,
+        "last_check_at": "2026-12-18T03:00:00+00:00",
+    }
+
+
+def test_station_platform_diagnostics_follow_gateway_fallback_quota_and_recovery(
+    tmp_path, monkeypatch
+):
+    settings = _platform_station_settings(tmp_path)
+    randomness.reset_state()
+    monkeypatch.setattr(randomness, "_schedule_refill", lambda *_a, **_k: None)
+    exhausted_quota = {
+        "provider": SOURCE_ANU,
+        "scope": "key",
+        "scope_mode": "inherit",
+        "per_station": False,
+        "shared": True,
+        "limit": 100,
+        "used": 100,
+        "remaining": 0,
+        "fill_ratio": 1.0,
+        "fill_percent": 100,
+        "month": "2026-12",
+        "persisted": True,
+        "authoritative": True,
+        "period": "monthly",
+        "period_timezone": "UTC",
+        "period_start": DEC_START,
+        "reset_at": DEC_RESET,
+    }
+    current = {
+        "payload": _gateway_source_payload(
+            SOURCE_LFDR,
+            "quota_exhausted",
+            "connected",
+            exhausted_quota,
+            last_used_source=SOURCE_LFDR,
+            last_error="quota",
+        )
+    }
+
+    def opener(request, _timeout):
+        return Response(current["payload"])
+
+    monkeypatch.setattr(randomness, "_urlopen", opener)
+    try:
+        result = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
+        )
+        assert result["ok"] is True
+        with randomness._LOCK:
+            # Gateway fallback is not counted as a local ANU success.
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].last_success_at is None
+        status = randomness.status(settings)
+        assert status["availability"] == "quota_exhausted"
+        assert status["source_availability"] == "quota_exhausted"
+        assert status["state"] == "quota_exhausted"
+        assert status["key_status"] == "connected"
+        assert status["last_used_source"] == SOURCE_LFDR
+        assert status["last_used_source_label"] == "LfDR"
+        assert status["last_used"] == {
+            "source": SOURCE_LFDR,
+            "at": "2026-12-18T03:00:00+00:00",
+        }
+        assert status["last_error"] == {
+            "source": SOURCE_ANU,
+            "category": "quota",
+            "at": "2026-12-18T03:00:00+00:00",
+        }
+        quota = status["quota"]
+        assert quota["used"] == 100
+        assert quota["limit"] == 100
+        assert quota["remaining"] == 0
+        assert quota["fill_percent"] == 100
+        assert quota["fill_ratio"] == 1.0
+        assert quota["reset_at"] == DEC_RESET
+        assert quota["scope"] == "key"
+        assert quota["scope_mode"] == "inherit"
+        assert quota["per_station"] is False
+        assert quota["shared"] is True
+        assert quota["authoritative"] is True
+        assert status["sources"][SOURCE_ANU]["availability"] == "quota_exhausted"
+        assert status["sources"][SOURCE_ANU]["state"] == "quota_exhausted"
+        assert status["sources"][SOURCE_ANU]["last_error"] == "quota"
+        assert status["sources"][SOURCE_LFDR]["availability"] == "active_connected"
+        assert status["sources"][SOURCE_LOCAL]["availability"] == "available"
+
+        # Gateway recovery to ANU clears stale error and returns active_connected.
+        current["payload"] = _gateway_source_payload(
+            SOURCE_ANU,
+            "active_connected",
+            "connected",
+            {
+                **exhausted_quota,
+                "used": 1,
+                "remaining": 99,
+                "fill_ratio": 0.01,
+                "fill_percent": 1,
+            },
+            last_used_source=SOURCE_ANU,
+            last_error=None,
+        )
+        recovered = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=2048, max_blocks=1
+        )
+        assert recovered["ok"] is True
+        status = randomness.status(settings)
+        assert status["availability"] == "active_connected"
+        assert status["source_availability"] == "active_connected"
+        assert status["state"] == "connected"
+        assert status["key_status"] == "connected"
+        assert status["last_used_source"] == SOURCE_ANU
+        assert status["last_used_source_label"] == "ANU Quantum Numbers"
+        assert status["last_used"]["source"] == SOURCE_ANU
+        assert status["last_error"]["category"] is None
+        assert status["sources"][SOURCE_ANU]["availability"] == "active_connected"
+        assert status["sources"][SOURCE_ANU]["last_error"] is None
+        assert status["quota"]["used"] == 1
+        assert status["quota"]["limit"] == 100
+        assert status["quota"]["remaining"] == 99
+        assert status["quota"]["fill_percent"] == 1
+        assert status["quota"]["reset_at"] == DEC_RESET
+        assert status["quota"]["scope"] == "key"
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].last_success_at is not None
+
+        # SystemRandom fallback from the gateway is also reported truthfully.
+        randomness.reset_state()
+        current["payload"] = _gateway_source_payload(
+            SOURCE_LOCAL,
+            "quota_exhausted",
+            "connected",
+            exhausted_quota,
+            last_used_source=SOURCE_LOCAL,
+            last_error="quota",
+        )
+        local_result = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
+        )
+        assert local_result["ok"] is True
+        status = randomness.status(settings)
+        assert status["availability"] == "quota_exhausted"
+        assert status["last_used_source"] == SOURCE_LOCAL
+        assert status["last_used_source_label"] == "SystemRandom"
+        assert status["last_used"]["source"] == SOURCE_LOCAL
+        assert status["quota"]["used"] == 100
+        assert status["quota"]["limit"] == 100
+        assert status["quota"]["reset_at"] == DEC_RESET
+        assert status["quota"]["scope"] == "key"
+        assert status["sources"][SOURCE_LOCAL]["availability"] == "available"
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].last_success_at is None
+    finally:
+        randomness.reset_state()
+
+
+def test_platform_internal_qrng_response_exposes_authoritative_diagnostics(tmp_path):
+    with platform_env(tmp_path) as env:
+        service, providers = _install_service(env, quota=2)
+        _set_global_key(env, service, "shared-diag-key")
+        station = create_station(
+            env,
+            name="Diag Radio",
+            slug="diag-radio",
+            icon="Orbit",
+            color="#B9A5E8",
+        )["station"]
+        token = station_token(env, station["id"])
+
+        first = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token},
+            json={"length": 4},
+        )
+        assert first.status_code == 200, first.text
+        payload = first.json()
+        assert payload["source"] == SOURCE_ANU
+        assert payload["availability"] == "active_connected"
+        assert payload["source_availability"] == "active_connected"
+        assert payload["key_status"] == "connected"
+        assert payload["state"] == "connected"
+        assert payload["last_used_source"] == SOURCE_ANU
+        assert payload["last_used_source_label"] == "ANU Quantum Numbers"
+        assert payload["quota"]["used"] == 1
+        assert payload["quota"]["limit"] == 2
+        assert payload["quota"]["remaining"] == 1
+        assert payload["quota"]["fill_percent"] == 50
+        assert payload["quota"]["reset_at"] == DEC_RESET
+        assert payload["quota"]["scope"] == "key"
+        assert payload["sources"][SOURCE_ANU]["label"] == "ANU Quantum Numbers"
+        assert payload["sources"][SOURCE_LFDR]["label"] == "LfDR"
+        assert "shared-diag-key" not in first.text
+
+        second = env.client.post(
+            "/internal/platform/qrng/bytes",
+            headers={"X-VD-Platform-Token": token},
+            json={"length": 2048},
+        )
+        assert second.status_code == 200, second.text
+        fallback = second.json()
+        assert fallback["source"] == SOURCE_LFDR
+        assert fallback["last_used_source"] == SOURCE_LFDR
+        assert fallback["last_used_source_label"] == "LfDR"
+        assert fallback["availability"] == "quota_exhausted"
+        assert fallback["state"] == "quota_exhausted"
+        assert fallback["key_status"] == "connected"
+        assert fallback["quota"]["used"] == 2
+        assert fallback["quota"]["limit"] == 2
+        assert fallback["quota"]["remaining"] == 0
+        assert fallback["quota"]["fill_percent"] == 100
+        assert fallback["quota"]["reset_at"] == DEC_RESET
+        assert fallback["quota"]["scope"] == "key"
+        assert fallback["sources"][SOURCE_ANU]["availability"] == "quota_exhausted"
+        assert "shared-diag-key" not in second.text
 
 
 def test_platform_env_defaults_for_provider_urls_and_quota(monkeypatch, tmp_path):

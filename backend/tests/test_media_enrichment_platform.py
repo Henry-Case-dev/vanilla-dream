@@ -235,10 +235,15 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         )
         assert optout.status_code == 200
         assert optout.json()["enrichment"]["inheritance_effective"] is False
+        assert optout.json()["enrichment"]["inherit_user_key_effective"] is False
+        assert optout.json()["enrichment"]["effective"]["inherit_user_key_effective"] is False
         assert optout.json()["enrichment"]["key_status"] == "not_connected"
         assert optout.json()["enrichment"]["key_source"] == "none"
         assert optout.json()["enrichment"]["acoustid_status"] == "disabled"
         assert optout.json()["enrichment"]["audio_available"] is False
+        # Global platform state remains global (other stations still inherit).
+        global_while_optout = env.client.get("/api/platform/enrichment").json()
+        assert global_while_optout["config"]["inherit_user_key_effective"] is True
         conn = db.open_db(env.settings)
         try:
             row2 = conn.execute("SELECT * FROM stations WHERE id=?", (second["id"],)).fetchone()
@@ -281,6 +286,7 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         )
         assert reenabled.status_code == 200
         assert reenabled.json()["enrichment"]["inheritance_effective"] is True
+        assert reenabled.json()["enrichment"]["inherit_user_key_effective"] is True
         assert reenabled.json()["enrichment"]["key_status"] == "inherited"
         assert reenabled.json()["enrichment"]["audio_available"] is True
 
@@ -297,6 +303,10 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
             },
         )
         assert own.status_code == 200
+        assert own.json()["enrichment"]["own_key_configured"] is True
+        assert own.json()["enrichment"]["key_source"] == "own"
+        assert own.json()["enrichment"]["key_status"] == "own"
+        assert own.json()["enrichment"]["inherit_user_key_effective"] is True
         conn = db.open_db(env.settings)
         try:
             row1 = conn.execute("SELECT * FROM stations WHERE id=?", (first["id"],)).fetchone()
@@ -375,6 +385,7 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         station_auto_off = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
         assert station_auto_off["enrichment"]["inherit_global"] is True
         assert station_auto_off["enrichment"]["inheritance_effective"] is False
+        assert station_auto_off["enrichment"]["inherit_user_key_effective"] is False
         assert station_auto_off["enrichment"]["key_status"] == "inherited"
         assert station_auto_off["enrichment"]["audio_available"] is False
         conn = db.open_db(env.settings)
@@ -395,6 +406,7 @@ def test_inheritance_policy_own_key_priority_and_credentials_isolation(tmp_path)
         assert resumed.json()["config"]["inherit_user_key_effective"] is True
         station_resumed = env.client.get(f"/api/admin/stations/{second['slug']}/config").json()
         assert station_resumed["enrichment"]["inheritance_effective"] is True
+        assert station_resumed["enrichment"]["inherit_user_key_effective"] is True
         assert station_resumed["enrichment"]["audio_available"] is True
         conn = db.open_db(env.settings)
         try:
@@ -482,6 +494,49 @@ def test_station_config_enrichment_acl_csrf_epoch_and_no_key_leak(tmp_path):
         assert inherit.status_code == 200
         assert inherit.json()["enrichment"]["own_key_configured"] is False
         assert inherit.json()["enrichment"]["station_inherit_key"] is True
+
+
+def test_acoustid_key_validation_rejects_control_chars_on_platform_paths(tmp_path):
+    with platform_env(tmp_path, acoustid_app_key="app-key-fake") as env:
+        station = create_station(env, name="KeyVal", slug="key-val")["station"]
+        cfg = env.client.get(f"/api/admin/stations/{station['slug']}/config").json()
+        bad_keys = [
+            "bad\nX-Injected: 1",
+            "bad\rkey",
+            "bad\tkey",
+            "bad\x00key",
+            "k" * 257,
+        ]
+        for bad in bad_keys:
+            own = env.client.put(
+                f"/api/admin/stations/{station['slug']}/config",
+                headers=env.owner_headers,
+                json={"revision": cfg["revision"], "acoustid_user_key": bad},
+            )
+            assert own.status_code == 422, own.text
+            assert own.json()["detail"]["code"] == "invalid_acoustid_key"
+            assert "X-Injected" not in own.text
+            global_key = env.client.put(
+                "/api/platform/enrichment/user-key",
+                headers=env.owner_headers,
+                json={"user_key": bad},
+            )
+            assert global_key.status_code == 422, global_key.text
+            assert global_key.json()["detail"]["code"] == "invalid_acoustid_key"
+        after = env.client.get(f"/api/admin/stations/{station['slug']}/config").json()
+        assert after["revision"] == cfg["revision"]
+        assert after["enrichment"]["own_key_configured"] is False
+        assert env.client.get("/api/platform/enrichment").json()["config"][
+            "global_user_key_configured"
+        ] is False
+        # Empty key keeps the established missing-key validation code.
+        missing = env.client.put(
+            "/api/platform/enrichment/user-key",
+            headers=env.owner_headers,
+            json={"user_key": "   "},
+        )
+        assert missing.status_code == 422
+        assert missing.json()["detail"]["code"] == "acoustid_key_missing"
 
 
 def test_diagnostics_aggregates_station_counts_without_secrets(tmp_path):

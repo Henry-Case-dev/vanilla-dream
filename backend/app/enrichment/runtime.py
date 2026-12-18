@@ -100,6 +100,12 @@ class EnrichmentConfig:
                 "auto_enabled": self.auto_enabled,
                 "audio_recognition_enabled": self.audio_recognition_enabled,
                 "inheritance_effective": self.inheritance_effective,
+                "inherit_user_key_effective": bool(
+                    self.inherit_stored_global
+                    and self.station_inherit_key
+                    and self.global_user_key_configured
+                    and self.global_auto_enabled
+                ),
                 "inheritance_key_available": self.inheritance_key_available,
                 "key_status": self.key_status,
                 "audio_available": self.fingerprint_available,
@@ -113,6 +119,7 @@ class EnrichmentConfig:
             "inherit_global": self.inherit_stored_global,
             "inherit_user_key_effective": bool(
                 self.inherit_stored_global
+                and self.station_inherit_key
                 and self.global_user_key_configured
                 and self.global_auto_enabled
             ),
@@ -775,7 +782,7 @@ class EnrichmentManager:
             "station_inherit_key": station_inherit,
             "inherit_user_key": station_inherit,
             "inherit_user_key_effective": bool(
-                inherit_global and global_key and global_auto
+                inherit_global and station_inherit and global_key and global_auto
             ),
             "inheritance_confirmed": True,
             "inheritance_status": inheritance_status,
@@ -791,6 +798,9 @@ class EnrichmentManager:
                 "auto_enabled": effective_auto,
                 "audio_recognition_enabled": effective_audio,
                 "inheritance_effective": inheritance_effective,
+                "inherit_user_key_effective": bool(
+                    inherit_global and station_inherit and global_key and global_auto
+                ),
                 "inheritance_key_available": inherit_key_available,
                 "key_status": key_status,
                 "audio_available": bool(audio_available),

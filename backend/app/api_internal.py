@@ -686,6 +686,12 @@ async def platform_effective_settings(
             randomness.activate_anu_key(effective_settings, new_key)
         else:
             randomness.deactivate_anu_key()
+    gateway_anu_status = payload.get("anu")
+    if (
+        getattr(effective_settings, "platform_mode", False)
+        and isinstance(gateway_anu_status, dict)
+    ):
+        randomness.remember_platform_status(effective_settings, gateway_anu_status)
     if enrichment_payload is not None:
         manager = getattr(state, "enrichment", None)
         if manager is not None:

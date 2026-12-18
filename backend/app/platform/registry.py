@@ -2022,8 +2022,10 @@ def _parse_config_body(body: dict, current_row, qrng, conn, settings, now: datet
                 "Введите ключ AcoustID или очистите его явным действием.",
                 {"acoustid_user_key": "Обязательное поле."},
             )
-        if len(text) > 256 or any(ord(ch) < 32 for ch in text):
+        if len(text) > 256:
             raise ApiError(422, "invalid_acoustid_key", "Ключ AcoustID слишком длинный.")
+        if any(ord(ch) < 32 for ch in text):
+            raise ApiError(422, "invalid_acoustid_key", "Некорректный ключ AcoustID.")
         from .crypto import encrypt_secret, load_platform_secret
 
         values["acoustid_user_key_encrypted"] = encrypt_secret(

@@ -275,10 +275,11 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   supports independent tags/cover choices, cover-only, tags-only, explicit
   dismissal and manual re-search; complete tracks are skipped before any
   request and never modified. AcoustID configuration is server-side with an
-  encrypted owner key, optional per-station own keys and an honest
-  inheritance policy (disabled until operator confirmation); no user
-  onboarding or registration is required. Settings expose only compact
-  switches and masked key actions. See [`docs/MEDIA_LIBRARY.md`](docs/MEDIA_LIBRARY.md).
+  encrypted owner key, optional per-station own keys and shared-key
+  inheritance enabled out of the box on server-side policy toggles (owner or
+  station can disable it); no user onboarding, registration or separate
+  confirmation step is required. Settings expose only compact switches and
+  masked key actions. See [`docs/MEDIA_LIBRARY.md`](docs/MEDIA_LIBRARY.md).
 - **Keyboard search in long selectors.** Time zones and long dynamic lists
   (playlists, stations, backups) use one reusable searchable combobox with
   local Unicode-aware filtering, full keyboard/touch/mobile-safe-area support

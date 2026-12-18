@@ -1209,7 +1209,12 @@ def _process_job(
                         duration_value = float(result[1] or 0.0)
                     if not fingerprint:
                         raise providers.ProviderError("fpcalc_failed", ERROR_PERMANENT)
-                    fingerprint_used = True
+                    # fpcalc may run for up to FPCALC_TIMEOUT seconds. Re-check
+                    # the effective config/epoch (platform force-revalidates
+                    # credentials) immediately before spending the AcoustID
+                    # request so a disabled/revoked key, global auto, station
+                    # opt-out or new config epoch never triggers a lookup.
+                    _ensure_epoch(manager, conn, settings, config, kind=kind)
                     fp_recordings = _provider_call(
                         manager,
                         config,
@@ -1218,6 +1223,7 @@ def _process_job(
                         fingerprint,
                         duration_value,
                     )
+                    fingerprint_used = True
                     fp_duration = duration_value
                 except RateLimited:
                     raise
@@ -1559,6 +1565,12 @@ def _process_job(
             except ApiError:
                 _cleanup_staged(settings, staged_paths, proposal_id)
                 raise
+
+    # Cover fetches are also long network operations: re-check config/epoch
+    # after the last CAA request before staging leftovers, provider failures
+    # or automatic/proposal decisions.
+    if cover_offer_allowed:
+        _ensure_epoch(manager, conn, settings, config, kind=kind)
 
     if (
         cover_offer_allowed

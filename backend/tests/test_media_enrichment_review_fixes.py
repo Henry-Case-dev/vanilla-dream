@@ -1757,6 +1757,93 @@ def test_platform_inheritance_disable_stops_queued_lookup_and_reenable_resumes(e
     ] == "ok"
 
 
+def test_platform_shared_key_revoked_during_fpcalc_blocks_acoustid_lookup(env, admin):
+    state = {
+        "epoch": "1:0",
+        "error": False,
+        "user_key": "inherited-key",
+        "key_source": "inherited",
+        "inheritance_effective": True,
+    }
+    manager, _calls = _platform_manager(env, state)
+    fp_calls = {"count": 0}
+
+    def fpcalc(path, binary):
+        fp_calls["count"] += 1
+        # Gateway revokes shared inheritance/global key while fpcalc runs
+        # (effective-settings push may be missed).
+        state.update(
+            {
+                "epoch": "2:0",
+                "inherit_global": False,
+                "global_user_key_configured": False,
+                "inheritance_effective": False,
+                "user_key": "",
+                "key_source": "none",
+            }
+        )
+        return ("FP_REVOKED", 1.0)
+
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.99,
+                        "recordings": [
+                            {
+                                "id": "rec-revoked",
+                                "title": "Revoked",
+                                "duration": 1.0,
+                                "artists": [{"name": "Revoked Artist"}],
+                                "releases": [{"id": "rel-revoked"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    manager.transport = transport
+    manager.fpcalc_runner = fpcalc
+    track = upload(env, "revoke-fp", title="RevokeFp", artist=None, cover=False)
+    assert manager.tick() is True
+    acoustid_calls = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert acoustid_calls == []
+    assert fp_calls["count"] == 1
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "queued"
+    assert job["lease_owner"] is None
+    assert job["config_epoch"] == "2:0"
+    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (track["id"],))[0]["artist"] is None
+    assert rows(env, "SELECT * FROM enrichment_proposals WHERE track_id=?", (track["id"],)) == []
+    staging_root = store.staging_root(env.settings)
+    if staging_root.exists():
+        assert [p for p in staging_root.rglob("*") if p.is_file()] == []
+    # The requeued job re-runs with the revoked config and still never calls
+    # AcoustID; it degrades only the fingerprint step.
+    drain(env)
+    acoustid_after = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert acoustid_after == []
+    job2 = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job2["state"] == "deferred"
+    assert job2["error_code"] == "user_key_required"
+    assert job2["error_class"] == "auth"
+
+
 def test_provider_transient_503_timeout_quota_and_invalid_json_classification(tmp_path):
     class ErrorTransport:
         def __init__(self, action):

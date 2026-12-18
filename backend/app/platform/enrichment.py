@@ -226,6 +226,7 @@ def station_view(conn, settings, station_row) -> dict:
             "auto_enabled": auto_enabled,
             "audio_recognition_enabled": audio_enabled,
             "inheritance_effective": inherit_effective,
+            "inherit_user_key_effective": inherit_effective,
             "inheritance_key_available": inherit_key_available,
             "key_status": key_status,
             "audio_available": audio_available,
@@ -239,7 +240,10 @@ def station_view(conn, settings, station_row) -> dict:
         "global_auto_enabled": bool(state["auto_enabled"]),
         "global_audio_enabled": bool(state["audio_recognition_enabled"]),
         "inherit_global": bool(state["inherit_user_key"]),
-        "inherit_user_key_effective": bool(state["inherit_user_key_effective"]),
+        # Station-scoped: reflects whether shared-key inheritance is effective
+        # for this station (station opt-out disables it even when global
+        # inheritance is effective for other stations).
+        "inherit_user_key_effective": inherit_effective,
         "inheritance_confirmed": True,
         "inheritance_status": state["inheritance_status"],
         "inheritance_key_available": inherit_key_available,
@@ -305,8 +309,10 @@ def validate_user_key(value) -> str:
             "Введите ключ AcoustID.",
             {"user_key": "Обязательное поле."},
         )
-    if len(text) > 256 or any(ord(ch) < 32 for ch in text):
+    if len(text) > 256:
         raise ApiError(422, "invalid_acoustid_key", "Ключ AcoustID слишком длинный.")
+    if any(ord(ch) < 32 for ch in text):
+        raise ApiError(422, "invalid_acoustid_key", "Некорректный ключ AcoustID.")
     return text
 
 

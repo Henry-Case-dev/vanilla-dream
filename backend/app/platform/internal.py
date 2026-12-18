@@ -258,6 +258,24 @@ def _serve_bytes(
         )
     result = request.app.state.qrng.read_bytes(length, station_row, conn)
     data: bytes = result["bytes"]
+    status = request.app.state.qrng.status(station_row, conn)
+    diagnostics = {
+        "availability": status.get("availability"),
+        "source_availability": status.get("source_availability"),
+        "key_status": status.get("key_status"),
+        "state": status.get("state"),
+        "configured": bool(status.get("configured")),
+        "has_key": bool(status.get("has_key")),
+        "quota": status.get("quota"),
+        "sources": status.get("sources"),
+        "last_used_source": result["source"],
+        "last_used_source_label": result["source_label"],
+        "last_used_at": status.get("last_used_at"),
+        "last_used": {"source": result["source"], "at": status.get("last_used_at")},
+        "last_error": status.get("last_error"),
+        "last_error_at": status.get("last_error_at"),
+        "last_check_at": status.get("last_check_at"),
+    }
     if raw or "application/octet-stream" in (request.headers.get("accept") or ""):
         return Response(
             content=data,
@@ -265,6 +283,8 @@ def _serve_bytes(
             headers={
                 "X-VD-QRNG-Source": result["source"],
                 "X-VD-QRNG-Length": str(len(data)),
+                "X-VD-QRNG-Availability": str(status.get("availability") or ""),
+                "X-VD-QRNG-Key-Status": str(status.get("key_status") or ""),
                 "Cache-Control": "no-store",
             },
         )
@@ -277,6 +297,7 @@ def _serve_bytes(
             "length": len(data),
             "encoding": "base64",
             "bytes": base64.b64encode(data).decode("ascii"),
+            **diagnostics,
         }
     )
 

@@ -614,6 +614,232 @@ def test_standalone_settings_key_storage_status_and_diagnostics_no_secret(env, a
     assert view["own_key_configured"] is False
     assert view["station_inherit_key"] is True
 
+    # Standalone inheritance effectiveness is station-scoped and cleared by
+    # the station opt-out; own key still works with inheritance off.
+    manager = env.app.state.enrichment
+    env.app.state.settings = dataclasses.replace(
+        env.settings,
+        acoustid_app_key="fake-app",
+        acoustid_user_key="shared-env-key",
+    )
+    manager.settings = env.app.state.settings
+    disabled = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"inherit_user_key": False},
+    )
+    assert disabled.status_code == 200, disabled.text
+    disabled_view = disabled.json()["enrichment"]
+    assert disabled_view["station_inherit_key"] is False
+    assert disabled_view["inherit_user_key_effective"] is False
+    assert disabled_view["inheritance_effective"] is False
+    assert disabled_view["effective"]["inherit_user_key_effective"] is False
+    assert disabled_view["key_source"] == "none"
+    assert disabled_view["key_status"] == "not_connected"
+    assert disabled_view["audio_available"] is False
+
+    enabled = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"inherit_user_key": True},
+    )
+    assert enabled.status_code == 200, enabled.text
+    enabled_view = enabled.json()["enrichment"]
+    assert enabled_view["station_inherit_key"] is True
+    assert enabled_view["inherit_user_key_effective"] is True
+    assert enabled_view["inheritance_effective"] is True
+    assert enabled_view["key_source"] == "inherited"
+    assert enabled_view["key_status"] == "inherited"
+    assert enabled_view["audio_available"] is True
+
+    own_with_inherit_off = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"inherit_user_key": False, "acoustid_user_key": "standalone-own-key"},
+    )
+    assert own_with_inherit_off.status_code == 200, own_with_inherit_off.text
+    own_view = own_with_inherit_off.json()["enrichment"]
+    assert own_view["station_inherit_key"] is False
+    assert own_view["own_key_configured"] is True
+    assert own_view["key_source"] == "own"
+    assert own_view["key_status"] == "own"
+    assert own_view["inherit_user_key_effective"] is False
+    assert own_view["inheritance_effective"] is False
+    assert own_view["audio_available"] is True
+
+
+def test_standalone_user_key_validation_rejects_control_chars_and_headers_safe(env, admin):
+    bad_keys = [
+        "bad\nX-Injected: 1",
+        "bad\rkey",
+        "bad\tkey",
+        "bad\x00key",
+        "k" * 257,
+    ]
+    for bad in bad_keys:
+        response = env.client.put(
+            "/api/admin/enrichment/settings",
+            json={"acoustid_user_key": bad},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] in (
+            "invalid_acoustid_key",
+            "acoustid_key_missing",
+        )
+        assert "X-Injected" not in response.text
+        view = env.client.get("/api/admin/enrichment/settings").json()["enrichment"]
+        assert view["own_key_configured"] is False
+        stored = scalar(
+            env,
+            "SELECT value FROM settings WHERE key='enrichment_own_key_encrypted'",
+        )
+        assert not stored
+    for empty in ("", "   ", "\n\t "):
+        response = env.client.put(
+            "/api/admin/enrichment/settings",
+            json={"acoustid_user_key": empty},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "acoustid_key_missing"
+    non_string = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"acoustid_user_key": 12345},
+    )
+    assert non_string.status_code == 422
+    assert non_string.json()["detail"]["code"] == "invalid_acoustid_key"
+    # Surrounding whitespace is stripped; stored key is usable and safe.
+    ok = env.client.put(
+        "/api/admin/enrichment/settings",
+        json={"acoustid_user_key": "  valid-trimmed-key  "},
+    )
+    assert ok.status_code == 200, ok.text
+    assert "valid-trimmed-key" not in ok.text
+    manager = env.app.state.enrichment
+    conn = db.open_db(env.settings)
+    try:
+        resolved = manager.resolve_config(conn, env.app.state.settings)
+        assert resolved.user_key == "valid-trimmed-key"
+        assert not any(ord(ch) < 32 for ch in resolved.user_key)
+    finally:
+        conn.close()
+
+
+def test_config_change_during_fpcalc_blocks_acoustid_lookup_and_cleans_lease(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": []}),
+    )
+    transport.add(
+        "POST",
+        "https://api.acoustid.org/v2/lookup",
+        json_response(
+            {
+                "status": "ok",
+                "results": [
+                    {
+                        "score": 0.99,
+                        "recordings": [
+                            {
+                                "id": "rec-race",
+                                "title": "Race",
+                                "duration": 1.0,
+                                "artists": [{"name": "Race Artist"}],
+                                "releases": [{"id": "rel-race"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    fp_calls = {"count": 0}
+
+    def fpcalc(path, binary):
+        fp_calls["count"] += 1
+        # Simulate config disable + epoch bump while fpcalc is running.
+        conn = db.open_db(env.settings)
+        try:
+            db.set_setting(conn, "enrichment_inherit_key", "0")
+            db.set_setting(conn, "_enrichment_local_epoch", "1")
+            conn.commit()
+        finally:
+            conn.close()
+        return ("FP_RACE", 1.0)
+
+    configure_enrichment(
+        env,
+        transport,
+        app_key="fake-app",
+        user_key="fake-user",
+        fpcalc=fpcalc,
+    )
+    manager = env.app.state.enrichment
+    track = upload(env, "fp-race", title="FpRace", artist=None, cover=False)
+    assert manager.tick() is True
+    acoustid_calls = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert acoustid_calls == []
+    assert fp_calls["count"] == 1
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "queued"
+    assert job["lease_owner"] is None
+    assert job["config_epoch"] == "local:1"
+    assert rows(env, "SELECT artist FROM tracks WHERE id=?", (track["id"],))[0]["artist"] is None
+    assert rows(env, "SELECT * FROM enrichment_proposals WHERE track_id=?", (track["id"],)) == []
+    staging_root = store.staging_root(env.settings)
+    if staging_root.exists():
+        assert [p for p in staging_root.rglob("*") if p.is_file()] == []
+    # Next pass sees inherited key disabled: no fpcalc re-run and no lookup.
+    assert manager.tick() is True
+    assert fp_calls["count"] == 1
+    queued_after = [
+        c for c in transport.calls if c["url"] == "https://api.acoustid.org/v2/lookup"
+    ]
+    assert queued_after == []
+    job2 = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job2["state"] == "deferred"
+    assert job2["error_code"] == "user_key_required"
+
+
+def test_config_change_during_cover_fetch_does_not_apply_or_leave_staging(env, admin):
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "https://musicbrainz.org/ws/2/recording?query=",
+        json_response({"recordings": [mb_recording(title="CaaSong", artist="Artist")]}),
+    )
+
+    def caa_handler(method, url, headers, body):
+        conn = db.open_db(env.settings)
+        try:
+            db.set_setting(conn, "enrichment_auto_enabled", "0")
+            db.set_setting(conn, "_enrichment_local_epoch", "9")
+            conn.commit()
+        finally:
+            conn.close()
+        return HttpResponse(200, {"content-type": "image/jpeg"}, jpeg_bytes())
+
+    transport.add(
+        "GET",
+        "https://coverartarchive.org/release/rel-1/front-500",
+        caa_handler,
+    )
+    configure_enrichment(env, transport)
+    manager = env.app.state.enrichment
+    track = upload(env, "caa-race", title="CaaSong", artist=None, cover=False)
+    assert manager.tick() is True
+    unchanged = rows(env, "SELECT * FROM tracks WHERE id=?", (track["id"],))[0]
+    assert unchanged["artist"] is None
+    assert unchanged["custom_cover_path"] is None
+    assert rows(env, "SELECT * FROM enrichment_proposals WHERE track_id=?", (track["id"],)) == []
+    staging_root = store.staging_root(env.settings)
+    if staging_root.exists():
+        assert [p for p in staging_root.rglob("*") if p.is_file()] == []
+    job = rows(env, "SELECT * FROM enrichment_jobs WHERE track_id=?", (track["id"],))[0]
+    assert job["state"] == "queued"
+    assert job["lease_owner"] is None
+    assert job["config_epoch"] == "local:9"
+
 
 def test_release_group_front_is_separate_candidate_not_auto_surrogate(env, admin):
     transport = FakeTransport()

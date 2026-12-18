@@ -580,10 +580,23 @@ Status payload semantics (additive; `/api/platform/anu`, station
   `sources.<anu|lfdr|local>.availability` + `label`: `active_connected`,
   `quota_exhausted`, `rate_limited`, `temporarily_unavailable`, `key_rejected`,
   `not_configured`, `unknown` (or `available` for local SystemRandom).
-  `429 Limit Exceeded` from ANU means monthly `quota_exhausted`; a generic 429
-  is `rate_limited`; 401/403 is `key_rejected`; network/timeout/server errors
-  are `temporarily_unavailable`. Quota exhaustion is a neutral provider limit,
-  not a generic app error.
+  Only ANU's exact/normalized monthly message `429 {"message":"Limit
+  Exceeded"}` (or normalized Quota Exceeded/Monthly limit reached/Quota
+  exhausted) means monthly `quota_exhausted`; transient `429 {"message":"Rate
+  limit exceeded"}`/generic rate limit is `rate_limited` (bounded `Retry-After`
+  backoff, no month-scoped error, never `anu_quota_exhausted` on validate/save);
+  401/403 is `key_rejected`; network/timeout/server errors are
+  `temporarily_unavailable`. Quota exhaustion is a neutral provider limit, not
+  a generic app error.
+- Station runtime platform-mode diagnostics (`GET /api/admin/settings/qrng`,
+  effective-settings `qrng` response) use the gateway's authoritative
+  diagnostics propagated in effective-settings pushes and QRNG fetch responses:
+  actual fallback `last_used_source` (ANU/LfDR/SystemRandom), `availability`,
+  `key_status`, per-source `sources`, and real key-scoped `quota`
+  (`used`/`limit`/`remaining`/`fill_percent`/`reset_at`/`scope`). A gateway
+  LfDR/SystemRandom fallback is never shown as ANU `active_connected`; once ANU
+  succeeds again the diagnostics clear `last_error` and return
+  `active_connected`.
 - `quota` is key-scoped (`scope: "key"`, `scope_mode: global|inherit|own`,
   `per_station: false`, `shared`) with `used`, `limit`, `remaining`,
   `fill_ratio`, `fill_percent`, `month`, `period: "monthly"`,

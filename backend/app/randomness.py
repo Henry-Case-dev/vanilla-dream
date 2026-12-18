@@ -148,6 +148,7 @@ _PENDING_CHECK: dict = {
     "at": 0.0,
     "at_iso": None,
 }
+_PLATFORM_STATUS: dict[str, dict] = {}
 _OPENER = None
 
 
@@ -182,6 +183,369 @@ def _platform_qrng_config(settings) -> tuple[str, str]:
     if not url or not token:
         return "", ""
     return url, token
+
+
+# ---------------------------------------------------------------------------
+# Authoritative gateway diagnostics in platform mode
+# ---------------------------------------------------------------------------
+
+
+def _platform_status_key(settings) -> str:
+    if settings is None:
+        return ""
+    url, _token = _platform_qrng_config(settings)
+    station_id = str(getattr(settings, "station_id", "") or "")
+    db_path = str(getattr(settings, "db_path", "") or "")
+    return f"{station_id}|{url}|{db_path}"
+
+
+def _optional_text(value: object, limit: int = 200) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    return text[:limit]
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _valid_platform_source(value: object) -> str | None:
+    return value if value in (SOURCE_ANU, SOURCE_LFDR, SOURCE_LOCAL) else None
+
+
+def _normalize_platform_quota(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    quota: dict = {}
+    for field in (
+        "provider",
+        "scope",
+        "scope_mode",
+        "month",
+        "period",
+        "period_timezone",
+        "period_start",
+        "reset_at",
+    ):
+        if field in raw:
+            text = _optional_text(raw.get(field))
+            if text is not None:
+                quota[field] = text
+    for field in ("limit", "used", "remaining", "fill_percent"):
+        if field in raw:
+            number = _optional_int(raw.get(field))
+            if number is not None:
+                quota[field] = max(0, number) if field != "used" else number
+    if "fill_ratio" in raw:
+        ratio = _optional_float(raw.get("fill_ratio"))
+        if ratio is not None:
+            quota["fill_ratio"] = min(max(ratio, 0.0), 1.0)
+    for field in ("persisted", "authoritative", "per_station", "shared"):
+        if field in raw and isinstance(raw.get(field), bool):
+            quota[field] = raw[field]
+    limit = quota.get("limit")
+    used = quota.get("used")
+    if limit is not None and used is not None:
+        if "remaining" not in quota:
+            quota["remaining"] = max(0, limit - used)
+        if limit > 0:
+            ratio = min(max(used / limit, 0.0), 1.0)
+            quota.setdefault("fill_ratio", round(ratio, 4))
+            quota.setdefault("fill_percent", int(round(ratio * 100)))
+    if "fill_percent" not in quota and "fill_ratio" in quota:
+        quota["fill_percent"] = int(round(quota["fill_ratio"] * 100))
+    if "fill_ratio" not in quota and "fill_percent" in quota:
+        quota["fill_ratio"] = round(
+            min(max(quota["fill_percent"] / 100.0, 0.0), 1.0), 4
+        )
+    return quota or None
+
+
+def _state_from_availability(availability: str | None) -> str | None:
+    return {
+        "active_connected": "connected",
+        "quota_exhausted": "quota_exhausted",
+        "rate_limited": "rate_limited",
+        "key_rejected": "auth_error",
+        "temporarily_unavailable": "temporarily_unavailable",
+        "not_configured": "not_configured",
+        "unknown": "unknown",
+        "available": "available",
+    }.get(availability or "")
+
+
+def _normalize_platform_source(name: str, raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    item: dict = {
+        "source": name,
+        "label": SOURCE_LABELS.get(name, name),
+    }
+    source = _valid_platform_source(raw.get("source"))
+    if source is not None:
+        item["source"] = source
+    if "label" in raw:
+        label = _optional_text(raw.get("label"), 80)
+        if label:
+            item["label"] = label
+    if "configured" in raw:
+        item["configured"] = bool(raw.get("configured"))
+    if "buffered_bytes" in raw:
+        buffered = _optional_int(raw.get("buffered_bytes"))
+        if buffered is not None:
+            item["buffered_bytes"] = max(0, buffered)
+    for field in (
+        "state",
+        "availability",
+        "key_status",
+        "last_error",
+        "last_error_at",
+        "last_success_at",
+        "last_used_at",
+        "last_fallback",
+        "last_fallback_at",
+        "last_warmup",
+        "last_warmup_at",
+    ):
+        if field in raw:
+            item[field] = _optional_text(raw.get(field))
+    if "state" not in item and item.get("availability"):
+        state = _state_from_availability(item["availability"])
+        if state is not None:
+            item["state"] = state
+    return item
+
+
+def _normalize_platform_diagnostics(payload: object, *, source: str | None = None) -> dict:
+    if not isinstance(payload, dict):
+        return {}
+    out: dict = {}
+    raw_source = _valid_platform_source(payload.get("source")) or _valid_platform_source(source)
+    last_used_obj = payload.get("last_used") if isinstance(payload.get("last_used"), dict) else None
+    has_last_used_source = (
+        "last_used_source" in payload
+        or "last_source" in payload
+        or "last_used" in payload
+    )
+    last_used_source = (
+        _valid_platform_source(payload.get("last_used_source"))
+        or _valid_platform_source(payload.get("last_source"))
+        or (
+            _valid_platform_source(last_used_obj.get("source"))
+            if last_used_obj is not None
+            else None
+        )
+    )
+    if last_used_source is None and raw_source is not None and source is not None:
+        # A QRNG bytes response's "source" is the source of this operation.
+        last_used_source = raw_source
+    if raw_source is not None:
+        out["source"] = raw_source
+    if has_last_used_source or last_used_source is not None:
+        out["last_used_source"] = last_used_source
+        if last_used_source is not None:
+            label = _optional_text(payload.get("last_used_source_label"), 80)
+            out["last_used_source_label"] = label or SOURCE_LABELS.get(last_used_source)
+        else:
+            out["last_used_source_label"] = None
+    if "last_used_at" in payload:
+        out["last_used_at"] = _optional_text(payload.get("last_used_at"))
+    if last_used_obj is not None:
+        out["last_used"] = {
+            "source": _valid_platform_source(last_used_obj.get("source")),
+            "at": _optional_text(last_used_obj.get("at")),
+        }
+    elif last_used_source is not None:
+        out["last_used"] = {
+            "source": last_used_source,
+            "at": _optional_text(payload.get("last_used_at")),
+        }
+    for field in (
+        "availability",
+        "source_availability",
+        "key_status",
+        "state",
+        "last_error",
+        "last_error_at",
+        "last_check_at",
+    ):
+        if field in payload:
+            out[field] = _optional_text(payload.get(field))
+    for field in ("configured", "has_key"):
+        if field in payload and isinstance(payload.get(field), bool):
+            out[field] = payload[field]
+    if "availability" not in out and "source_availability" in out:
+        out["availability"] = out["source_availability"]
+    if "source_availability" not in out and "availability" in out:
+        out["source_availability"] = out["availability"]
+    if "availability" not in out:
+        configured = out.get("configured")
+        if configured is False:
+            out["availability"] = "not_configured"
+        elif raw_source == SOURCE_ANU:
+            out["availability"] = "active_connected"
+        elif raw_source in (SOURCE_LFDR, SOURCE_LOCAL):
+            out["availability"] = "temporarily_unavailable"
+    if out.get("availability") and "state" not in out:
+        state = _state_from_availability(out["availability"])
+        if state is not None:
+            out["state"] = state
+    if "key_status" not in out:
+        if out.get("configured") is False:
+            out["key_status"] = "not_configured"
+        elif out.get("state") == "auth_error":
+            out["key_status"] = "key_rejected"
+    quota_source = payload.get("quota")
+    if isinstance(quota_source, dict):
+        quota = _normalize_platform_quota(quota_source)
+        if quota is not None:
+            out["quota"] = quota
+    elif any(
+        field in payload
+        for field in (
+            "limit",
+            "used",
+            "remaining",
+            "fill_ratio",
+            "fill_percent",
+            "reset_at",
+            "scope",
+        )
+    ):
+        flat = {
+            field: payload.get(field)
+            for field in (
+                "provider",
+                "scope",
+                "scope_mode",
+                "per_station",
+                "shared",
+                "limit",
+                "used",
+                "remaining",
+                "fill_ratio",
+                "fill_percent",
+                "month",
+                "persisted",
+                "authoritative",
+                "period",
+                "period_timezone",
+                "period_start",
+                "reset_at",
+            )
+            if field in payload
+        }
+        quota = _normalize_platform_quota(flat)
+        if quota is not None:
+            out["quota"] = quota
+    sources_payload = payload.get("sources")
+    if isinstance(sources_payload, dict):
+        normalized_sources: dict = {}
+        for name in (SOURCE_ANU, SOURCE_LFDR, SOURCE_LOCAL):
+            item = _normalize_platform_source(name, sources_payload.get(name))
+            if item is not None:
+                normalized_sources[name] = item
+        if normalized_sources:
+            out["sources"] = normalized_sources
+    return out
+
+
+def _merge_platform_diagnostics(existing: object, incoming: dict) -> dict:
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    for key, value in incoming.items():
+        if key == "sources" and isinstance(value, dict):
+            current = dict(merged.get("sources") or {})
+            for name, item in value.items():
+                if not isinstance(item, dict):
+                    continue
+                base = dict(current.get(name) or {})
+                base.update(item)
+                current[name] = base
+            merged["sources"] = current
+        elif key in ("quota", "last_used") and isinstance(value, dict):
+            merged[key] = dict(value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def remember_platform_status(settings, payload: object, *, source: str | None = None) -> None:
+    """Store the gateway's authoritative ANU diagnostics for platform mode.
+
+    Only whitelisted, safe fields are kept; raw provider keys and tokens are
+    never accepted or persisted. The station runtime uses this snapshot for
+    ``status()``/``/api/admin/settings/qrng`` so fallback sources and quota are
+    reported exactly as the gateway saw them.
+    """
+
+    if settings is None or not _platform_mode(settings):
+        return
+    incoming = _normalize_platform_diagnostics(payload, source=source)
+    if not incoming:
+        return
+    key = _platform_status_key(settings)
+    if not key:
+        return
+    with _LOCK:
+        _PLATFORM_STATUS[key] = _merge_platform_diagnostics(
+            _PLATFORM_STATUS.get(key), incoming
+        )
+
+
+def _platform_snapshot(settings) -> dict | None:
+    if settings is None or not _platform_mode(settings):
+        return None
+    key = _platform_status_key(settings)
+    if not key:
+        return None
+    with _LOCK:
+        snapshot = _PLATFORM_STATUS.get(key)
+        return dict(snapshot) if isinstance(snapshot, dict) else None
+
+
+def _record_platform_transport_error(settings, category: str) -> None:
+    if settings is None or not _platform_mode(settings):
+        return
+    availability = {
+        "quota": "quota_exhausted",
+        "quota_exhausted": "quota_exhausted",
+        "rate_limited": "rate_limited",
+        "auth": "key_rejected",
+    }.get(category, "temporarily_unavailable")
+    payload: dict = {
+        "availability": availability,
+        "source_availability": availability,
+        "state": {
+            "quota_exhausted": "quota_exhausted",
+            "rate_limited": "rate_limited",
+            "key_rejected": "auth_error",
+        }.get(availability, "temporarily_unavailable"),
+        "last_error": category,
+        "last_error_at": _now_iso(),
+    }
+    if category == "auth":
+        payload["key_status"] = "key_rejected"
+    remember_platform_status(settings, payload)
 
 
 def _anu_provider_url(settings, key: str = "") -> str:
@@ -633,32 +997,81 @@ def _body_text(raw: object) -> str:
     return ""
 
 
-def _looks_like_quota_body(text: str) -> bool:
-    """Recognise ANU's monthly quota response (``Limit Exceeded``)."""
+_QUOTA_MESSAGES = frozenset(
+    {
+        "limit exceeded",
+        "quota exceeded",
+        "quota exhausted",
+        "monthly limit exceeded",
+        "monthly limit reached",
+        "monthly quota exceeded",
+        "monthly quota exhausted",
+        "quota limit exceeded",
+        "quota limit reached",
+    }
+)
+_RATE_LIMIT_MARKERS = (
+    "rate limit",
+    "rate-limit",
+    "ratelimit",
+    "too many requests",
+    "throttl",
+    "requests per second",
+)
 
-    if not text:
+
+def _normalize_error_message(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    normalized = " ".join(value.strip().lower().split())
+    return normalized.rstrip(".!;:")
+
+
+def _message_indicates_monthly_quota(value: object) -> bool:
+    normalized = _normalize_error_message(value)
+    if not normalized:
         return False
-    lowered = text.lower()
-    markers = ("limit exceeded", "quota exceeded", "monthly limit")
-    if any(marker in lowered for marker in markers):
+    if any(marker in normalized for marker in _RATE_LIMIT_MARKERS):
+        return False
+    if normalized in _QUOTA_MESSAGES:
         return True
+    has_period = any(word in normalized for word in ("quota", "monthly"))
+    has_limit = any(
+        word in normalized
+        for word in ("limit", "exceed", "exhaust", "reached")
+    )
+    return has_period and has_limit
+
+
+def _iter_error_messages(value: object):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key in ("message", "error", "detail", "title", "code", "status"):
+            if key in value:
+                yield from _iter_error_messages(value[key])
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_error_messages(item)
+
+
+def _looks_like_quota_body(text: str) -> bool:
+    """Recognise ANU's exact monthly quota response (``Limit Exceeded``).
+
+    ``{"message": "Rate limit exceeded"}`` is a temporary rate limit, not
+    monthly quota exhaustion; only normalized monthly/quota messages match.
+    """
+
+    if not text or not text.strip():
+        return False
     try:
         parsed = json.loads(text)
     except (TypeError, ValueError):
+        return _message_indicates_monthly_quota(text)
+    candidates = list(_iter_error_messages(parsed))
+    if not candidates:
         return False
-
-    def _strings(value):
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for item in value.values():
-                yield from _strings(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from _strings(item)
-
-    joined = " ".join(_strings(parsed)).lower()
-    return any(marker in joined for marker in markers)
+    return any(_message_indicates_monthly_quota(item) for item in candidates)
 
 
 def _http_error_body(exc: HTTPError) -> bytes:
@@ -833,8 +1246,29 @@ def _parse_platform_qrng_payload(payload, length: int) -> bytes:
     raise RandomSourceError("invalid platform QRNG response", "invalid_response")
 
 
-def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
-    """Request raw ANU bytes from the gateway's shared quota service."""
+def _response_header(headers, name: str) -> str | None:
+    if headers is None:
+        return None
+    value = None
+    try:
+        value = headers.get(name)
+    except Exception:  # noqa: BLE001 - response headers are best-effort metadata
+        value = None
+    if value is None:
+        try:
+            value = headers.get(name.lower())
+        except Exception:  # noqa: BLE001
+            value = None
+    return _optional_text(value, 80)
+
+
+def _fetch_platform_anu(settings, key: str, length: int) -> tuple[bytes, str]:
+    """Request raw bytes from the gateway and record its authoritative status.
+
+    Returns ``(data, actual_source)`` where ``actual_source`` is the gateway's
+    reported ``anu|lfdr|local`` source for this block. Legacy gateways that
+    omit ``source`` retain the historical ANU-shaped compatibility path.
+    """
 
     if not (1 <= length <= MAX_PROVIDER_BYTES):
         raise RandomSourceError("invalid ANU request length", "invalid_request")
@@ -865,6 +1299,7 @@ def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
     ):
         candidate_urls.append(url.rstrip("/") + "/bytes")
     body = None
+    response_headers = None
     last_error: RandomSourceError | None = None
     for index, candidate in enumerate(candidate_urls):
         request = Request(
@@ -875,6 +1310,7 @@ def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
         )
         try:
             with _urlopen(request, DEFAULT_TIMEOUT) as response:
+                response_headers = getattr(response, "headers", None)
                 status = _status_code(response)
                 if status is not None and status != 200:
                     error_body = _read_limited(response)
@@ -900,15 +1336,42 @@ def _fetch_platform_anu(settings, key: str, length: int) -> bytes:
             raise _classify_exception(exc) from exc
     if body is None:
         raise last_error or RandomSourceError("platform QRNG request failed", "network")
+    header_source = _valid_platform_source(
+        _response_header(response_headers, "X-VD-QRNG-Source")
+    )
     try:
         parsed = json.loads(body)
     except (TypeError, ValueError) as exc:
         # A binary shared endpoint may return raw bytes of exactly the
         # requested length; accept it without inventing padding or reuse.
         if len(body) == length:
-            return body
+            actual_source = header_source or SOURCE_ANU
+            remember_platform_status(
+                settings,
+                {
+                    "source": actual_source,
+                    "source_label": SOURCE_LABELS.get(actual_source, actual_source),
+                    "availability": _response_header(
+                        response_headers, "X-VD-QRNG-Availability"
+                    ),
+                    "key_status": _response_header(
+                        response_headers, "X-VD-QRNG-Key-Status"
+                    ),
+                },
+                source=actual_source,
+            )
+            return body, actual_source
         raise RandomSourceError("invalid platform QRNG JSON", "invalid_response") from exc
-    return _parse_platform_qrng_payload(parsed, length)
+    actual_source = (
+        _valid_platform_source(parsed.get("source") if isinstance(parsed, dict) else None)
+        or header_source
+        or SOURCE_ANU
+    )
+    if isinstance(parsed, dict):
+        remember_platform_status(settings, parsed, source=actual_source)
+    else:
+        remember_platform_status(settings, {"source": actual_source}, source=actual_source)
+    return _parse_platform_qrng_payload(parsed, length), actual_source
 
 
 def _fetch_lfdr(url: str, length: int) -> bytes:
@@ -1187,6 +1650,7 @@ def _refill_source(
                 category = "stale"
                 break
         platform_request = source == SOURCE_ANU and _platform_mode(settings)
+        platform_source: str | None = None
         if source == SOURCE_ANU and not platform_request and not _reserve_anu_request(settings, key):
             category = "quota"
             _record_source_error(source, category, generation=generation)
@@ -1194,13 +1658,15 @@ def _refill_source(
         try:
             if source == SOURCE_ANU:
                 if platform_request:
-                    data = _fetch_platform_anu(settings, key, block)
+                    data, platform_source = _fetch_platform_anu(settings, key, block)
                 else:
                     data = _fetch_anu(key, url, block)
             else:
                 data = _fetch_lfdr(url, block)
         except RandomSourceError as exc:
             category = exc.category
+            if platform_request:
+                _record_platform_transport_error(settings, category)
             _record_source_error(
                 source,
                 category,
@@ -1211,6 +1677,8 @@ def _refill_source(
         except BaseException as exc:  # noqa: BLE001 - external source must fail over
             mapped = _classify_exception(exc)
             category = mapped.category
+            if platform_request:
+                _record_platform_transport_error(settings, category)
             _record_source_error(
                 source,
                 category,
@@ -1231,7 +1699,8 @@ def _refill_source(
                 break
             available = len(buf.data)
         filled += len(data)
-        _record_source_success(source, generation=generation)
+        if platform_source is None or platform_source == SOURCE_ANU:
+            _record_source_success(source, generation=generation)
         if available >= target:
             break
 
@@ -1601,9 +2070,15 @@ def _key_status(
 
 
 def status(settings=None) -> dict:
-    """Safe status payload for the ANU settings card; never returns the key."""
+    """Safe status payload for the ANU settings card; never returns the key.
+
+    In platform mode the gateway owns the real key/quota/source decisions, so
+    its latest authoritative diagnostics snapshot overrides local platform
+    buffer guesses (fallback source, availability, key_status, quota, sources).
+    """
 
     quota = _quota_snapshot(settings) if settings is not None else None
+    snapshot = _platform_snapshot(settings)
     with _LOCK:
         anu = _BUFFERS[SOURCE_ANU]
         lfdr = _BUFFERS[SOURCE_LFDR]
@@ -1662,17 +2137,112 @@ def status(settings=None) -> dict:
             active = SOURCE_LFDR
         else:
             active = None
+    sources = {SOURCE_ANU: anu_payload, SOURCE_LFDR: lfdr_payload}
+    key_status = anu_key_status
+    availability = anu_availability
+    state = anu_state
     last_source = last_used.get("source")
+    last_source_label = SOURCE_LABELS.get(last_source) if last_source else None
+    last_used_out = last_used
+    last_error_out = last_error
+    if snapshot:
+        snap_quota = snapshot.get("quota")
+        if isinstance(snap_quota, dict):
+            quota = {**(quota or {}), **snap_quota}
+        snap_sources = (
+            snapshot.get("sources")
+            if isinstance(snapshot.get("sources"), dict)
+            else {}
+        )
+        for name, base_payload in (
+            (SOURCE_ANU, anu_payload),
+            (SOURCE_LFDR, lfdr_payload),
+        ):
+            item = snap_sources.get(name)
+            if isinstance(item, dict):
+                merged = dict(base_payload)
+                merged.update(item)
+                if "state" not in item and item.get("availability"):
+                    mapped_state = _state_from_availability(item["availability"])
+                    if mapped_state is not None:
+                        merged["state"] = mapped_state
+                merged.setdefault("source", name)
+                merged.setdefault("label", SOURCE_LABELS.get(name, name))
+                sources[name] = merged
+        if isinstance(snap_sources.get(SOURCE_LOCAL), dict):
+            local_source = dict(snap_sources[SOURCE_LOCAL])
+            local_source.setdefault("source", SOURCE_LOCAL)
+            local_source.setdefault("label", SOURCE_LABELS[SOURCE_LOCAL])
+            sources[SOURCE_LOCAL] = local_source
+        anu_payload = sources[SOURCE_ANU]
+        if "key_status" in snapshot:
+            key_status = snapshot.get("key_status")
+        else:
+            key_status = anu_payload.get("key_status", key_status)
+        if "availability" in snapshot:
+            availability = snapshot.get("availability")
+        elif "source_availability" in snapshot:
+            availability = snapshot.get("source_availability")
+        else:
+            availability = anu_payload.get("availability", availability)
+        if "state" in snapshot:
+            state = snapshot.get("state")
+        else:
+            state = (
+                _state_from_availability(availability)
+                or anu_payload.get("state", state)
+            )
+        if "last_used_source" in snapshot:
+            last_source = snapshot.get("last_used_source")
+        if _valid_platform_source(last_source) is None:
+            last_source = None
+        if "last_used_source_label" in snapshot:
+            last_source_label = snapshot.get("last_used_source_label")
+        else:
+            last_source_label = (
+                SOURCE_LABELS.get(last_source) if last_source else None
+            )
+        if isinstance(snapshot.get("last_used"), dict):
+            last_used_out = {
+                "source": _valid_platform_source(snapshot["last_used"].get("source")),
+                "at": snapshot["last_used"].get("at"),
+            }
+        elif "last_used_source" in snapshot:
+            last_used_out = {
+                "source": last_source,
+                "at": snapshot.get("last_used_at"),
+            }
+        if "last_error" in snapshot:
+            snap_error = snapshot.get("last_error")
+            last_error_out = {
+                "source": SOURCE_ANU if snap_error else None,
+                "category": snap_error,
+                "at": snapshot.get("last_error_at") if snap_error else None,
+            }
+        # Keep the ANU source view aligned with the authoritative top-level
+        # gateway diagnostics even when the snapshot omitted `sources`.
+        if "availability" in snapshot:
+            anu_payload["availability"] = availability
+        if "state" in snapshot:
+            anu_payload["state"] = state
+        if "key_status" in snapshot:
+            anu_payload["key_status"] = key_status
+        if "last_error" in snapshot:
+            anu_payload["last_error"] = snapshot.get("last_error")
+            anu_payload["last_error_at"] = snapshot.get("last_error_at")
+        sources[SOURCE_ANU] = anu_payload
+        if last_source is not None:
+            active = last_source
     return {
-        "sources": {SOURCE_ANU: anu_payload, SOURCE_LFDR: lfdr_payload},
-        "key_status": anu_key_status,
-        "state": anu_state,
-        "availability": anu_availability,
-        "source_availability": anu_availability,
-        "last_used": last_used,
+        "sources": sources,
+        "key_status": key_status,
+        "state": state,
+        "availability": availability,
+        "source_availability": availability,
+        "last_used": last_used_out,
         "last_used_source": last_source,
-        "last_used_source_label": SOURCE_LABELS.get(last_source) if last_source else None,
-        "last_error": last_error,
+        "last_used_source_label": last_source_label,
+        "last_error": last_error_out,
         "last_warmup": last_warmup,
         "active_source": active,
         "quota": quota,
@@ -1881,5 +2451,6 @@ def reset_state() -> None:
         _LAST_USED.update({"source": None, "at": None})
         _LAST_ERROR.update({"source": None, "category": None, "at": None})
         _LAST_WARMUP.update({"source": None, "category": None, "at": None})
+        _PLATFORM_STATUS.clear()
         clear_pending_check()
         _QUOTA_CACHE.clear()

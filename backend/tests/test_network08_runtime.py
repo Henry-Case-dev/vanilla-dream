@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from tests.helpers import live_revision
 
+import base64
 import dataclasses
 import json
 import stat
@@ -1037,6 +1038,232 @@ def test_platform_effective_status_payload_applies_metadata_and_shared_anu(
         assert disabled.status_code == 200, disabled.text
         assert disabled.json()["applied"]["anu"]["configured"] is False
         assert env.app.state.settings.anu_api_key == ""
+
+
+def test_platform_station_qrng_status_propagates_gateway_fallback_and_quota(
+    tmp_path, monkeypatch
+):
+    quota_exhausted = {
+        "provider": "anu",
+        "scope": "key",
+        "scope_mode": "inherit",
+        "per_station": False,
+        "shared": True,
+        "limit": 100,
+        "used": 100,
+        "remaining": 0,
+        "fill_ratio": 1.0,
+        "fill_percent": 100,
+        "month": "2026-12",
+        "persisted": True,
+        "authoritative": True,
+        "period": "monthly",
+        "period_timezone": "UTC",
+        "period_start": "2026-12-01T00:00:00+00:00",
+        "reset_at": "2027-01-01T00:00:00+00:00",
+    }
+    sources = {
+        "anu": {
+            "source": "anu",
+            "label": "ANU Quantum Numbers",
+            "configured": True,
+            "state": "quota_exhausted",
+            "availability": "quota_exhausted",
+            "last_error": "quota",
+            "last_error_at": "2026-12-18T03:00:00+00:00",
+            "last_success_at": "2026-12-17T02:00:00+00:00",
+            "last_used_at": "2026-12-18T03:00:00+00:00",
+        },
+        "lfdr": {
+            "source": "lfdr",
+            "label": "LfDR",
+            "configured": True,
+            "state": "connected",
+            "availability": "active_connected",
+            "last_error": None,
+            "last_success_at": "2026-12-18T03:00:00+00:00",
+            "last_used_at": "2026-12-18T03:00:00+00:00",
+        },
+        "local": {
+            "source": "local",
+            "label": "SystemRandom",
+            "configured": True,
+            "state": "available",
+            "availability": "available",
+        },
+    }
+
+    def gateway_payload(
+        source,
+        availability,
+        last_error,
+        quota,
+        *,
+        last_used_source,
+    ):
+        states = {
+            "active_connected": "connected",
+            "quota_exhausted": "quota_exhausted",
+        }
+        labels = {
+            "anu": "ANU Quantum Numbers",
+            "lfdr": "LfDR",
+            "local": "SystemRandom",
+        }
+        current_sources = {
+            name: dict(item) for name, item in sources.items()
+        }
+        current_sources["anu"]["availability"] = availability
+        current_sources["anu"]["state"] = states[availability]
+        current_sources["anu"]["last_error"] = last_error
+        current_sources["anu"]["last_error_at"] = (
+            "2026-12-18T03:00:00+00:00" if last_error else None
+        )
+        return {
+            "ok": True,
+            "station_id": STATION_ID,
+            "source": source,
+            "source_label": labels[source],
+            "length": 1024,
+            "encoding": "base64",
+            "bytes": base64.b64encode(b"\x2a" * 1024).decode("ascii"),
+            "availability": availability,
+            "source_availability": availability,
+            "key_status": "connected",
+            "state": states[availability],
+            "configured": True,
+            "has_key": True,
+            "quota": quota,
+            "sources": current_sources,
+            "last_used_source": last_used_source,
+            "last_used_source_label": labels[last_used_source],
+            "last_used_at": "2026-12-18T03:00:00+00:00",
+            "last_used": {
+                "source": last_used_source,
+                "at": "2026-12-18T03:00:00+00:00",
+            },
+            "last_error": last_error,
+            "last_error_at": (
+                "2026-12-18T03:00:00+00:00" if last_error else None
+            ),
+            "last_check_at": "2026-12-18T03:00:00+00:00",
+        }
+
+    current = {
+        "payload": gateway_payload(
+            "lfdr",
+            "quota_exhausted",
+            "quota",
+            quota_exhausted,
+            last_used_source="lfdr",
+        )
+    }
+
+    def fake_urlopen(request, timeout):
+        return _Response(current["payload"])
+
+    monkeypatch.setattr(randomness, "_urlopen", fake_urlopen)
+    with _platform_client(
+        tmp_path, platform_base_url="http://127.0.0.1:8100"
+    ) as env:
+        env.client.headers.update(PLATFORM_HEADERS)
+        applied = env.client.post(
+            "/api/internal/station/effective-settings",
+            json={
+                "station_id": STATION_ID,
+                "anu": {
+                    "mode": "inherit",
+                    "configured": True,
+                    "has_key": True,
+                    "key_status": "connected",
+                    "state": "quota_exhausted",
+                    "availability": "quota_exhausted",
+                    "source_availability": "quota_exhausted",
+                    "last_used_source": "lfdr",
+                    "last_used_source_label": "LfDR",
+                    "last_error": "quota",
+                    "last_error_at": "2026-12-18T03:00:00+00:00",
+                    "quota": quota_exhausted,
+                    "sources": sources,
+                },
+            },
+        )
+        assert applied.status_code == 200, applied.text
+        pushed = applied.json()["qrng"]
+        assert pushed["availability"] == "quota_exhausted"
+        assert pushed["key_status"] == "connected"
+        assert pushed["last_used_source"] == "lfdr"
+        assert pushed["last_used_source_label"] == "LfDR"
+        assert pushed["quota"]["used"] == 100
+        assert pushed["quota"]["limit"] == 100
+        assert pushed["quota"]["remaining"] == 0
+        assert pushed["quota"]["fill_percent"] == 100
+        assert pushed["quota"]["reset_at"] == "2027-01-01T00:00:00+00:00"
+        assert pushed["quota"]["scope"] == "key"
+        assert pushed["sources"]["anu"]["availability"] == "quota_exhausted"
+
+        settings = env.app.state.settings
+        refilled = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=1024, max_blocks=1
+        )
+        assert refilled["ok"] is True
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].last_success_at is None
+        diagnostics = env.client.get(
+            "/api/admin/settings/qrng", headers=PLATFORM_HEADERS
+        )
+        assert diagnostics.status_code == 200, diagnostics.text
+        body = diagnostics.json()
+        assert body["availability"] == "quota_exhausted"
+        assert body["source_availability"] == "quota_exhausted"
+        assert body["state"] == "quota_exhausted"
+        assert body["key_status"] == "connected"
+        assert body["last_used_source"] == "lfdr"
+        assert body["last_used_source_label"] == "LfDR"
+        assert body["last_used"]["source"] == "lfdr"
+        assert body["last_error"]["category"] == "quota"
+        assert body["quota"] == quota_exhausted
+        assert body["sources"]["anu"]["availability"] == "quota_exhausted"
+
+        # Gateway recovery to ANU clears the stale error and quota snapshot.
+        recovered_quota = {
+            **quota_exhausted,
+            "used": 1,
+            "remaining": 99,
+            "fill_ratio": 0.01,
+            "fill_percent": 1,
+        }
+        current["payload"] = gateway_payload(
+            "anu",
+            "active_connected",
+            None,
+            recovered_quota,
+            last_used_source="anu",
+        )
+        recovered = randomness.refill_now(
+            settings, randomness.SOURCE_ANU, target=2048, max_blocks=1
+        )
+        assert recovered["ok"] is True
+        with randomness._LOCK:
+            assert randomness._BUFFERS[randomness.SOURCE_ANU].last_success_at is not None
+        diagnostics = env.client.get(
+            "/api/admin/settings/qrng", headers=PLATFORM_HEADERS
+        )
+        assert diagnostics.status_code == 200, diagnostics.text
+        body = diagnostics.json()
+        assert body["availability"] == "active_connected"
+        assert body["source_availability"] == "active_connected"
+        assert body["state"] == "connected"
+        assert body["key_status"] == "connected"
+        assert body["last_used_source"] == "anu"
+        assert body["last_used_source_label"] == "ANU Quantum Numbers"
+        assert body["last_error"]["category"] is None
+        assert body["quota"]["used"] == 1
+        assert body["quota"]["limit"] == 100
+        assert body["quota"]["remaining"] == 99
+        assert body["quota"]["fill_percent"] == 1
+        assert body["quota"]["reset_at"] == "2027-01-01T00:00:00+00:00"
+        assert body["sources"]["anu"]["availability"] == "active_connected"
 
 
 def test_platform_without_qrng_endpoint_and_missing_sources_uses_local(

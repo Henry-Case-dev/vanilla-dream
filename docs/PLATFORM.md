@@ -404,23 +404,38 @@ nullable columns; inheritance is computed by the gateway.
     `temporarily_unavailable`, `key_rejected`, `not_configured`, `unknown`
     (`available` for local SystemRandom). `state` keeps the historical public
     values (`connected`, `auth_error`, `rate_limited`, `quota_exhausted`,
-    `temporarily_unavailable`, `not_configured`, `unknown`). Provider
-    `429 {"message":"Limit Exceeded"}` is classified as monthly
-    `quota_exhausted`; a generic 429 rate limit stays `rate_limited`; 401/403
-    is `auth`/`key_rejected`; network/timeout/TLS/server/invalid-response
-    errors are `temporarily_unavailable`. Exhausted monthly quota is a neutral
+    `temporarily_unavailable`, `not_configured`, `unknown`). Only the exact/
+    normalized ANU monthly quota message (`{"message":"Limit Exceeded"}`,
+    `Quota Exceeded`/`Monthly limit reached`/`Quota exhausted`) is classified
+    as monthly `quota_exhausted`; transient
+    `429 {"message":"Rate limit exceeded"}` (and generic 429/Too Many
+    Requests/RateLimitExceeded) stays `rate_limited`, never sets a month-scoped
+    error cooldown, honours `Retry-After` in its bounded backoff and never
+    returns `anu_quota_exhausted` on validate/save. 401/403 is
+    `auth`/`key_rejected`; network/timeout/TLS/server/invalid-response errors
+    are `temporarily_unavailable`. Exhausted monthly quota is a neutral
     provider limit, not an application failure.
   - `quota` always includes key-scoped `used`, `limit`, `remaining`,
     `fill_ratio` (0..1), `fill_percent` (0..100), `month`, `period`
     (`monthly`), `period_timezone` (`UTC`), `period_start`, `reset_at`,
     `scope: "key"`, `scope_mode` (`global`/`inherit`/`own`), `per_station:
-    false`, `shared`, and `authoritative` (false only for the station runtime's
-    platform-scope placeholder; the gateway station `effective.anu.quota` is
-    authoritative).
+    false`, `shared`, and `authoritative` (the station runtime's platform-mode
+    `authoritative: false` placeholder is used only before the first gateway
+    diagnostics arrive; gateway status/effective/fetch payloads carry real
+    key-scoped numbers).
   - `last_used_source` plus `last_used_source_label`, and per-source `sources`
     (`source`, `label`, `availability`, `state`, timestamps/error categories)
     report the real fallback actually used (ANU/LfDR/local). Logo picks never
     overwrite the music-shuffle source.
+  - In platform mode the station runtime holds an authoritative gateway
+    diagnostics snapshot from effective-settings pushes and QRNG fetch
+    responses (safe whitelisted fields only, no keys/tokens). `status()`,
+    `GET /api/admin/settings/qrng` and the internal effective-settings
+    `qrng` payload report the gateway's actual `source`/`last_used_source`,
+    `availability`, `key_status`, `sources` and `quota` (including
+    `used`/`limit`/`remaining`/`fill_percent`/`reset_at`/`scope`) even when
+    the gateway fell back to LfDR/SystemRandom; a gateway fallback response is
+    never counted as a local ANU success or `active_connected`.
 - Automatic recovery: while the local monthly ledger is exhausted the gateway
   skips provider requests until the UTC month key rolls over, then clears the
   month-scoped quota cooldown and resumes ANU on the next operation without a
@@ -441,10 +456,17 @@ nullable columns; inheritance is computed by the gateway.
   not accepted) and optional matching `X-VD-Station-Id`; body
   `{station_id?, length}`. JSON returns
   `{ok, station_id, source: anu|lfdr|local, source_label, length,
-  encoding:"base64", bytes}`; `Accept: application/octet-stream` or `raw=true`
-  returns raw bytes with `X-VD-QRNG-Source`. Missing/wrong/mismatched token →
+  encoding:"base64", bytes}` plus additive authoritative diagnostics
+  (`availability`, `source_availability`, `key_status`, `state`, `configured`,
+  `has_key`, `quota`, `sources`, `last_used_source`, `last_used_source_label`,
+  `last_used_at`, `last_used`, `last_error`, `last_error_at`,
+  `last_check_at`); `Accept: application/octet-stream` or `raw=true` returns
+  raw bytes with `X-VD-QRNG-Source`, `X-VD-QRNG-Availability` and
+  `X-VD-QRNG-Key-Status`. Missing/wrong/mismatched token →
   403, length outside 1..65536 → 422. Station runtimes use this service while
-  resolving the real key server-side. The same authentication protects
+  resolving the real key server-side and propagate the returned source/quota/
+  status into platform-mode diagnostics without treating fallback bytes as
+  ANU success. The same authentication protects
   `/internal/platform/disk/reserve|release` for the shared disk ledger
   (`bytes` non-negative; `bytes=0` checks availability; insufficient space →
   507 `insufficient_space`; release clamps at zero and is idempotent).
@@ -1066,9 +1088,12 @@ global user key; station runtimes hold no raw keys at rest. See
   (`own`/`inherited`/`not_connected`), `acoustid_status`
   (`own`/`inherited`/`disabled`/`no_key`/`not_connected`), `inheritance_status`
   (`disabled`/`no_key`/`available`; never `unconfirmed`), `audio_available` and
-  the legacy `inheritance_confirmed: true`. Shared-key inheritance is enabled
-  by default when the global toggle is on and a global key is configured; no
-  extra confirmation/env gate exists.
+  the legacy `inheritance_confirmed: true`. On the platform endpoint
+  `inherit_user_key_effective` is global (global inherit toggle + key + auto);
+  on station config/effective payloads it is station-scoped and is false for a
+  station that opts out even when the global value is true. Shared-key
+  inheritance is enabled by default when the global toggle is on and a global
+  key is configured; no extra confirmation/env gate exists.
 - Station config: `GET/PUT /api/admin/stations/<slug>/config` gain an additive
   `enrichment` object (station toggles/status/effective flags/config_epoch)
   and accept additive enrichment fields plus own-key set/replace/

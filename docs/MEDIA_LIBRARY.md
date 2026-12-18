@@ -403,7 +403,15 @@ secret-free connectivity state: `inherit_user_key`/`station_inherit_key`,
 `inherit_user_key_effective`, `inheritance_key_available`, `key_source`
 (`own`/`inherited`/`none`), `key_status` (`own`/`inherited`/`not_connected`),
 `acoustid_status` (`own`/`inherited`/`disabled`/`no_key`/`not_connected`) and
-`audio_available` describe what is currently effective. `key_status` and
+`audio_available` describe what is currently effective. Station payloads
+(platform station config, station runtime `public_config_view` and standalone
+`EnrichmentConfig.public`) expose station-scoped `inherit_user_key_effective`:
+it is false when the station opts out of inheritance (`station_inherit_key` /
+`inherit_user_key` is false), even when the platform-wide
+`/api/platform/enrichment` global config reports inheritance effective for
+other stations. Own-key stations still show `own_key_configured`,
+`key_source`/`key_status = own` and keep their own key working while station
+inheritance is off. `key_status` and
 `acoustid_status` remain truthful when auto/audio toggles are off (the shared
 key is still connected, just not used for lookups). Global
 `inheritance_status` is `disabled`/`no_key`/`available`; station

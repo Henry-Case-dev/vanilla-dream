@@ -119,42 +119,84 @@ def _body_text(raw: object) -> str:
     return ""
 
 
-def _looks_like_quota_body(text: str) -> bool:
-    """Recognise ANU's monthly quota response ("Limit Exceeded").
+_QUOTA_MESSAGES = frozenset(
+    {
+        "limit exceeded",
+        "quota exceeded",
+        "quota exhausted",
+        "monthly limit exceeded",
+        "monthly limit reached",
+        "monthly quota exceeded",
+        "monthly quota exhausted",
+        "quota limit exceeded",
+        "quota limit reached",
+    }
+)
+_RATE_LIMIT_MARKERS = (
+    "rate limit",
+    "rate-limit",
+    "ratelimit",
+    "too many requests",
+    "throttl",
+    "requests per second",
+)
 
-    The provider returns HTTP 429 with ``{"message": "Limit Exceeded"}`` when
-    the free plan's 100 requests per calendar month are spent. A generic 429
-    (rate limit without that body) stays a temporary ``rate_limited`` error.
+
+def _normalize_error_message(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    normalized = " ".join(value.strip().lower().split())
+    return normalized.rstrip(".!;:")
+
+
+def _message_indicates_monthly_quota(value: object) -> bool:
+    normalized = _normalize_error_message(value)
+    if not normalized:
+        return False
+    if any(marker in normalized for marker in _RATE_LIMIT_MARKERS):
+        return False
+    if normalized in _QUOTA_MESSAGES:
+        return True
+    has_period = any(word in normalized for word in ("quota", "monthly"))
+    has_limit = any(
+        word in normalized
+        for word in ("limit", "exceed", "exhaust", "reached")
+    )
+    return has_period and has_limit
+
+
+def _iter_error_messages(value: object):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key in ("message", "error", "detail", "title", "code", "status"):
+            if key in value:
+                yield from _iter_error_messages(value[key])
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_error_messages(item)
+
+
+def _looks_like_quota_body(text: str) -> bool:
+    """Recognise ANU's exact monthly quota response ("Limit Exceeded").
+
+    Production ANU returns HTTP 429 with ``{"message": "Limit Exceeded"}``
+    when the free plan's 100 requests per calendar month are spent. This is
+    deliberately matched against normalized message values, never a raw
+    substring: ``{"message": "Rate limit exceeded"}`` (and generic 429 rate
+    limits) must stay a temporary ``rate_limited`` error.
     """
 
-    if not text:
+    if not text or not text.strip():
         return False
-    lowered = text.lower()
-    if any(
-        marker in lowered
-        for marker in ("limit exceeded", "quota exceeded", "monthly limit")
-    ):
-        return True
     try:
         parsed = json.loads(text)
     except (TypeError, ValueError):
+        return _message_indicates_monthly_quota(text)
+    candidates = list(_iter_error_messages(parsed))
+    if not candidates:
         return False
-
-    def _strings(value):
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for item in value.values():
-                yield from _strings(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from _strings(item)
-
-    joined = " ".join(_strings(parsed)).lower()
-    return any(
-        marker in joined
-        for marker in ("limit exceeded", "quota exceeded", "monthly limit")
-    )
+    return any(_message_indicates_monthly_quota(item) for item in candidates)
 
 
 def _http_error_body(exc: HTTPError) -> bytes:

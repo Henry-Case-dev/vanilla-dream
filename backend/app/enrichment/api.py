@@ -1162,18 +1162,10 @@ def put_local_enrichment_settings(
         if action == "inherit":
             updates["enrichment_inherit_key"] = "1"
     elif key_value is not None:
-        text = str(key_value).strip()
-        if not text:
-            raise ApiError(
-                422,
-                "acoustid_key_missing",
-                "Введите ключ AcoustID или очистите его явным действием.",
-                {"acoustid_user_key": "Обязательное поле."},
-            )
-        if len(text) > 256:
-            raise ApiError(422, "invalid_acoustid_key", "Ключ AcoustID слишком длинный.")
+        from ..platform.enrichment import validate_user_key
         from ..platform.crypto import encrypt_secret, load_platform_secret
 
+        text = validate_user_key(key_value)
         token = encrypt_secret(load_platform_secret(settings), text)
         updates["enrichment_own_key_encrypted"] = token
     if not updates:
