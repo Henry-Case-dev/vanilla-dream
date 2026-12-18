@@ -759,12 +759,13 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   `0660` from the setgid directory and station unit `UMask=0007`. The gateway
   runs as `vdradio` (shared group `vdradio`) so it can read/write station files
   for owner backups/restore and read the delete preview counts read-only
-  without cross-station runtime access. Read-only SQLite opens use
-  `mode=ro` when both WAL/SHM sidecars exist and
-  `mode=ro&immutable=1` for a closed/checkpointed WAL DB without sidecars, so
-  preview/update reads never create `-wal`/`-shm`; partial, symlinked or
-  rollback-journal states fail closed (`null` preview, or a clear normalization
-  error before touching files). `deploy/update.sh` and idempotent
+  without cross-station runtime access. Read-only SQLite opens use the shared
+  private snapshot helper (`backend/app/sqlite_snapshot.py`): source DB (+ WAL)
+  is copied into a private temp dir with stable source-identity checks and only
+  that copy is opened, so preview/update/backup/recovery reads never open the
+  source with SQLite and never create foreign `-wal`/`-shm`; partial, symlinked
+  or rollback-journal states fail closed (`null` preview, or a clear
+  normalization error before touching files). `deploy/update.sh` and idempotent
   `deploy/migrate_v2.py` normalize every ready station's existing data tree
   in place (chmod/chown only, no open-file replacement or service restart), so
   an older `0750`/`0600` station directory is repaired without interrupting a
@@ -782,8 +783,8 @@ reserve card (`GET /api/platform/disk`, `PUT /api/platform/disk/reserve`).
   start/restart and restores the prior state if the unit action fails. The
   worker mutation lock serializes lifecycle requests and refuses
   `start_engine`/`restart_engine` when station DB `desired_state` is not
-  `playing` or `_stopping=1` (read-only SQLite: existing WAL sidecars or
-  `immutable=1`, no sidecar creation). In platform mode the station backend
+  `playing` or `_stopping=1` (read via the shared private SQLite snapshot
+  helper; no sidecar creation). In platform mode the station backend
   routes all mutating engine paths (start/stop/restart, settings,
   recovery/scheduler) through the gateway internal lifecycle endpoint with its
   per-station HMAC token; it fails closed when the IPC endpoint is unavailable
@@ -904,13 +905,12 @@ requires a fresh confirmed check).
 `UMask=0077`) writes compact SQLite online backups of `platform.db` and every
 `stations/st_*/app.db` into `/var/backups/vanilla-dream-radio` (`0600`),
 verifies each with `PRAGMA integrity_check`, and keeps the 7 newest files per
-series. It never includes music/covers and never follows symlinks. For active
-WAL databases it reads the existing `-wal`/`-shm` sidecars (the unit grants
-write access only to station data directories and the optional platform
-sidecar files); checkpointed/closed databases are read with `immutable=1` so
-the service never creates root-owned sidecars, and incomplete WAL sidecar state
-fails closed. This is an operational safety net, not a user-facing media
-archive.
+series. It never includes music/covers and never follows symlinks. Each
+database is read through the shared private SQLite snapshot helper (main DB +
+optional WAL copied into a private temp dir with stable source-identity checks;
+the source is never opened by SQLite), so the service never creates root-owned
+sidecars, and incomplete/symlinked/journal WAL state fails closed. This is an
+operational safety net, not a user-facing media archive.
 
 ## Migration from 1.5.1
 

@@ -293,11 +293,12 @@ external players once to the canonical `/<slug>/...` URLs of the station.
   and responses distinguish `deleted`/`pending`/`pending_reason`/`file_removed`.
   Station delete preview separates active tracks, pending files/bytes, music,
   covers, database, preserved backups and real occupied bytes, reads the
-  station DB read-only through the shared `vdradio` group modes (`2770` dirs,
-  `0660` DB/WAL/SHM, other=0), using `mode=ro` with existing sidecars and
-  `immutable=1` for closed WAL DBs without creating sidecars, failing closed on
-  partial/symlink/journal states; reports `null`/unknown on read errors (never
-  `0`) and rejects stale targets or active backups with 409;
+  station DB through the shared private SQLite snapshot helper (copies the
+  main DB and optional WAL into a private temp directory after verifying stable
+  source identity; source files are never opened by SQLite and no foreign
+  WAL/SHM sidecars are created), failing closed on partial/symlink/journal
+  states; reports `null`/unknown on read errors (never `0`) and rejects stale
+  targets or active backups with 409;
   delete-dialog, library, playlist, queue, overview, station counts and cache
   refresh from the server outcome. During station deletion and its open
   error/retry dialog the UI pins the station context across hidden tombstones
@@ -425,9 +426,12 @@ Liquidsoap config. Station data directories are `2770` (setgid)
 station-user:`vdradio` and station files/databases are `0660` with other=0, so
 the gateway group can read previews/backups while stations remain isolated;
 platform DB/secret stay `0750`/`0600`. Existing station trees are normalized in
-place by update/migration without stopping the broadcast; WAL-safe read-only
-opens use `mode=ro` with existing sidecars or `immutable=1` without sidecars
-and never create gateway `-wal`/`-shm` files. The backend owns programming: library membership, playlists,
+place by update/migration without stopping the broadcast; previews, backups,
+recovery and deploy read-only opens use the private SQLite snapshot helper
+(`backend/app/sqlite_snapshot.py`): the source DB is copied (with WAL when
+present) to a private temp directory with stable source-identity checks and
+never opened by SQLite, so gateway/root readers never create `-wal`/`-shm`
+files in station directories. The backend owns programming: library membership, playlists,
 pass cycles, shuffle/repeat, rotation, schedule, overrides, queue and history
 live in the station's SQLite and Python; Liquidsoap only decodes/encodes prepared
 requests and reports actual starts. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

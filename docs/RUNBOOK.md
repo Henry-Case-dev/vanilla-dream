@@ -532,12 +532,13 @@ these station modes (not the platform `0750`/`0600`) on every SQLite open; new
 WAL/SHM sidecars inherit group `vdradio`/`0660` from the setgid directory and
 `UMask=0007`. The gateway `vdradio` reads the station DB read-only through the
 shared group for delete preview and backups without cross-station access:
-active WAL sidecars use `mode=ro`, a closed/checkpointed WAL database without
-sidecars uses `mode=ro&immutable=1` (never creates gateway `-wal`/`-shm`), and
-partial/symlinked/rollback-journal states fail closed. The same safe connector
-is used by update normalization for `platform.db` (a closed WAL platform DB
-without sidecars reads via immutable; unsafe sidecars stop normalization with
-a clear error without creating files).
+reads use the shared private SQLite snapshot helper (`backend/app/sqlite_snapshot.py`,
+copy DB + optional WAL into a private temp dir with stable source identity;
+source files are never opened by SQLite, so no foreign `-wal`/`-shm` are
+created), and partial/symlinked/rollback-journal states fail closed. The same
+snapshot helper is used by update normalization, recovery, backup and
+provision reads for `platform.db` and station DBs; unsafe sidecars stop the
+operation with a clear error without creating files.
 `deploy/update.sh` and idempotent `deploy/migrate_v2.py` re-normalize existing
 ready station trees in place (chmod/chown only, no DB replacement or service
 restart) so preview works without interrupting a broadcast; an unreadable
@@ -726,11 +727,11 @@ ls -la /var/backups/vanilla-dream-radio
 `deploy/backup_v2.py` writes compact consistent SQLite online copies
 `platform-<stamp>.db` and `station-<station_id>-<stamp>.db` (never music/covers),
 checks `PRAGMA integrity_check`, sets `0600` (`UMask=0077`) and keeps the newest 7
-per series. It never follows symlinks. Active WAL databases are opened using
-their existing `-wal`/`-shm` sidecars (narrow `ReadWritePaths` for station
-directories and optional platform sidecars); checkpointed databases use
-`immutable=1` so no root-owned sidecars are created; incomplete sidecar state
-fails the backup instead of producing a stale copy. If the service fails, fix
+per series. It never follows symlinks. Databases are read through the shared
+private SQLite snapshot helper (copy DB + optional WAL into a private temp dir
+with stable source-identity checks; source files are never opened by SQLite),
+so no root-owned sidecars are created; incomplete/symlinked/journal sidecar
+state fails the backup instead of producing a stale copy. If the service fails, fix
 the reported state and rerun `systemctl start vanilla-dream-radio-backup.service`.
 Source files for a manual database restore
 are these copies; stop the affected service before replacing a DB, keep WAL/SHM
