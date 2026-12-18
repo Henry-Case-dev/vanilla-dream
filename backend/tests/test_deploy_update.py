@@ -40,7 +40,8 @@ def _helpers(script_text: str) -> str:
         flags=re.S,
     )
     assert match is not None
-    return match.group(1)
+    script_dir = str(SCRIPT.parent).replace("\\", "/")
+    return f"SCRIPT_DIR={script_dir!r}\n" + match.group(1)
 
 
 def _block(script_text: str, begin: str, end: str) -> str:
@@ -1679,7 +1680,9 @@ def test_rollback_gate_is_wired_before_restore_and_keeps_backup_contract():
     assert body.index("rollback_schema_check") < body.index("restore_config")
     assert 'DB_PATH="${VDR_DB_PATH:-/var/lib/vanilla-dream-radio/app.db}"' in text
     assert "release_schema_version" in _function("rollback_schema_check")
-    assert "mode=ro" in _function("database_schema_version")
+    schema_fn = _function("database_schema_version")
+    assert "snapshot_connection" in schema_fn
+    assert "mode=ro" not in schema_fn
     # The pre-deploy backup is still taken before the release venv is prepared,
     # and the rollback never copies a backup over the live database on its own.
     assert text.index('log "Backup before migration"') < text.index(

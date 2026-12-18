@@ -3382,3 +3382,17 @@ def test_platform_recovery_reads_live_and_closed_wal_snapshots_without_sidecars(
         ro.close()
     assert not (tmp_path / "closed-platform.db-wal").exists()
     assert not (tmp_path / "closed-platform.db-shm").exists()
+
+    closed_station = tmp_path / "closed-station"
+    closed_station.mkdir()
+    closed_station_db = closed_station / "app.db"
+    conn = sqlite3.connect(closed_station_db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE tracks(id TEXT PRIMARY KEY, pending_delete INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("INSERT INTO tracks(id, pending_delete) VALUES('t2', 0)")
+    conn.commit()
+    conn.close()
+    assert not (closed_station / "app.db-wal").exists()
+    assert module._station_library_count(str(closed_station)) == (1, None)
+    assert not (closed_station / "app.db-wal").exists()
+    assert not (closed_station / "app.db-shm").exists()
