@@ -1,6 +1,6 @@
-# Platform (2.2.0)
+# Platform (2.2.1)
 
-Vanilla Dream Radio 2.2.0 is a multi-station platform. A compact **platform
+Vanilla Dream Radio 2.2.1 is a multi-station platform. A compact **platform
 gateway** owns accounts, access control, the station registry, shared defaults,
 QRNG, lifecycle and backup orchestration. Every station runs an isolated copy
 of the station runtime with its own SQLite database, media, encoder and Icecast

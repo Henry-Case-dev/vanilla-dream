@@ -1,6 +1,6 @@
 # Runbook
 
-Operations for Vanilla Dream Radio 2.2.0 (platform gateway, root provisioning
+Operations for Vanilla Dream Radio 2.2.1 (platform gateway, root provisioning
 worker, isolated station runtimes, shared Icecast). Architecture and API
 contracts are in [`PLATFORM.md`](PLATFORM.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`PUBLIC_INTERFACES.md`](PUBLIC_INTERFACES.md).
@@ -926,7 +926,7 @@ certificate, page and API; `DomainsCard` renders these statuses separately.
 DNSHE/DuckDNS policy, renewal state and BIND are shared infrastructure and are
 not duplicated per station.
 
-## Deploy / rollback (2.2.0)
+## Deploy / rollback (2.2.1)
 
 ```bash
 # from the developer machine

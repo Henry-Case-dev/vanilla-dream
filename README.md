@@ -2,7 +2,7 @@
 
 **Self-hosted multi-station internet radio platform with a public player, station panel and owner control plane**
 
-Vanilla Dream Radio 2.2.0 runs several independent radio stations on one
+Vanilla Dream Radio 2.2.1 runs several independent radio stations on one
 community server while sharing a single React application, one FastAPI codebase
 and one Icecast server. Each station has its own backend process, SQLite
 database, media library, Liquidsoap encoder and Icecast mount. A compact
@@ -437,7 +437,7 @@ and [`docs/PLATFORM.md`](docs/PLATFORM.md).
 
 | Area | Components |
 | --- | --- |
-| Release | `2.2.0` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
+| Release | `2.2.1` (`VERSION`, `backend/app/__init__.py`, `frontend/package.json`) |
 | Backend | Python 3.12, FastAPI 0.165, Uvicorn 0.54, httpx 0.28.1, SQLite (station schema 9, platform registry schema 1), Mutagen 1.48, Pillow 13, python-multipart 0.0.34, tzdata 2026.6 |
 | Audio / edge | Ubuntu 24.04, Icecast 2.4 (validated per-mount credentials with SIGHUP reload), Liquidsoap 2.2 (validated 2.2.4), FFmpeg, Chromaprint (`fpcalc` via `libchromaprint-tools`), Caddy, systemd |
 | Frontend | React 18.3, TypeScript 5.7, Vite 6, React Router 6.28, lucide-react 0.469, Node.js 22 for build/tests |
@@ -519,6 +519,7 @@ are in `test_network08_runtime.py`, `test_network08_deploy.py` and
 real audio or multi-station production provisioning. Real-engine checks use the
 isolated host stand and are described in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md); local verification records live in
+[`tests/evidence/release-2.2.1.md`](tests/evidence/release-2.2.1.md),
 [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md),
 [`tests/evidence/release-2.1.4.md`](tests/evidence/release-2.1.4.md) and the
 POLISH-16 audits/implementation notes in
@@ -674,10 +675,16 @@ line by hand.
   registration or confirmation step) and can be disabled globally or per
   station; metadata search via MusicBrainz/Cover Art Archive and per-station
   own keys remain available.
-  Semantic enrichment uses external providers; production acceptance (read-only
-  negative control on the main station and positive checks on a temporary
-  station, including real MusicBrainz/Cover Art Archive and AcoustID auth with
-  the provided keys) passed on deployed `4f19987` (2.2.0) and is recorded in
+  Release 2.2.1 activates shared AcoustID inheritance out of the box (removing
+  the internal confirmation blocker), fixes real AcoustID response parsing and
+  adds live recognition of real CC music, separates ANU key status from monthly
+  quota exhaustion with quota usage/reset date/fallback source and honest UI
+  states, and keeps the platform limiters and provider fallback (ANU → LfDR →
+  SystemRandom) intact. Production acceptance 2.2.1 (real CC-track AcoustID
+  recognition, ordinary-user scenario, ANU provider quota evidence, main-station
+  read-only negative control) is recorded in
+  [`tests/evidence/release-2.2.1.md`](tests/evidence/release-2.2.1.md); the
+  earlier 2.2.0 acceptance remains in
   [`tests/evidence/release-2.2.0.md`](tests/evidence/release-2.2.0.md).
 - Automatic user backups are off by default. A full backup copies audio and can
   consume significant disk space; free-space checks are real, not a guarantee

@@ -2,7 +2,7 @@
 
 This document describes the externally visible HTTP/stream surface, origin and
 fallback behavior, authentication boundaries and client limitations for the
-2.2.0 multi-station platform. Queue internals are in
+2.2.1 multi-station platform. Queue internals are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); platform internals are in
 [`PLATFORM.md`](PLATFORM.md); DNS/provider rollout is in [`DNS.md`](DNS.md).
 
