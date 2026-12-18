@@ -112,17 +112,69 @@ def enforce_db_permissions(settings: Settings) -> None:
         _restrict_mode(Path(f"{settings.db_path}{suffix}"), file_mode)
 
 
+def _current_uid() -> int:
+    return os.geteuid() if hasattr(os, "geteuid") else -1
+
+
+def _remove_foreign_wal_sidecars(db_path: Path) -> int:
+    """Remove WAL/SHM sidecars created by another service user.
+
+    Only the station backend may write its own SQLite database. Platform
+    diagnostics and backups run as a different uid and may briefly create a
+    read-only sidecar pair in the station directory; the station user owns the
+    directory and can unlink those foreign sidecars when SQLite refuses to open
+    them, then recreate its own sidecars. Never follow symlinks.
+    """
+
+    if os.name != "posix":
+        return 0
+    uid = _current_uid()
+    removed = 0
+    for suffix in ("-wal", "-shm"):
+        path = Path(f"{db_path}{suffix}")
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid == uid
+        ):
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _connect_wal(settings: Settings) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(settings.db_path), timeout=5.0, check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.create_function(
+            "py_lower", 1, lambda value: str(value).lower() if value is not None else ""
+        )
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
 def open_db(settings: Settings) -> sqlite3.Connection:
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(settings.db_path), timeout=5.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    conn.create_function(
-        "py_lower", 1, lambda value: str(value).lower() if value is not None else ""
-    )
+    station_backend = bool(str(getattr(settings, "station_id", "") or "").strip())
+    try:
+        conn = _connect_wal(settings)
+    except sqlite3.OperationalError:
+        if not station_backend or _remove_foreign_wal_sidecars(Path(settings.db_path)) == 0:
+            raise
+        conn = _connect_wal(settings)
     # Opening a WAL database creates -wal/-shm lazily on the first read/write.
     # Touch the schema before enforcing modes so fresh sidecars receive the
     # exact platform/station file mode even if the process umask is broader.

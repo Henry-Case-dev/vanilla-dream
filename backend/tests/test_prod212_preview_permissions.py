@@ -243,3 +243,103 @@ def test_station_track_usage_unavailable_is_null_not_zero(tmp_path, monkeypatch)
         "pending_delete_tracks": None,
         "pending_delete_bytes": None,
     }
+
+
+def _station_settings(tmp_path):
+    from app.config import Settings
+
+    return Settings(
+        db_path=tmp_path / "app.db",
+        music_dir=tmp_path / "music",
+        cover_dir=tmp_path / "covers",
+        engine_dir=tmp_path / "run",
+        engine_queue_file=tmp_path / "run" / "engine-queue.txt",
+        engine_socket=tmp_path / "run" / "liquidsoap.sock",
+        queue_link_dir=tmp_path / "run" / "queue",
+        encoder_file=tmp_path / "etc" / "encoder.liq",
+        station_file=tmp_path / "etc" / "station.liq",
+        internal_token="internal-test-token",
+        public_base_url="https://radio.example.test",
+        public_origins=("https://radio.example.test",),
+        backend_url="http://127.0.0.1:8100",
+        icecast_stats_url="http://127.0.0.1:8101/status-json.xsl",
+        icecast_admin_user="admin",
+        icecast_admin_password="icecast-secret",
+        secure_cookies=False,
+        scheduler_tick=3600.0,
+        frontend_dist=tmp_path / "frontend",
+        log_dir=tmp_path / "logs",
+        min_free_bytes=0,
+        scheduler_enabled=False,
+        lfdr_api_url="",
+        station_id="st_0123456789ab",
+        station_slug="station",
+    )
+
+
+@POSIX_ONLY
+def test_remove_foreign_wal_sidecars_only_removes_other_owner(tmp_path, monkeypatch):
+    from app import db as station_db
+
+    db_path = tmp_path / "app.db"
+    db_path.write_bytes(b"db")
+    wal = tmp_path / "app.db-wal"
+    shm = tmp_path / "app.db-shm"
+    wal.write_bytes(b"wal")
+    shm.write_bytes(b"shm")
+    real_uid = os.geteuid()
+
+    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid)
+    assert station_db._remove_foreign_wal_sidecars(db_path) == 0
+    assert wal.exists() and shm.exists()
+
+    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid + 1)
+    assert station_db._remove_foreign_wal_sidecars(db_path) == 2
+    assert not wal.exists() and not shm.exists()
+
+
+@POSIX_ONLY
+def test_station_open_db_recovers_from_foreign_owned_wal_sidecars(tmp_path, monkeypatch):
+    from app import db as station_db
+
+    settings = _station_settings(tmp_path)
+    station_db.init_db(settings)
+    # init_db closes cleanly, so the checkpointed WAL has no sidecars.
+    wal = tmp_path / "app.db-wal"
+    shm = tmp_path / "app.db-shm"
+    assert not wal.exists() and not shm.exists()
+
+    # Simulate a platform/backup reader racing a WAL close and leaving
+    # sidecars owned by another uid in the station directory.
+    wal.write_bytes(b"foreign-wal")
+    shm.write_bytes(b"foreign-shm")
+    real_connect = sqlite3.connect
+    calls = {"n": 0}
+
+    def flaky_connect(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_connect(*args, **kwargs)
+
+    real_uid = os.geteuid()
+    monkeypatch.setattr(station_db, "_current_uid", lambda: real_uid + 1)
+    monkeypatch.setattr(station_db.sqlite3, "connect", flaky_connect)
+
+    conn = station_db.open_db(settings)
+    try:
+        assert calls["n"] >= 2
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'station_name'"
+        ).fetchone()
+        assert row is not None
+        assert wal.read_bytes() != b"foreign-wal"
+    finally:
+        conn.close()
+    # Close may checkpoint and remove sidecars; either way the foreign content
+    # must be gone and the database must remain readable.
+    reopen = station_db.open_db(settings)
+    try:
+        assert reopen.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        reopen.close()
